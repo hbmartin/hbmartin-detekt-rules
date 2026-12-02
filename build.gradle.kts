@@ -8,7 +8,7 @@ plugins {
 }
 
 group = "me.haroldmartin.detektrules"
-version = "1.0.0"
+version = "1.1.0"
 
 dependencies {
     compileOnly(libs.detekt.api)
@@ -27,6 +27,14 @@ dependencies {
 
 kotlin {
     jvmToolchain(21)
+    // Build with JDK 21 but emit Java 17 bytecode so consumers running Gradle/detekt on JDK 17 can load the rules.
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+tasks.withType<JavaCompile>().configureEach {
+    options.release.set(17)
 }
 
 tasks.withType<Test>().configureEach {
@@ -46,13 +54,8 @@ tasks.jacocoTestReport {
 
 mavenPublishing {
     publishToMavenCentral()
-    if (providers.gradleProperty("jitpack").orNull != "true") {
-        signAllPublications()
-        coordinates("me.haroldmartin", "hbmartin-detekt-rules", version as String)
-    } else {
-        coordinates("me.haroldmartin.detektrules", "hbmartin-detekt-rules", version as String)
-    }
-
+    signAllPublications()
+    coordinates("me.haroldmartin", "hbmartin-detekt-rules", version as String)
 
     pom {
         name.set("Hbmartin's Detekt Rules")
