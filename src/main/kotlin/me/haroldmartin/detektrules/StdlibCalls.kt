@@ -1,0 +1,41 @@
+package me.haroldmartin.detektrules
+
+import org.jetbrains.kotlin.descriptors.CallableDescriptor
+import org.jetbrains.kotlin.descriptors.containingPackage
+import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
+import org.jetbrains.kotlin.resolve.BindingContext
+import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
+import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
+import org.jetbrains.kotlin.types.KotlinType
+import org.jetbrains.kotlin.types.typeUtil.supertypes
+
+// The function a call resolves to, including calls on implicit receivers, e.g. `with(list) { first() }`.
+internal fun KtCallExpression.resolvedDescriptor(bindingContext: BindingContext): CallableDescriptor? =
+    getResolvedCall(bindingContext)?.resultingDescriptor
+
+// The function a bound (`list::first`) or unbound (`List<Int>::first`) callable reference resolves to.
+internal fun KtCallableReferenceExpression.resolvedDescriptor(bindingContext: BindingContext): CallableDescriptor? =
+    callableReference.getResolvedCall(bindingContext)?.resultingDescriptor
+
+// The declared (substituted) receiver of the resolved function. Using the declaration rather than the
+// receiver value handles explicit, implicit, safe-call, smart-cast, and callable reference receivers alike.
+internal val CallableDescriptor.declaredReceiverType: KotlinType?
+    get() = (extensionReceiverParameter ?: dispatchReceiverParameter)?.type
+
+// Uses the containing package rather than the FqName parent so members, e.g. `ArrayDeque.first()`, match too.
+internal fun CallableDescriptor.isInPackage(packages: Set<String>): Boolean =
+    containingPackage()?.asString() in packages
+
+internal fun KotlinType.isOrExtendsAnyOf(fqNames: Set<String>): Boolean =
+    fqNameString in fqNames || supertypes().any { it.fqNameString in fqNames }
+
+internal val KotlinType.fqNameString: String?
+    get() = constructor.declarationDescriptor?.run { fqNameSafe.asString() }
+
+internal val KtCallExpression.argumentsHint: String
+    get() = when {
+        lambdaArguments.isNotEmpty() -> " { ... }"
+        valueArguments.isEmpty() -> "()"
+        else -> "(...)"
+    }

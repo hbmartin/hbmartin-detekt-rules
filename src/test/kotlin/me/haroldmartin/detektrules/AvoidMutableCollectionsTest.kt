@@ -252,4 +252,171 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
         findings shouldHaveSize 2
     }
 
+    @Test
+    fun `reports a mutable parameter once regardless of later uses`() {
+        val code = """
+        fun fill(values: MutableList<Int>) {
+            values.add(1)
+            values.clear()
+            println("${'$'}values")
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+    }
+
+    @Test
+    fun `reports an inferred mutable property once regardless of later uses`() {
+        val code = """
+        val items = mutableListOf<Int>()
+        fun addItem() {
+            items.add(1)
+            items.remove(1)
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+    }
+
+    @Test
+    fun `reports a typed mutable property once regardless of later uses`() {
+        val code = """
+        val items: MutableList<Int> = mutableListOf()
+        fun addItem() {
+            items.add(1)
+            items.remove(1)
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+    }
+
+    @Test
+    fun `does not report reading mutable elements of a declared collection`() {
+        val code = """
+        val lists: List<MutableList<Int>> = listOf()
+        fun addToAll() = lists.forEach { it.add(1) }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+    }
+
+    @Test
+    fun `reports untyped local alias of a mutable value`() {
+        val code = """
+        fun fill(values: MutableList<Int>) {
+            val alias = values
+            alias.add(1)
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 2
+        findings[1].message shouldBe "Mutable collection type MutableList<Int> used in values"
+    }
+
+    @Test
+    fun `reports parenthesized alias of a mutable value`() {
+        val code = """
+        fun fill(values: MutableList<Int>) {
+            val alias = (values)
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 2
+    }
+
+    @Test
+    fun `reports untyped property aliasing a constructor parameter`() {
+        val code = """
+        class Holder(items: MutableList<Int>) {
+            val copy = items
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 2
+    }
+
+    @Test
+    fun `reports untyped function returning a mutable property at the qualified expression`() {
+        val code = """
+        class Holder {
+            val inner: MutableList<Int> = mutableListOf()
+        }
+        fun exposeInner(holder: Holder) = holder.inner
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 2
+        findings[1].message shouldBe "Mutable collection type MutableList<Int> used in holder.inner"
+    }
+
+    @Test
+    fun `reports untyped alias of an indexed mutable element`() {
+        val code = """
+        fun headOf(lists: List<MutableList<Int>>) {
+            val head = lists[0]
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 2
+    }
+
+    @Test
+    fun `reports untyped getter aliasing a mutable value`() {
+        val code = """
+        val source: MutableList<Int> = mutableListOf()
+        val calculated get() = source
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 2
+    }
+
+    @Test
+    fun `does not report mutable values assigned to read-only types`() {
+        val code = """
+        fun fill(values: MutableList<Int>) {
+            val readOnly: List<Int> = values
+            val size = values.size
+            val copy = values.toList()
+        }
+        fun readOnlyView(values: MutableList<Int>): List<Int> = values
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 2
+    }
+
+    @Test
+    fun `does not report local aliases when private and local are allowed`() {
+        val code = """
+        fun fill(values: MutableList<Int>) {
+            val alias = values
+            alias.add(1)
+        }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to "true")
+        val findings = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+    }
+
+    @Test
+    fun `does not report inside kotlinx immutable mutate`() {
+        val code = """
+        import kotlinx.collections.immutable.mutate
+        import kotlinx.collections.immutable.persistentListOf
+        val shouldNotError = persistentListOf(1).mutate { it.addAll(mutableListOf(2)) }
+        val shouldNotErrorEither = persistentListOf(1).mutate { list -> list.add(2) }
+        val shouldError = mutableListOf(3)
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+    }
+
+    @Test
+    fun `reports inside non-kotlinx functions named mutate`() {
+        val code = """
+        fun <T> List<T>.mutate(block: (MutableList<T>) -> Unit) = Unit
+        val shouldError = listOf(1).mutate { mutableListOf(1) }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 2
+    }
 }

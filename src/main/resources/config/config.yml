@@ -58,6 +58,8 @@ HbmartinRuleSet:
     active: true
   NoRunBlocking:
     active: true
+  NoUncheckedIndexing:
+    active: true
   NoVarsInConstructor:
     active: true
   WhenBranchSingleLineOrBraces:

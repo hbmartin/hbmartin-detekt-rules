@@ -12,14 +12,21 @@ import io.gitlab.arturbosch.detekt.api.internal.Configuration
 import io.gitlab.arturbosch.detekt.api.internal.RequiresTypeResolution
 import org.jetbrains.kotlin.com.intellij.psi.PsiElement
 import org.jetbrains.kotlin.js.descriptorUtils.getKotlinTypeFqName
+import org.jetbrains.kotlin.psi.KtArrayAccessExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
+import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.KtPropertyAccessor
 import org.jetbrains.kotlin.psi.KtReferenceExpression
+import org.jetbrains.kotlin.psi.KtSimpleNameExpression
 import org.jetbrains.kotlin.psi.KtTypeReference
+import org.jetbrains.kotlin.psi.psiUtil.getOutermostParenthesizerOrThis
+import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
 import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.isPrivate
@@ -34,22 +41,28 @@ import org.jetbrains.kotlin.types.isFlexible
 import org.jetbrains.kotlin.types.typeUtil.supertypes
 
 /**
- * Reports usages of mutable collection types, e.g. `MutableList`, since shared mutable state can
- * lead to unexpected behavior. Prefer read-only collections and functional transformations.
- * Expressions inside the standard library collection builders (`buildList`, `buildSet`, and
- * `buildMap`) are not reported, since their whole purpose is localized mutation that produces a
- * read-only collection. Set `allowPrivateAndLocal` to allow mutable collections in private
- * declarations and inside function bodies. Platform types from Java interop, e.g.
- * `(MutableList..List)`, are not reported since they are only possibly mutable.
+ * Reports declarations of mutable collection types, e.g. `MutableList`, since shared mutable state
+ * can lead to unexpected behavior. Prefer read-only collections and functional transformations.
+ * Each declaration is reported once: explicit types (of properties, parameters, receivers, and
+ * return values), expressions that create or return a mutable collection, and untyped
+ * declarations that alias an existing mutable value, e.g. `val alias = source`. Later uses of an
+ * already-declared mutable value, e.g. `source.add(1)`, are not reported again. Expressions inside
+ * the standard library collection builders (`buildList`, `buildSet`, and `buildMap`) and
+ * kotlinx.collections.immutable's `mutate` are not reported, since their whole purpose is
+ * localized mutation that produces a read-only collection. Set `allowPrivateAndLocal` to allow
+ * mutable collections in private declarations and inside function bodies. Platform types from Java
+ * interop, e.g. `(MutableList..List)`, are not reported since they are only possibly mutable.
  *
  * <noncompliant>
  * val things = mutableListOf("hi")
  * fun makeThings(): MutableList<String> = mutableListOf()
+ * fun alias(source: MutableList<String>) = source
  * </noncompliant>
  *
  * <compliant>
  * val things = listOf("hi")
  * val builtThings = buildList { add("hi") }
+ * val persisted = persistentListOf("hi").mutate { it.add("bye") }
  * </compliant>
  */
 @RequiresTypeResolution
@@ -67,13 +80,14 @@ class AvoidMutableCollections(config: Config) : Rule(config) {
 
     override fun visitReferenceExpression(expression: KtReferenceExpression) {
         super.visitReferenceExpression(expression)
-        val type = expression.getType(bindingContext) ?: return
-        if (type.isMutableCollection && !expression.isCoveredOrAllowed(type)) {
+        val reported = expression.reportableExpression() ?: return
+        val type = expression.getType(bindingContext)
+        if (type != null && type.isMutableCollection && !reported.isCoveredOrAllowed(type)) {
             report(
                 CodeSmell(
                     issue = issue,
-                    entity = Entity.from(expression),
-                    message = "Mutable collection type $type used in ${expression.text}",
+                    entity = Entity.from(reported),
+                    message = "Mutable collection type $type used in ${reported.text}",
                 ),
             )
         }
@@ -103,7 +117,33 @@ private val BUILDER_FUNCTION_FQ_NAMES = setOf(
     "kotlin.collections.buildList",
     "kotlin.collections.buildSet",
     "kotlin.collections.buildMap",
+    "kotlinx.collections.immutable.mutate",
 )
+
+// Calls create or return a collection, so they are always candidates. Reads of an existing value
+// (`x`, `obj.items`, `xs[0]`) were already reported where that value was declared, unless the read is
+// the entire initializer or expression body of an untyped declaration, which implicitly re-declares
+// the mutable type, e.g. `val alias = source`.
+private fun KtReferenceExpression.reportableExpression(): KtExpression? = when (this) {
+    is KtSimpleNameExpression, is KtArrayAccessExpression -> aliasingDeclarationBody()
+    else -> this
+}
+
+private fun KtExpression.aliasingDeclarationBody(): KtExpression? =
+    getQualifiedExpressionForSelectorOrThis().takeIf { it.isUntypedDeclarationBody() }
+
+private fun KtExpression.isUntypedDeclarationBody(): Boolean {
+    val body = getOutermostParenthesizerOrThis()
+    return when (val declaration = body.parent) {
+        is KtProperty -> declaration.typeReference == null && declaration.initializer == body
+        is KtNamedFunction -> declaration.typeReference == null && declaration.bodyExpression == body
+        is KtPropertyAccessor -> declaration.isUntypedGetter() && declaration.bodyExpression == body
+        else -> false
+    }
+}
+
+private fun KtPropertyAccessor.isUntypedGetter(): Boolean =
+    isGetter && returnTypeReference == null && property.typeReference == null
 
 // The declaration's explicit type reference already reports this type, so don't report it twice.
 private fun KtExpression.isCoveredByDeclaredType(type: KotlinType, bindingContext: BindingContext): Boolean =

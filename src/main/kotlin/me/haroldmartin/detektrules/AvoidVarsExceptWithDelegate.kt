@@ -8,6 +8,7 @@ import io.gitlab.arturbosch.detekt.api.Issue
 import io.gitlab.arturbosch.detekt.api.Rule
 import io.gitlab.arturbosch.detekt.api.Severity
 import io.gitlab.arturbosch.detekt.api.config
+import io.gitlab.arturbosch.detekt.api.internal.Configuration
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.psiUtil.findDescendantOfType
@@ -33,6 +34,7 @@ class AvoidVarsExceptWithDelegate(config: Config) : Rule(config) {
         debt = Debt.TWENTY_MINS,
     )
 
+    @Configuration("regexes of delegate names that permit a var, e.g. Compose's remember and mutableStateOf")
     private val allowedDelegates: List<Regex> by config(listOf("remember\\w*", "mutableState\\w*")) {
         it.map(String::toRegex)
     }

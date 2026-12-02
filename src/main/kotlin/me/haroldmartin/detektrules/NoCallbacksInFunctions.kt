@@ -8,6 +8,7 @@ import io.gitlab.arturbosch.detekt.api.Issue
 import io.gitlab.arturbosch.detekt.api.Rule
 import io.gitlab.arturbosch.detekt.api.Severity
 import io.gitlab.arturbosch.detekt.api.config
+import io.gitlab.arturbosch.detekt.api.internal.Configuration
 import io.gitlab.arturbosch.detekt.rules.isInline
 import org.jetbrains.kotlin.psi.KtFunctionType
 import org.jetbrains.kotlin.psi.KtNamedFunction
@@ -38,12 +39,15 @@ class NoCallbacksInFunctions(config: Config) : Rule(config) {
     )
 
     @Suppress("BooleanPropertyNaming")
+    @Configuration("allow function-type parameters with a receiver, e.g. `block: Builder.() -> Unit`")
     private val allowReceivers: Boolean by config(true)
 
     @Suppress("BooleanPropertyNaming")
+    @Configuration("allow callbacks in extension functions")
     private val allowExtensions: Boolean by config(true)
 
     @Suppress("BooleanPropertyNaming")
+    @Configuration("allow callbacks in inline functions")
     private val allowInline: Boolean by config(false)
 
     override fun visitNamedFunction(function: KtNamedFunction) {

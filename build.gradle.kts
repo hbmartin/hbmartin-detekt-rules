@@ -1,14 +1,16 @@
+import org.jetbrains.kotlin.gradle.plugin.getKotlinPluginVersion
+
 plugins {
     kotlin("jvm") version "2.0.21"
     alias(libs.plugins.detekt)
     jacoco
-    id("com.github.ben-manes.versions") version "0.61.0"
-    id("com.vanniktech.maven.publish") version "0.37.0"
+    id("com.github.ben-manes.versions") version "0.54.0"
+    id("com.vanniktech.maven.publish") version "0.35.0"
     id("org.jetbrains.dokka") version "2.2.0"
 }
 
 group = "me.haroldmartin.detektrules"
-version = "1.0.0"
+version = "1.1.0"
 
 dependencies {
     compileOnly(libs.detekt.api)
@@ -19,6 +21,7 @@ dependencies {
     testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.kotlinx.collections.immutable)
     testImplementation(libs.kotlinx.coroutines.core)
+    testImplementation(libs.snakeyaml.engine)
 
     detektPlugins(libs.detekt.formatting)
     detektPlugins(libs.detekt.ruleauthors)
@@ -27,6 +30,47 @@ dependencies {
 
 kotlin {
     jvmToolchain(21)
+    // Build with JDK 21 but emit Java 17 bytecode so consumers running Gradle/detekt on JDK 17 can load the rules.
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+tasks.withType<JavaCompile>().configureEach {
+    options.release.set(17)
+}
+
+testing {
+    suites {
+        // End-to-end check that a real detekt Gradle run loads the built jar (META-INF/services), applies the
+        // shipped config/config.yml, and runs typed rules. See src/functionalTest. Written in Java because the
+        // Gradle API on its classpath carries Kotlin metadata newer than this build's pinned Kotlin can read.
+        register<JvmTestSuite>("functionalTest") {
+            useJUnitJupiter(libs.versions.junit.asProvider())
+            dependencies {
+                implementation(gradleTestKit())
+                runtimeOnly(libs.junit.platform.launcher)
+            }
+            targets.all {
+                testTask.configure {
+                    val pluginJar = tasks.jar.flatMap { it.archiveFile }
+                    inputs.file(pluginJar)
+                    systemProperty("pluginJar", pluginJar.get().asFile.absolutePath)
+                    systemProperty("detektVersion", libs.versions.detekt.get())
+                    systemProperty("kotlinVersion", getKotlinPluginVersion())
+                    systemProperty(
+                        "functionalTestProjects",
+                        layout.buildDirectory.dir("functional-test-projects").get().asFile.absolutePath,
+                    )
+                    shouldRunAfter(tasks.test)
+                }
+            }
+        }
+    }
+}
+
+tasks.check {
+    dependsOn(testing.suites.named("functionalTest"))
 }
 
 tasks.withType<Test>().configureEach {
@@ -46,13 +90,8 @@ tasks.jacocoTestReport {
 
 mavenPublishing {
     publishToMavenCentral()
-    if (providers.gradleProperty("jitpack").orNull != "true") {
-        signAllPublications()
-        coordinates("me.haroldmartin", "hbmartin-detekt-rules", version as String)
-    } else {
-        coordinates("me.haroldmartin.detektrules", "hbmartin-detekt-rules", version as String)
-    }
-
+    signAllPublications()
+    coordinates("me.haroldmartin", "hbmartin-detekt-rules", version as String)
 
     pom {
         name.set("Hbmartin's Detekt Rules")

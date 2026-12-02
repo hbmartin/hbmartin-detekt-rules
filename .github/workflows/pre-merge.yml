@@ -7,6 +7,9 @@ on:
     branches:
       - '*'
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build, test, and run Detekt (${{ matrix.os }}, JDK 21)
@@ -22,7 +25,13 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      # setup-gradle also validates the Gradle wrapper checksum.
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
       - name: Build, test, and run Detekt
-        run: ./gradlew assemble test detektMain -Pcompile-test-snippets
+        run: ./gradlew assemble test functionalTest detektMain jacocoTestReport -Pcompile-test-snippets
+      - name: Upload coverage reports to Codecov
+        if: matrix.os == 'ubuntu-latest'
+        uses: codecov/codecov-action@0b35c9ecc4f0529d0eb674914510c22f85b196b4 # v7.1.0
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
