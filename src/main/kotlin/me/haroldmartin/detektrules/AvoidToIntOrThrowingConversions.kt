@@ -72,8 +72,8 @@ class AvoidToIntOrThrowingConversions(config: Config) : Rule(config) {
     }
 
     // Numeric conversions such as `Double.toInt()` live in the `kotlin` package and never throw.
-    private fun CallableDescriptor.throwingConversionName(): String? = name.asString().takeIf { name ->
-        name in methods &&
+    private fun CallableDescriptor.throwingConversionName(): String? = name.asString().takeIf { candidate ->
+        candidate in methods &&
             isInPackage(STDLIB_TEXT_PACKAGES) &&
             declaredReceiverType?.fqNameString == "kotlin.String"
     }

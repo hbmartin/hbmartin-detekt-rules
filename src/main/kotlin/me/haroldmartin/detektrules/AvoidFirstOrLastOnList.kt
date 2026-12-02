@@ -80,8 +80,8 @@ class AvoidFirstOrLastOnList(config: Config) : Rule(config) {
     }
 
     // The descriptor's name (rather than the call's text) also catches import aliases.
-    private fun CallableDescriptor.throwingAccessorName(): String? = name.asString().takeIf { name ->
-        name in methods &&
+    private fun CallableDescriptor.throwingAccessorName(): String? = name.asString().takeIf { candidate ->
+        candidate in methods &&
             isInPackage(STDLIB_ACCESSOR_PACKAGES) &&
             declaredReceiverType?.isOrExtendsAnyOf(RECEIVER_FQ_NAMES) == true
     }
