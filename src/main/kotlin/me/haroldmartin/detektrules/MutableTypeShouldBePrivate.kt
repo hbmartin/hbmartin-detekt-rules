@@ -134,7 +134,7 @@ private fun PropertyDescriptor.sourceTypeReference(): KtTypeReference? =
         else -> null
     }
 
-private val KtProperty.declaredTypeReference: KtTypeReference?
+internal val KtProperty.declaredTypeReference: KtTypeReference?
     get() = typeReference ?: getter?.returnTypeReference
 
 private tailrec fun KtTypeElement?.writtenTypeName(): String? = when (this) {

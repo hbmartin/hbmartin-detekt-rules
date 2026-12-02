@@ -14,21 +14,27 @@ import org.jetbrains.kotlin.KtNodeTypes
 import org.jetbrains.kotlin.com.intellij.psi.PsiElement
 import org.jetbrains.kotlin.js.descriptorUtils.getKotlinTypeFqName
 import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.psi.KtAnnotatedExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtCatchClause
 import org.jetbrains.kotlin.psi.KtContainerNode
+import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtIfExpression
+import org.jetbrains.kotlin.psi.KtLabeledExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtParenthesizedExpression
+import org.jetbrains.kotlin.psi.KtPostfixExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPropertyAccessor
 import org.jetbrains.kotlin.psi.KtPsiUtil
@@ -111,7 +117,7 @@ class AvoidMutableCollections(config: Config) : Rule(config) {
 
     override fun visitDestructuringDeclarationEntry(entry: KtDestructuringDeclarationEntry) {
         super.visitDestructuringDeclarationEntry(entry)
-        if (entry.typeReference != null || entry.nameIdentifier?.text == "_") return
+        if (entry.typeReference != null || entry.nameIdentifier?.text == "_" || entry.isInParameter) return
         val type = bindingContext[BindingContext.COMPONENT_RESOLVED_CALL, entry]?.run { resultingDescriptor.returnType }
         if (type?.isMutableCollection == true && !entry.isCollectionUseAllowed()) {
             reportMutableCollection(entry, type)
@@ -152,10 +158,14 @@ class AvoidMutableCollections(config: Config) : Rule(config) {
 
     // Follow expressions contributing to the result. Arguments, conditions, and nested lambda bodies are separate.
     private fun KtExpression.enclosingResult(): KtExpression? = when (val enclosing = parent) {
-        is KtParenthesizedExpression -> enclosing
+        is KtParenthesizedExpression,
+        is KtAnnotatedExpression,
+        is KtLabeledExpression,
+        is KtBinaryExpressionWithTypeRHS,
+        -> enclosing
+        is KtPostfixExpression -> enclosing.takeIf { it.operationToken == KtTokens.EXCLEXCL }
         is KtQualifiedExpression -> enclosing.takeIf { qualified ->
-            qualified.selectorExpression == this ||
-                qualified.getType(bindingContext)?.isMutableCollection == true
+            qualified.selectorExpression == this || qualified.returnsReceiver(bindingContext)
         }
         is KtBlockExpression -> enclosing.takeIf { it.statements.lastOrNull() == this }
         is KtContainerNode -> when (enclosing.node.elementType) {
@@ -169,6 +179,24 @@ class AvoidMutableCollections(config: Config) : Rule(config) {
         else -> null
     }
 }
+
+// Only these return their receiver, so the receiver is the result. `let`, `first()`, etc. return another value.
+private fun KtQualifiedExpression.returnsReceiver(bindingContext: BindingContext): Boolean =
+    (selectorExpression as? KtCallExpression)?.resolvedDescriptor(bindingContext)
+        ?.run { fqNameSafe.asString() } in RECEIVER_RETURNING_FQ_NAMES
+
+private val RECEIVER_RETURNING_FQ_NAMES = setOf(
+    "kotlin.apply",
+    "kotlin.also",
+    "kotlin.takeIf",
+    "kotlin.takeUnless",
+    "kotlin.collections.onEach",
+    "kotlin.collections.onEachIndexed",
+)
+
+// Destructured lambda and loop parameters only read elements, like plain lambda and loop parameters.
+private val KtDestructuringDeclarationEntry.isInParameter: Boolean
+    get() = (parent as? KtDestructuringDeclaration)?.parent is KtParameter
 
 private val BUILDER_FUNCTION_FQ_NAMES = setOf(
     "kotlin.collections.buildList",
@@ -195,7 +223,7 @@ private fun KtPropertyAccessor.isInferredExpressionGetter(): Boolean =
 // The declaration's explicit type reference already reports this type, so don't report it twice.
 private fun KtExpression.isCoveredByDeclaredType(type: KotlinType, bindingContext: BindingContext): Boolean =
     getStrictParentOfType<KtCallableDeclaration>()
-        ?.typeReference
+        ?.let { (it as? KtProperty)?.declaredTypeReference ?: it.typeReference }
         ?.getAbbreviatedTypeOrType(bindingContext)
         ?.let { declared ->
             declared.isMutableCollection && KotlinTypeChecker.DEFAULT.isSubtypeOf(type, declared)
@@ -210,9 +238,10 @@ private fun KtElement.isInsideCollectionBuilder(bindingContext: BindingContext):
         } == true
     }
 
+// Strictly inside a body: an expression body itself is the function's result, which is exposed.
 private fun PsiElement.isInPrivateOrLocalScope(): Boolean =
     parents.filterIsInstance<KtNamedDeclaration>().any { it.isPrivate() } ||
-        getStrictParentOfType<KtFunction>()?.bodyExpression?.isAncestor(this) == true
+        parents.filterIsInstance<KtFunction>().any { it.bodyExpression?.isAncestor(this, strict = true) == true }
 
 // Flexible (platform) types from Java interop are only possibly mutable, so they don't count.
 private val KotlinType.isMutableCollection: Boolean

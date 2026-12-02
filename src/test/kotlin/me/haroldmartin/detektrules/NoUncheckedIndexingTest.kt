@@ -208,6 +208,23 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
     }
 
     @Test
+    fun `does not treat plain vals as constant string receivers`() {
+        val code = """
+        object Values {
+            val withGetter = "abc"
+                get() = field.drop(3)
+            const val TEXT = "abc"
+        }
+        val plain = "abc"
+        val fromGetter = Values.withGetter[0]
+        val fromPlain = plain[0]
+        val fromConstant = Values.TEXT[0]
+        """
+        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf("Values.withGetter[0]", "plain[0]")
+    }
+
+    @Test
     fun `does not report index zero on split or lines results`() {
         val code = """
         fun key(entry: String) = entry.split("=")[0]
