@@ -10,6 +10,7 @@ import io.gitlab.arturbosch.detekt.api.Severity
 import io.gitlab.arturbosch.detekt.api.config
 import io.gitlab.arturbosch.detekt.api.internal.Configuration
 import io.gitlab.arturbosch.detekt.api.internal.RequiresTypeResolution
+import org.jetbrains.kotlin.KtNodeTypes
 import org.jetbrains.kotlin.com.intellij.psi.PsiElement
 import org.jetbrains.kotlin.js.descriptorUtils.getKotlinTypeFqName
 import org.jetbrains.kotlin.lexer.KtTokens
@@ -147,20 +148,23 @@ class AvoidMutableCollections(config: Config) : Rule(config) {
 
     private fun KtCallExpression.isCoveredByInferredType(): Boolean = generateSequence<KtExpression>(this) {
         it.enclosingResult()
-    }.any { it.inferredDeclarationType(bindingContext)?.isMutableCollection == true && !it.isCollectionUseAllowed() }
+    }.any { it.inferredDeclarationType(bindingContext)?.isMutableCollection == true }
 
     // Follow expressions contributing to the result. Arguments, conditions, and nested lambda bodies are separate.
     private fun KtExpression.enclosingResult(): KtExpression? = when (val enclosing = parent) {
         is KtParenthesizedExpression -> enclosing
         is KtQualifiedExpression -> enclosing.takeIf { qualified ->
             qualified.selectorExpression == this ||
-                qualified.receiverExpression == this && qualified.getType(bindingContext)?.isMutableCollection == true
+                qualified.getType(bindingContext)?.isMutableCollection == true
         }
         is KtBlockExpression -> enclosing.takeIf { it.statements.lastOrNull() == this }
-        is KtContainerNode -> (enclosing.parent as? KtIfExpression)?.takeIf { it.then == this || it.`else` == this }
-        is KtWhenEntry -> enclosing.takeIf { it.expression == this }?.parent as? KtWhenExpression
-        is KtTryExpression -> enclosing.takeIf { it.tryBlock == this }
-        is KtCatchClause -> enclosing.takeIf { it.catchBody == this }?.parent as? KtTryExpression
+        is KtContainerNode -> when (enclosing.node.elementType) {
+            KtNodeTypes.THEN, KtNodeTypes.ELSE -> enclosing.parent as? KtIfExpression
+            else -> null
+        }
+        is KtWhenEntry -> enclosing.parent as? KtWhenExpression
+        is KtTryExpression -> enclosing
+        is KtCatchClause -> enclosing.parent as? KtTryExpression
         is KtBinaryExpression -> enclosing.takeIf { it.operationToken == KtTokens.ELVIS }
         else -> null
     }
@@ -175,7 +179,7 @@ private val BUILDER_FUNCTION_FQ_NAMES = setOf(
 
 private fun KtExpression.inferredDeclarationType(bindingContext: BindingContext): KotlinType? =
     when (val declaration = parent) {
-        is KtProperty -> declaration.takeIf { it.typeReference == null && it.initializer == this }
+        is KtProperty -> declaration.takeIf { it.typeReference == null }
             ?.let { bindingContext[BindingContext.VARIABLE, it]?.type }
         is KtNamedFunction -> declaration.takeIf { it.typeReference == null && !it.hasBlockBody() }
             ?.let { bindingContext[BindingContext.FUNCTION, it]?.returnType }

@@ -282,13 +282,14 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnviron
             val state: MutableCounter<Int>?
         }
         class Implementation(override val state: kotlinx.coroutines.flow.MutableStateFlow<Int>) : Counter
-        class Container(val state: MutableCounter<Int>)
+        open class Container(open val state: MutableCounter<Int>)
+        class Derived(override val state: kotlinx.coroutines.flow.MutableStateFlow<Int>) : Container(state)
         val state: MutableCounter<Int>? = MutableCounter(0)
         """
         val config = TestConfig("allowedTypes" to listOf("MutableCounter"))
         val findings = MutableTypeShouldBePrivate(config).compileAndLintWithContext(env, code)
-        findings shouldHaveSize 1
-        findings.single().entity.ktElement?.text shouldBe
-            "override val state: kotlinx.coroutines.flow.MutableStateFlow<Int>"
+        findings shouldHaveSize 2
+        findings.map { it.entity.ktElement?.text }.distinct() shouldBe
+            listOf("override val state: kotlinx.coroutines.flow.MutableStateFlow<Int>")
     }
 }

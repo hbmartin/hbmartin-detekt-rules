@@ -387,18 +387,20 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
         }
         fun destructure() {
             val (alias, count) = Pair(source, 1)
+            val (typedAlias: MutableList<Int>, typedCount) = Pair(source, 2)
             val (_, label) = Pair(source, "label")
         }
         fun readOnly(flag: Boolean) = if (flag) source else listOf(1)
         """
         val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
-        findings shouldHaveSize 5
+        findings shouldHaveSize 6
         findings.map { it.entity.ktElement?.text?.lineSequence()?.first() } shouldBe listOf(
             "mutableListOf(1)",
             "if (flag) source else source",
             "when (source.size) {",
             "try {",
             "alias",
+            "MutableList<Int>",
         )
     }
 
@@ -439,6 +441,33 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
             "mutableListOf(5)",
             "when (chain.size) {",
             "try {",
+        )
+        findings shouldHaveSize 6
+    }
+
+    @Test
+    fun `distinguishes result expressions from earlier values and conditions`() {
+        val code = """
+        interface Reader {
+            fun read(): List<Int>
+        }
+        fun choose(source: MutableList<Int>?) = source ?: (mutableListOf(1))
+        fun size() = mutableListOf(2).size
+        fun chooseIf() = if (mutableListOf(3).isEmpty()) {
+            mutableListOf(4)
+            mutableListOf(5)
+        } else {
+            mutableListOf(6)
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text?.lineSequence()?.first() }.toSet() shouldBe setOf(
+            "MutableList<Int>?",
+            "source ?: (mutableListOf(1))",
+            "mutableListOf(2)",
+            "mutableListOf(3)",
+            "mutableListOf(4)",
+            "if (mutableListOf(3).isEmpty()) {",
         )
         findings shouldHaveSize 6
     }
