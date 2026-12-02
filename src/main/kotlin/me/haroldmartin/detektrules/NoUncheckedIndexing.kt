@@ -8,11 +8,8 @@ import io.gitlab.arturbosch.detekt.api.Issue
 import io.gitlab.arturbosch.detekt.api.Rule
 import io.gitlab.arturbosch.detekt.api.Severity
 import io.gitlab.arturbosch.detekt.api.internal.RequiresTypeResolution
-import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtArrayAccessExpression
 import org.jetbrains.kotlin.psi.KtPsiUtil
-import org.jetbrains.kotlin.psi.KtUnaryExpression
-import org.jetbrains.kotlin.psi.psiUtil.getAssignmentByLHS
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.constants.evaluate.ConstantExpressionEvaluator
@@ -67,10 +64,11 @@ class NoUncheckedIndexing(config: Config) : Rule(config) {
         ?.takeUnless { it.usesNonConstValAsConstant }
         ?.getValue(TypeUtils.NO_EXPECTED_TYPE) as? Int
 
-    private fun KtArrayAccessExpression.isUncheckedRead(index: Int): Boolean = !isWrite() &&
-        isStdlibIndexedGet() &&
-        !hasConstantReceiver() &&
-        !(index == 0 && isOnNonEmptyResult())
+    private fun KtArrayAccessExpression.isUncheckedRead(index: Int): Boolean =
+        bindingContext[BindingContext.INDEXED_LVALUE_SET, this] == null &&
+            isStdlibIndexedGet() &&
+            !hasInBoundsConstantString(index) &&
+            !(index == 0 && isOnNonEmptyResult())
 
     // Matches the standard library `get` functions and their overrides, which excludes `Map` and custom operators.
     private fun KtArrayAccessExpression.isStdlibIndexedGet(): Boolean =
@@ -78,8 +76,12 @@ class NoUncheckedIndexing(config: Config) : Rule(config) {
             resultingDescriptor.overriddenTreeAsSequence(true).any { it.fqNameSafe.asString() in INDEXED_GET_FQ_NAMES }
         } == true
 
-    private fun KtArrayAccessExpression.hasConstantReceiver(): Boolean =
-        arrayExpression?.let { ConstantExpressionEvaluator.getConstant(it, bindingContext) } != null
+    private fun KtArrayAccessExpression.hasInBoundsConstantString(index: Int): Boolean {
+        val receiver = KtPsiUtil.safeDeparenthesize(arrayExpression ?: return false)
+        val constant = ConstantExpressionEvaluator.getConstant(receiver, bindingContext)
+        val value = constant?.takeUnless { it.isError }?.getValue(TypeUtils.NO_EXPECTED_TYPE) as? String
+        return value != null && index in value.indices
+    }
 
     private fun KtArrayAccessExpression.isOnNonEmptyResult(): Boolean = arrayExpression
         ?.let { KtPsiUtil.safeDeparenthesize(it).getResolvedCall(bindingContext) }
@@ -98,6 +100,10 @@ private val INDEXED_GET_FQ_NAMES = setOf(
     "kotlin.IntArray.get",
     "kotlin.LongArray.get",
     "kotlin.ShortArray.get",
+    "kotlin.UByteArray.get",
+    "kotlin.UShortArray.get",
+    "kotlin.UIntArray.get",
+    "kotlin.ULongArray.get",
 )
 
 // Functions whose result always has at least one element.
@@ -106,11 +112,6 @@ private val NON_EMPTY_RESULT_FQ_NAMES = setOf(
     "kotlin.text.Regex.split",
     "kotlin.text.lines",
 )
-
-private val INCREMENT_TOKENS = setOf(KtTokens.PLUSPLUS, KtTokens.MINUSMINUS)
-
-private fun KtArrayAccessExpression.isWrite(): Boolean =
-    getAssignmentByLHS() != null || (parent as? KtUnaryExpression)?.operationToken in INCREMENT_TOKENS
 
 private fun KtArrayAccessExpression.suggestion(index: Int): String {
     val indexText = indexExpressions.singleOrNull()?.text ?: index.toString()

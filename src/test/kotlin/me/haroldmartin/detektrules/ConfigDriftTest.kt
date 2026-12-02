@@ -1,8 +1,14 @@
 package me.haroldmartin.detektrules
 
 import io.gitlab.arturbosch.detekt.api.Config
+import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
+import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
+import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtClass
+import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.KtPsiFactory
 import org.junit.jupiter.api.Test
 import org.snakeyaml.engine.v2.api.Load
 import org.snakeyaml.engine.v2.api.LoadSettings
@@ -14,15 +20,15 @@ private const val SOURCE_DIR = "src/main/kotlin/me/haroldmartin/detektrules"
 
 // Options every detekt rule understands, which don't need an @Configuration property.
 private val STANDARD_RULE_KEYS = setOf("active", "ignoreAnnotated", "excludes", "includes", "aliases")
-private val CONFIG_DELEGATE = Regex("""\bval\s+(\w+)\s*:[^=\n]*\bby\s+config\(""")
-private val CONFIGURATION_ANNOTATION = Regex("""@Configuration\(""")
 private val README_CONFIG_BLOCK = Regex("""```yaml\n($RULE_SET_ID:\n.*?)```""", RegexOption.DOT_MATCHES_ALL)
 
 /**
  * Keeps the shipped default config, the rule sources, and the README in sync, since detekt only
  * runs third-party rules that the default config (or the user's config) activates.
  */
-internal class ConfigDriftTest {
+@KotlinCoreEnvironmentTest
+internal class ConfigDriftTest(env: KotlinCoreEnvironment) {
+    private val psiFactory = KtPsiFactory(env.project)
     private val configText = readNormalized(CONFIG_PATH)
 
     @Suppress("UNCHECKED_CAST")
@@ -43,9 +49,17 @@ internal class ConfigDriftTest {
     fun `config options match each rule's @Configuration properties`() {
         ruleIds.forEach { ruleId ->
             val source = readNormalized("$SOURCE_DIR/$ruleId.kt")
-            val delegates = CONFIG_DELEGATE.findAll(source).map { it.groupValues[1] }.toSet()
-            withClue("$ruleId: every config delegate must be annotated with @Configuration") {
-                CONFIGURATION_ANNOTATION.findAll(source).count() shouldBe delegates.size
+            val rule = psiFactory.createFile("$ruleId.kt", source).declarations
+                .filterIsInstance<KtClass>().single { it.name == ruleId }
+            val properties = rule.declarations.filterIsInstance<KtProperty>()
+            val delegates = properties.filter {
+                (it.delegateExpression as? KtCallExpression)?.calleeExpression?.text == "config"
+            }.mapNotNull { it.name }.toSet()
+            val annotated = properties.filter { property ->
+                property.annotationEntries.any { it.shortName?.asString() == "Configuration" }
+            }.mapNotNull { it.name }.toSet()
+            withClue("$ruleId: @Configuration must identify each config delegate") {
+                annotated shouldBe delegates
             }
             withClue("$ruleId: options in $CONFIG_PATH") {
                 ruleConfigs.getValue(ruleId).keys - STANDARD_RULE_KEYS shouldBe delegates

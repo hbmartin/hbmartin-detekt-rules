@@ -11,6 +11,7 @@ import io.gitlab.arturbosch.detekt.api.config
 import io.gitlab.arturbosch.detekt.api.internal.Configuration
 import io.gitlab.arturbosch.detekt.api.internal.RequiresTypeResolution
 import org.jetbrains.kotlin.descriptors.CallableDescriptor
+import org.jetbrains.kotlin.descriptors.FunctionDescriptor
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
@@ -81,7 +82,7 @@ class AvoidFirstOrLastOnList(config: Config) : Rule(config) {
 
     // The descriptor's name (rather than the call's text) also catches import aliases.
     private fun CallableDescriptor.throwingAccessorName(): String? = name.asString().takeIf { candidate ->
-        candidate in methods &&
+        this is FunctionDescriptor && candidate in methods &&
             isInPackage(STDLIB_ACCESSOR_PACKAGES) &&
             declaredReceiverType?.isOrExtendsAnyOf(RECEIVER_FQ_NAMES) == true
     }
