@@ -230,4 +230,155 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
         findings shouldHaveSize 0
     }
+
+    @Test
+    fun `reports accessors on sets and map views`() {
+        val code = """
+        val shouldError = setOf(1).first()
+        val map = mapOf(1 to 2)
+        val keys = map.keys.first()
+        val values = map.values.last()
+        val entries = map.entries.single()
+        """
+        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 4
+    }
+
+    @Test
+    fun `reports accessors on strings`() {
+        val code = """
+        val shouldError = "hi".first()
+        val shouldErrorAgain = "hi".max()
+        val shouldNotError = "hi".firstOrNull()
+        """
+        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 2
+    }
+
+    @Test
+    fun `reports accessors on ranges`() {
+        val code = """
+        val shouldError = (1..10).first()
+        val shouldNotError = (1..10).firstOrNull()
+        """
+        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+    }
+
+    @Test
+    fun `reports accessors on implicit receivers`() {
+        val code = """
+        val shouldError = with(listOf(1)) { first() }
+        val shouldErrorAgain = listOf(1).run { last() }
+        val shouldNotError = with(listOf(1)) { firstOrNull() }
+        """
+        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 2
+        findings[0].message shouldContain "in `first()`"
+    }
+
+    @Test
+    fun `reports accessors called inside an extension function`() {
+        val code = """
+        fun <T> List<T>.head(): T = first()
+        """
+        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+    }
+
+    @Test
+    fun `reports predicate form on implicit receiver with predicate hint`() {
+        val code = """
+        val shouldError = with(listOf(1)) { first { it > 0 } }
+        """
+        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+        findings[0].message shouldContain "firstOrNull { ... }"
+    }
+
+    @Test
+    fun `reports unbound callable references`() {
+        val code = """
+        val firstOfList: (List<Int>) -> Int = List<Int>::first
+        val lastOfArray: (Array<Int>) -> Int = Array<Int>::last
+        val heads = listOf(listOf(1)).map(List<Int>::first)
+        """
+        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 3
+        findings[0].message shouldContain "::firstOrNull"
+    }
+
+    @Test
+    fun `reports accessor on smart cast receiver`() {
+        val code = """
+        fun firstOf(x: Any) = if (x is List<*>) x.first() else null
+        """
+        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+    }
+
+    @Test
+    fun `reports import aliases by their real name`() {
+        val code = """
+        import kotlin.collections.first as head
+        val shouldError = listOf(1).head()
+        """
+        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+        findings[0].message shouldContain ".firstOrNull()"
+    }
+
+    @Test
+    fun `reports each call in a chain once`() {
+        val code = """
+        val shouldError = listOf(listOf(1)).first().first()
+        """
+        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 2
+    }
+
+    @Test
+    fun `only reports configured methods on implicit receivers`() {
+        val code = """
+        val shouldError = with(listOf(1)) { first() + last() }
+        """
+        val config = TestConfig("methods" to listOf("last"))
+        val findings = AvoidFirstOrLastOnList(config).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+        findings[0].message shouldContain "lastOrNull"
+    }
+
+    @Test
+    fun `does not report same-named functions outside the standard library`() {
+        val code = """
+        fun List<Int>.first(): Int = 0
+        val shouldNotError = listOf(1).first()
+        val shouldNotErrorEither: (List<Int>) -> Int = List<Int>::first
+        val shouldError = listOf(1).last()
+        """
+        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+        findings[0].message shouldContain "lastOrNull"
+    }
+
+    @Test
+    fun `does not report property reads named like accessors`() {
+        val code = """
+        val shouldNotError = Pair(1, 2).first
+        val shouldNotErrorEither = (1..2).first
+        val shouldError = (1..2).first()
+        """
+        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+    }
+
+    @Test
+    fun `does not report accessors on maps`() {
+        val code = """
+        val shouldNotError = mapOf(1 to 2).maxBy { it.value }
+        val shouldError = mapOf(1 to 2).keys.max()
+        """
+        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+    }
 }

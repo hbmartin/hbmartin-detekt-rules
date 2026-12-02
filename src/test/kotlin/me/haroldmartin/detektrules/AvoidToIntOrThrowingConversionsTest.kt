@@ -72,4 +72,50 @@ internal class AvoidToIntOrThrowingConversionsTest(private val env: KotlinCoreEn
         val findings = AvoidToIntOrThrowingConversions(Config.empty).compileAndLintWithContext(env, code)
         findings shouldHaveSize 0
     }
+
+    @Test
+    fun `reports conversion on implicit receiver`() {
+        val code = """
+        val shouldError = with("5") { toInt() }
+        val shouldNotError = with("5") { toIntOrNull() }
+        """
+        val findings = AvoidToIntOrThrowingConversions(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+        findings[0].message shouldContain "in `toInt()`"
+    }
+
+    @Test
+    fun `reports callable references to conversions`() {
+        val code = """
+        val numbers = listOf("1").map(String::toInt)
+        val text = "5"
+        val bound: () -> Int = text::toInt
+        val shouldNotError = listOf("1").mapNotNull(String::toIntOrNull)
+        """
+        val findings = AvoidToIntOrThrowingConversions(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 2
+        findings[0].message shouldContain "::toIntOrNull"
+    }
+
+    @Test
+    fun `reports named argument conversion with argument hint`() {
+        val code = """
+        val shouldError = "ff".toInt(radix = 16)
+        """
+        val findings = AvoidToIntOrThrowingConversions(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+        findings[0].message shouldContain "toIntOrNull(...)"
+    }
+
+    @Test
+    fun `does not report same-named functions outside the standard library`() {
+        val code = """
+        fun String.toInt(): Int = length
+        val shouldNotError = "five".toInt()
+        val shouldError = "5".toLong()
+        """
+        val findings = AvoidToIntOrThrowingConversions(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+        findings[0].message shouldContain "toLongOrNull"
+    }
 }
