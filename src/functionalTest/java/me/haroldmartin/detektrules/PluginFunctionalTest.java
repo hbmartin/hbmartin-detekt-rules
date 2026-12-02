@@ -2,14 +2,17 @@ package me.haroldmartin.detektrules;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.List;
+import java.util.stream.Stream;
 import org.gradle.testkit.runner.GradleRunner;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Runs {@code detektMain} in a throwaway consumer project that applies the built rules jar exactly as users do,
@@ -27,12 +30,21 @@ class PluginFunctionalTest {
         "NoUncheckedIndexing"
     );
 
-    @TempDir
-    Path projectDir;
+    private Path projectDir;
+
+    // Each run gets a fresh directory under build/ instead of a JUnit @TempDir: the TestKit daemon outlives the
+    // test and detekt keeps the plugin jar's class loader open, so on Windows the directory can't be deleted
+    // when the test ends. Leftovers from earlier runs are removed on a best-effort basis (and by `clean`).
+    @BeforeEach
+    void createProjectDir() throws IOException {
+        Path root = Files.createDirectories(Path.of(System.getProperty("functionalTestProjects")));
+        deleteQuietly(root);
+        projectDir = Files.createTempDirectory(Files.createDirectories(root), "consumer-");
+    }
 
     @Test
     void detektMainLoadsThePluginWithItsDefaultConfigAndReportsFindings() throws IOException {
-        // Copy into the per-test temp dir: detekt caches plugin class loaders by file path, so a reused TestKit
+        // Copy into the per-run directory: detekt caches plugin class loaders by file path, so a reused TestKit
         // daemon could otherwise serve classes from a previously built jar at the same path.
         Path pluginJar = projectDir.resolve("hbmartin-detekt-rules.jar");
         Files.copy(Path.of(System.getProperty("pluginJar")), pluginJar);
@@ -88,6 +100,15 @@ class PluginFunctionalTest {
             fun head(values: List<Int>): Int = values.first()
             fun second(values: List<Int>): Int = values[1]
             """);
+    }
+
+    private static void deleteQuietly(Path root) throws IOException {
+        try (Stream<Path> paths = Files.walk(root)) {
+            paths.sorted(Comparator.reverseOrder())
+                .filter(path -> !path.equals(root))
+                .map(Path::toFile)
+                .forEach(File::delete);
+        }
     }
 
     private void write(String relativePath, String content) throws IOException {

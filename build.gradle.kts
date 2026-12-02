@@ -58,6 +58,10 @@ testing {
                     systemProperty("pluginJar", pluginJar.get().asFile.absolutePath)
                     systemProperty("detektVersion", libs.versions.detekt.get())
                     systemProperty("kotlinVersion", getKotlinPluginVersion())
+                    systemProperty(
+                        "functionalTestProjects",
+                        layout.buildDirectory.dir("functional-test-projects").get().asFile.absolutePath,
+                    )
                     shouldRunAfter(tasks.test)
                 }
             }
