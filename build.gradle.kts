@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.plugin.getKotlinPluginVersion
+
 plugins {
     kotlin("jvm") version "2.0.21"
     alias(libs.plugins.detekt)
@@ -36,6 +38,35 @@ kotlin {
 
 tasks.withType<JavaCompile>().configureEach {
     options.release.set(17)
+}
+
+testing {
+    suites {
+        // End-to-end check that a real detekt Gradle run loads the built jar (META-INF/services), applies the
+        // shipped config/config.yml, and runs typed rules. See src/functionalTest. Written in Java because the
+        // Gradle API on its classpath carries Kotlin metadata newer than this build's pinned Kotlin can read.
+        register<JvmTestSuite>("functionalTest") {
+            useJUnitJupiter(libs.versions.junit.asProvider())
+            dependencies {
+                implementation(gradleTestKit())
+                runtimeOnly(libs.junit.platform.launcher)
+            }
+            targets.all {
+                testTask.configure {
+                    val pluginJar = tasks.jar.flatMap { it.archiveFile }
+                    inputs.file(pluginJar)
+                    systemProperty("pluginJar", pluginJar.get().asFile.absolutePath)
+                    systemProperty("detektVersion", libs.versions.detekt.get())
+                    systemProperty("kotlinVersion", getKotlinPluginVersion())
+                    shouldRunAfter(tasks.test)
+                }
+            }
+        }
+    }
+}
+
+tasks.check {
+    dependsOn(testing.suites.named("functionalTest"))
 }
 
 tasks.withType<Test>().configureEach {
