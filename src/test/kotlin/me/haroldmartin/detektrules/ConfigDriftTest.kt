@@ -23,7 +23,7 @@ private val README_CONFIG_BLOCK = Regex("""```yaml\n($RULE_SET_ID:\n.*?)```""", 
  * runs third-party rules that the default config (or the user's config) activates.
  */
 internal class ConfigDriftTest {
-    private val configText = File(CONFIG_PATH).readText()
+    private val configText = readNormalized(CONFIG_PATH)
 
     @Suppress("UNCHECKED_CAST")
     private val ruleConfigs = (Load(LoadSettings.builder().build()).loadFromString(configText) as Map<String, Any?>)
@@ -42,7 +42,7 @@ internal class ConfigDriftTest {
     @Test
     fun `config options match each rule's @Configuration properties`() {
         ruleIds.forEach { ruleId ->
-            val source = File("$SOURCE_DIR/$ruleId.kt").readText()
+            val source = readNormalized("$SOURCE_DIR/$ruleId.kt")
             val delegates = CONFIG_DELEGATE.findAll(source).map { it.groupValues[1] }.toSet()
             withClue("$ruleId: every config delegate must be annotated with @Configuration") {
                 CONFIGURATION_ANNOTATION.findAll(source).count() shouldBe delegates.size
@@ -55,8 +55,11 @@ internal class ConfigDriftTest {
 
     @Test
     fun `README configuration block matches the shipped config`() {
-        val readmeBlock = checkNotNull(README_CONFIG_BLOCK.find(File("README.md").readText())).groupValues[1]
+        val readmeBlock = checkNotNull(README_CONFIG_BLOCK.find(readNormalized("README.md"))).groupValues[1]
         val withoutComments = readmeBlock.lines().filterNot { it.trimStart().startsWith("#") }.joinToString("\n")
         withoutComments.trimEnd() shouldBe configText.trimEnd()
     }
 }
+
+// Windows checkouts may use CRLF line endings.
+private fun readNormalized(path: String): String = File(path).readText().replace("\r\n", "\n")
