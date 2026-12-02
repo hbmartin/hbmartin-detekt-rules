@@ -4,6 +4,7 @@ import io.gitlab.arturbosch.detekt.api.Config
 import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
 import io.gitlab.arturbosch.detekt.test.TestConfig
 import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
+import io.gitlab.arturbosch.detekt.test.lintWithContext
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
@@ -64,12 +65,163 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnviron
     }
 
     @Test
-    fun `does not report a property whose type cannot be guessed syntactically`() {
+    fun `does not report a non-mutable type inferred from a getter`() {
         val code = """
         val calculated
             get() = "value"
+        val mutableCalculated
+            get() = mutableListOf("value")
         """
         val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
-        findings shouldHaveSize 0
+        findings shouldHaveSize 1
+        findings[0].message shouldBe "mutableCalculated should be private since it is a mutable type."
+    }
+
+    @Test
+    fun `reports inferred types from factory functions`() {
+        val code = """
+        import kotlinx.coroutines.flow.MutableStateFlow
+
+        fun makeState() = MutableStateFlow(0)
+        val items = mutableListOf(1)
+        class ViewModel {
+            val state = makeState()
+        }
+        """
+        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 2
+    }
+
+    @Test
+    fun `reports exposed constructor properties`() {
+        val code = """
+        class Exposed(val items: MutableList<Int>)
+        class Hidden(private val items: MutableList<Int>)
+        class NotAProperty(items: MutableList<Int>) {
+            val size = items.size
+        }
+        """
+        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+        findings[0].message shouldBe "items should be private since it is a mutable type."
+    }
+
+    @Test
+    fun `reports internal and protected declarations`() {
+        val code = """
+        import kotlinx.coroutines.flow.MutableStateFlow
+
+        internal val internalState = MutableStateFlow(0)
+        open class Base {
+            protected val protectedState = MutableStateFlow(0)
+        }
+        """
+        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 2
+    }
+
+    @Test
+    fun `reports subtypes of mutable types`() {
+        val code = """
+        open class MutableBase
+        class Derived : MutableBase()
+        class Bag(private val inner: MutableList<Int>) : MutableList<Int> by inner
+        val derived = Derived()
+        val bag = Bag(mutableListOf())
+        """
+        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 2
+    }
+
+    @Test
+    fun `allows subtypes when their mutable supertype is allowed`() {
+        val code = """
+        open class MutableBase
+        class Derived : MutableBase()
+        class Bag(private val inner: MutableList<Int>) : MutableList<Int> by inner
+        val derived = Derived()
+        val bag = Bag(mutableListOf())
+        """
+        val config = TestConfig("allowedTypes" to listOf("MutableBase"))
+        val findings = MutableTypeShouldBePrivate(config).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+        findings[0].message shouldBe "bag should be private since it is a mutable type."
+    }
+
+    @Test
+    fun `allows fully qualified type names`() {
+        val code = """
+        import kotlinx.coroutines.flow.MutableSharedFlow
+        import kotlinx.coroutines.flow.MutableStateFlow
+
+        val allowed = MutableStateFlow(0)
+        val reported = MutableSharedFlow<Int>()
+        """
+        val config = TestConfig("allowedTypes" to listOf("kotlinx\\.coroutines\\.flow\\.MutableStateFlow"))
+        val findings = MutableTypeShouldBePrivate(config).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+        findings[0].message shouldBe "reported should be private since it is a mutable type."
+    }
+
+    @Test
+    fun `resolves typealiases and allows them by alias name`() {
+        val code = """
+        import kotlinx.coroutines.flow.MutableStateFlow
+
+        typealias Counter = MutableStateFlow<Int>
+        val counter: Counter = MutableStateFlow(0)
+        """
+        MutableTypeShouldBePrivate(Config.empty).lintWithContext(env, code) shouldHaveSize 1
+        val config = TestConfig("allowedTypes" to listOf("Counter"))
+        MutableTypeShouldBePrivate(config).lintWithContext(env, code) shouldHaveSize 0
+    }
+
+    @Test
+    fun `reports delegated properties by their resolved type`() {
+        val code = """
+        val mutableLazy by lazy { mutableListOf(1) }
+        val readOnlyLazy by lazy { listOf(1) }
+        """
+        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+        findings[0].message shouldBe "mutableLazy should be private since it is a mutable type."
+    }
+
+    @Test
+    fun `does not report locals or members of private, local, or anonymous classes`() {
+        val code = """
+        import kotlinx.coroutines.flow.MutableStateFlow
+
+        fun localScope() {
+            val local = MutableStateFlow(0)
+            class Local {
+                val inLocalClass = mutableListOf(1)
+            }
+        }
+        private class Hidden {
+            val inPrivateClass = MutableStateFlow(0)
+        }
+        private val anonymous = object {
+            val inAnonymousObject = mutableListOf(1)
+        }
+        val shouldError = MutableStateFlow(0)
+        """
+        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+        findings[0].message shouldBe "shouldError should be private since it is a mutable type."
+    }
+
+    @Test
+    fun `reports the overridden declaration rather than overrides`() {
+        val code = """
+        interface Repository {
+            val items: MutableList<Int>
+        }
+        class InMemoryRepository : Repository {
+            override val items: MutableList<Int> = mutableListOf()
+        }
+        """
+        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
     }
 }
