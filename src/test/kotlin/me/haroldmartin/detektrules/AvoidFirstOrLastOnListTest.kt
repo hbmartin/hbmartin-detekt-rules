@@ -362,10 +362,12 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
     }
 
     @Test
-    fun `does not report property reads named like accessors`() {
+    fun `does not report property reads or references named like accessors`() {
         val code = """
         val shouldNotError = Pair(1, 2).first
         val shouldNotErrorEither = (1..2).first
+        val unboundProperty = IntRange::first
+        val boundProperty = IntRange.EMPTY::last
         val shouldError = (1..2).first()
         """
         val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)

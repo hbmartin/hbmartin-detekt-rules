@@ -217,11 +217,78 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnviron
         interface Repository {
             val items: MutableList<Int>
         }
-        class InMemoryRepository : Repository {
+        interface InMemoryContract : Repository
+        class InMemoryRepository : InMemoryContract {
             override val items: MutableList<Int> = mutableListOf()
         }
         """
         val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
         findings shouldHaveSize 1
+        findings.single().entity.ktElement?.text shouldBe "val items: MutableList<Int>"
+    }
+
+    @Test
+    fun `reports overrides that introduce mutable exposure`() {
+        val code = """
+        interface Repository {
+            val items: List<Int>
+        }
+        class InMemoryRepository : Repository {
+            override val items: MutableList<Int> = mutableListOf()
+        }
+        class ConstructorRepository(override val items: MutableList<Int>) : Repository
+        """
+        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf(
+            "override val items: MutableList<Int> = mutableListOf()",
+            "override val items: MutableList<Int>",
+        )
+    }
+
+    @Test
+    fun `a substituted generic contract does not hide a mutable override`() {
+        val code = """
+        interface Repository<T> {
+            val items: T
+        }
+        interface SpecializedRepository : Repository<MutableList<Int>>
+        class InMemoryRepository(override val items: MutableList<Int>) : SpecializedRepository
+        """
+        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+        findings.single().entity.ktElement?.text shouldBe "override val items: MutableList<Int>"
+    }
+
+    @Test
+    fun `checks the bounds of type parameters`() {
+        val code = """
+        class Box<MutableT>(value: MutableT) {
+            val unrestricted = value
+        }
+        class BoundedBox<T : MutableList<Int>>(value: T) {
+            val bounded = value
+        }
+        """
+        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+        findings.single().entity.ktElement?.text shouldBe "val bounded = value"
+    }
+
+    @Test
+    fun `matches source import aliases in the allowlist`() {
+        val code = """
+        import kotlinx.coroutines.flow.MutableStateFlow as MutableCounter
+        interface Counter {
+            val state: MutableCounter<Int>?
+        }
+        class Implementation(override val state: kotlinx.coroutines.flow.MutableStateFlow<Int>) : Counter
+        class Container(val state: MutableCounter<Int>)
+        val state: MutableCounter<Int>? = MutableCounter(0)
+        """
+        val config = TestConfig("allowedTypes" to listOf("MutableCounter"))
+        val findings = MutableTypeShouldBePrivate(config).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 1
+        findings.single().entity.ktElement?.text shouldBe
+            "override val state: kotlinx.coroutines.flow.MutableStateFlow<Int>"
     }
 }

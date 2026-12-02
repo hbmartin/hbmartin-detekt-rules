@@ -62,6 +62,21 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
     }
 
     @Test
+    fun `reports constant indices on unsigned arrays`() {
+        val code = """
+        @OptIn(ExperimentalUnsignedTypes::class)
+        fun read(bytes: UByteArray, shorts: UShortArray, ints: UIntArray, longs: ULongArray) {
+            bytes[0]
+            shorts[0]
+            ints[0]
+            longs[0]
+        }
+        """
+        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf("bytes[0]", "shorts[0]", "ints[0]", "longs[0]")
+    }
+
+    @Test
     fun `reports const val and folded arithmetic indices`() {
         val code = """
         object Indices {
@@ -133,18 +148,34 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
     }
 
     @Test
-    fun `does not report writes`() {
+    fun `does not report direct or parenthesized writes`() {
         val code = """
         fun update(xs: MutableList<Int>) {
             xs[0] = 1
             xs[0] += 1
             xs[0]++
             --xs[0]
+            (xs[0]) = 1
+            (xs[0]) += 1
+            (xs[0])++
+            --(xs[0])
             val shouldError = xs[0]
         }
         """
         val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
         findings shouldHaveSize 1
+    }
+
+    @Test
+    fun `reports indexed reads used to mutate an element`() {
+        val code = """
+        fun update(lists: List<MutableList<Int>>, grid: List<MutableList<Int>>) {
+            lists[0] += 1
+            grid[0][1] = 2
+        }
+        """
+        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf("lists[0]", "grid[0]")
     }
 
     @Test
@@ -157,6 +188,23 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
         """
         val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
         findings shouldHaveSize 1
+    }
+
+    @Test
+    fun `checks bounds on constant string receivers`() {
+        val code = """
+        object Values {
+            const val TEXT = "abc"
+        }
+        val safe = ("abc")[2]
+        val safeConstant = Values.TEXT[0]
+        val empty = ""[0]
+        val pastEnd = "abc"[3]
+        val negative = "abc"[-1]
+        val pastConstantEnd = Values.TEXT[3]
+        """
+        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf("\"\"[0]", "\"abc\"[3]", "\"abc\"[-1]", "Values.TEXT[3]")
     }
 
     @Test

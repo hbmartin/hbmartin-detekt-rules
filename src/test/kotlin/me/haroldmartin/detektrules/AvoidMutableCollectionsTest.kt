@@ -269,6 +269,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
     fun `reports an inferred mutable property once regardless of later uses`() {
         val code = """
         val items = mutableListOf<Int>()
+            get() = field
         fun addItem() {
             items.add(1)
             items.remove(1)
@@ -368,6 +369,78 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
         """
         val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
         findings shouldHaveSize 2
+    }
+
+    @Test
+    fun `reports inferred mutable aliases through control flow and destructuring`() {
+        val code = """
+        val source = mutableListOf(1)
+        fun choose(flag: Boolean) = if (flag) source else source
+        val selected get() = when (source.size) {
+            0 -> source
+            else -> source
+        }
+        val recovered = try {
+            source
+        } catch (exception: IllegalStateException) {
+            source
+        }
+        fun destructure() {
+            val (alias, count) = Pair(source, 1)
+            val (_, label) = Pair(source, "label")
+        }
+        fun readOnly(flag: Boolean) = if (flag) source else listOf(1)
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings shouldHaveSize 5
+        findings.map { it.entity.ktElement?.text?.lineSequence()?.first() } shouldBe listOf(
+            "mutableListOf(1)",
+            "if (flag) source else source",
+            "when (source.size) {",
+            "try {",
+            "alias",
+        )
+    }
+
+    @Test
+    fun `reports an inferred alias of the extension receiver`() {
+        val code = """
+        fun MutableList<Int>.alias() = this
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf("MutableList<Int>", "this")
+    }
+
+    @Test
+    fun `deduplicates result factories and reports independent factories`() {
+        val code = """
+        val chain = mutableListOf(1).apply { addAll(mutableListOf(2)) }
+        fun choose(flag: Boolean) = if (flag) {
+            mutableListOf(3)
+        } else {
+            mutableListOf(4)
+        }
+        fun readOnly(flag: Boolean) = if (flag) mutableListOf(5) else listOf(5)
+        val selected = when (chain.size) {
+            0 -> mutableListOf(6)
+            else -> mutableListOf(7)
+        }
+        val recovered = try {
+            mutableListOf(8)
+        } catch (exception: IllegalStateException) {
+            mutableListOf(9)
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text?.lineSequence()?.first() }.toSet() shouldBe setOf(
+            "mutableListOf(2)",
+            "mutableListOf(1).apply { addAll(mutableListOf(2)) }",
+            "if (flag) {",
+            "mutableListOf(5)",
+            "when (chain.size) {",
+            "try {",
+        )
+        findings shouldHaveSize 6
     }
 
     @Test

@@ -12,21 +12,30 @@ import io.gitlab.arturbosch.detekt.api.internal.Configuration
 import io.gitlab.arturbosch.detekt.api.internal.RequiresTypeResolution
 import org.jetbrains.kotlin.com.intellij.psi.PsiElement
 import org.jetbrains.kotlin.js.descriptorUtils.getKotlinTypeFqName
-import org.jetbrains.kotlin.psi.KtArrayAccessExpression
+import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
+import org.jetbrains.kotlin.psi.KtCatchClause
+import org.jetbrains.kotlin.psi.KtContainerNode
+import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
+import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
+import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPropertyAccessor
-import org.jetbrains.kotlin.psi.KtReferenceExpression
-import org.jetbrains.kotlin.psi.KtSimpleNameExpression
+import org.jetbrains.kotlin.psi.KtPsiUtil
+import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.KtTryExpression
 import org.jetbrains.kotlin.psi.KtTypeReference
-import org.jetbrains.kotlin.psi.psiUtil.getOutermostParenthesizerOrThis
-import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
+import org.jetbrains.kotlin.psi.KtWhenEntry
+import org.jetbrains.kotlin.psi.KtWhenExpression
 import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.isPrivate
@@ -78,18 +87,33 @@ class AvoidMutableCollections(config: Config) : Rule(config) {
     @Configuration("allow mutable collections in private declarations and local (function body) scopes")
     private val allowPrivateAndLocal: Boolean by config(false)
 
-    override fun visitReferenceExpression(expression: KtReferenceExpression) {
-        super.visitReferenceExpression(expression)
-        val reported = expression.reportableExpression() ?: return
-        val type = expression.getType(bindingContext)
-        if (type != null && type.isMutableCollection && !reported.isCoveredOrAllowed(type)) {
-            report(
-                CodeSmell(
-                    issue = issue,
-                    entity = Entity.from(reported),
-                    message = "Mutable collection type $type used in ${reported.text}",
-                ),
-            )
+    override fun visitCallExpression(expression: KtCallExpression) {
+        super.visitCallExpression(expression)
+        val type = expression.getType(bindingContext)?.takeIf { it.isMutableCollection } ?: return
+        if (!expression.isCollectionUseAllowed() &&
+            !expression.isCoveredByDeclaredType(type, bindingContext) &&
+            !expression.isCoveredByInferredType()
+        ) {
+            reportMutableCollection(expression, type)
+        }
+    }
+
+    override fun visitProperty(property: KtProperty) {
+        super.visitProperty(property)
+        (property.initializer ?: property.getter?.bodyExpression)?.reportInferredMutableType()
+    }
+
+    override fun visitNamedFunction(function: KtNamedFunction) {
+        super.visitNamedFunction(function)
+        function.bodyExpression?.reportInferredMutableType()
+    }
+
+    override fun visitDestructuringDeclarationEntry(entry: KtDestructuringDeclarationEntry) {
+        super.visitDestructuringDeclarationEntry(entry)
+        if (entry.typeReference != null || entry.nameIdentifier?.text == "_") return
+        val type = bindingContext[BindingContext.COMPONENT_RESOLVED_CALL, entry]?.run { resultingDescriptor.returnType }
+        if (type?.isMutableCollection == true && !entry.isCollectionUseAllowed()) {
+            reportMutableCollection(entry, type)
         }
     }
 
@@ -97,20 +121,49 @@ class AvoidMutableCollections(config: Config) : Rule(config) {
         super.visitTypeReference(typeReference)
         val type = typeReference.getAbbreviatedTypeOrType(bindingContext) ?: return
         if (type.isMutableCollection && !(allowPrivateAndLocal && typeReference.isInPrivateOrLocalScope())) {
-            report(
-                CodeSmell(
-                    issue = issue,
-                    entity = Entity.from(typeReference),
-                    message = "Mutable collection type $type used in ${typeReference.text}",
-                ),
-            )
+            reportMutableCollection(typeReference, type)
         }
     }
 
-    private fun KtExpression.isCoveredOrAllowed(type: KotlinType): Boolean =
-        isCoveredByDeclaredType(type, bindingContext) ||
-            isInsideCollectionBuilder(bindingContext) ||
-            allowPrivateAndLocal && isInPrivateOrLocalScope()
+    private fun reportMutableCollection(element: KtElement, type: KotlinType) {
+        report(
+            CodeSmell(
+                issue = issue,
+                entity = Entity.from(element),
+                message = "Mutable collection type $type used in ${element.text}",
+            ),
+        )
+    }
+
+    private fun KtExpression.reportInferredMutableType() {
+        val type = inferredDeclarationType(bindingContext)
+        if (type?.isMutableCollection == true && !isCollectionUseAllowed()) {
+            reportMutableCollection(KtPsiUtil.safeDeparenthesize(this), type)
+        }
+    }
+
+    private fun KtElement.isCollectionUseAllowed(): Boolean =
+        isInsideCollectionBuilder(bindingContext) || allowPrivateAndLocal && isInPrivateOrLocalScope()
+
+    private fun KtCallExpression.isCoveredByInferredType(): Boolean = generateSequence<KtExpression>(this) {
+        it.enclosingResult()
+    }.any { it.inferredDeclarationType(bindingContext)?.isMutableCollection == true && !it.isCollectionUseAllowed() }
+
+    // Follow expressions contributing to the result. Arguments, conditions, and nested lambda bodies are separate.
+    private fun KtExpression.enclosingResult(): KtExpression? = when (val enclosing = parent) {
+        is KtParenthesizedExpression -> enclosing
+        is KtQualifiedExpression -> enclosing.takeIf { qualified ->
+            qualified.selectorExpression == this ||
+                qualified.receiverExpression == this && qualified.getType(bindingContext)?.isMutableCollection == true
+        }
+        is KtBlockExpression -> enclosing.takeIf { it.statements.lastOrNull() == this }
+        is KtContainerNode -> (enclosing.parent as? KtIfExpression)?.takeIf { it.then == this || it.`else` == this }
+        is KtWhenEntry -> enclosing.takeIf { it.expression == this }?.parent as? KtWhenExpression
+        is KtTryExpression -> enclosing.takeIf { it.tryBlock == this }
+        is KtCatchClause -> enclosing.takeIf { it.catchBody == this }?.parent as? KtTryExpression
+        is KtBinaryExpression -> enclosing.takeIf { it.operationToken == KtTokens.ELVIS }
+        else -> null
+    }
 }
 
 private val BUILDER_FUNCTION_FQ_NAMES = setOf(
@@ -120,30 +173,20 @@ private val BUILDER_FUNCTION_FQ_NAMES = setOf(
     "kotlinx.collections.immutable.mutate",
 )
 
-// Calls create or return a collection, so they are always candidates. Reads of an existing value
-// (`x`, `obj.items`, `xs[0]`) were already reported where that value was declared, unless the read is
-// the entire initializer or expression body of an untyped declaration, which implicitly re-declares
-// the mutable type, e.g. `val alias = source`.
-private fun KtReferenceExpression.reportableExpression(): KtExpression? = when (this) {
-    is KtSimpleNameExpression, is KtArrayAccessExpression -> aliasingDeclarationBody()
-    else -> this
-}
-
-private fun KtExpression.aliasingDeclarationBody(): KtExpression? =
-    getQualifiedExpressionForSelectorOrThis().takeIf { it.isUntypedDeclarationBody() }
-
-private fun KtExpression.isUntypedDeclarationBody(): Boolean {
-    val body = getOutermostParenthesizerOrThis()
-    return when (val declaration = body.parent) {
-        is KtProperty -> declaration.typeReference == null && declaration.initializer == body
-        is KtNamedFunction -> declaration.typeReference == null && declaration.bodyExpression == body
-        is KtPropertyAccessor -> declaration.isUntypedGetter() && declaration.bodyExpression == body
-        else -> false
+private fun KtExpression.inferredDeclarationType(bindingContext: BindingContext): KotlinType? =
+    when (val declaration = parent) {
+        is KtProperty -> declaration.takeIf { it.typeReference == null && it.initializer == this }
+            ?.let { bindingContext[BindingContext.VARIABLE, it]?.type }
+        is KtNamedFunction -> declaration.takeIf { it.typeReference == null && !it.hasBlockBody() }
+            ?.let { bindingContext[BindingContext.FUNCTION, it]?.returnType }
+        is KtPropertyAccessor -> declaration.takeIf { it.isInferredExpressionGetter() }
+            ?.let { bindingContext[BindingContext.VARIABLE, it.property]?.type }
+        else -> null
     }
-}
 
-private fun KtPropertyAccessor.isUntypedGetter(): Boolean =
-    isGetter && returnTypeReference == null && property.typeReference == null
+private fun KtPropertyAccessor.isInferredExpressionGetter(): Boolean =
+    isGetter && !hasBlockBody() && returnTypeReference == null &&
+        property.typeReference == null && property.initializer == null
 
 // The declaration's explicit type reference already reports this type, so don't report it twice.
 private fun KtExpression.isCoveredByDeclaredType(type: KotlinType, bindingContext: BindingContext): Boolean =
@@ -154,7 +197,7 @@ private fun KtExpression.isCoveredByDeclaredType(type: KotlinType, bindingContex
             declared.isMutableCollection && KotlinTypeChecker.DEFAULT.isSubtypeOf(type, declared)
         } == true
 
-private fun KtExpression.isInsideCollectionBuilder(bindingContext: BindingContext): Boolean = parents
+private fun KtElement.isInsideCollectionBuilder(bindingContext: BindingContext): Boolean = parents
     .filterIsInstance<KtCallExpression>()
     .mapNotNull { it.calleeExpression as? KtNameReferenceExpression }
     .any { callee ->
