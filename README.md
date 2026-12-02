@@ -18,11 +18,11 @@ Inside of your `dependencies` block add the following: (for more details see [ad
 detektPlugins("me.haroldmartin:hbmartin-detekt-rules:1.1.0")
 ```
 
-Then add to your detekt configuration as in the section below to activate rules. Note that the AvoidFirstOrLastOnList, AvoidMutableCollections, and AvoidToIntOrThrowingConversions rules require [type resolution](https://detekt.dev/docs/gettingstarted/type-resolution) to be active.
+Then add to your detekt configuration as in the section below to activate rules. Note that the AvoidFirstOrLastOnList, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoDeferredResultInPublicApi, and NoUncheckedIndexing rules require [type resolution](https://detekt.dev/docs/gettingstarted/type-resolution) to be active.
 
 ## Type Resolution
 
-Some of these rules require type resolution, which typically happens when running a `detekt*Main` task. For more details (including instructions for multiplatform) see [Using Type Resolution](https://detekt.dev/docs/gettingstarted/type-resolution/) in the detekt docs.
+Some of these rules require type resolution, which typically happens when running a `detekt*Main` task. The plain `detekt` task runs without type resolution and silently skips those rules. For more details (including instructions for multiplatform) see [Using Type Resolution](https://detekt.dev/docs/gettingstarted/type-resolution/) in the detekt docs.
 
 If you rely on the `check` task to run detekt, you can replace the default detekt check with a typed check using a configuration like:
 
@@ -108,6 +108,8 @@ HbmartinRuleSet:
     active: true
   NoRunBlocking:
     active: true
+  NoUncheckedIndexing:
+    active: true
   NoVarsInConstructor:
     active: true
   WhenBranchSingleLineOrBraces:
@@ -118,7 +120,7 @@ HbmartinRuleSet:
 
 ### AvoidFirstOrLastOnList
 
-Finds uses of throwing accessors such as `.first()`, `.last()`, or `.single()` on a `List`, `Array`, or `Sequence`, including safe calls, calls with a predicate, and method references. These are dangerous calls since they will throw a `NoSuchElementException` if no matching element is present. Prefer the `*OrNull` variants, e.g. `.firstOrNull()` or `.lastOrNull()`, instead. The set of forbidden accessors is configurable via the `methods` option. [See here](https://github.com/hbmartin/hbmartin-detekt-rules/blob/main/src/test/kotlin/me/haroldmartin/detektrules/AvoidFirstOrLastOnListTest.kt) for triggering and non-triggering examples.
+Finds uses of standard library throwing accessors such as `.first()`, `.last()`, or `.single()` on an `Iterable` (e.g. a `List`, a `Set`, or a map's `keys`/`values`), a `Sequence`, an array, a range, or a `CharSequence` such as a `String`. Safe calls, calls with a predicate, calls on implicit receivers (e.g. inside `with(list) { }` or an extension function), and bound or unbound method references (`list::first`, `List<Int>::first`) are all found. These are dangerous calls since they will throw a `NoSuchElementException` if no matching element is present. Prefer the `*OrNull` variants, e.g. `.firstOrNull()` or `.lastOrNull()`, instead. Same-named functions outside the standard library are not reported. The set of forbidden accessors is configurable via the `methods` option. [See here](https://github.com/hbmartin/hbmartin-detekt-rules/blob/main/src/test/kotlin/me/haroldmartin/detektrules/AvoidFirstOrLastOnListTest.kt) for triggering and non-triggering examples.
 
 ### AvoidGlobalScope
 
@@ -126,11 +128,11 @@ Finds uses of `GlobalScope`. Coroutines launched in `GlobalScope` are not bound 
 
 ### AvoidMutableCollections
 
-Finds uses of mutable collections e.g. `MutableList<>`. These are highly likely to lead to bugs, prefer to use functional patterns to create new lists modified as needed. Usages inside the standard library collection builders (`buildList`, `buildSet`, `buildMap`) and platform types from Java interop are not reported, and the `allowPrivateAndLocal` option can allow mutable collections in private declarations and function bodies. [See here](https://github.com/hbmartin/hbmartin-detekt-rules/blob/main/src/test/kotlin/me/haroldmartin/detektrules/AvoidMutableCollectionsTest.kt) for triggering and non-triggering examples.
+Finds declarations of mutable collections e.g. `MutableList<>`. These are highly likely to lead to bugs, prefer to use functional patterns to create new lists modified as needed. Each declaration is reported once: explicit types, expressions that create or return a mutable collection, and untyped declarations that alias one (e.g. `val alias = source`), but not every later use such as `source.add(1)`. Usages inside the standard library collection builders (`buildList`, `buildSet`, `buildMap`) and kotlinx.collections.immutable's `mutate`, and platform types from Java interop, are not reported, and the `allowPrivateAndLocal` option can allow mutable collections in private declarations and function bodies. [See here](https://github.com/hbmartin/hbmartin-detekt-rules/blob/main/src/test/kotlin/me/haroldmartin/detektrules/AvoidMutableCollectionsTest.kt) for triggering and non-triggering examples.
 
 ### AvoidToIntOrThrowingConversions
 
-Finds `String` conversions such as `.toInt()` that throw `NumberFormatException` on malformed input. Prefer the `*OrNull` variants, e.g. `.toIntOrNull()`, and handle the `null` case. The set of forbidden conversions is configurable via the `methods` option. [See here](https://github.com/hbmartin/hbmartin-detekt-rules/blob/main/src/test/kotlin/me/haroldmartin/detektrules/AvoidToIntOrThrowingConversionsTest.kt) for triggering and non-triggering examples.
+Finds standard library `String` conversions such as `.toInt()` that throw `NumberFormatException` on malformed input, including calls on implicit receivers and method references such as `String::toInt`. Prefer the `*OrNull` variants, e.g. `.toIntOrNull()`, and handle the `null` case. The set of forbidden conversions is configurable via the `methods` option. [See here](https://github.com/hbmartin/hbmartin-detekt-rules/blob/main/src/test/kotlin/me/haroldmartin/detektrules/AvoidToIntOrThrowingConversionsTest.kt) for triggering and non-triggering examples.
 
 ### AvoidVarsExceptWithDelegate
 
@@ -142,7 +144,7 @@ Finds uses of `as` to force cast. These are likely to lead to crashes, especiall
 
 ### MutableTypeShouldBePrivate
 
-Finds publicly exposed mutable types e.g. `MutableStateFlow<>`. These are likely to lead to bugs, prefer to expose a non-mutable `Flow` (e.g. with `_mutableStateFlow.asStateFlow()`) or other non-mutable type. Type names matching a regex in the `allowedTypes` option are permitted. [See here](https://github.com/hbmartin/hbmartin-detekt-rules/blob/main/src/test/kotlin/me/haroldmartin/detektrules/MutableTypeShouldBePrivateTest.kt) for triggering and non-triggering examples.
+Finds publicly exposed mutable types e.g. `MutableStateFlow<>`: public, protected, or internal properties and `val`/`var` constructor parameters whose declared or inferred type is a `Mutable*` type or a subtype of one (e.g. `ArrayList`, when the JDK is on detekt's classpath). These are likely to lead to bugs, prefer to expose a non-mutable `Flow` (e.g. with `_mutableStateFlow.asStateFlow()`) or other non-mutable type. Locals, private declarations, members of private classes, and overrides are not reported. Types matching a regex in the `allowedTypes` option (by simple or fully qualified name, or typealias) are permitted. [See here](https://github.com/hbmartin/hbmartin-detekt-rules/blob/main/src/test/kotlin/me/haroldmartin/detektrules/MutableTypeShouldBePrivateTest.kt) for triggering and non-triggering examples.
 
 ### NoCallbacksInFunctions
 Finds uses of callbacks in functions. This can lead to a mixed concurrency paradigm and are likely to lead to bugs or stalled threads, prefer to use a suspend function instead. Use the `ignoreAnnotated` configuration to allow callbacks in `@Composable` functions. [See here](https://github.com/hbmartin/hbmartin-detekt-rules/blob/main/src/test/kotlin/me/haroldmartin/detektrules/NoCallbacksInFunctionsTest.kt) for triggering and non-triggering examples.
@@ -162,6 +164,10 @@ Finds uses of `!!` to force unwrap. These are likely to lead to crashes, prefer 
 ### NoRunBlocking
 
 Finds calls to `runBlocking`, which blocks the current thread until its coroutine finishes and can deadlock or freeze the UI when used on a main thread. Prefer exposing suspend functions and launching coroutines from a structured `CoroutineScope`. [See here](https://github.com/hbmartin/hbmartin-detekt-rules/blob/main/src/test/kotlin/me/haroldmartin/detektrules/NoRunBlockingTest.kt) for triggering and non-triggering examples.
+
+### NoUncheckedIndexing
+
+Finds reads from a `List`, an array, or a `CharSequence` (e.g. a `String`) at a constant index, e.g. `args[0]` or `name[0]`. These throw `IndexOutOfBoundsException` when the collection is too short, prefer `.getOrNull(index)` or `.firstOrNull()` and handle the `null` case. Indices computed at runtime, `Map` lookups, custom `get` operators, writes, and index `0` on the result of `split()` or `lines()` (which never return an empty list) are not reported. [See here](https://github.com/hbmartin/hbmartin-detekt-rules/blob/main/src/test/kotlin/me/haroldmartin/detektrules/NoUncheckedIndexingTest.kt) for triggering and non-triggering examples.
 
 ### NoVarsInConstructor
 

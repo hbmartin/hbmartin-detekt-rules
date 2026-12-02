@@ -19,6 +19,7 @@ dependencies {
     testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.kotlinx.collections.immutable)
     testImplementation(libs.kotlinx.coroutines.core)
+    testImplementation(libs.snakeyaml.engine)
 
     detektPlugins(libs.detekt.formatting)
     detektPlugins(libs.detekt.ruleauthors)

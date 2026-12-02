@@ -4,6 +4,11 @@ import io.gitlab.arturbosch.detekt.api.Config
 import io.gitlab.arturbosch.detekt.api.RuleSet
 import io.gitlab.arturbosch.detekt.api.RuleSetProvider
 
+/**
+ * Provides Hbmartin's rule set: a somewhat opinionated set of rules primarily intended to avoid
+ * crashes and bugs related to mutability and nullability. Its default configuration is shipped in
+ * `config/config.yml`.
+ */
 class HbmartinRuleSetProvider : RuleSetProvider {
     override val ruleSetId: String = "HbmartinRuleSet"
 

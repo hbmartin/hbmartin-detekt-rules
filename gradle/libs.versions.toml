@@ -5,6 +5,7 @@ junit-platform = "1.14.4"
 kotest = "5.9.1"
 kotlinx-collections-immutable = "0.4.0"
 kotlinx-coroutines = "1.10.2"
+snakeyaml-engine = "2.7"
 
 [libraries]
 detekt-api = { group = "io.gitlab.arturbosch.detekt", name = "detekt-api", version.ref = "detekt" }
@@ -16,6 +17,7 @@ junit-platform-launcher = { group = "org.junit.platform", name = "junit-platform
 kotest-assertions-core = { group = "io.kotest", name = "kotest-assertions-core", version.ref = "kotest" }
 kotlinx-collections-immutable = { group = "org.jetbrains.kotlinx", name = "kotlinx-collections-immutable", version.ref = "kotlinx-collections-immutable" }
 kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "kotlinx-coroutines" }
+snakeyaml-engine = { group = "org.snakeyaml", name = "snakeyaml-engine", version.ref = "snakeyaml-engine" }
 
 [plugins]
 detekt = { id = "io.gitlab.arturbosch.detekt", version.ref = "detekt" }
