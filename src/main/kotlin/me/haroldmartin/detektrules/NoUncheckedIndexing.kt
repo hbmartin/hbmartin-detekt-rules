@@ -79,7 +79,9 @@ class NoUncheckedIndexing(config: Config) : Rule(config) {
     private fun KtArrayAccessExpression.hasInBoundsConstantString(index: Int): Boolean {
         val receiver = KtPsiUtil.safeDeparenthesize(arrayExpression ?: return false)
         val constant = ConstantExpressionEvaluator.getConstant(receiver, bindingContext)
-        val value = constant?.takeUnless { it.isError }?.getValue(TypeUtils.NO_EXPECTED_TYPE) as? String
+        // A plain `val` may have a custom getter or be overridden, so only literals and `const val`s count.
+        val value = constant?.takeUnless { it.isError || it.usesNonConstValAsConstant }
+            ?.getValue(TypeUtils.NO_EXPECTED_TYPE) as? String
         return value != null && index in value.indices
     }
 
