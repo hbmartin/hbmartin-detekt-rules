@@ -62,7 +62,7 @@ HbmartinRuleSet:
     active: true
   AvoidMutableCollections:
     active: true
-    # set true to allow mutable collections in private declarations and function bodies
+    # set true to allow mutable collections in private declarations and local scopes (function, lambda, accessor, and init bodies)
     allowPrivateAndLocal: false
   AvoidToIntOrThrowingConversions:
     active: true
@@ -128,7 +128,7 @@ Finds uses of `GlobalScope`. Coroutines launched in `GlobalScope` are not bound 
 
 ### AvoidMutableCollections
 
-Finds declarations of mutable collections e.g. `MutableList<>`. These are highly likely to lead to bugs, prefer to use functional patterns to create new lists modified as needed. Each declaration is reported once: explicit types, expressions that create or return a mutable collection, and untyped declarations that alias one (e.g. `val alias = source`), but not every later use such as `source.add(1)`. Usages inside the standard library collection builders (`buildList`, `buildSet`, `buildMap`) and kotlinx.collections.immutable's `mutate`, and platform types from Java interop, are not reported, and the `allowPrivateAndLocal` option can allow mutable collections in private declarations and function bodies. [See here](https://github.com/hbmartin/hbmartin-detekt-rules/blob/main/src/test/kotlin/me/haroldmartin/detektrules/AvoidMutableCollectionsTest.kt) for triggering and non-triggering examples.
+Finds declarations of mutable collections e.g. `MutableList<>`. These are highly likely to lead to bugs, prefer to use functional patterns to create new lists modified as needed. Each collection is reported once: explicit types, expressions that create or return a mutable collection, and untyped declarations that alias one (e.g. `val alias = source`), but not every later use such as `source.add(1)` or `source.apply { clear() }`. A value passed through a call that returns it or a view of it (e.g. `also`, `let { it }`, `run { ... }`, `keys`, or `subList()`) is the same collection. Usages inside the standard library collection builders (`buildList`, `buildSet`, `buildMap`) and kotlinx.collections.immutable's `mutate`, and platform types from Java interop, are not reported. The `allowPrivateAndLocal` option allows mutable collections in private declarations and local scopes (function, lambda, accessor, and `init` bodies), but still reports a non-private function or property whose inferred type is a mutable collection, e.g. `fun make() = mutableListOf(1)`. [See here](https://github.com/hbmartin/hbmartin-detekt-rules/blob/main/src/test/kotlin/me/haroldmartin/detektrules/AvoidMutableCollectionsTest.kt) for triggering and non-triggering examples.
 
 ### AvoidToIntOrThrowingConversions
 
@@ -167,7 +167,7 @@ Finds calls to `runBlocking`, which blocks the current thread until its coroutin
 
 ### NoUncheckedIndexing
 
-Finds reads from a `List`, an array, or a `CharSequence` (e.g. a `String`) at a constant index, e.g. `args[0]` or `name[0]`. These throw `IndexOutOfBoundsException` when the collection is too short, prefer `.getOrNull(index)` or `.firstOrNull()` and handle the `null` case. Indices computed at runtime, `Map` lookups, custom `get` operators, writes, and index `0` on the result of `split()` or `lines()` (which never return an empty list) are not reported. [See here](https://github.com/hbmartin/hbmartin-detekt-rules/blob/main/src/test/kotlin/me/haroldmartin/detektrules/NoUncheckedIndexingTest.kt) for triggering and non-triggering examples.
+Finds reads from a `List`, an array, or a `CharSequence` (e.g. a `String`) at a constant index, e.g. `args[0]` or `name[0]`. These throw `IndexOutOfBoundsException` when the collection is too short, prefer `.getOrNull(index)` or `.firstOrNull()` and handle the `null` case. Indices computed at runtime, `Map` lookups, custom `get` operators, writes, in-bounds indices into a string literal, a `const val`, or a plain `val` initialized with one (unless it has a custom getter), and index `0` on the result of `split()` or `lines()` (which never return an empty list) are not reported. [See here](https://github.com/hbmartin/hbmartin-detekt-rules/blob/main/src/test/kotlin/me/haroldmartin/detektrules/NoUncheckedIndexingTest.kt) for triggering and non-triggering examples.
 
 ### NoVarsInConstructor
 
