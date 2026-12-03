@@ -1,0 +1,126 @@
+package me.haroldmartin.detektrules
+
+import org.jetbrains.kotlin.com.intellij.psi.PsiElement
+import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.psi.KtAnnotatedExpression
+import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
+import org.jetbrains.kotlin.psi.KtBlockExpression
+import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtCatchClause
+import org.jetbrains.kotlin.psi.KtContainerNode
+import org.jetbrains.kotlin.psi.KtDeclarationWithBody
+import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtFunctionLiteral
+import org.jetbrains.kotlin.psi.KtIfExpression
+import org.jetbrains.kotlin.psi.KtLabeledExpression
+import org.jetbrains.kotlin.psi.KtLambdaExpression
+import org.jetbrains.kotlin.psi.KtParenthesizedExpression
+import org.jetbrains.kotlin.psi.KtPostfixExpression
+import org.jetbrains.kotlin.psi.KtPsiUtil
+import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.KtReturnExpression
+import org.jetbrains.kotlin.psi.KtTryExpression
+import org.jetbrains.kotlin.psi.KtValueArgument
+import org.jetbrains.kotlin.psi.KtValueArgumentList
+import org.jetbrains.kotlin.psi.KtWhenEntry
+import org.jetbrains.kotlin.psi.KtWhenExpression
+import org.jetbrains.kotlin.psi.ValueArgument
+import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
+import org.jetbrains.kotlin.psi.psiUtil.parents
+import org.jetbrains.kotlin.resolve.BindingContext
+import org.jetbrains.kotlin.resolve.bindingContextUtil.getTargetFunctionDescriptor
+import org.jetbrains.kotlin.resolve.source.getPsi
+
+// How a value moves through expressions, so one collection is reported once however it is wrapped, chosen,
+// or passed along. `enclosingResult` walks up to the expression a value becomes, and `valueParts` walks
+// down to the expressions a value can come from. Keep the two in step.
+
+// The expression whose value includes this one's: a wrapper, a chosen branch, a qualified expression whose
+// selector is this one or shares this receiver, or the call that returns the lambda this one is the result of.
+internal fun KtExpression.enclosingResult(bindingContext: BindingContext): KtExpression? =
+    when (val enclosing = parent) {
+        is KtParenthesizedExpression,
+        is KtAnnotatedExpression,
+        is KtLabeledExpression,
+        is KtBinaryExpressionWithTypeRHS,
+        is KtTryExpression,
+        -> enclosing
+        is KtPostfixExpression -> enclosing.takeIf { it.operationToken == KtTokens.EXCLEXCL }
+        is KtBinaryExpression -> enclosing.takeIf { it.operationToken == KtTokens.ELVIS }
+        is KtQualifiedExpression -> enclosing.takeIf { qualified ->
+            qualified.selectorExpression == this || qualified.selectorExpression?.sharesReceiver(bindingContext) == true
+        }
+        is KtBlockExpression -> enclosing.takeIf { it.statements.lastOrNull() == this }
+        is KtContainerNode -> (enclosing.parent as? KtIfExpression)?.takeIf { it.condition != this }
+        is KtWhenEntry -> enclosing.parent as? KtWhenExpression
+        is KtCatchClause -> enclosing.parent as? KtTryExpression
+        else -> lambdaResultCall(enclosing, bindingContext)
+    }
+
+// A lambda's body and its `return@label` values are the lambda's result, which a call such as `run` returns.
+private fun KtExpression.lambdaResultCall(enclosing: PsiElement?, bindingContext: BindingContext): KtExpression? =
+    when (enclosing) {
+        is KtFunctionLiteral -> enclosing.resultCall(bindingContext)
+        is KtReturnExpression -> enclosing.takeIf { it.returnedExpression == this }
+            ?.getTargetFunctionDescriptor(bindingContext)
+            ?.run { source.getPsi() as? KtFunctionLiteral }
+            ?.resultCall(bindingContext)
+        else -> null
+    }
+
+// The expressions whose value can become this one's: the inverse of `enclosingResult`. A lambda is a function
+// value of its own, so it has no parts; its results are parts of the call that returns them.
+internal fun KtExpression.valueParts(bindingContext: BindingContext): List<KtExpression> = when (this) {
+    is KtParenthesizedExpression,
+    is KtAnnotatedExpression,
+    is KtLabeledExpression,
+    -> listOfNotNull(KtPsiUtil.deparenthesizeOnce(this)?.takeUnless { it == this })
+    is KtBinaryExpressionWithTypeRHS -> listOf(left)
+    is KtPostfixExpression -> listOfNotNull(baseExpression?.takeIf { operationToken == KtTokens.EXCLEXCL })
+    is KtBinaryExpression -> listOfNotNull(left, right).takeIf { operationToken == KtTokens.ELVIS }.orEmpty()
+    is KtIfExpression -> listOfNotNull(then, `else`)
+    is KtWhenExpression -> entries.mapNotNull { it.expression }
+    is KtTryExpression -> listOf(tryBlock) + catchClauses.mapNotNull { it.catchBody }
+    is KtBlockExpression -> listOfNotNull(statements.lastOrNull())
+    is KtQualifiedExpression -> listOfNotNull(
+        selectorExpression,
+        receiverExpression.takeIf { selectorExpression?.sharesReceiver(bindingContext) == true },
+    )
+    is KtCallExpression -> returnedLambdaResults(bindingContext)
+    else -> emptyList()
+}
+
+// The results of the lambdas whose result this call returns, e.g. `mutableListOf(1)` in `run { mutableListOf(1) }`.
+private fun KtCallExpression.returnedLambdaResults(bindingContext: BindingContext): List<KtExpression> = valueArguments
+    .filter { returnsResultOf(it, bindingContext) }
+    .mapNotNull { it.lambdaLiteral() }
+    .flatMap { it.resultExpressions(bindingContext) }
+
+// This expression and every expression whose value can become its value.
+internal fun KtExpression.valueSources(bindingContext: BindingContext): Sequence<KtExpression> =
+    sequenceOf(this) + valueParts(bindingContext).asSequence().flatMap { it.valueSources(bindingContext) }
+
+// The values a body produces: an expression body (a lambda's body is one) and each `return` that targets it.
+internal fun KtDeclarationWithBody.resultExpressions(bindingContext: BindingContext): List<KtExpression> {
+    val descriptor = bindingContext[BindingContext.DECLARATION_TO_DESCRIPTOR, this]
+    val returned = collectDescendantsOfType<KtReturnExpression> { returnExpression ->
+        descriptor != null && returnExpression.getTargetFunctionDescriptor(bindingContext) == descriptor
+    }.mapNotNull { it.returnedExpression }
+    return listOfNotNull(bodyExpression?.takeUnless { hasBlockBody() }) + returned
+}
+
+// Wrappers that pass their inner expression's value through unchanged.
+private val PsiElement.isValueWrapper: Boolean
+    get() = this is KtParenthesizedExpression || this is KtLabeledExpression || this is KtAnnotatedExpression
+
+// The function literal passed as this argument, through labels, annotations, and parentheses.
+internal fun ValueArgument.lambdaLiteral(): KtFunctionLiteral? =
+    (KtPsiUtil.deparenthesize(getArgumentExpression()) as? KtLambdaExpression)?.functionLiteral
+
+// The call whose result is this lambda's result, e.g. `run { ... }`, but not `forEach { ... }`.
+private fun KtFunctionLiteral.resultCall(bindingContext: BindingContext): KtCallExpression? {
+    val argument = parents.firstOrNull { it !is KtLambdaExpression && !it.isValueWrapper } as? KtValueArgument
+    val call = ((argument?.parent as? KtValueArgumentList)?.parent ?: argument?.parent) as? KtCallExpression
+    return call?.takeIf { argument != null && it.returnsResultOf(argument, bindingContext) }
+}

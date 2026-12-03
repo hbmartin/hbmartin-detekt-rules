@@ -1,12 +1,14 @@
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.descriptors.CallableDescriptor
+import org.jetbrains.kotlin.descriptors.CallableMemberDescriptor
 import org.jetbrains.kotlin.descriptors.containingPackage
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
+import org.jetbrains.kotlin.resolve.descriptorUtil.overriddenTreeAsSequence
 import org.jetbrains.kotlin.types.KotlinType
 import org.jetbrains.kotlin.types.typeUtil.supertypes
 
@@ -22,6 +24,13 @@ internal fun KtCallableReferenceExpression.resolvedDescriptor(bindingContext: Bi
 // receiver value handles explicit, implicit, safe-call, smart-cast, and callable reference receivers alike.
 internal val CallableDescriptor.declaredReceiverType: KotlinType?
     get() = (extensionReceiverParameter ?: dispatchReceiverParameter)?.type
+
+// Matches a function or property by its own FqName or that of any declaration it overrides, e.g. the
+// `MutableList.iterator()` fake override matches `kotlin.collections.MutableIterable.iterator`.
+internal fun CallableDescriptor.matchesOrOverrides(fqNames: Set<String>): Boolean {
+    val declarations = (this as? CallableMemberDescriptor)?.overriddenTreeAsSequence(true) ?: sequenceOf(this)
+    return declarations.any { it.fqNameSafe.asString() in fqNames }
+}
 
 // Uses the containing package rather than the FqName parent so members, e.g. `ArrayDeque.first()`, match too.
 internal fun CallableDescriptor.isInPackage(packages: Set<String>): Boolean =
