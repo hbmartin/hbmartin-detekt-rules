@@ -587,6 +587,55 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
     }
 
     @Test
+    fun `counts a receiver chain and its copy separately`() {
+        val code = """
+        val copy = mutableListOf(1).also { it.clear() }.onEach { println(it) }.toMutableList()
+        val size = (mutableListOf(2).takeUnless { it.isEmpty() })!!.also { it.clear() }.size
+        val cast = (mutableListOf(3) as MutableCollection<Int>).also { it.clear() }.size
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf(
+            "mutableListOf(1)",
+            "mutableListOf(1).also { it.clear() }.onEach { println(it) }.toMutableList()",
+            "mutableListOf(2)",
+            "mutableListOf(3)",
+            "MutableCollection<Int>",
+        )
+    }
+
+    @Test
+    fun `deduplicates scope calls that directly return their receiver`() {
+        val code = """
+        val implicit = mutableListOf(1).let { it }
+        val named = mutableListOf(2).let { items -> (items) }
+        val scoped = mutableListOf(3).run { clear(); this }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf(
+            "mutableListOf(1).let { it }",
+            "mutableListOf(2).let { items -> (items) }",
+            "mutableListOf(3).run { clear(); this }",
+        )
+    }
+
+    @Test
+    fun `reports a receiver when let can return a different list`() {
+        val code = """
+        val replace = false
+        val maybeCopy = mutableListOf(1).let {
+            if (replace) return@let mutableListOf(2)
+            it
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text?.lineSequence()?.first() } shouldBe listOf(
+            "mutableListOf(1)",
+            "mutableListOf(2)",
+            "mutableListOf(1).let {",
+        )
+    }
+
+    @Test
     fun `reports public expression bodies when private and local are allowed`() {
         val code = """
         fun exposed() = mutableListOf(1)
@@ -604,6 +653,31 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
     }
 
     @Test
+    fun `allows read only function results and local functions in initializers and getters`() {
+        val code = """
+        fun readOnly(): List<Int> = mutableListOf(1)
+        fun parenthesized(): List<Int> = (mutableListOf(2))
+        fun block(): List<Int> { return mutableListOf(3) }
+        fun exposed() = mutableListOf(4)
+        class Container {
+            init {
+                fun hidden() = mutableListOf(5)
+                class Local {
+                    fun hiddenMember() = mutableListOf(6)
+                }
+            }
+            val size get(): Int {
+                fun hidden() = mutableListOf(7)
+                return 0
+            }
+        }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to "true")
+        val findings = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf("mutableListOf(4)")
+    }
+
+    @Test
     fun `reports a getter return type once`() {
         val code = """
         val typed get(): MutableList<Int> = mutableListOf(1)
@@ -611,5 +685,41 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
         """
         val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
         findings.map { it.entity.ktElement?.text } shouldBe listOf("MutableList<Int>", "mutableListOf(2)")
+    }
+
+    @Test
+    fun `uses a getter type for result calls and keeps independent factories`() {
+        val code = """
+        val expression get(): MutableList<Int> = mutableListOf(mutableListOf(1).size)
+        val block get(): MutableList<Int> {
+            val size = mutableListOf(2).size
+            return if (size > 0) mutableListOf(3) else mutableListOf(4)
+        }
+        val labeledReturn get(): MutableList<Int> {
+            val size = run { return@run mutableListOf(5) }.size
+            run { if (size > 0) return mutableListOf(6) }
+            return mutableListOf(7)
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf(
+            "MutableList<Int>",
+            "mutableListOf(1)",
+            "MutableList<Int>",
+            "mutableListOf(2)",
+            "MutableList<Int>",
+            "mutableListOf(5)",
+            "run { return@run mutableListOf(5) }",
+        )
+    }
+
+    @Test
+    fun `uses the getter type to cover a backing initializer`() {
+        val code = """
+        val values = mutableListOf(mutableListOf(1).size)
+            get(): MutableList<Int> = field
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf("mutableListOf(1)", "MutableList<Int>")
     }
 }
