@@ -18,56 +18,72 @@ import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
 import org.jetbrains.kotlin.types.TypeUtils
 
 // This selector's result is its receiver, or a view backed by it, so the two are one collection.
-internal fun KtExpression.sharesReceiver(bindingContext: BindingContext): Boolean {
-    val descriptor = getResolvedCall(bindingContext)?.resultingDescriptor
+internal fun KtExpression.computeReceiverSharing(flow: MutableValueFlow): Boolean {
+    val descriptor = getResolvedCall(flow.bindingContext)?.resultingDescriptor
     val isScopeFunction = descriptor?.extensionReceiverParameter != null &&
         descriptor.fqNameSafe.asString() in SCOPE_FUNCTION_FQ_NAMES
     return descriptor?.matchesOrOverrides(RECEIVER_SHARING_FQ_NAMES) == true ||
-        isScopeFunction && (this as? KtCallExpression)?.lambdaMayReturnReceiver(bindingContext) == true
+        isScopeFunction && (this as? KtCallExpression)?.lambdaMayReturnReceiver(flow) == true
 }
 
 // The extension or lambda whose implicit receiver this call shares, e.g. `subList(0, 1)` inside
 // `fun MutableList<Int>.trim()` or `list.run { ... }`.
-internal fun KtExpression.sharedImplicitReceiver(bindingContext: BindingContext): DeclarationDescriptor? {
-    val receiver = getResolvedCall(bindingContext)?.run { extensionReceiver ?: dispatchReceiver } as? ImplicitReceiver
-    val isShared = receiver != null && getQualifiedExpressionForSelector() == null && sharesReceiver(bindingContext)
+internal fun KtExpression.sharedImplicitReceiver(flow: MutableValueFlow): DeclarationDescriptor? {
+    val receiver = getResolvedCall(flow.bindingContext)
+        ?.run { (extensionReceiver ?: dispatchReceiver) as? ImplicitReceiver }
+    val isShared = receiver != null && getQualifiedExpressionForSelector() == null && flow.sharesReceiver(this)
     return receiver?.declarationDescriptor.takeIf { isShared }
 }
 
-// A call such as `run`, `let`, `with`, or `getOrPut` returns what its lambda returns: the lambda's result
-// is exactly the type parameter the call returns, unlike `lazy` (`Lazy<T>`) or `map` (`List<R>`).
+// A known forwarding call can return the result of a lambda whose result type matches the call's type parameter.
 internal fun KtCallExpression.returnsResultOf(argument: ValueArgument, bindingContext: BindingContext): Boolean {
-    val resolvedCall = getResolvedCall(bindingContext)
-    val parameterType = (resolvedCall?.getArgumentMapping(argument) as? ArgumentMatch)
+    val resolvedCall = getResolvedCall(bindingContext)?.takeIf {
+        it.resultingDescriptor.original.fqNameSafe.asString() in RESULT_FORWARDING_FQ_NAMES
+    } ?: return false
+    val parameterType = (resolvedCall.getArgumentMapping(argument) as? ArgumentMatch)
         ?.run { valueParameter.original.type }
     val lambdaResult = parameterType?.takeIf { it.isBuiltinFunctionalType }?.getReturnTypeFromFunctionType()
-    val typeParameter = resolvedCall?.run { resultingDescriptor.original.returnType }
+    val typeParameter = resolvedCall.resultingDescriptor.original.returnType
         ?.let { TypeUtils.getTypeParameterDescriptorOrNull(it) }
     val lambdaTypeParameter = lambdaResult?.let { TypeUtils.getTypeParameterDescriptorOrNull(it) }
     return typeParameter != null && lambdaTypeParameter == typeParameter
 }
 
 // `let` and `run` share their receiver when some result of their lambda can be that receiver.
-private fun KtCallExpression.lambdaMayReturnReceiver(bindingContext: BindingContext): Boolean {
+private fun KtCallExpression.lambdaMayReturnReceiver(flow: MutableValueFlow): Boolean {
     val literal = valueArguments.singleOrNull()?.lambdaLiteral()
-    val function = literal?.let { bindingContext[BindingContext.FUNCTION, it] }
-    return literal != null && function != null && literal.resultExpressions(bindingContext).asSequence()
-        .flatMap { it.valueSources(bindingContext) }
-        .any { it.refersToReceiverOf(function, bindingContext) }
+    val function = literal?.let { flow.bindingContext[BindingContext.FUNCTION, it] }
+    return literal != null && function != null && literal.resultExpressions(flow.bindingContext).asSequence()
+        .flatMap { it.valueSources(flow) }
+        .any { it.refersToReceiverOf(function, flow) }
 }
 
 // This is the lambda's parameter or receiver: `it`, a named parameter, `this`, or a call sharing the implicit receiver.
-private fun KtExpression.refersToReceiverOf(function: FunctionDescriptor, bindingContext: BindingContext): Boolean {
+private fun KtExpression.refersToReceiverOf(function: FunctionDescriptor, flow: MutableValueFlow): Boolean {
+    val bindingContext = flow.bindingContext
     val target = when (this) {
         is KtNameReferenceExpression -> bindingContext[BindingContext.REFERENCE_TARGET, this]
         is KtThisExpression -> bindingContext[BindingContext.THIS_REFERENCE_TARGET, instanceReference]
         else -> null
     }
     val receivers = listOfNotNull(function.valueParameters.singleOrNull(), function.extensionReceiverParameter)
-    return target != null && target in receivers || sharedImplicitReceiver(bindingContext) == function
+    return target != null && target in receivers || sharedImplicitReceiver(flow) == function
 }
 
 private val SCOPE_FUNCTION_FQ_NAMES = setOf("kotlin.let", "kotlin.run")
+
+private val RESULT_FORWARDING_FQ_NAMES = SCOPE_FUNCTION_FQ_NAMES + setOf(
+    "kotlin.with",
+    "kotlin.synchronized",
+    "kotlin.use",
+    "kotlin.io.use",
+    "kotlin.collections.ifEmpty",
+    "kotlin.collections.getOrPut",
+    "kotlin.collections.getOrElse",
+    "kotlin.text.ifEmpty",
+    "kotlin.getOrElse",
+    "kotlin.fold",
+)
 
 private val RECEIVER_SHARING_FQ_NAMES = setOf(
     // Calls that return their receiver.

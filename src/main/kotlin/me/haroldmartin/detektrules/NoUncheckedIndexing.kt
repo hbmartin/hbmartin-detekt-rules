@@ -26,9 +26,9 @@ import org.jetbrains.kotlin.types.TypeUtils
  * e.g. `args[0]`, since they throw `IndexOutOfBoundsException` when the collection is too short.
  * Prefer `getOrNull(index)`, or `firstOrNull()` for the first element, and handle the `null` case.
  * Indices computed at runtime, `Map` lookups, custom `get` operators, and writes are not reported,
- * nor are in-bounds indices into a string literal, a `const val`, or a plain `val` initialized with one
- * (unless it has a custom getter), nor index `0` on the result of `split()` or `lines()`, which always
- * return at least one element.
+ * nor are in-bounds indices into a string literal, a `const val`, or a local `val` or final property
+ * with a default getter initialized with a constant string. Index `0` on the result of `split()` or
+ * `lines()` is also exempt because these calls always return at least one element.
  *
  * <noncompliant>
  * val command = args[0]
