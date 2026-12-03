@@ -7,6 +7,8 @@ import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
+import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.junit.jupiter.api.Test
 
 @KotlinCoreEnvironmentTest
@@ -573,17 +575,17 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
         val nested = mutableListOf(mutableListOf(6)).first()
         """
         val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        // `mutableListOf(5)` is the value of `replaced`, so it is reported once there.
         findings.map { it.entity.ktElement?.text }.toSet() shouldBe setOf(
             "mutableListOf(1).also { it.add(2) }",
             "mutableListOf(3).takeIf { it.isNotEmpty() }",
             "mutableListOf(4)",
-            "mutableListOf(5)",
             "mutableListOf(4).let { mutableListOf(5) }",
             "mutableListOf(mutableListOf(6))",
             "mutableListOf(6)",
             "mutableListOf(mutableListOf(6)).first()",
         )
-        findings shouldHaveSize 8
+        findings shouldHaveSize 7
     }
 
     @Test
@@ -619,7 +621,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
     }
 
     @Test
-    fun `reports a receiver when let can return a different list`() {
+    fun `reports once when let may return its receiver or a different list`() {
         val code = """
         val replace = false
         val maybeCopy = mutableListOf(1).let {
@@ -627,10 +629,9 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
             it
         }
         """
+        // Either list can become `maybeCopy`, as with `if (replace) mutableListOf(2) else list`.
         val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
         findings.map { it.entity.ktElement?.text?.lineSequence()?.first() } shouldBe listOf(
-            "mutableListOf(1)",
-            "mutableListOf(2)",
             "mutableListOf(1).let {",
         )
     }
@@ -709,8 +710,219 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
             "mutableListOf(2)",
             "MutableList<Int>",
             "mutableListOf(5)",
-            "run { return@run mutableListOf(5) }",
         )
+    }
+
+    @Test
+    fun `reports a collection once through ifEmpty and let returning its receiver`() {
+        val code = """
+        val fallback = mutableListOf(1).ifEmpty { mutableListOf(2) }
+        val returned = mutableListOf(3).let { return@let it }
+        val chained = mutableListOf(4).let { it.also { it.add(5) } }
+        val replaced = mutableListOf(6).let { mutableListOf(7) }.size
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf(
+            "mutableListOf(1).ifEmpty { mutableListOf(2) }",
+            "mutableListOf(3).let { return@let it }",
+            "mutableListOf(4).let { it.also { it.add(5) } }",
+            "mutableListOf(6)",
+            "mutableListOf(7)",
+        )
+    }
+
+    @Test
+    fun `reports a view of a new collection once`() {
+        val code = """
+        val keys = mutableMapOf(1 to 2).keys
+        val iterator = mutableListOf(1).iterator()
+        val view = mutableListOf(1, 2).subList(0, 1)
+        val reversed = mutableListOf(1, 2).asReversed()
+        val implicit = mutableListOf(3).run { subList(0, 1) }.size
+        val copy = mutableListOf(4).toMutableList()
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf(
+            "mutableMapOf(1 to 2).keys",
+            "mutableListOf(1).iterator()",
+            "mutableListOf(1, 2).subList(0, 1)",
+            "mutableListOf(1, 2).asReversed()",
+            "mutableListOf(3)",
+            "mutableListOf(4)",
+            "mutableListOf(4).toMutableList()",
+        )
+    }
+
+    @Test
+    fun `follows branch, elvis, and cast receivers to the collections they return`() {
+        val code = """
+        fun make(): List<Int>? = null
+        fun sizes(flag: Boolean): Int {
+            val chosen = (if (flag) mutableListOf(1) else mutableListOf(2)).also { it.clear() }.size
+            val matched = (
+                when (flag) {
+                    true -> mutableListOf(3)
+                    else -> mutableListOf(4)
+                }
+            ).also { it.clear() }.size
+            val recovered = (
+                try {
+                    mutableListOf(5)
+                } catch (exception: Throwable) {
+                    mutableListOf(6)
+                }
+            ).also { it.clear() }.size
+            val fallback = (make() as? MutableList<Int> ?: mutableListOf(7)).also { it.clear() }.size
+            val cast = (listOf(8) as MutableList<Int>).also { it.clear() }.size
+            return chosen + matched + recovered + fallback + cast
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf(
+            "mutableListOf(1)",
+            "mutableListOf(2)",
+            "mutableListOf(3)",
+            "mutableListOf(4)",
+            "mutableListOf(5)",
+            "mutableListOf(6)",
+            "MutableList<Int>",
+            "mutableListOf(7)",
+            "MutableList<Int>",
+        )
+    }
+
+    @Test
+    fun `does not report receiver returning calls on declared collections again`() {
+        val code = """
+        val source = mutableListOf(1)
+        fun fill(list: MutableList<Int>) {
+            list.apply { add(1) }
+            source.also { it.clear() }.size
+        }
+        fun MutableList<Int>.trim() {
+            subList(0, 1).clear()
+            this.subList(0, 1).clear()
+        }
+        fun copy(list: List<Int>) = list.toMutableList().also { it.clear() }.size
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf(
+            "mutableListOf(1)",
+            "MutableList<Int>",
+            "MutableList<Int>",
+            "toMutableList()",
+        )
+    }
+
+    @Test
+    fun `reports a collection returned from a scope function lambda once`() {
+        val code = """
+        val made = run { mutableListOf(1) }
+        fun typed(): MutableList<Int> = run { mutableListOf(2) }
+        val size = run { mutableListOf(3) }.size
+        val labeled = run { return@run mutableListOf(4) }
+        val lazyList by lazy { mutableListOf(5) }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf(
+            "run { mutableListOf(1) }",
+            "MutableList<Int>",
+            "mutableListOf(3)",
+            "run { return@run mutableListOf(4) }",
+            "mutableListOf(5)",
+        )
+    }
+
+    @Test
+    fun `reports a value escaping an allowed local scope`() {
+        val code = """
+        val escaped = listOf(1).let { val local = mutableListOf(2); local }.size
+        val castEscaped = listOf(3).let { it as MutableList<Int> }.size
+        """
+        val config = TestConfig("allowPrivateAndLocal" to "true")
+        val findings = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf(
+            "let { val local = mutableListOf(2); local }",
+            "let { it as MutableList<Int> }",
+        )
+    }
+
+    @Test
+    fun `uses a declared result type only for the value it declares`() {
+        val code = """
+        val copied = mutableListOf(1)
+            get(): MutableList<Int> = field.toMutableList()
+        fun nested(): MutableList<Int> = mutableListOf(mutableListOf(2).size)
+        fun copy(): MutableList<Int> = mutableListOf(3).toMutableList()
+        fun block(flag: Boolean): MutableList<Int> {
+            if (flag) return mutableListOf(4)
+            return mutableListOf(5)
+        }
+        fun defaulted(items: MutableList<Int> = mutableListOf(6)) = items.size
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf(
+            "mutableListOf(1)",
+            "MutableList<Int>",
+            "MutableList<Int>",
+            "mutableListOf(2)",
+            "MutableList<Int>",
+            "mutableListOf(3)",
+            "MutableList<Int>",
+            "MutableList<Int>",
+        )
+    }
+
+    @Test
+    fun `reports lambda signatures an exposed expression body can return`() {
+        val code = """
+        interface Listener {
+            fun on(items: MutableList<Int>)
+        }
+        fun exposed() = { list: MutableList<Int> -> list.size }
+        fun exposedAnonymous() = fun(list: MutableList<Int>): Int = list.size
+        fun count(values: List<Int>) = values.toMutableList().let { list: MutableList<Int> -> list.size }
+        fun listener() = object : Listener {
+            override fun on(items: MutableList<Int>) = Unit
+        }
+        fun local() {
+            val sizeOf = { list: MutableList<Int> -> list.size }
+        }
+        fun outer() {
+            fun inner() = { list: MutableList<Int> -> list.size }
+        }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to "true")
+        val findings = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
+        val enclosingFunctions = findings.map { finding ->
+            finding.entity.ktElement?.parents?.filterIsInstance<KtNamedFunction>()?.firstNotNullOfOrNull { it.name }
+        }
+        enclosingFunctions shouldBe listOf("on", "exposed", "exposedAnonymous")
+    }
+
+    @Test
+    fun `allows locals in init blocks and accessor bodies but reports exposed getters`() {
+        val code = """
+        class Container {
+            init {
+                val temporary = mutableListOf(1)
+                class Local {
+                    val items = mutableListOf(2)
+                    fun member() = mutableListOf(3)
+                }
+            }
+            val size: Int
+                get() {
+                    val temporary = mutableListOf(4)
+                    return temporary.size
+                }
+            val exposed get() = mutableListOf(5)
+            val counted get() = mutableListOf(6).size
+        }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to "true")
+        val findings = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf("mutableListOf(5)")
     }
 
     @Test

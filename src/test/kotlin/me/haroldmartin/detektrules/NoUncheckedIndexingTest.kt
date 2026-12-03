@@ -208,20 +208,34 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
     }
 
     @Test
-    fun `does not treat plain vals as constant string receivers`() {
+    fun `treats only stable vals as constant string receivers`() {
         val code = """
         object Values {
             val withGetter = "abc"
                 get() = field.drop(3)
+            val copied = withGetter
             const val TEXT = "abc"
         }
         val plain = "abc"
+        val alias = plain
         val fromGetter = Values.withGetter[0]
+        val fromCopy = Values.copied[0]
+        val fromAlias = alias[1]
         val fromPlain = plain[0]
         val fromConstant = Values.TEXT[0]
+        fun local(): Char {
+            val text = "abc"
+            return text[1]
+        }
         """
+        // `copied` holds "" through `withGetter`'s getter. `alias` does hold "abc", but a val copied from another
+        // plain val is still reported, since that val could have a custom getter too.
         val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
-        findings.map { it.entity.ktElement?.text } shouldBe listOf("Values.withGetter[0]", "plain[0]")
+        findings.map { it.entity.ktElement?.text } shouldBe listOf(
+            "Values.withGetter[0]",
+            "Values.copied[0]",
+            "alias[1]",
+        )
     }
 
     @Test

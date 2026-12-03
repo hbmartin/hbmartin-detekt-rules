@@ -8,13 +8,17 @@ import io.gitlab.arturbosch.detekt.api.Issue
 import io.gitlab.arturbosch.detekt.api.Rule
 import io.gitlab.arturbosch.detekt.api.Severity
 import io.gitlab.arturbosch.detekt.api.internal.RequiresTypeResolution
+import org.jetbrains.kotlin.descriptors.PropertyDescriptor
+import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.psi.KtArrayAccessExpression
+import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.constants.evaluate.ConstantExpressionEvaluator
 import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
-import org.jetbrains.kotlin.resolve.descriptorUtil.overriddenTreeAsSequence
+import org.jetbrains.kotlin.resolve.source.getPsi
 import org.jetbrains.kotlin.types.TypeUtils
 
 /**
@@ -22,7 +26,9 @@ import org.jetbrains.kotlin.types.TypeUtils
  * e.g. `args[0]`, since they throw `IndexOutOfBoundsException` when the collection is too short.
  * Prefer `getOrNull(index)`, or `firstOrNull()` for the first element, and handle the `null` case.
  * Indices computed at runtime, `Map` lookups, custom `get` operators, and writes are not reported,
- * nor is index `0` on the result of `split()` or `lines()`, which always return at least one element.
+ * nor are in-bounds indices into a string literal, a `const val`, or a plain `val` initialized with one
+ * (unless it has a custom getter), nor index `0` on the result of `split()` or `lines()`, which always
+ * return at least one element.
  *
  * <noncompliant>
  * val command = args[0]
@@ -72,17 +78,26 @@ class NoUncheckedIndexing(config: Config) : Rule(config) {
 
     // Matches the standard library `get` functions and their overrides, which excludes `Map` and custom operators.
     private fun KtArrayAccessExpression.isStdlibIndexedGet(): Boolean =
-        bindingContext[BindingContext.INDEXED_LVALUE_GET, this]?.run {
-            resultingDescriptor.overriddenTreeAsSequence(true).any { it.fqNameSafe.asString() in INDEXED_GET_FQ_NAMES }
-        } == true
+        bindingContext[BindingContext.INDEXED_LVALUE_GET, this]
+            ?.run { resultingDescriptor.matchesOrOverrides(INDEXED_GET_FQ_NAMES) } == true
 
     private fun KtArrayAccessExpression.hasInBoundsConstantString(index: Int): Boolean {
         val receiver = KtPsiUtil.safeDeparenthesize(arrayExpression ?: return false)
-        val constant = ConstantExpressionEvaluator.getConstant(receiver, bindingContext)
-        // A plain `val` may have a custom getter or be overridden, so only literals and `const val`s count.
-        val value = constant?.takeUnless { it.isError || it.usesNonConstValAsConstant }
+        val value = ConstantExpressionEvaluator.getConstant(receiver, bindingContext)
+            ?.takeIf { !it.usesNonConstValAsConstant || receiver.isStableConstantVal() }
             ?.getValue(TypeUtils.NO_EXPECTED_TYPE) as? String
         return value != null && index in value.indices
+    }
+
+    // A plain `val` holds its initializer unless a custom getter replaces it (the evaluator already skips
+    // overridable properties), so it counts when it is local or uses the default getter and its initializer is
+    // a literal or `const val`. A val copied from another plain val doesn't count, since that one could have a getter.
+    private fun KtExpression.isStableConstantVal(): Boolean {
+        val variable = getResolvedCall(bindingContext)?.resultingDescriptor as? VariableDescriptor
+        val hasDefaultGetter = (variable as? PropertyDescriptor)?.getter?.isDefault != false
+        val initializer = (variable?.run { source.getPsi() } as? KtProperty)?.initializer
+        val initialValue = initializer?.let { ConstantExpressionEvaluator.getConstant(it, bindingContext) }
+        return hasDefaultGetter && initialValue?.usesNonConstValAsConstant == false
     }
 
     private fun KtArrayAccessExpression.isOnNonEmptyResult(): Boolean = arrayExpression
