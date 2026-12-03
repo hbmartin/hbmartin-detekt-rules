@@ -227,6 +227,12 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
             val text = "abc"
             return text[1]
         }
+        open class Labels {
+            open val overridable = "abc"
+            val stable = "abc"
+        }
+        fun stableLabel(labels: Labels) = labels.stable[2]
+        fun overridableLabel(labels: Labels) = labels.overridable[2]
         """
         // `copied` holds "" through `withGetter`'s getter. `alias` does hold "abc", but a val copied from another
         // plain val is still reported, since that val could have a custom getter too.
@@ -235,6 +241,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
             "Values.withGetter[0]",
             "Values.copied[0]",
             "alias[1]",
+            "labels.overridable[2]",
         )
     }
 

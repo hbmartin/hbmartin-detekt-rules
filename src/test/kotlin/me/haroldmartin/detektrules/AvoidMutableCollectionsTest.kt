@@ -1,15 +1,19 @@
 package me.haroldmartin.detektrules
 
+import io.github.detekt.test.utils.compileContentForTest
 import io.gitlab.arturbosch.detekt.api.Config
 import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
 import io.gitlab.arturbosch.detekt.test.TestConfig
 import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
+import io.gitlab.arturbosch.detekt.test.getContextForPaths
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.psiUtil.parents
+import org.junit.jupiter.api.Assertions.assertTimeout
 import org.junit.jupiter.api.Test
+import java.time.Duration
 
 @KotlinCoreEnvironmentTest
 internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironment) {
@@ -834,6 +838,47 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
     }
 
     @Test
+    fun `only deduplicates results of known forwarding callbacks`() {
+        val code = """
+        fun <T> keep(value: T, observe: () -> T): T {
+            println(observe())
+            return value
+        }
+        val existing = mutableListOf(1)
+        val retained = keep(existing) { mutableListOf(2) }
+        val made = with(Unit) { mutableListOf(3) }
+        val fromFallback = listOf<MutableList<Int>>().getOrElse(0) { mutableListOf(4) }
+        val closed = java.io.StringReader("").use { mutableListOf(5) }
+        val folded = Result.success(1).fold({ mutableListOf(it) }, { mutableListOf(0) })
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf(
+            "mutableListOf(1)",
+            "mutableListOf(2)",
+            "keep(existing) { mutableListOf(2) }",
+            "with(Unit) { mutableListOf(3) }",
+            "MutableList<Int>",
+            "listOf<MutableList<Int>>().getOrElse(0) { mutableListOf(4) }",
+            "java.io.StringReader(\"\").use { mutableListOf(5) }",
+            "Result.success(1).fold({ mutableListOf(it) }, { mutableListOf(0) })",
+        )
+    }
+
+    @Test
+    fun `checks nested identity calls within the file visit budget`() {
+        val depth = 20
+        val chain = (1..depth).reversed().fold("x$depth") { result, level ->
+            "x${level - 1}.let<MutableList<Int>, MutableList<Int>> { x$level: MutableList<Int> -> $result }"
+        }
+        val file = compileContentForTest("fun process(x0: MutableList<Int>) { println($chain) }")
+        val context = env.getContextForPaths(listOf(file))
+        val rule = AvoidMutableCollections(Config.empty)
+        assertTimeout(Duration.ofSeconds(10)) { rule.visitFile(file, context) }
+        // The function parameter and each nested call's two type arguments and lambda parameter are explicit.
+        rule.findings.map { it.entity.ktElement?.text } shouldBe List(1 + depth * 3) { "MutableList<Int>" }
+    }
+
+    @Test
     fun `reports a value escaping an allowed local scope`() {
         val code = """
         val escaped = listOf(1).let { val local = mutableListOf(2); local }.size
@@ -845,6 +890,34 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
             "let { val local = mutableListOf(2); local }",
             "let { it as MutableList<Int> }",
         )
+    }
+
+    @Test
+    fun `only deduplicates receivers whose source declaration can report`() {
+        val code = """
+        private val hidden = mutableListOf(1)
+        val hiddenSize = hidden.also { it.clear() }.size
+        val visible = mutableListOf(2)
+        val visibleSize = visible.also { it.clear() }.size
+        """
+        val strict = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        strict.map { it.entity.ktElement?.text } shouldBe listOf("mutableListOf(1)", "mutableListOf(2)")
+
+        val config = TestConfig("allowPrivateAndLocal" to "true")
+        val permissive = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
+        permissive.map { it.entity.ktElement?.text } shouldBe listOf("also { it.clear() }", "mutableListOf(2)")
+    }
+
+    @Test
+    fun `reports definitely mutable views of platform values`() {
+        val code = """
+        fun use() {
+            val javaList = java.util.Collections.singletonList(1)
+            javaList.asReversed().clear()
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf("asReversed()")
     }
 
     @Test
@@ -898,6 +971,21 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
             finding.entity.ktElement?.parents?.filterIsInstance<KtNamedFunction>()?.firstNotNullOfOrNull { it.name }
         }
         enclosingFunctions shouldBe listOf("on", "exposed", "exposedAnonymous")
+    }
+
+    @Test
+    fun `allows a lambda in an inferred Any result and reports nullable function signatures`() {
+        val code = """
+        fun widened(flag: Boolean) = if (flag) { { items: MutableList<Int> -> items.size } } else 1
+        fun exposed(flag: Boolean) = if (flag) { { items: MutableSet<Int> -> items.size } } else null
+        class Callbacks(val flag: Boolean) {
+            val widened get() = if (flag) { { items: MutableList<Int> -> items.size } } else 1
+            val exposed get() = if (flag) { { items: MutableMap<Int, Int> -> items.size } } else null
+        }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to "true")
+        val findings = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf("MutableSet<Int>", "MutableMap<Int, Int>")
     }
 
     @Test

@@ -31,6 +31,15 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.bindingContextUtil.getTargetFunctionDescriptor
 import org.jetbrains.kotlin.resolve.source.getPsi
+import java.util.IdentityHashMap
+
+internal class MutableValueFlow(val bindingContext: BindingContext) {
+    @Suppress("AvoidMutableCollections")
+    private val receiverSharing = IdentityHashMap<KtExpression, Boolean>()
+
+    fun sharesReceiver(expression: KtExpression): Boolean =
+        receiverSharing.getOrPut(expression) { expression.computeReceiverSharing(this) }
+}
 
 // How a value moves through expressions, so one collection is reported once however it is wrapped, chosen,
 // or passed along. `enclosingResult` walks up to the expression a value becomes, and `valueParts` walks
@@ -38,25 +47,24 @@ import org.jetbrains.kotlin.resolve.source.getPsi
 
 // The expression whose value includes this one's: a wrapper, a chosen branch, a qualified expression whose
 // selector is this one or shares this receiver, or the call that returns the lambda this one is the result of.
-internal fun KtExpression.enclosingResult(bindingContext: BindingContext): KtExpression? =
-    when (val enclosing = parent) {
-        is KtParenthesizedExpression,
-        is KtAnnotatedExpression,
-        is KtLabeledExpression,
-        is KtBinaryExpressionWithTypeRHS,
-        is KtTryExpression,
-        -> enclosing
-        is KtPostfixExpression -> enclosing.takeIf { it.operationToken == KtTokens.EXCLEXCL }
-        is KtBinaryExpression -> enclosing.takeIf { it.operationToken == KtTokens.ELVIS }
-        is KtQualifiedExpression -> enclosing.takeIf { qualified ->
-            qualified.selectorExpression == this || qualified.selectorExpression?.sharesReceiver(bindingContext) == true
-        }
-        is KtBlockExpression -> enclosing.takeIf { it.statements.lastOrNull() == this }
-        is KtContainerNode -> (enclosing.parent as? KtIfExpression)?.takeIf { it.condition != this }
-        is KtWhenEntry -> enclosing.parent as? KtWhenExpression
-        is KtCatchClause -> enclosing.parent as? KtTryExpression
-        else -> lambdaResultCall(enclosing, bindingContext)
+internal fun KtExpression.enclosingResult(flow: MutableValueFlow): KtExpression? = when (val enclosing = parent) {
+    is KtParenthesizedExpression,
+    is KtAnnotatedExpression,
+    is KtLabeledExpression,
+    is KtBinaryExpressionWithTypeRHS,
+    is KtTryExpression,
+    -> enclosing
+    is KtPostfixExpression -> enclosing.takeIf { it.operationToken == KtTokens.EXCLEXCL }
+    is KtBinaryExpression -> enclosing.takeIf { it.operationToken == KtTokens.ELVIS }
+    is KtQualifiedExpression -> enclosing.takeIf { qualified ->
+        qualified.selectorExpression == this || qualified.selectorExpression?.let(flow::sharesReceiver) == true
     }
+    is KtBlockExpression -> enclosing.takeIf { it.statements.lastOrNull() == this }
+    is KtContainerNode -> (enclosing.parent as? KtIfExpression)?.takeIf { it.condition != this }
+    is KtWhenEntry -> enclosing.parent as? KtWhenExpression
+    is KtCatchClause -> enclosing.parent as? KtTryExpression
+    else -> lambdaResultCall(enclosing, flow.bindingContext)
+}
 
 // A lambda's body and its `return@label` values are the lambda's result, which a call such as `run` returns.
 private fun KtExpression.lambdaResultCall(enclosing: PsiElement?, bindingContext: BindingContext): KtExpression? =
@@ -71,7 +79,7 @@ private fun KtExpression.lambdaResultCall(enclosing: PsiElement?, bindingContext
 
 // The expressions whose value can become this one's: the inverse of `enclosingResult`. A lambda is a function
 // value of its own, so it has no parts; its results are parts of the call that returns them.
-internal fun KtExpression.valueParts(bindingContext: BindingContext): List<KtExpression> = when (this) {
+internal fun KtExpression.valueParts(flow: MutableValueFlow): List<KtExpression> = when (this) {
     is KtParenthesizedExpression,
     is KtAnnotatedExpression,
     is KtLabeledExpression,
@@ -85,9 +93,9 @@ internal fun KtExpression.valueParts(bindingContext: BindingContext): List<KtExp
     is KtBlockExpression -> listOfNotNull(statements.lastOrNull())
     is KtQualifiedExpression -> listOfNotNull(
         selectorExpression,
-        receiverExpression.takeIf { selectorExpression?.sharesReceiver(bindingContext) == true },
+        receiverExpression.takeIf { selectorExpression?.let(flow::sharesReceiver) == true },
     )
-    is KtCallExpression -> returnedLambdaResults(bindingContext)
+    is KtCallExpression -> returnedLambdaResults(flow.bindingContext)
     else -> emptyList()
 }
 
@@ -98,8 +106,8 @@ private fun KtCallExpression.returnedLambdaResults(bindingContext: BindingContex
     .flatMap { it.resultExpressions(bindingContext) }
 
 // This expression and every expression whose value can become its value.
-internal fun KtExpression.valueSources(bindingContext: BindingContext): Sequence<KtExpression> =
-    sequenceOf(this) + valueParts(bindingContext).asSequence().flatMap { it.valueSources(bindingContext) }
+internal fun KtExpression.valueSources(flow: MutableValueFlow): Sequence<KtExpression> =
+    sequenceOf(this) + valueParts(flow).asSequence().flatMap { it.valueSources(flow) }
 
 // The values a body produces: an expression body (a lambda's body is one) and each `return` that targets it.
 internal fun KtDeclarationWithBody.resultExpressions(bindingContext: BindingContext): List<KtExpression> {
