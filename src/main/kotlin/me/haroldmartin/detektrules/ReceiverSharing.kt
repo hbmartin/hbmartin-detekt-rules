@@ -4,9 +4,11 @@ import org.jetbrains.kotlin.builtins.getReturnTypeFromFunctionType
 import org.jetbrains.kotlin.builtins.isBuiltinFunctionalType
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
 import org.jetbrains.kotlin.descriptors.FunctionDescriptor
+import org.jetbrains.kotlin.descriptors.VariableDescriptorWithAccessors
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPropertyDelegate
 import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.ValueArgument
@@ -50,13 +52,38 @@ internal fun KtCallExpression.returnsResultOf(argument: ValueArgument, bindingCo
     return typeParameter != null && lambdaTypeParameter == typeParameter
 }
 
-// A `by lazy { ... }` delegate, whose lambda's result is the property's value as if it were the initializer.
-internal fun KtExpression.isLazyDelegate(bindingContext: BindingContext): Boolean = parent is KtPropertyDelegate &&
-    (this as? KtCallExpression)?.resolvedDescriptor(bindingContext)?.run { fqNameSafe.asString() } == LAZY_FQ_NAME
+// The full delegate expression is the reporting site, even if the factory call is qualified or wrapped.
+internal fun KtProperty.standardLazyDelegate(bindingContext: BindingContext): KtExpression? =
+    delegateExpression?.takeIf {
+        it.valueCall()?.isLazyFactory(bindingContext) == true && usesStandardLazyGetter(bindingContext)
+    }
+
+internal fun KtProperty.usesStandardLazyGetter(bindingContext: BindingContext): Boolean {
+    val variable = bindingContext[BindingContext.VARIABLE, this] as? VariableDescriptorWithAccessors ?: return false
+    val getter = variable.getter?.let { bindingContext[BindingContext.DELEGATED_PROPERTY_RESOLVED_CALL, it] }
+        ?.run { resultingDescriptor.original }
+    val isLazyGetter = getter?.run {
+        fqNameSafe.asString() == "kotlin.getValue" && declaredReceiverType?.fqNameString == "kotlin.Lazy"
+    }
+    return isLazyGetter == true &&
+        bindingContext[BindingContext.PROVIDE_DELEGATE_RESOLVED_CALL, variable] == null
+}
+
+internal fun KtCallExpression.isLazyFactory(bindingContext: BindingContext): Boolean =
+    resolvedDescriptor(bindingContext)?.run { original.fqNameSafe.asString() } == LAZY_FQ_NAME
+
+internal fun KtCallExpression.isLazyInitializer(argument: ValueArgument, bindingContext: BindingContext): Boolean =
+    (getResolvedCall(bindingContext)?.getArgumentMapping(argument) as? ArgumentMatch)
+        ?.run { valueParameter.original.type.isBuiltinFunctionalType } == true
 
 // The value of this call, or of the property it delegates, is the result of the lambda passed as this argument.
-internal fun KtCallExpression.yieldsResultOf(argument: ValueArgument, bindingContext: BindingContext): Boolean =
-    isLazyDelegate(bindingContext) || returnsResultOf(argument, bindingContext)
+internal fun KtCallExpression.yieldsResultOf(argument: ValueArgument, bindingContext: BindingContext): Boolean {
+    val delegate = generateSequence<KtExpression>(this) { it.outerValueWrapper() }.lastOrNull()
+    val property = (delegate?.parent as? KtPropertyDelegate)?.parent as? KtProperty
+    return property != null && property.standardLazyDelegate(bindingContext) == delegate &&
+        isLazyInitializer(argument, bindingContext) ||
+        returnsResultOf(argument, bindingContext)
+}
 
 // `let` and `run` share their receiver when some result of their lambda can be that receiver.
 private fun KtCallExpression.lambdaMayReturnReceiver(flow: MutableValueFlow): Boolean {
@@ -116,6 +143,8 @@ private val RESULT_FORWARDING_FQ_NAMES = SCOPE_FUNCTION_FQ_NAMES + setOf(
     "kotlin.sequences.reduceIndexedOrNull",
     "kotlin.text.ifEmpty",
     "kotlin.text.ifBlank",
+    "kotlin.text.fold",
+    "kotlin.text.foldIndexed",
     "kotlin.concurrent.withLock",
     "kotlin.concurrent.read",
     "kotlin.concurrent.write",
