@@ -138,7 +138,7 @@ private fun KtExpression.iteratedTypeArgument(
     val arguments = input?.writtenTypeArguments.orEmpty()
     val isEntryProperty = parameter.containingDeclaration.fqNameSafe.asString() in MAP_ENTRY_CLASSES
     return when {
-        isEntryProperty -> arguments.getOrNull(parameter.index)?.takeIf { inputClass in MAP_CLASSES }
+        isEntryProperty && inputClass in MAP_CLASSES -> arguments.getOrNull(parameter.index)
         inputClass in ELEMENT_CLASSES -> arguments.singleOrNull()?.typeArgumentFor(parameter, bindingContext)
         else -> null
     }
@@ -153,7 +153,7 @@ private val KtTypeReference.writtenTypeArguments: List<KtTypeReference?>
 
 private val MAP_ENTRY_CLASSES = setOf("kotlin.collections.Map.Entry", "kotlin.collections.MutableMap.MutableEntry")
 
-private val MAP_CLASSES = setOf("kotlin.collections.Map", "kotlin.collections.MutableMap")
+internal val MAP_CLASSES = setOf("kotlin.collections.Map", "kotlin.collections.MutableMap")
 
 private val ELEMENT_CLASSES = setOf(
     "kotlin.collections.Iterable",

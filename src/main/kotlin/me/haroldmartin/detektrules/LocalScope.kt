@@ -2,11 +2,14 @@ package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.com.intellij.psi.PsiElement
 import org.jetbrains.kotlin.psi.KtAnonymousInitializer
+import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
+import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
+import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtProperty
@@ -46,7 +49,16 @@ private fun KtDeclaration.scopeBody(): PsiElement? = when (this) {
 
 // The declaration whose inferred type includes the lambda or anonymous function in whose signature this is.
 private fun KtFunction.exposingDeclaration(reference: KtTypeReference, flow: MutableValueFlow): KtDeclaration? {
-    val declaration = parents.filterIsInstance<KtDeclaration>().firstOrNull { !it.isFunctionValue }
+    val nearest = parents.filterIsInstance<KtDeclaration>().firstOrNull { !it.isFunctionValue }
+    // A local val can name the callback before its block stores it on the receiver it returns.
+    val receiverCall = (nearest as? KtProperty)?.takeIf { it.isLocal && !it.isVar }?.run {
+        parents.takeWhile { it !is KtNamedFunction && it !is KtPropertyAccessor }
+            .filterIsInstance<KtCallExpression>()
+            .firstOrNull { it.receiverBlockStoresCallback(valueExpression, flow) == true }
+    }
+    val declaration = receiverCall?.run {
+        parents.filterIsInstance<KtDeclaration>().firstOrNull { !it.isFunctionValue }
+    } ?: nearest
     val result = when (declaration) {
         is KtProperty -> declaration.valueExpression(flow.bindingContext)
         is KtDeclarationWithBody -> declaration.bodyExpression
@@ -62,6 +74,9 @@ private fun KtFunction.exposingDeclaration(reference: KtTypeReference, flow: Mut
         )
     }
 }
+
+internal val KtFunction.valueExpression: KtExpression
+    get() = (this as? KtFunctionLiteral)?.parent as? KtLambdaExpression ?: this
 
 // A lambda or anonymous function, which is a value rather than a declaration of its own.
 private val KtDeclaration.isFunctionValue: Boolean

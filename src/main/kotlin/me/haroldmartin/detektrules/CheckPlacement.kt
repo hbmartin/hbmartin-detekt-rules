@@ -13,6 +13,7 @@ import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtLoopExpression
 import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtPrefixExpression
+import org.jetbrains.kotlin.psi.KtTryExpression
 import org.jetbrains.kotlin.psi.KtWhenCondition
 import org.jetbrains.kotlin.psi.KtWhenConditionIsPattern
 import org.jetbrains.kotlin.psi.KtWhenConditionWithExpression
@@ -30,17 +31,23 @@ import org.jetbrains.kotlin.resolve.calls.util.getType
 // condition, the use must be reachable only after that condition ran the check.
 internal class CheckPlacement(check: KtElement, private val bindingContext: BindingContext) {
     private val guard = check.guardAbove(BOTH)
+    private val checkRegions = check.conditionalRegions()
     private val regions = guard?.run { owner.conditionalRegions() + setOfNotNull(owner as? KtWhileExpression) }
-        ?: check.conditionalRegions()
+        ?: checkRegions
 
-    fun covers(use: KtElement, useRegions: Set<KtElement>, writtenRepeats: Set<KtElement>): Boolean =
-        useRegions.containsAll(regions) && regions.containsAll(writtenRepeats) &&
-            (guard == null || guard.admits(use, bindingContext))
+    fun covers(use: KtElement, useRegions: Set<KtElement>, writtenRepeats: Set<KtElement>): Boolean {
+        // Offsets already put the check first. Inside the same condition, the use must also be inside every
+        // short-circuited operand containing the check. The outcome of the whole condition is still unknown.
+        val isWithinCondition = guard?.run { condition.isAncestor(use, strict = false) } == true
+        val required = if (isWithinCondition) checkRegions else regions
+        return useRegions.containsAll(required) && required.containsAll(writtenRepeats) &&
+            (isWithinCondition || guard == null || guard.admits(use, bindingContext))
+    }
 }
 
 // A condition a check is part of, and the outcomes of that condition under which the check ran: only `true` for `b` in
 // `a && b`, and only `false` for `b` in `a || b`.
-private class ConditionGuard(val owner: KtElement, val outcomes: Set<Boolean>) {
+private class ConditionGuard(val owner: KtElement, val condition: KtElement, val outcomes: Set<Boolean>) {
     fun admits(use: KtElement, bindingContext: BindingContext): Boolean {
         val reaching = when (owner) {
             is KtIfExpression -> owner.outcomesReaching(use, bindingContext)
@@ -57,6 +64,10 @@ internal fun KtElement.conditionalRegions(): Set<KtElement> = parents.mapNotNull
     when (parent) {
         is KtIfExpression -> {
             listOfNotNull(parent.then, parent.`else`).firstOrNull { it.isAncestor(this, strict = false) }
+        }
+        is KtTryExpression -> {
+            listOfNotNull(parent.tryBlock, parent.finallyBlock?.finalExpression)
+                .firstOrNull { it.isAncestor(this, strict = false) }
         }
         is KtWhenEntry, is KtLoopExpression, is KtCatchClause, is KtDeclarationWithBody -> {
             parent
@@ -106,10 +117,18 @@ private fun KtElement.conditionRoot(outcomes: Set<Boolean>): ConditionGuard? {
         condition is KtWhenConditionIsPattern || (entry.parent as? KtWhenExpression)?.subjectExpression == null
     }
     return when {
-        owner is KtIfExpression && owner.condition == this -> ConditionGuard(owner, outcomes)
-        owner is KtWhileExpression && owner.condition == this -> ConditionGuard(owner, outcomes)
-        condition != null && entry != null -> ConditionGuard(entry, entry.conditionOutcomes(condition, outcomes))
-        else -> null
+        owner is KtIfExpression && owner.condition == this -> {
+            ConditionGuard(owner, this, outcomes)
+        }
+        owner is KtWhileExpression && owner.condition == this -> {
+            ConditionGuard(owner, this, outcomes)
+        }
+        condition != null && entry != null -> {
+            ConditionGuard(entry, condition, entry.conditionOutcomes(condition, outcomes))
+        }
+        else -> {
+            null
+        }
     }
 }
 

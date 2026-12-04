@@ -36,21 +36,24 @@ internal fun KtExpression.outerValueWrapper(): KtExpression? = when (val enclosi
     else -> null
 }
 
-// The operands of a `kotlin.to` call, `a to b` or `a.to(b)`, in the order of the `Pair` it makes.
+// The operands of `a to b`, `a.to(b)`, or the `Pair` constructor, in the order of the components they supply.
 internal fun KtExpression.pairOperands(bindingContext: BindingContext): List<KtExpression?>? {
-    if (this !is KtBinaryExpression && this !is KtQualifiedExpression) return null
-    val selector = (this as? KtQualifiedExpression)?.selectorExpression as? KtCallExpression
-    val name = (selector ?: this).getResolvedCall(bindingContext)
-        ?.run { resultingDescriptor.original.fqNameSafe.asString() }
+    val expression = KtPsiUtil.deparenthesize(this)
+    val selector = (expression as? KtQualifiedExpression)?.selectorExpression as? KtCallExpression
+    val call = (selector ?: expression)?.getResolvedCall(bindingContext)
+    val name = call?.run { resultingDescriptor.original.fqNameSafe.asString() }
     return when {
+        name == "kotlin.Pair.<init>" -> {
+            call.valueArgumentsByIndex?.map { it.arguments.singleOrNull()?.getArgumentExpression() }
+        }
         name != "kotlin.to" -> {
             null
         }
-        this is KtBinaryExpression -> {
-            listOf(left, right)
+        expression is KtBinaryExpression -> {
+            listOf(expression.left, expression.right)
         }
-        this is KtQualifiedExpression -> {
-            listOf(receiverExpression, selector?.valueArguments?.singleOrNull()?.getArgumentExpression())
+        expression is KtQualifiedExpression -> {
+            listOf(expression.receiverExpression, selector?.valueArguments?.singleOrNull()?.getArgumentExpression())
         }
         else -> {
             null

@@ -74,7 +74,7 @@ private fun KtCallExpression.lambdaMayReturnReceiver(flow: MutableValueFlow): Bo
 private fun KtExpression.refersToReceiverOf(function: FunctionDescriptor, flow: MutableValueFlow): Boolean =
     directlyRefersToReceiverOf(function, flow.bindingContext) || sharedImplicitReceiver(flow) == function
 
-private fun KtExpression.directlyRefersToReceiverOf(
+internal fun KtExpression.directlyRefersToReceiverOf(
     function: FunctionDescriptor,
     bindingContext: BindingContext,
 ): Boolean {
@@ -93,22 +93,19 @@ internal fun KtCallExpression.returnsUnchangedReceiver(bindingContext: BindingCo
 internal fun KtCallExpression.returnsOnlyLambdaResult(bindingContext: BindingContext): Boolean =
     resolvedDescriptor(bindingContext)?.run { original.fqNameSafe.asString() } in EXHAUSTIVE_LAMBDA_RESULTS
 
-// An extension let/run cannot return its input, and an also/apply lambda cannot store anything on it, when the lambda
-// never references that input. Destructuring a lambda parameter reads the input's components.
+// An extension let/run cannot return its input when the lambda never references it. A destructuring declaration
+// may read its components, so the callback analysis handles it separately when the receiver is a known Pair.
 internal fun KtCallExpression.ignoresScopeReceiver(bindingContext: BindingContext): Boolean {
     val descriptor = resolvedDescriptor(bindingContext)?.original
     val literal = valueArguments.singleOrNull()?.lambdaLiteral()
         ?.takeIf { lambda -> lambda.valueParameters.all { it.destructuringDeclaration == null } }
     val function = literal?.let { bindingContext[BindingContext.FUNCTION, it] }
     val isScopeFunction = descriptor?.extensionReceiverParameter != null &&
-        descriptor.fqNameSafe.asString() in IGNORABLE_RECEIVER_SCOPE_FUNCTIONS
+        descriptor.fqNameSafe.asString() in SCOPE_FUNCTION_FQ_NAMES
     return isScopeFunction &&
         literal != null && function != null && literal.collectDescendantsOfType<KtExpression>().none { expression ->
             expression.directlyRefersToReceiverOf(function, bindingContext) ||
-                expression.getResolvedCall(bindingContext)?.run {
-                    (extensionReceiver as? ImplicitReceiver)?.declarationDescriptor == function ||
-                        (dispatchReceiver as? ImplicitReceiver)?.declarationDescriptor == function
-                } == true
+                expression.hasImplicitReceiverOf(function, bindingContext)
         }
 }
 
@@ -117,8 +114,6 @@ private val SCOPE_FUNCTION_FQ_NAMES = setOf("kotlin.let", "kotlin.run")
 private val EXHAUSTIVE_LAMBDA_RESULTS = SCOPE_FUNCTION_FQ_NAMES + "kotlin.with"
 
 private val UNCHANGED_RECEIVER_SCOPE_FUNCTIONS = setOf("kotlin.apply", "kotlin.also")
-
-private val IGNORABLE_RECEIVER_SCOPE_FUNCTIONS = SCOPE_FUNCTION_FQ_NAMES + UNCHANGED_RECEIVER_SCOPE_FUNCTIONS
 
 private val RESULT_FORWARDING_FQ_NAMES = SCOPE_FUNCTION_FQ_NAMES + setOf(
     // Standard library.

@@ -1324,10 +1324,59 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
             println(flag && x is MutableList<Int>)
             if (isMutable(x)) x.also { unguarded -> unguarded.clear() }
         }
+        fun sameCondition(old: List<Int>, next: List<Int>, flag: Boolean) {
+            var x = old
+            x = next
+            if (flag && (x is MutableList<Int> && x.also { it.clear() }.isNotEmpty())) println(x)
+        }
+        fun skippedCondition(old: List<Int>, next: List<Int>, flag: Boolean) {
+            var x = old
+            x = next
+            if ((flag || x is MutableList<Int>) && isMutable(x) && x.also { skipped -> skipped.clear() }.isNotEmpty()) {
+                println(x)
+            }
+        }
         """
         val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
         findings.map { it.entity.ktElement?.text } shouldBe List(8) { "MutableList<Int>" } +
-            "also { either -> either.clear() }" + "MutableList<Int>" + "also { unguarded -> unguarded.clear() }"
+            "also { either -> either.clear() }" + "MutableList<Int>" + "also { unguarded -> unguarded.clear() }" +
+            List(2) { "MutableList<Int>" } + "also { skipped -> skipped.clear() }"
+    }
+
+    @Test
+    fun `reports mutable uses when control flow can bypass a short-circuit guard`() {
+        val code = """
+        import kotlin.contracts.ExperimentalContracts
+        import kotlin.contracts.contract
+
+        @OptIn(ExperimentalContracts::class)
+        fun isMutable(items: List<Int>): Boolean {
+            contract { returns(true) implies (items is MutableList<Int>) }
+            return items is MutableList<Int>
+        }
+        fun caught(old: List<Int>, next: List<Int>, flag: () -> Boolean) {
+            var x = old
+            x = next
+            try {
+                if (flag() || x !is MutableList<Int>) return
+                x.also { it.clear() }
+            } catch (_: IllegalStateException) {
+            }
+            if (isMutable(x)) x.also { caught -> caught.clear() }
+        }
+        fun cleanedUp(old: List<Int>, next: List<Int>, flag: Boolean) {
+            var x = old
+            x = next
+            try {
+                if (flag || x !is MutableList<Int>) return
+            } finally {
+                if (isMutable(x)) x.also { cleanup -> cleanup.clear() }
+            }
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe List(3) { "MutableList<Int>" } +
+            "also { caught -> caught.clear() }" + "MutableList<Int>" + "also { cleanup -> cleanup.clear() }"
     }
 
     @Test
@@ -1363,10 +1412,17 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
             run { println(x is MutableList<Int>) }
             if (isMutable(x)) x.also { outside -> outside.clear() }
         }
+        fun captured(old: List<Int>, next: List<Int>) {
+            var x = old
+            if (x is MutableList<Int>) x.also { it.clear() }
+            run { x = next }
+            println(x)
+        }
         """
         val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
         findings.map { it.entity.ktElement?.text } shouldBe List(5) { "MutableList<Int>" } +
-            "also { stale -> stale.clear() }" + "MutableList<Int>" + "also { outside -> outside.clear() }"
+            "also { stale -> stale.clear() }" + "MutableList<Int>" + "also { outside -> outside.clear() }" +
+            "MutableList<Int>"
     }
 
     @Test
@@ -1396,10 +1452,20 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
             items = other
             if (isMutable(items)) items.also { stale -> stale.add(1) }
         }
+        fun conditional(source: List<Int>, flag: Boolean) {
+            var items = source
+            if (flag) {
+                items = items as MutableList<Int>
+                items.also { it.clear() }
+            } else if (isMutable(items)) {
+                items.also { unchecked -> unchecked.clear() }
+            }
+        }
         """
         val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
         findings.map { it.entity.ktElement?.text } shouldBe List(4) { "MutableList<Int>" } +
-            "toMutableList()" + "MutableList<Int>" + "also { stale -> stale.add(1) }"
+            "toMutableList()" + "MutableList<Int>" + "also { stale -> stale.add(1) }" +
+            "MutableList<Int>" + "also { unchecked -> unchecked.clear() }"
     }
 
     @Test
@@ -1515,6 +1581,32 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
     }
 
     @Test
+    fun `uses written map entry types only for standard iteration`() {
+        val code = """
+        fun entries(values: List<Map.Entry<String, MutableList<Int>>>) {
+            values.forEach { it.value.also { it.clear() } }
+        }
+        fun looped(groups: Map<String, MutableList<Int>>) {
+            for (entry in groups) entry.value.also { it.clear() }
+        }
+        fun loopedMutable(groups: MutableMap<String, MutableList<Int>>) {
+            for (entry in groups) entry.value.also { it.clear() }
+        }
+        class Custom {
+            operator fun Map<String, MutableList<Int>>.iterator() = entries.iterator()
+            fun looped(groups: Map<String, MutableList<Int>>) {
+                for (entry in groups) entry.value.also { custom -> custom.clear() }
+            }
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        val reported = findings.map { it.entity.ktElement?.text }
+        val mutableMap = "MutableMap<String, MutableList<Int>>"
+        reported.count { it == mutableMap } shouldBe 1
+        reported.filterNot { it == mutableMap } shouldBe List(5) { "MutableList<Int>" } + "also { custom -> custom.clear() }"
+    }
+
+    @Test
     fun `does not report generic reads whose argument a reported scope call supplied`() {
         val code = """
         class Box<T>(val value: T)
@@ -1531,6 +1623,59 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
             "also { inner -> inner.size }",
             "run { unknown.value }",
             "also { unproven -> unproven.clear() }",
+        )
+    }
+
+    @Test
+    fun `reports uses whose scope call can return an unreported collection`() {
+        val code = """
+        class Box<T>(val value: T)
+        val unknown = buildList { add(Box(mutableListOf(1))) }.single()
+        fun boxed(flag: Boolean) {
+            val box = Box(run { if (flag) mutableListOf(2) else unknown.value })
+            box.value.also { unreported -> unreported.clear() }
+        }
+        fun assigned(flag: Boolean, old: List<Int>) {
+            var items = old
+            println(items is MutableList<Int>)
+            items = run { if (flag) mutableListOf(3) else unknown.value }
+            items.also { replaced -> replaced.clear() }
+        }
+        fun covered(flag: Boolean, old: List<Int>) {
+            var items = old
+            println(items is MutableList<Int>)
+            items = run { if (flag) mutableListOf(4) else old.toMutableList() }
+            items.also { it.clear() }
+        }
+        fun forwarded(flag: Boolean) {
+            val box = Box(unknown.value.let { if (flag) mutableListOf(5) else it })
+            box.value.also { input -> input.clear() }
+        }
+        fun forwardedWith(flag: Boolean) {
+            val box = Box(with(unknown.value) { if (flag) mutableListOf(6) else this })
+            box.value.also { input -> input.clear() }
+        }
+        fun reportedInput(flag: Boolean) {
+            val box = Box(mutableListOf(7).let { if (flag) mutableListOf(8) else it })
+            box.value.also { it.clear() }
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf(
+            "mutableListOf(2)",
+            "also { unreported -> unreported.clear() }",
+            "MutableList<Int>",
+            "mutableListOf(3)",
+            "also { replaced -> replaced.clear() }",
+            "MutableList<Int>",
+            "mutableListOf(4)",
+            "toMutableList()",
+            "mutableListOf(5)",
+            "also { input -> input.clear() }",
+            "mutableListOf(6)",
+            "also { input -> input.clear() }",
+            "mutableListOf(7)",
+            "mutableListOf(8)",
         )
     }
 
@@ -1790,19 +1935,39 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
     @Test
     fun `reports callbacks a destructured let returns or an apply lambda stores on its receiver`() {
         val code = """
-        class Registry<T> {
-            fun register(handler: T) = Unit
+        class Registry<T>(var handler: T? = null) {
+            fun register(callback: T) { handler = callback }
         }
         fun destructured() = ({ picked: MutableList<Int> -> picked.size } to 1).let { (callback, _) -> callback }
         fun ignored() = ({ dropped: MutableList<Int> -> dropped.size } to 1).let { 2 }
         fun registered() = Registry<(MutableList<Int>) -> Unit>().apply {
             register { handled: MutableList<Int> -> handled.clear() }
         }
-        fun unrelated() = Registry<Int>().apply { listOf({ discarded: MutableList<Int> -> discarded.size }) }
+        fun stored() = Registry<(MutableList<Int>) -> Unit>().also { receiver ->
+            val registry = receiver
+            val callback = { stored: MutableList<Int> -> stored.clear() }
+            registry.handler = callback
+        }
+        fun unrelatedAlso() = ({ kept: MutableList<Int> -> kept.size }).also {
+            println(it)
+            listOf({ dropped: MutableList<Int> -> dropped.size })
+        }
+        fun unrelatedApply() = Registry<(MutableList<Int>) -> Int>().apply {
+            println(this)
+            listOf({ dropped: MutableList<Int> -> dropped.size })
+        }
+        fun skipped() = ({ dropped: MutableList<Int> -> dropped.size } to 1).let { (_, number) ->
+            { selected: MutableList<Int> -> selected.size + number }
+        }
+        fun inspected() = Pair({ dropped: MutableList<Int> -> dropped.size }, 1).let { (callback, _) ->
+            println(callback);
+            { selected: MutableList<Int> -> selected.size }
+        }
         """
         val config = TestConfig("allowPrivateAndLocal" to "true")
         val findings = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
-        findings.map { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe listOf("picked", "handled")
+        findings.map { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
+            listOf("picked", "handled", "stored", "kept", "selected", "selected")
     }
 
     @Test
