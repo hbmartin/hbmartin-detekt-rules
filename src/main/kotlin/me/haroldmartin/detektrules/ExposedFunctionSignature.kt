@@ -10,7 +10,6 @@ import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
-import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
@@ -41,7 +40,7 @@ internal fun KtExpression?.exposesSignature(
     exposedType: KotlinType,
     flow: MutableValueFlow,
 ): Boolean {
-    val value = (function as? KtFunctionLiteral)?.parent as? KtLambdaExpression ?: function
+    val value = function.valueExpression
     val functionType = value.getType(flow.bindingContext)
     val writtenType = reference.getAbbreviatedTypeOrType(flow.bindingContext)
     val exposure = this?.exposureOf(value, exposedType, flow) ?: Exposure.Opaque(exposedType)
@@ -137,20 +136,20 @@ private fun KtExpression.exposureOf(value: KtExpression, expectedType: KotlinTyp
         }
     }
 
-// Blocks and branches select their result. Scope functions can also prove that an input is discarded: an also/apply
-// lambda that never touches its receiver, or a let/run whose lambda result cannot be its receiver.
+// Blocks and branches select their result. A scope block can also discard a callback that does not reach its result
+// or the receiver it returns.
 private fun KtExpression.discardsUnreached(value: KtExpression, flow: MutableValueFlow): Boolean = when (this) {
     is KtBlockExpression, is KtIfExpression, is KtWhenExpression, is KtTryExpression -> {
         true
     }
     is KtCallExpression -> {
-        returnsUnchangedReceiver(flow.bindingContext) && ignoresScopeReceiver(flow.bindingContext)
+        receiverBlockStoresCallback(value, flow) == false
     }
     is KtQualifiedExpression -> {
         val selector = selectorExpression as? KtCallExpression
         receiverExpression.isAncestor(value, strict = false) &&
             selector?.returnsOnlyLambdaResult(flow.bindingContext) == true &&
-            selector.ignoresScopeReceiver(flow.bindingContext)
+            (selector.ignoresScopeReceiver(flow.bindingContext) || discardsPairComponent(value, selector, flow))
     }
     else -> {
         false

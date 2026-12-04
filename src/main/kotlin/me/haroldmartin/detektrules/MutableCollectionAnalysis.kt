@@ -1,6 +1,7 @@
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.com.intellij.psi.PsiElement
+import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.descriptors.impl.SyntheticFieldDescriptor
@@ -41,21 +42,34 @@ internal class MutableCollectionAnalysis(
     private val bindingContext: BindingContext,
     private val isPrivateAndLocalAllowed: Boolean,
 ) {
-    // Only values made or cast here count as reported writes, so building a smart-cast index never needs another one.
+    // Write coverage must stay independent of the smart-cast index. The origin walk can follow scope calls
+    // through to their casts or producers, without consulting a smart cast of its own.
     private val valueFlow = MutableValueFlow(bindingContext, ::reportableType) { value ->
-        (value is KtCallExpression || value is KtBinaryExpressionWithTypeRHS) && value.isReportedSource()
+        when (value) {
+            is KtCallExpression -> reportableCallType(value, producerOnly = true) != null
+            is KtBinaryExpressionWithTypeRHS -> value.isReportedSource(emptySet())
+            else -> false
+        }
     }
 
-    fun reportableCallType(expression: KtCallExpression): KotlinType? {
-        val type = expression.reportableCollectionType() ?: return null
-        // A call returning its receiver or its lambda's result returns a collection reported where it was made.
+    fun reportableCallType(
+        expression: KtCallExpression,
+        visiting: Set<KtCallExpression> = emptySet(),
+        producerOnly: Boolean = false,
+    ): KotlinType? {
+        val type = expression.takeUnless { it in visiting }?.reportableCollectionType() ?: return null
         val receiver = expression.getQualifiedExpressionForSelector()
             ?.takeIf { valueFlow.sharesReceiver(expression) }
             ?.receiverExpression
+        val sources = listOfNotNull(receiver) + expression.valueParts(valueFlow)
+        // The write lookup can only prove a call reports directly if there are no other sources to check.
         val isCoveredBySource = expression.sharedImplicitReceiver(valueFlow) != null ||
-            (listOfNotNull(receiver) + expression.valueParts(valueFlow)).asSequence()
-                .flatMap { it.valueSources(valueFlow) }
-                .any { it.isReportedSource() }
+            if (producerOnly) {
+                sources.isNotEmpty()
+            } else {
+                val path = visiting + expression
+                sources.asSequence().flatMap { it.valueSources(valueFlow) }.any { it.isReportedSource(path) }
+            }
         return type.takeUnless { isCoveredBySource }
     }
 
@@ -93,21 +107,30 @@ internal class MutableCollectionAnalysis(
     }
 
     // A value already reported where it was made, declared, or cast, so a call returning it is not reported again.
-    private fun KtExpression.isReportedSource(followOrigin: Boolean = true): Boolean = when (this) {
-        is KtCallExpression -> reportableCollectionType() != null
-        is KtBinaryExpressionWithTypeRHS -> !isCollectionUseAllowed() &&
-            right?.getAbbreviatedTypeOrType(bindingContext)?.isMutableCollection == true
-        is KtThisExpression -> !isCollectionUseAllowed()
-        is KtNameReferenceExpression -> !isCollectionUseAllowed() && isCoveredValue(followOrigin)
-        else -> false
-    }
+    private fun KtExpression.isReportedSource(visiting: Set<KtCallExpression>, followOrigin: Boolean = true): Boolean =
+        when (this) {
+            is KtCallExpression -> reportableCollectionType() != null
+            is KtBinaryExpressionWithTypeRHS -> !isCollectionUseAllowed() &&
+                right?.getAbbreviatedTypeOrType(bindingContext)?.isMutableCollection == true
+            is KtThisExpression -> !isCollectionUseAllowed()
+            is KtNameReferenceExpression -> !isCollectionUseAllowed() && isCoveredValue(visiting, followOrigin)
+            else -> false
+        }
 
-    private fun KtNameReferenceExpression.isCoveredValue(followOrigin: Boolean): Boolean {
+    private fun KtNameReferenceExpression.isCoveredValue(
+        visiting: Set<KtCallExpression>,
+        followOrigin: Boolean,
+    ): Boolean {
         val variable = referencedVariable(bindingContext) ?: return false
         val declaredType = variable.original.returnType
-        // Follow a value back to where it was made only once, so a source's own origin is not searched in turn.
+        // A wrapper covers every value it can supply only if it actually gets a finding. Otherwise the origin walk
+        // must reach a reported source on each path. The call path bounds recursive queries through aliases.
         val isReportedSource = { origin: KtExpression ->
-            followOrigin && origin.isReportedSource(followOrigin = false)
+            followOrigin && if (origin is KtCallExpression) {
+                reportableCallType(origin, visiting) != null
+            } else {
+                origin.isReportedSource(visiting, followOrigin = false)
+            }
         }
         return when {
             declaredType?.isMutableCollection == true -> {
@@ -240,9 +263,12 @@ private fun KtElement.isInsideCollectionBuilder(bindingContext: BindingContext):
 
 // Flexible (platform) types from Java interop are only possibly mutable, so they don't count.
 private val KotlinType.isMutableCollection: Boolean
-    get() = !isFlexible() && (
-        fqNameString?.isMutableCollection == true || supertypes().any { it.fqNameString?.isMutableCollection == true }
-        )
+    get() = !isFlexible() && (hasMutableCollectionClassifier || supertypes().any { it.hasMutableCollectionClassifier })
+
+// A type parameter of a mutable class, such as MutableEntry.value's V, is not itself a mutable classifier.
+private val KotlinType.hasMutableCollectionClassifier: Boolean
+    get() = (constructor.declarationDescriptor as? ClassDescriptor)
+        ?.run { fqNameSafe.asString().isMutableCollection } == true
 
 private val String.isMutableCollection: Boolean
     get() = startsWith("kotlin.collections.") && contains("Mutable")

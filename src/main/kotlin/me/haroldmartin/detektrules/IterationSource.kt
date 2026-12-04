@@ -1,5 +1,6 @@
 package me.haroldmartin.detektrules
 
+import org.jetbrains.kotlin.descriptors.CallableDescriptor
 import org.jetbrains.kotlin.descriptors.ValueParameterDescriptor
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtForExpression
@@ -38,10 +39,14 @@ private fun KtParameter.loopInput(bindingContext: BindingContext): KtExpression?
     val iterator = range?.let { bindingContext[BindingContext.LOOP_RANGE_ITERATOR_RESOLVED_CALL, it] }
     val next = range?.let { bindingContext[BindingContext.LOOP_RANGE_NEXT_RESOLVED_CALL, it] }
     return range.takeIf {
-        iterator?.run { resultingDescriptor.matchesOrOverrides(ITERATORS) } == true &&
+        iterator?.run { resultingDescriptor.isStandardCollectionIterator() } == true &&
             next?.run { resultingDescriptor.matchesOrOverrides(ITERATOR_NEXT) } == true
     }
 }
+
+private fun CallableDescriptor.isStandardCollectionIterator(): Boolean = matchesOrOverrides(ITERATORS) ||
+    original.fqNameSafe.asString() == "kotlin.collections.iterator" &&
+    original.extensionReceiverParameter?.run { type.fqNameString in MAP_CLASSES } == true
 
 private fun ValueParameterDescriptor.lambdaInput(bindingContext: BindingContext): KtExpression? {
     val literal = DescriptorToSourceUtils.descriptorToDeclaration(containingDeclaration) as? KtFunctionLiteral

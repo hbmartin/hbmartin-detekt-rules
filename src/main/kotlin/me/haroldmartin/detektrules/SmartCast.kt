@@ -72,15 +72,16 @@ internal class SmartCastIndex(
             checks.groupBy { it.type }.mapValues { (_, matches) -> matches.sortedBy { it.end } }
         }
 
-    // A write of an already reported value, e.g. `x = x as MutableList<Int>`, cannot bring in an unreported one.
+    // Every assignment requires checking placement. A write of an already reported value does not invalidate a check
+    // that reached the use, but its own cast may have run in a different branch.
     private val writes = declaration.collectDescendantsOfType<KtExpression>()
         .mapNotNull { expression ->
-            expression.writtenVariable(flow.bindingContext)
-                ?.takeUnless { expression.assignsReportedValue(flow, isReportedValue) }
-                ?.let { it to expression }
+            expression.writtenVariable(flow.bindingContext)?.let { it to expression }
         }
         .groupBy({ it.first }, { it.second })
-        .mapValues { (_, expressions) -> Writes(expressions) }
+        .mapValues { (_, expressions) ->
+            Writes(expressions.filterNot { it.assignsReportedValue(flow, isReportedValue) })
+        }
 
     fun covers(reference: KtExpression, path: List<DeclarationDescriptor>, type: KotlinType): Boolean {
         val candidates = checks[path] ?: return false
