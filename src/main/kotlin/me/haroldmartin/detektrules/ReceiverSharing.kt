@@ -145,6 +145,8 @@ private val RESULT_FORWARDING_FQ_NAMES = SCOPE_FUNCTION_FQ_NAMES + setOf(
     "kotlin.text.ifBlank",
     "kotlin.text.fold",
     "kotlin.text.foldIndexed",
+    "kotlin.text.foldRight",
+    "kotlin.text.foldRightIndexed",
     "kotlin.concurrent.withLock",
     "kotlin.concurrent.read",
     "kotlin.concurrent.write",

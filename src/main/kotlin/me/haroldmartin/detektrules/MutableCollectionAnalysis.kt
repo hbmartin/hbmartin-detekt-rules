@@ -102,21 +102,33 @@ internal class MutableCollectionAnalysis(
     private fun KtNameReferenceExpression.isCoveredValue(followOrigin: Boolean): Boolean {
         val variable = referencedVariable(bindingContext) ?: return false
         val declaredType = variable.original.returnType
+        // Follow a value back to where it was made only once, so a source's own origin is not searched in turn.
+        val isReportedOrigin = { origin: KtExpression ->
+            followOrigin && origin.valueSources(valueFlow).any { it.isReportedSource(followOrigin = false) }
+        }
         return when {
-            declaredType?.isMutableCollection == true -> variable.hasReportableDeclaration(followOrigin)
-            hasReportableSmartCast(bindingContext, ::reportableType) -> true
-            else -> followOrigin && declaredType?.isTypeParameter() == true &&
-                constructorPropertySource(variable, bindingContext)?.run {
-                    valueSources(valueFlow).any { it.isReportedSource(followOrigin = false) }
-                } == true
+            declaredType?.isMutableCollection == true -> {
+                variable.hasReportableDeclaration(isReportedOrigin)
+            }
+            hasReportableSmartCast(bindingContext, ::reportableType) -> {
+                true
+            }
+            else -> {
+                declaredType?.isTypeParameter() == true && isCoveredGenericRead(
+                    property = variable,
+                    flow = valueFlow,
+                    reportableType = ::reportableType,
+                    isReportedOrigin = isReportedOrigin,
+                )
+            }
         }
     }
 
     // Inspect the declaration rather than the type at the use site, which may be smart-cast or substituted.
-    private fun VariableDescriptor.hasReportableDeclaration(followOrigin: Boolean): Boolean =
+    private fun VariableDescriptor.hasReportableDeclaration(isReportedOrigin: (KtExpression) -> Boolean): Boolean =
         when (val declaration = DescriptorToSourceUtils.descriptorToDeclaration(this)) {
             is KtProperty -> {
-                declaration.hasReportableDeclaration(followOrigin)
+                declaration.hasReportableDeclaration(isReportedOrigin)
             }
             is KtParameter -> {
                 declaration.typeReference?.let { reportableType(it) != null } != false
@@ -131,14 +143,13 @@ internal class MutableCollectionAnalysis(
             }
         }
 
-    private fun KtProperty.hasReportableDeclaration(followOrigin: Boolean): Boolean {
+    private fun KtProperty.hasReportableDeclaration(isReportedOrigin: (KtExpression) -> Boolean): Boolean {
         val explicitType = declaredTypeReference
         val value = valueExpression(bindingContext)
         return when {
             explicitType != null -> reportableType(explicitType) != null
             value != null -> reportableInferredType(value, this) != null
-            else -> followOrigin && indirectLazyResults(bindingContext).flatMap { it.valueSources(valueFlow) }
-                .any { it.isReportedSource(followOrigin = false) }
+            else -> isCoveredByDelegate(valueFlow, ::reportableType, isReportedOrigin)
         }
     }
 }

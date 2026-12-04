@@ -17,7 +17,6 @@ import org.jetbrains.kotlin.psi.KtLabeledExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtPostfixExpression
-import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtReturnExpression
@@ -107,17 +106,6 @@ private fun KtCallExpression.returnedLambdaResults(bindingContext: BindingContex
     .filter { yieldsResultOf(it, bindingContext) }
     .mapNotNull { it.lambdaLiteral() }
     .flatMap { it.resultExpressions(bindingContext) }
-
-// An indirect standard lazy delegate can still be covered by the result of a known initializer in this file.
-internal fun KtProperty.indirectLazyResults(bindingContext: BindingContext): Sequence<KtExpression> {
-    val call = delegateExpression?.stableInitializer(bindingContext)?.valueCall()
-        ?.takeIf { it.isLazyFactory(bindingContext) && usesStandardLazyGetter(bindingContext) }
-        ?: return emptySequence()
-    return call.valueArguments.asSequence()
-        .filter { call.isLazyInitializer(it, bindingContext) }
-        .mapNotNull { it.lambdaLiteral() }
-        .flatMap { it.resultExpressions(bindingContext).asSequence() }
-}
 
 // This expression and every expression whose value can become its value.
 internal fun KtExpression.valueSources(flow: MutableValueFlow): Sequence<KtExpression> =

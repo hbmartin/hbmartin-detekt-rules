@@ -1,34 +1,27 @@
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
-import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
+import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
+import org.jetbrains.kotlin.descriptors.ValueParameterDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
-import org.jetbrains.kotlin.lexer.KtTokens
-import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
-import org.jetbrains.kotlin.psi.KtBlockExpression
+import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtExpression
-import org.jetbrains.kotlin.psi.KtIfExpression
-import org.jetbrains.kotlin.psi.KtIsExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtNullableType
+import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
-import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtTypeReference
-import org.jetbrains.kotlin.psi.KtWhenConditionIsPattern
-import org.jetbrains.kotlin.psi.KtWhenEntry
-import org.jetbrains.kotlin.psi.KtWhenExpression
+import org.jetbrains.kotlin.psi.KtUserType
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
-import org.jetbrains.kotlin.psi.psiUtil.isAncestor
-import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
+import org.jetbrains.kotlin.resolve.bindingContextUtil.getAbbreviatedTypeOrType
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
-import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
-import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
 import org.jetbrains.kotlin.types.KotlinType
-import org.jetbrains.kotlin.types.checker.KotlinTypeChecker
+import org.jetbrains.kotlin.types.TypeUtils
 
 internal fun KtNameReferenceExpression.referencedVariable(bindingContext: BindingContext): VariableDescriptor? =
     bindingContext[BindingContext.REFERENCE_TARGET, this] as? VariableDescriptor
@@ -42,105 +35,89 @@ internal fun KtExpression.stableInitializer(bindingContext: BindingContext): KtE
     return source?.takeIf { isStable && it.containingFile == containingFile && it.getter == null }?.initializer
 }
 
-// A read of a constructor val can be tied to its argument when the receiver comes from that constructor.
-internal fun KtNameReferenceExpression.constructorPropertySource(
+// The expression a stable val's value was made by, following val aliases a bounded number of steps, since explicitly
+// typed vals can refer to each other.
+internal fun KtExpression.stableOrigin(bindingContext: BindingContext): KtExpression =
+    generateSequence(this) { it.stableInitializer(bindingContext) }.take(MAX_ALIAS_STEPS).lastOrNull() ?: this
+
+private const val MAX_ALIAS_STEPS = 8
+
+// A generic property read, e.g. `box.value` in `class Box<T>(val value: T)`, is covered by the type argument its
+// receiver declares, by a receiver that only reads an existing value, or by a reported origin: the constructor or
+// `to` argument that set it.
+internal fun KtNameReferenceExpression.isCoveredGenericRead(
+    property: VariableDescriptor,
+    flow: MutableValueFlow,
+    reportableType: (KtTypeReference) -> KotlinType?,
+    isReportedOrigin: (KtExpression) -> Boolean,
+): Boolean {
+    val bindingContext = flow.bindingContext
+    return declaredTypeArgument(property, bindingContext)?.let { reportableType(it) != null } == true ||
+        hasImplicitBindingReceiver(bindingContext) ||
+        constructorPropertySource(property, bindingContext)?.let(isReportedOrigin) == true
+}
+
+// A read of a constructor val can be tied to the argument that set it when the receiver comes from that constructor,
+// directly or through stable vals, or from the `to` call that made a `Pair`.
+private fun KtNameReferenceExpression.constructorPropertySource(
     property: VariableDescriptor,
     bindingContext: BindingContext,
 ): KtExpression? {
     val origin = getQualifiedExpressionForSelector()?.run {
-        receiverExpression.stableInitializer(bindingContext) ?: receiverExpression
+        KtPsiUtil.deparenthesize(receiverExpression.stableOrigin(bindingContext))
     }
-    val call = origin?.valueCall()?.getResolvedCall(bindingContext)
-    val constructor = (call?.resultingDescriptor as? ClassConstructorDescriptor)?.takeIf { it.isPrimary }
-        ?: return null
-    val pairIndex = PAIR_PROPERTY_INDICES[property.original.fqNameSafe.asString()]
-        ?.takeIf { constructor.containingDeclaration.fqNameSafe.asString() == "kotlin.Pair" }
-    val parameterIndex = pairIndex
-        ?: constructor.valueParameters.singleOrNull {
-            bindingContext[BindingContext.VALUE_PARAMETER_AS_PROPERTY, it.original]?.original == property.original
-        }?.index
-    return parameterIndex?.takeUnless { property.isVar }?.let { index ->
-        call.valueArgumentsByIndex?.getOrNull(index)?.arguments
+    val owner = property.containingDeclaration as? ClassDescriptor
+    val index = property.constructorParameterIndex(owner, bindingContext) ?: return null
+    val constructorCall = origin?.valueCall()?.getResolvedCall(bindingContext)?.takeIf { call ->
+        val constructor = call.resultingDescriptor as? ClassConstructorDescriptor
+        constructor?.isPrimary == true && constructor.constructedClass.original == owner?.original
+    }
+    return origin?.pairOperands(bindingContext)?.getOrNull(index)
+        ?: constructorCall?.valueArgumentsByIndex
+            ?.getOrNull(index)
+            ?.arguments
             ?.singleOrNull()
             ?.getArgumentExpression()
-    }
 }
 
-private val PAIR_PROPERTY_INDICES = mapOf("kotlin.Pair.first" to 0, "kotlin.Pair.second" to 1)
-
-// Kotlin records the resulting smart-cast type, but not the PSI that established it. Require a dominating test or cast
-// of the same immutable reference. A contract from another scope does not prove that a type reference here reports.
-internal fun KtNameReferenceExpression.hasReportableSmartCast(
+// The primary constructor parameter that declares this val. A class from a library does not record which parameter
+// declares a property, but every primary constructor parameter of a data class, such as `Pair`, is a same-named val.
+private fun VariableDescriptor.constructorParameterIndex(
+    owner: ClassDescriptor?,
     bindingContext: BindingContext,
-    reportableType: (KtTypeReference) -> KotlinType?,
-): Boolean {
-    val reference = getQualifiedExpressionForSelector() ?: this
-    val cast = bindingContext[BindingContext.SMARTCAST, reference] ?: bindingContext[BindingContext.SMARTCAST, this]
-    // K1 can infer a narrowed call receiver, such as an intersection, without recording a SMARTCAST on the expression.
-    val narrowedType = cast?.defaultType ?: (reference.parent as? KtQualifiedExpression)
-        ?.takeIf { it.receiverExpression == reference }
-        ?.selectorExpression
-        ?.getResolvedCall(bindingContext)
-        ?.run { resultingDescriptor.declaredReceiverType }
-        ?: return false
-    return reference.smartCastTypeReferences(bindingContext).mapNotNull(reportableType)
-        .any { KotlinTypeChecker.DEFAULT.isSubtypeOf(narrowedType, it) }
+): Int? {
+    val parameters = owner?.unsubstitutedPrimaryConstructor?.valueParameters.orEmpty()
+    val parameter = parameters.singleOrNull {
+        bindingContext[BindingContext.VALUE_PARAMETER_AS_PROPERTY, it]?.original == original
+    } ?: parameters.singleOrNull { owner?.isData == true && it.name == name }
+    return if (isVar) null else parameter?.index
 }
 
-private fun KtExpression.smartCastTypeReferences(bindingContext: BindingContext): Sequence<KtTypeReference> =
-    parents.flatMap { parent ->
-        when (parent) {
-            is KtIfExpression -> sequenceOf(ifTypeReference(parent, bindingContext)).filterNotNull()
-            is KtWhenEntry -> sequenceOf(whenTypeReference(parent, bindingContext)).filterNotNull()
-            is KtBlockExpression -> precedingCastTypeReferences(parent, bindingContext)
-            else -> emptySequence()
-        }
-    }
-
-private fun KtExpression.ifTypeReference(parent: KtIfExpression, bindingContext: BindingContext): KtTypeReference? {
-    val condition = KtPsiUtil.deparenthesize(parent.condition) as? KtIsExpression ?: return null
-    val matchedBranch = if (condition.isNegated) parent.`else` else parent.then
-    return condition.typeReference.takeIf {
-        matchedBranch?.isAncestor(this, strict = false) == true && sameReference(condition.leftHandSide, bindingContext)
-    }
-}
-
-private fun KtExpression.whenTypeReference(entry: KtWhenEntry, bindingContext: BindingContext): KtTypeReference? {
-    val condition = entry.conditions.singleOrNull() as? KtWhenConditionIsPattern
-    val subject = (entry.parent as? KtWhenExpression)?.subjectExpression
-    return condition?.typeReference.takeIf {
-        condition?.isNegated == false && entry.expression?.isAncestor(this, strict = false) == true &&
-            sameReference(subject, bindingContext)
-    }
-}
-
-private fun KtExpression.precedingCastTypeReferences(
-    block: KtBlockExpression,
+// The type argument the receiver's declared type gives a generic property, e.g. `MutableList<Int>` for `box.value`
+// when `box: Box<MutableList<Int>>`.
+private fun KtNameReferenceExpression.declaredTypeArgument(
+    property: VariableDescriptor,
     bindingContext: BindingContext,
-): Sequence<KtTypeReference> = block.statements.asSequence()
-    .takeWhile { !it.isAncestor(this, strict = false) }
-    .mapNotNull { KtPsiUtil.deparenthesize(it) as? KtBinaryExpressionWithTypeRHS }
-    .filter { it.operationReference.getReferencedNameElementType() == KtTokens.AS_KEYWORD }
-    .filter { sameReference(it.left, bindingContext) }
-    .mapNotNull { it.right }
-
-private fun KtExpression.sameReference(other: KtExpression?, bindingContext: BindingContext): Boolean {
-    val path = stableReferencePath(bindingContext)
-    return path != null && path == other?.stableReferencePath(bindingContext)
+): KtTypeReference? {
+    val parameter = property.original.returnType?.let(TypeUtils::getTypeParameterDescriptorOrNull)
+    val declaration = receiverVariable(bindingContext)?.let(DescriptorToSourceUtils::descriptorToDeclaration)
+    val typeReference = (declaration as? KtCallableDeclaration)?.typeReference
+    val element = typeReference?.typeElement
+    val userType = ((element as? KtNullableType)?.innerType ?: element) as? KtUserType
+    val owner = typeReference?.getAbbreviatedTypeOrType(bindingContext)?.run { constructor.declarationDescriptor }
+    return parameter?.takeIf { owner != null && owner.original == it.containingDeclaration.original }
+        ?.let { userType?.typeArguments?.getOrNull(it.index)?.typeReference }
 }
 
-// Include the receiver path so a test of one instance's property cannot cover a use on a different instance.
-private fun KtExpression.stableReferencePath(bindingContext: BindingContext): List<DeclarationDescriptor>? {
-    val expression = KtPsiUtil.deparenthesize(this)
-    val qualified = expression as? KtQualifiedExpression
-    val selector = (qualified?.selectorExpression ?: expression) as? KtNameReferenceExpression
-    val variable = selector?.referencedVariable(bindingContext)?.takeUnless { it.isVar } ?: return null
-    val implicit = selector.getResolvedCall(bindingContext)?.run {
-        (extensionReceiver ?: dispatchReceiver) as? ImplicitReceiver
-    }
-    return if (qualified != null) {
-        qualified.receiverExpression.stableReferencePath(bindingContext)?.plus(variable.original)
-    } else {
-        listOfNotNull(implicit?.declarationDescriptor, variable.original)
-    }
+// The receiver is `it` or an untyped lambda or loop parameter, a binding that reads a value that already exists.
+private fun KtNameReferenceExpression.hasImplicitBindingReceiver(bindingContext: BindingContext): Boolean {
+    val variable = receiverVariable(bindingContext)
+    val declaration = variable?.let(DescriptorToSourceUtils::descriptorToDeclaration)
+    return declaration == null && variable is ValueParameterDescriptor ||
+        declaration is KtParameter && declaration.typeReference == null
+}
+
+private fun KtNameReferenceExpression.receiverVariable(bindingContext: BindingContext): VariableDescriptor? {
+    val receiver = getQualifiedExpressionForSelector()?.run { KtPsiUtil.deparenthesize(receiverExpression) }
+    return (receiver as? KtNameReferenceExpression)?.referencedVariable(bindingContext)
 }
