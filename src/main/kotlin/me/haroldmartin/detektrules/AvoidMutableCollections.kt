@@ -41,9 +41,11 @@ import org.jetbrains.kotlin.types.KotlinType
  * scopes (function, lambda, accessor, and `init` bodies); a non-private function or property whose
  * inferred type exposes a mutable collection or a callback's mutable signature is still reported. A use
  * through a smart cast is covered by an earlier reportable `is` check or `as` cast in the same declaration
- * when it still refers to the checked value. A generic property read, e.g. `box.value`, is covered by the
- * receiver's declared type argument or a reported constructor or `to` argument that supplies the value.
- * The rule can trace elements from known collection factories through iteration. For standard delegates
+ * when it still refers to the checked value or to a value that was itself reported. A generic property
+ * read, e.g. `box.value`, is covered by the receiver's declared type argument or a reported constructor or
+ * `to` argument that supplies the value. The rule can trace elements through iteration from known
+ * collection factories or from a collection's declared type argument, e.g. `it.value` for
+ * `groups: Map<String, MutableList<Int>>` in `groups.forEach { ... }`. For standard delegates
  * such as `lazyOf` or `Delegates.notNull`, every possible source must identify a reported value or type.
  * When any source is unknown, the rule keeps the reportable use.
  * Platform types from Java interop, e.g. `(MutableList..List)`, are not reported since they are only

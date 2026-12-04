@@ -9,7 +9,8 @@ import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.calls.util.getType
 
-// Each branch must supply a covered value. An unknown leaf or an alias cycle keeps the use-site finding.
+// Each branch must supply a covered value. An unknown leaf or an alias cycle keeps the use-site finding. A cast or
+// scope call that is itself covered covers its value, before looking through it to the value it passes along.
 internal fun KtExpression.allValueOriginsCovered(
     flow: MutableValueFlow,
     aliases: Set<KtExpression> = emptySet(),
@@ -18,8 +19,11 @@ internal fun KtExpression.allValueOriginsCovered(
     val expression = KtPsiUtil.deparenthesize(this) ?: this
     val parts = expression.originAlternatives(flow).filter { it.canSupplyValue(flow.bindingContext) }
     val initializer = expression.stableInitializer(flow.bindingContext)
+    val wrapper = expression as? KtBinaryExpressionWithTypeRHS ?: expression.valueCall()?.takeIf {
+        it.returnsUnchangedReceiver(flow.bindingContext) || it.returnsOnlyLambdaResult(flow.bindingContext)
+    }
     return when {
-        expression is KtBinaryExpressionWithTypeRHS && isCovered(expression) -> {
+        wrapper != null && isCovered(wrapper) -> {
             true
         }
         parts.isNotEmpty() -> {

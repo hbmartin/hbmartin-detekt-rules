@@ -5,14 +5,12 @@ import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
-import org.jetbrains.kotlin.psi.KtCatchClause
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
-import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtIsExpression
 import org.jetbrains.kotlin.psi.KtLoopExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
@@ -22,14 +20,11 @@ import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtTypeReference
 import org.jetbrains.kotlin.psi.KtUnaryExpression
 import org.jetbrains.kotlin.psi.KtWhenConditionIsPattern
-import org.jetbrains.kotlin.psi.KtWhenEntry
 import org.jetbrains.kotlin.psi.KtWhenExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
-import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
-import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
 import org.jetbrains.kotlin.types.KotlinType
@@ -60,13 +55,16 @@ internal fun KtNameReferenceExpression.hasReportableSmartCast(flow: MutableValue
 // One index per declaration. Types and writes are resolved once, with offsets sorted for lookups.
 internal class SmartCastIndex(
     declaration: KtDeclaration,
-    bindingContext: BindingContext,
+    flow: MutableValueFlow,
     reportableType: (KtTypeReference) -> KotlinType?,
+    isReportedValue: (KtExpression) -> Boolean,
 ) {
     private val checks = declaration.collectDescendantsOfType<KtElement> { it.isTypeCheck }
         .mapNotNull { element ->
-            element.typeCheck(bindingContext)?.let { (path, reference) ->
-                reportableType(reference)?.let { Check(path, it, element) }
+            element.typeCheck(flow.bindingContext)?.let { (path, reference) ->
+                reportableType(reference)?.let { type ->
+                    Check(path = path, type = type, element = element, bindingContext = flow.bindingContext)
+                }
             }
         }
         .groupBy { it.path }
@@ -74,10 +72,15 @@ internal class SmartCastIndex(
             checks.groupBy { it.type }.mapValues { (_, matches) -> matches.sortedBy { it.end } }
         }
 
+    // A write of an already reported value, e.g. `x = x as MutableList<Int>`, cannot bring in an unreported one.
     private val writes = declaration.collectDescendantsOfType<KtExpression>()
-        .mapNotNull { expression -> expression.writtenVariable(bindingContext)?.let { it to expression } }
+        .mapNotNull { expression ->
+            expression.writtenVariable(flow.bindingContext)
+                ?.takeUnless { expression.assignsReportedValue(flow, isReportedValue) }
+                ?.let { it to expression }
+        }
         .groupBy({ it.first }, { it.second })
-        .mapValues { (variable, expressions) -> Writes(variable, expressions) }
+        .mapValues { (_, expressions) -> Writes(expressions) }
 
     fun covers(reference: KtExpression, path: List<DeclarationDescriptor>, type: KotlinType): Boolean {
         val candidates = checks[path] ?: return false
@@ -87,66 +90,46 @@ internal class SmartCastIndex(
         }
         val useOffset = reference.textRange.startOffset
         val regions = if (mutations.isEmpty()) emptySet() else reference.conditionalRegions()
-        val writtenLoops = mutations.flatMap { it.loops }.filter { it in regions }.toSet()
+        val writtenRepeats = mutations.flatMap { it.repeats }.filter { it in regions }.toSet()
         return candidates.any { (checked, matches) ->
             val index = matches.binarySearchBy(useOffset) { it.end }.precedingIndex()
             val earlierChecks = matches.subList(0, index + 1).asReversed().asSequence()
             KotlinTypeChecker.DEFAULT.isSubtypeOf(type, checked) && earlierChecks
                 .takeWhile { it.end > lastWrite }
                 .any { check ->
-                    mutations.isEmpty() || regions.containsAll(check.regions) && check.regions.containsAll(writtenLoops)
+                    mutations.isEmpty() || check.placement.covers(reference, regions, writtenRepeats)
                 }
         }
     }
 
-    private class Check(val path: List<DeclarationDescriptor>, val type: KotlinType, element: KtElement) {
+    private class Check(
+        val path: List<DeclarationDescriptor>,
+        val type: KotlinType,
+        element: KtElement,
+        bindingContext: BindingContext,
+    ) {
         val end = element.textRange.endOffset
-        val regions by lazy(LazyThreadSafetyMode.NONE) { element.conditionalRegions() }
+        val placement by lazy(LazyThreadSafetyMode.NONE) { CheckPlacement(element, bindingContext) }
     }
 }
 
 private const val NO_WRITE = -1
 
-private class Writes(variable: DeclarationDescriptor, expressions: List<KtExpression>) {
+// Writes are ordered by their text. A loop or a lambda around a write can run it again after a later use's check, so
+// those are the write's repeat regions.
+private class Writes(expressions: List<KtExpression>) {
     private val offsets = expressions.map { it.textRange.endOffset }.sorted()
-    private val declaration = DescriptorToSourceUtils.descriptorToDeclaration(variable)
-    private val scope = (declaration as? KtElement)?.executionScope()
-    private val hasCapturedWrite = expressions.any { it.executionScope() != scope }
-    val loops = expressions.flatMap { it.parents.filterIsInstance<KtLoopExpression>().toList() }.toSet()
+    val repeats = expressions.flatMap { write ->
+        write.parents.filterIsInstance<KtElement>()
+            .filter { it is KtLoopExpression || it is KtDeclarationWithBody }
+            .toList()
+    }.toSet()
 
-    fun latestBefore(reference: KtExpression): Int {
-        val index = offsets.binarySearch(reference.textRange.startOffset).precedingIndex()
-        val isUnordered = hasCapturedWrite || scope != reference.executionScope()
-        return if (isUnordered) Int.MAX_VALUE else offsets.getOrNull(index) ?: NO_WRITE
-    }
+    fun latestBefore(reference: KtExpression): Int =
+        offsets.getOrNull(offsets.binarySearch(reference.textRange.startOffset).precedingIndex()) ?: NO_WRITE
 }
 
-private fun KtElement.executionScope(): KtDeclarationWithBody? =
-    parents.filterIsInstance<KtDeclarationWithBody>().firstOrNull()
-
 private fun Int.precedingIndex(): Int = if (this >= 0) this else -this - 2
-
-// A check confined to a branch cannot cover a changed value after the branches rejoin.
-private fun KtElement.conditionalRegions(): Set<KtElement> = parents.mapNotNull { parent ->
-    when (parent) {
-        is KtIfExpression -> {
-            listOfNotNull(parent.then, parent.`else`).firstOrNull { it.isAncestor(this, strict = false) }
-        }
-        is KtWhenEntry, is KtLoopExpression, is KtCatchClause -> {
-            parent
-        }
-        is KtBinaryExpression -> {
-            parent.right?.takeIf {
-                parent.operationToken in CONDITIONAL_RIGHT_OPERANDS && it.isAncestor(this, strict = false)
-            }
-        }
-        else -> {
-            null
-        }
-    }
-}.toSet()
-
-private val CONDITIONAL_RIGHT_OPERANDS = setOf(KtTokens.ANDAND, KtTokens.OROR, KtTokens.ELVIS)
 
 private fun KtExpression.writtenVariable(bindingContext: BindingContext): DeclarationDescriptor? {
     val target = when (this) {
@@ -158,6 +141,13 @@ private fun KtExpression.writtenVariable(bindingContext: BindingContext): Declar
         ?.takeIf { it.isVar }
         ?.original
 }
+
+// `x = value`, where every value the right side can supply was reported where it was made or cast.
+private fun KtExpression.assignsReportedValue(
+    flow: MutableValueFlow,
+    isReportedValue: (KtExpression) -> Boolean,
+): Boolean = this is KtBinaryExpression && operationToken == KtTokens.EQ &&
+    right?.allValueOriginsCovered(flow, isCovered = isReportedValue) == true
 
 private val UPDATE_TOKENS = setOf(KtTokens.PLUSPLUS, KtTokens.MINUSMINUS)
 
