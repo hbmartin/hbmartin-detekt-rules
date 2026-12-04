@@ -18,6 +18,7 @@ import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPropertyAccessor
+import org.jetbrains.kotlin.psi.KtPropertyDelegate
 import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtTypeReference
@@ -33,6 +34,7 @@ import org.jetbrains.kotlin.resolve.source.getPsi
 import org.jetbrains.kotlin.types.KotlinType
 import org.jetbrains.kotlin.types.checker.KotlinTypeChecker
 import org.jetbrains.kotlin.types.isFlexible
+import org.jetbrains.kotlin.types.typeUtil.isTypeParameter
 import org.jetbrains.kotlin.types.typeUtil.supertypes
 
 // The rule's reporting and value-flow decisions for a single file.
@@ -58,13 +60,13 @@ internal class MutableCollectionAnalysis(
     fun reportableInferredType(value: KtExpression, declaration: KtNamedDeclaration): KotlinType? {
         val type = value.inferredDeclarationType(bindingContext)?.takeIf { it.isMutableCollection } ?: return null
         val isAllowedScope = isPrivateAndLocalAllowed &&
-            !declaration.isExposed(valueFlow) && value.isInPrivateOrLocalScope(valueFlow)
+            !declaration.isExposed(bindingContext) && value.isInPrivateOrLocalScope(bindingContext)
         return type.takeUnless { isAllowedScope || value.isInsideCollectionBuilder(bindingContext) }
     }
 
     fun reportableType(reference: KtTypeReference): KotlinType? = reference.getAbbreviatedTypeOrType(bindingContext)
         ?.takeIf { it.isMutableCollection }
-        ?.takeUnless { isPrivateAndLocalAllowed && reference.isInPrivateOrLocalScope(valueFlow) }
+        ?.takeUnless { isPrivateAndLocalAllowed && reference.isInPrivateOrLocalScope(bindingContext) }
 
     fun reportableComponentType(entry: KtDestructuringDeclarationEntry): KotlinType? {
         val isImplicitEntry = entry.typeReference == null && entry.nameIdentifier?.text != "_" && !entry.isInParameter
@@ -74,7 +76,7 @@ internal class MutableCollectionAnalysis(
     }
 
     private fun KtElement.isCollectionUseAllowed(): Boolean =
-        isInsideCollectionBuilder(bindingContext) || isPrivateAndLocalAllowed && isInPrivateOrLocalScope(valueFlow)
+        isInsideCollectionBuilder(bindingContext) || isPrivateAndLocalAllowed && isInPrivateOrLocalScope(bindingContext)
 
     private fun KtCallExpression.reportableCollectionType(): KotlinType? {
         val type = getType(bindingContext)
@@ -94,27 +96,52 @@ internal class MutableCollectionAnalysis(
         is KtBinaryExpressionWithTypeRHS -> !isCollectionUseAllowed() &&
             right?.getAbbreviatedTypeOrType(bindingContext)?.isMutableCollection == true
         is KtThisExpression -> !isCollectionUseAllowed()
-        is KtNameReferenceExpression -> !isCollectionUseAllowed() &&
-            (bindingContext[BindingContext.REFERENCE_TARGET, this] as? VariableDescriptor)
-                ?.hasCoveredDeclaration() == true
+        is KtNameReferenceExpression -> !isCollectionUseAllowed() && isCoveredValue()
         else -> false
     }
 
+    // A variable declared mutable is covered when its declaration reports. One that is mutable only through a smart
+    // cast or a type argument, e.g. after `x is MutableList<Int>` or in `Box(mutableListOf(1)).value`, was reported
+    // where that type was written or the collection was made.
+    private fun KtNameReferenceExpression.isCoveredValue(): Boolean {
+        val variable = bindingContext[BindingContext.REFERENCE_TARGET, this] as? VariableDescriptor
+        val declaredType = variable?.run { original.returnType } ?: return false
+        return if (declaredType.isMutableCollection) {
+            variable.hasReportableDeclaration()
+        } else {
+            bindingContext[BindingContext.SMARTCAST, this] != null ||
+                declaredType.isTypeParameter() && getType(bindingContext)?.isMutableCollection == true
+        }
+    }
+
     // Inspect the declaration rather than the type at the use site, which may be smart-cast or substituted.
-    private fun VariableDescriptor.hasCoveredDeclaration(): Boolean = type.isMutableCollection &&
+    private fun VariableDescriptor.hasReportableDeclaration(): Boolean =
         when (val declaration = DescriptorToSourceUtils.descriptorToDeclaration(this)) {
-            is KtProperty -> declaration.hasReportableDeclaration()
-            is KtParameter -> declaration.typeReference?.let { reportableType(it) != null } != false
-            is KtDestructuringDeclarationEntry -> declaration.typeReference?.let { reportableType(it) != null }
-                ?: (reportableComponentType(declaration) != null || declaration.isInParameter)
+            is KtProperty -> {
+                declaration.hasReportableDeclaration()
+            }
+            is KtParameter -> {
+                declaration.typeReference?.let { reportableType(it) != null } != false
+            }
+            is KtDestructuringDeclarationEntry -> {
+                declaration.typeReference?.let { reportableType(it) != null }
+                    ?: (reportableComponentType(declaration) != null || declaration.isInParameter)
+            }
             // Inferred lambda parameters and other implicit bindings still represent an existing collection.
-            else -> this !is PropertyDescriptor
+            else -> {
+                this !is PropertyDescriptor
+            }
         }
 
     private fun KtProperty.hasReportableDeclaration(): Boolean {
-        val explicitType = typeReference ?: getter?.returnTypeReference
-        return explicitType?.let { reportableType(it) != null }
-            ?: (valueExpression?.let { reportableInferredType(it, this) } != null)
+        val explicitType = declaredTypeReference
+        val value = valueExpression(bindingContext)
+        return when {
+            explicitType != null -> reportableType(explicitType) != null
+            value != null -> reportableInferredType(value, this) != null
+            // Another delegate's collection is reported where it is made, unless that scope allows it.
+            else -> delegateExpression?.isCollectionUseAllowed() == false
+        }
     }
 }
 
@@ -129,8 +156,9 @@ private val BUILDER_FUNCTION_FQ_NAMES = setOf(
     "kotlinx.collections.immutable.mutate",
 )
 
-internal val KtProperty.valueExpression: KtExpression?
-    get() = initializer ?: getter?.bodyExpression
+// The expression a property's value comes from: its initializer, a `by lazy { ... }` delegate, or its getter's body.
+internal fun KtProperty.valueExpression(bindingContext: BindingContext): KtExpression? =
+    initializer ?: delegateExpression?.takeIf { it.isLazyDelegate(bindingContext) } ?: getter?.bodyExpression
 
 private fun KtExpression.inferredDeclarationType(bindingContext: BindingContext): KotlinType? =
     when (val declaration = parent) {
@@ -140,8 +168,13 @@ private fun KtExpression.inferredDeclarationType(bindingContext: BindingContext)
             ?.let { bindingContext[BindingContext.FUNCTION, it]?.returnType }
         is KtPropertyAccessor -> declaration.takeIf { it.isInferredExpressionGetter() }
             ?.let { bindingContext[BindingContext.VARIABLE, it.property]?.type }
+        is KtPropertyDelegate -> lazyProperty(bindingContext)?.takeIf { it.declaredTypeReference == null }
+            ?.let { bindingContext[BindingContext.VARIABLE, it]?.type }
         else -> null
     }
+
+private fun KtExpression.lazyProperty(bindingContext: BindingContext): KtProperty? =
+    takeIf { it.isLazyDelegate(bindingContext) }?.parent?.parent as? KtProperty
 
 private fun KtPropertyAccessor.isInferredExpressionGetter(): Boolean =
     isGetter && !hasBlockBody() && returnTypeReference == null &&
@@ -155,6 +188,7 @@ private fun KtExpression.declaredResultType(flow: MutableValueFlow): KtTypeRefer
             property.typeReference ?: property.getter?.takeIf { it.returnsField(flow) }?.returnTypeReference
         }
         is KtParameter -> declaration.takeIf { it.defaultValue == this }?.typeReference
+        is KtPropertyDelegate -> lazyProperty(flow.bindingContext)?.typeReference
         is KtReturnExpression -> declaration.takeIf { it.returnedExpression == this }
             ?.getTargetFunctionDescriptor(flow.bindingContext)
             ?.run { source.getPsi() }

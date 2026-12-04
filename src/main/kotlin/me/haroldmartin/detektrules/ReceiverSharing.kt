@@ -7,6 +7,7 @@ import org.jetbrains.kotlin.descriptors.FunctionDescriptor
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtPropertyDelegate
 import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.ValueArgument
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
@@ -49,6 +50,14 @@ internal fun KtCallExpression.returnsResultOf(argument: ValueArgument, bindingCo
     return typeParameter != null && lambdaTypeParameter == typeParameter
 }
 
+// A `by lazy { ... }` delegate, whose lambda's result is the property's value as if it were the initializer.
+internal fun KtExpression.isLazyDelegate(bindingContext: BindingContext): Boolean = parent is KtPropertyDelegate &&
+    (this as? KtCallExpression)?.resolvedDescriptor(bindingContext)?.run { fqNameSafe.asString() } == LAZY_FQ_NAME
+
+// The value of this call, or of the property it delegates, is the result of the lambda passed as this argument.
+internal fun KtCallExpression.yieldsResultOf(argument: ValueArgument, bindingContext: BindingContext): Boolean =
+    isLazyDelegate(bindingContext) || returnsResultOf(argument, bindingContext)
+
 // `let` and `run` share their receiver when some result of their lambda can be that receiver.
 private fun KtCallExpression.lambdaMayReturnReceiver(flow: MutableValueFlow): Boolean {
     val literal = valueArguments.singleOrNull()?.lambdaLiteral()
@@ -70,19 +79,59 @@ private fun KtExpression.refersToReceiverOf(function: FunctionDescriptor, flow: 
     return target != null && target in receivers || sharedImplicitReceiver(flow) == function
 }
 
+private const val LAZY_FQ_NAME = "kotlin.lazy"
+
 private val SCOPE_FUNCTION_FQ_NAMES = setOf("kotlin.let", "kotlin.run")
 
 private val RESULT_FORWARDING_FQ_NAMES = SCOPE_FUNCTION_FQ_NAMES + setOf(
+    // Standard library.
     "kotlin.with",
     "kotlin.synchronized",
     "kotlin.use",
     "kotlin.io.use",
+    "kotlin.io.useLines",
+    "kotlin.io.path.useLines",
     "kotlin.collections.ifEmpty",
     "kotlin.collections.getOrPut",
     "kotlin.collections.getOrElse",
+    "kotlin.collections.elementAtOrElse",
+    "kotlin.collections.fold",
+    "kotlin.collections.foldIndexed",
+    "kotlin.collections.foldRight",
+    "kotlin.collections.foldRightIndexed",
+    "kotlin.collections.reduce",
+    "kotlin.collections.reduceIndexed",
+    "kotlin.collections.reduceOrNull",
+    "kotlin.collections.reduceIndexedOrNull",
+    "kotlin.collections.reduceRight",
+    "kotlin.collections.reduceRightIndexed",
+    "kotlin.collections.reduceRightOrNull",
+    "kotlin.collections.reduceRightIndexedOrNull",
+    "kotlin.sequences.elementAtOrElse",
+    "kotlin.sequences.fold",
+    "kotlin.sequences.foldIndexed",
+    "kotlin.sequences.reduce",
+    "kotlin.sequences.reduceIndexed",
+    "kotlin.sequences.reduceOrNull",
+    "kotlin.sequences.reduceIndexedOrNull",
     "kotlin.text.ifEmpty",
+    "kotlin.text.ifBlank",
+    "kotlin.concurrent.withLock",
+    "kotlin.concurrent.read",
+    "kotlin.concurrent.write",
+    "kotlin.concurrent.getOrSet",
     "kotlin.getOrElse",
     "kotlin.fold",
+    // kotlinx.coroutines.
+    "kotlinx.coroutines.withContext",
+    "kotlinx.coroutines.coroutineScope",
+    "kotlinx.coroutines.supervisorScope",
+    "kotlinx.coroutines.withTimeout",
+    "kotlinx.coroutines.withTimeoutOrNull",
+    "kotlinx.coroutines.runBlocking",
+    "kotlinx.coroutines.runInterruptible",
+    "kotlinx.coroutines.sync.withLock",
+    "kotlinx.coroutines.sync.withPermit",
 )
 
 private val RECEIVER_SHARING_FQ_NAMES = setOf(
