@@ -35,9 +35,12 @@ import org.jetbrains.kotlin.resolve.source.getPsi
 import org.jetbrains.kotlin.types.KotlinType
 import java.util.IdentityHashMap
 
+// `reportableType` gives a type reference's reported type, and `isReportedValue` tells whether a value is reported
+// where it is made or cast, without following smart casts, which the smart-cast index itself is built for.
 internal class MutableValueFlow(
     val bindingContext: BindingContext,
     private val reportableType: (KtTypeReference) -> KotlinType?,
+    private val isReportedValue: (KtExpression) -> Boolean,
 ) {
     // A private memo cache for one file visit, the one place rule code may hold a mutable collection.
     @Suppress("AvoidMutableCollections")
@@ -49,8 +52,14 @@ internal class MutableValueFlow(
     fun sharesReceiver(expression: KtExpression): Boolean =
         receiverSharing.getOrPut(expression) { expression.computeReceiverSharing(this) }
 
-    fun smartCastIndex(declaration: KtDeclaration): SmartCastIndex =
-        smartCasts.getOrPut(declaration) { SmartCastIndex(declaration, bindingContext, reportableType) }
+    fun smartCastIndex(declaration: KtDeclaration): SmartCastIndex = smartCasts.getOrPut(declaration) {
+        SmartCastIndex(
+            declaration = declaration,
+            flow = this,
+            reportableType = reportableType,
+            isReportedValue = isReportedValue,
+        )
+    }
 }
 
 // How a value moves through expressions, so one collection is reported once however it is wrapped, chosen,

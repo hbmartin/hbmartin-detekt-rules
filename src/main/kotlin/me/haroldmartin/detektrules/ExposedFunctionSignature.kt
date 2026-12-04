@@ -137,17 +137,20 @@ private fun KtExpression.exposureOf(value: KtExpression, expectedType: KotlinTyp
         }
     }
 
-// Blocks and branches select their result. Scope functions can also prove that an input is discarded.
+// Blocks and branches select their result. Scope functions can also prove that an input is discarded: an also/apply
+// lambda that never touches its receiver, or a let/run whose lambda result cannot be its receiver.
 private fun KtExpression.discardsUnreached(value: KtExpression, flow: MutableValueFlow): Boolean = when (this) {
     is KtBlockExpression, is KtIfExpression, is KtWhenExpression, is KtTryExpression -> {
         true
     }
     is KtCallExpression -> {
-        returnsUnchangedReceiver(flow.bindingContext)
+        returnsUnchangedReceiver(flow.bindingContext) && ignoresScopeReceiver(flow.bindingContext)
     }
     is KtQualifiedExpression -> {
+        val selector = selectorExpression as? KtCallExpression
         receiverExpression.isAncestor(value, strict = false) &&
-            (selectorExpression as? KtCallExpression)?.ignoresScopeReceiver(flow.bindingContext) == true
+            selector?.returnsOnlyLambdaResult(flow.bindingContext) == true &&
+            selector.ignoresScopeReceiver(flow.bindingContext)
     }
     else -> {
         false

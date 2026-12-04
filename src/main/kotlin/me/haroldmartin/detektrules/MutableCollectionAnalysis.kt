@@ -41,7 +41,10 @@ internal class MutableCollectionAnalysis(
     private val bindingContext: BindingContext,
     private val isPrivateAndLocalAllowed: Boolean,
 ) {
-    private val valueFlow = MutableValueFlow(bindingContext, ::reportableType)
+    // Only values made or cast here count as reported writes, so building a smart-cast index never needs another one.
+    private val valueFlow = MutableValueFlow(bindingContext, ::reportableType) { value ->
+        (value is KtCallExpression || value is KtBinaryExpressionWithTypeRHS) && value.isReportedSource()
+    }
 
     fun reportableCallType(expression: KtCallExpression): KotlinType? {
         val type = expression.reportableCollectionType() ?: return null

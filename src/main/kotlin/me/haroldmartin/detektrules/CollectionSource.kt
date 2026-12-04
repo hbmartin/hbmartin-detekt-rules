@@ -4,6 +4,7 @@ import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
 import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
+import org.jetbrains.kotlin.descriptors.TypeParameterDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtExpression
@@ -41,8 +42,9 @@ internal fun KtExpression.stableOrigin(bindingContext: BindingContext): KtExpres
 
 internal const val MAX_ALIAS_STEPS = 8
 
-// A generic property read, e.g. `box.value` in `class Box<T>(val value: T)`, is covered by the type argument its
-// receiver declares or by the reported constructor or `to` argument that set it.
+// A generic property read, e.g. `box.value` in `class Box<T>(val value: T)`, is covered by the type argument that the
+// receiver's or the iterated collection's written type gives it, or by the reported constructor or `to` argument that
+// set it.
 internal fun KtNameReferenceExpression.isCoveredGenericRead(
     property: VariableDescriptor,
     flow: MutableValueFlow,
@@ -51,7 +53,14 @@ internal fun KtNameReferenceExpression.isCoveredGenericRead(
 ): Boolean {
     val bindingContext = flow.bindingContext
     val receiver = getQualifiedExpressionForSelector()?.receiverExpression ?: return false
-    return declaredTypeArgument(property, bindingContext)?.let { reportableType(it) != null } == true ||
+    val parameter = property.original.returnType?.let(TypeUtils::getTypeParameterDescriptorOrNull)
+    val writtenArguments = parameter?.let { typeParameter ->
+        listOfNotNull(
+            receiver.declaredTypeReference(bindingContext)?.typeArgumentFor(typeParameter, bindingContext),
+            receiver.iteratedTypeArgument(typeParameter, bindingContext),
+        )
+    }.orEmpty()
+    return writtenArguments.any { reportableType(it) != null } ||
         receiver.constructorPropertySource(property, bindingContext)?.let(isReportedOrigin) == true ||
         receiver.iterationElements(bindingContext)?.let { elements ->
             elements.isNotEmpty() && elements.all { element ->
@@ -99,23 +108,61 @@ private fun VariableDescriptor.constructorParameterIndex(
     return parameter?.index.takeIf { isConstructorVal }
 }
 
-// The type argument the receiver's declared type gives a generic property, e.g. `MutableList<Int>` for `box.value`
-// when `box: Box<MutableList<Int>>`.
-private fun KtNameReferenceExpression.declaredTypeArgument(
-    property: VariableDescriptor,
-    bindingContext: BindingContext,
-): KtTypeReference? {
-    val parameter = property.original.returnType?.let(TypeUtils::getTypeParameterDescriptorOrNull)
-    val declaration = receiverVariable(bindingContext)?.let(DescriptorToSourceUtils::descriptorToDeclaration)
-    val typeReference = (declaration as? KtCallableDeclaration)?.typeReference
-    val element = typeReference?.typeElement
-    val userType = ((element as? KtNullableType)?.innerType ?: element) as? KtUserType
-    val owner = typeReference?.getAbbreviatedTypeOrType(bindingContext)?.run { constructor.declarationDescriptor }
-    return parameter?.takeIf { owner != null && owner.original == it.containingDeclaration.original }
-        ?.let { userType?.typeArguments?.getOrNull(it.index)?.typeReference }
+// The type written in the declaration of the variable this expression names, e.g. `Box<MutableList<Int>>` for `box`.
+private fun KtExpression.declaredTypeReference(bindingContext: BindingContext): KtTypeReference? {
+    val variable = (KtPsiUtil.deparenthesize(this) as? KtNameReferenceExpression)?.referencedVariable(bindingContext)
+    val declaration = variable?.let(DescriptorToSourceUtils::descriptorToDeclaration)
+    return (declaration as? KtCallableDeclaration)?.typeReference
 }
 
-private fun KtNameReferenceExpression.receiverVariable(bindingContext: BindingContext): VariableDescriptor? {
-    val receiver = getQualifiedExpressionForSelector()?.run { KtPsiUtil.deparenthesize(receiverExpression) }
-    return (receiver as? KtNameReferenceExpression)?.referencedVariable(bindingContext)
+// The argument this written type gives a type parameter of its own class, e.g. `MutableList<Int>` for `T` in
+// `Box<MutableList<Int>>`.
+private fun KtTypeReference.typeArgumentFor(
+    parameter: TypeParameterDescriptor,
+    bindingContext: BindingContext,
+): KtTypeReference? {
+    val owner = getAbbreviatedTypeOrType(bindingContext)?.run { constructor.declarationDescriptor }
+    return writtenTypeArguments.getOrNull(parameter.index)
+        ?.takeIf { owner != null && owner.original == parameter.containingDeclaration.original }
 }
+
+// The type argument an iterated collection's written type gives a property of its elements, e.g. `MutableList<Int>`
+// for `it.value` in `boxes.forEach { ... }` with `boxes: List<Box<MutableList<Int>>>`. A map's entries take the map's
+// type arguments, e.g. with `groups: Map<String, MutableList<Int>>`.
+private fun KtExpression.iteratedTypeArgument(
+    parameter: TypeParameterDescriptor,
+    bindingContext: BindingContext,
+): KtTypeReference? {
+    val input = iterationInput(bindingContext)?.declaredTypeReference(bindingContext)
+    val inputClass = input?.getAbbreviatedTypeOrType(bindingContext)?.fqNameString
+    val arguments = input?.writtenTypeArguments.orEmpty()
+    val isEntryProperty = parameter.containingDeclaration.fqNameSafe.asString() in MAP_ENTRY_CLASSES
+    return when {
+        isEntryProperty -> arguments.getOrNull(parameter.index)?.takeIf { inputClass in MAP_CLASSES }
+        inputClass in ELEMENT_CLASSES -> arguments.singleOrNull()?.typeArgumentFor(parameter, bindingContext)
+        else -> null
+    }
+}
+
+private val KtTypeReference.writtenTypeArguments: List<KtTypeReference?>
+    get() {
+        val element = typeElement
+        val userType = ((element as? KtNullableType)?.innerType ?: element) as? KtUserType
+        return userType?.typeArguments.orEmpty().map { it.typeReference }
+    }
+
+private val MAP_ENTRY_CLASSES = setOf("kotlin.collections.Map.Entry", "kotlin.collections.MutableMap.MutableEntry")
+
+private val MAP_CLASSES = setOf("kotlin.collections.Map", "kotlin.collections.MutableMap")
+
+private val ELEMENT_CLASSES = setOf(
+    "kotlin.collections.Iterable",
+    "kotlin.collections.Collection",
+    "kotlin.collections.List",
+    "kotlin.collections.Set",
+    "kotlin.collections.MutableIterable",
+    "kotlin.collections.MutableCollection",
+    "kotlin.collections.MutableList",
+    "kotlin.collections.MutableSet",
+    "kotlin.sequences.Sequence",
+)

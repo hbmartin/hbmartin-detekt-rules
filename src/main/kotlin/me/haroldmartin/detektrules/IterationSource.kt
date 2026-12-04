@@ -17,15 +17,19 @@ import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
 
 // Map an inferred iteration parameter to the elements of a known read-only factory in this file.
 internal fun KtExpression.iterationElements(bindingContext: BindingContext): List<KtExpression>? {
-    val variable = (KtPsiUtil.deparenthesize(this) as? KtNameReferenceExpression)?.referencedVariable(bindingContext)
-    val declaration = variable?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtParameter
-    val input = declaration?.loopInput(bindingContext)
-        ?: (variable as? ValueParameterDescriptor)?.lambdaInput(bindingContext)
-    val call = input?.run { stableOrigin(bindingContext).valueCall() } ?: return null
+    val call = iterationInput(bindingContext)?.run { stableOrigin(bindingContext).valueCall() } ?: return null
     val name = call.resolvedDescriptor(bindingContext)?.run { original.fqNameSafe.asString() }
     val arguments = call.valueArguments
     return arguments.takeIf { name in ELEMENT_FACTORIES && it.all { argument -> argument.getSpreadElement() == null } }
         ?.mapNotNull { it.getArgumentExpression() }
+}
+
+// The collection a `for` loop or a `map`/`forEach` lambda takes this parameter's elements from.
+internal fun KtExpression.iterationInput(bindingContext: BindingContext): KtExpression? {
+    val variable = (KtPsiUtil.deparenthesize(this) as? KtNameReferenceExpression)?.referencedVariable(bindingContext)
+    val declaration = variable?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtParameter
+    return declaration?.loopInput(bindingContext)
+        ?: (variable as? ValueParameterDescriptor)?.lambdaInput(bindingContext)
 }
 
 private fun KtParameter.loopInput(bindingContext: BindingContext): KtExpression? {
