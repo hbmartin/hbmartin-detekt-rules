@@ -38,6 +38,7 @@ internal fun KtExpression.outerValueWrapper(): KtExpression? = when (val enclosi
 
 // The operands of a `kotlin.to` call, `a to b` or `a.to(b)`, in the order of the `Pair` it makes.
 internal fun KtExpression.pairOperands(bindingContext: BindingContext): List<KtExpression?>? {
+    if (this !is KtBinaryExpression && this !is KtQualifiedExpression) return null
     val selector = (this as? KtQualifiedExpression)?.selectorExpression as? KtCallExpression
     val name = (selector ?: this).getResolvedCall(bindingContext)
         ?.run { resultingDescriptor.original.fqNameSafe.asString() }

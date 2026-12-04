@@ -1070,6 +1070,51 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
     }
 
     @Test
+    fun `reports delegate uses with unrelated arguments or uncovered branches`() {
+        val code = """
+        import kotlin.reflect.KProperty
+
+        class Supplier<T>(ignored: Any?, private val produce: () -> T) {
+            operator fun getValue(ref: Any?, property: KProperty<*>): T = produce()
+        }
+        class Box<T>(val value: T)
+        val supplied by Supplier(mutableListOf(1)) { mutableListOf(2) }
+        val suppliedSize = supplied.also { unrelated -> unrelated.clear() }.size
+
+        val choice = (0..1).random() == 0
+        val alternate = buildList { add(lazyOf(mutableListOf(3))) }.single()
+        val partial by if (choice) lazyOf(mutableListOf(4)) else alternate
+        val partialSize = partial.also { partial -> partial.clear() }.size
+        val backing = if (choice) lazyOf(mutableListOf(5)) else lazyOf(mutableListOf(6))
+        val covered by backing.also { }
+        val coveredSize = covered.also { covered -> covered.clear() }.size
+
+        val partlyInitialized by lazy {
+            if (choice) return@lazy mutableListOf(7)
+            buildList { add(Box(mutableListOf(8))) }.single().value
+        }.also { }
+        val partlyInitializedSize = partlyInitialized.also { result -> result.clear() }.size
+        """
+        val strict = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        strict.map { it.entity.ktElement?.text } shouldBe listOf(
+            "mutableListOf(1)",
+            "mutableListOf(2)",
+            "also { unrelated -> unrelated.clear() }",
+            "mutableListOf(4)",
+            "also { partial -> partial.clear() }",
+            "mutableListOf(5)",
+            "mutableListOf(6)",
+            "mutableListOf(7)",
+            "also { result -> result.clear() }",
+        )
+
+        val config = TestConfig("allowPrivateAndLocal" to "true")
+        val permissive = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
+        permissive.map { it.entity.ktElement?.text }.filter { it?.contains("unrelated") == true } shouldBe
+            listOf("also { unrelated -> unrelated.clear() }")
+    }
+
+    @Test
     fun `does not report smart-cast or type argument values again`() {
         val code = """
         fun cast(x: List<Int>) {
@@ -1182,6 +1227,46 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
     }
 
     @Test
+    fun `reports smart casts when earlier checks cover a previous value`() {
+        val code = """
+        import kotlin.contracts.ExperimentalContracts
+        import kotlin.contracts.contract
+
+        @OptIn(ExperimentalContracts::class)
+        fun isMutable(items: List<Int>): Boolean {
+            contract { returns(true) implies (items is MutableList<Int>) }
+            return items is MutableList<Int>
+        }
+        fun replaced(old: List<Int>, next: List<Int>, inspect: Boolean) {
+            var x = old
+            if (inspect) println(x is MutableList<Int>)
+            x = next
+            if (isMutable(x)) x.also { replaced -> replaced.clear() }
+            if (x is MutableList<Int>) x.also { checked -> checked.clear() }
+        }
+        fun loop(old: List<Int>, next: List<Int>, repeat: Boolean) {
+            var x = old
+            println(x is MutableList<Int>)
+            do {
+                if (isMutable(x)) x.also { current -> current.clear() }
+                x = next
+                if (x is MutableList<Int>) x.also { checked -> checked.clear() }
+            } while (repeat)
+        }
+        fun branch(old: List<Int>, next: List<Int>, replace: Boolean) {
+            var x = old
+            if (replace) x = next else println(x is MutableList<Int>)
+            if (isMutable(x)) x.also { selected -> selected.clear() }
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe List(3) { "MutableList<Int>" } +
+            "also { replaced -> replaced.clear() }" + List(2) { "MutableList<Int>" } +
+            "also { current -> current.clear() }" + List(2) { "MutableList<Int>" } +
+            "also { selected -> selected.clear() }"
+    }
+
+    @Test
     fun `reports generic collection uses unless the matching constructor argument reports`() {
         val code = """
         class Box<T>(val marker: Int, val value: T)
@@ -1231,6 +1316,44 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
             "mutableListOf(4)",
             "mutableListOf(5)",
             "also { it.clear() }",
+        )
+    }
+
+    @Test
+    fun `requires a matching reported source for generic iteration and pair reads`() {
+        val code = """
+        class Box<T>(val value: T)
+        val unknown = buildList { add(Box(mutableListOf(1))) }
+        val inferred = unknown.map { it.value.also { inferred -> inferred.clear() }.size }
+        val named = unknown.map { box -> box.value.also { named -> named.clear() }.size }
+        val mixed = listOf(Box(mutableListOf(2)), unknown.single())
+        val some = mixed.map { it.value.also { some -> some.clear() }.size }
+        val known = listOf(Box(mutableListOf(3)))
+        val alias = known
+        val all = alias.map { it.value.also { covered -> covered.clear() }.size }
+        fun loop() {
+            for (box in unknown) box.value.also { unproven -> unproven.clear() }
+            for (box in alias) box.value.also { covered -> covered.clear() }
+        }
+
+        data class Host<T>(val picked: T) {
+            val <R> Pair<R, List<R>>.picked: R get() = second.single()
+            fun usePair() = (mutableListOf(4) to buildList { add(mutableListOf(5)) })
+                .picked.also { extension -> extension.clear() }.size
+        }
+        val pair = (0 to mutableListOf(6)).second.also { covered -> covered.clear() }.size
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe listOf(
+            "also { inferred -> inferred.clear() }",
+            "also { named -> named.clear() }",
+            "mutableListOf(2)",
+            "also { some -> some.clear() }",
+            "mutableListOf(3)",
+            "also { unproven -> unproven.clear() }",
+            "mutableListOf(4)",
+            "also { extension -> extension.clear() }",
+            "mutableListOf(6)",
         )
     }
 
@@ -1456,6 +1579,35 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
         findings.map { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe listOf(
             "mapped", "memoized", "first", "left", "right", "built", "kept",
         )
+    }
+
+    @Test
+    fun `reports exposed callback slots after forwarding and widening`() {
+        val code = """
+        fun factory() = ({ ignored: MutableList<Int> -> ignored.size }).let {
+            { exposed: MutableList<Int> -> exposed.size }
+        }
+        val retained = ({ kept: MutableList<Int> -> kept.size }).also {
+            listOf({ ignoredAction: MutableList<Int> -> ignoredAction.size })
+        }
+        val pair = 1.to(run {
+            listOf({ ignoredPair: MutableList<Int> -> ignoredPair.size });
+            { keptPair: MutableList<Int> -> keptPair.size }
+        })
+        val aliased = ({ forwarded: MutableList<Int> -> forwarded.size }).let { val same = it; same }
+        val receiver = ({ forwardedReceiver: MutableList<Int> -> forwardedReceiver.size }).run { val same = this; same }
+
+        fun <T> widen(f: (T) -> String): (T) -> CharSequence = f
+        fun <T> boxedWiden(f: (T) -> String): List<(T) -> CharSequence> = listOf(f)
+        fun <T, R> eraseResult(f: (T) -> R): (T) -> Any? = f
+        val widened = widen { widened: MutableList<Int> -> widened.toString() }
+        val nested = boxedWiden { nested: MutableList<Int> -> nested.toString() }
+        val erased = eraseResult(fun (value: Int): MutableList<Int> = mutableListOf(value))
+        """
+        val config = TestConfig("allowPrivateAndLocal" to "true")
+        val findings = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
+        findings.map { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
+            listOf("exposed", "kept", "keptPair", "forwarded", "forwardedReceiver", "widened", "nested")
     }
 
     @Test

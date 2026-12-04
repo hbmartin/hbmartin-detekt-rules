@@ -9,6 +9,7 @@ import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCatchClause
 import org.jetbrains.kotlin.psi.KtContainerNode
+import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
@@ -21,6 +22,7 @@ import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtTryExpression
+import org.jetbrains.kotlin.psi.KtTypeReference
 import org.jetbrains.kotlin.psi.KtValueArgument
 import org.jetbrains.kotlin.psi.KtValueArgumentList
 import org.jetbrains.kotlin.psi.KtWhenEntry
@@ -30,15 +32,25 @@ import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.bindingContextUtil.getTargetFunctionDescriptor
 import org.jetbrains.kotlin.resolve.source.getPsi
+import org.jetbrains.kotlin.types.KotlinType
 import java.util.IdentityHashMap
 
-internal class MutableValueFlow(val bindingContext: BindingContext) {
+internal class MutableValueFlow(
+    val bindingContext: BindingContext,
+    private val reportableType: (KtTypeReference) -> KotlinType?,
+) {
     // A private memo cache for one file visit, the one place rule code may hold a mutable collection.
     @Suppress("AvoidMutableCollections")
     private val receiverSharing = IdentityHashMap<KtExpression, Boolean>()
 
+    @Suppress("AvoidMutableCollections")
+    private val smartCasts = IdentityHashMap<KtDeclaration, SmartCastIndex>()
+
     fun sharesReceiver(expression: KtExpression): Boolean =
         receiverSharing.getOrPut(expression) { expression.computeReceiverSharing(this) }
+
+    fun smartCastIndex(declaration: KtDeclaration): SmartCastIndex =
+        smartCasts.getOrPut(declaration) { SmartCastIndex(declaration, bindingContext, reportableType) }
 }
 
 // How a value moves through expressions, so one collection is reported once however it is wrapped, chosen,
@@ -120,7 +132,7 @@ internal fun KtDeclarationWithBody.resultExpressions(bindingContext: BindingCont
     return listOfNotNull(bodyExpression?.takeUnless { hasBlockBody() }) + returned
 }
 
-private fun KtExpression.argumentCall(): Pair<KtCallExpression, KtValueArgument>? {
+internal fun KtExpression.argumentCall(): Pair<KtCallExpression, KtValueArgument>? {
     val outer = generateSequence(this) { it.outerValueWrapper() }.lastOrNull()
     val argument = outer?.parent as? KtValueArgument ?: return null
     val call = ((argument.parent as? KtValueArgumentList)?.parent ?: argument.parent) as? KtCallExpression

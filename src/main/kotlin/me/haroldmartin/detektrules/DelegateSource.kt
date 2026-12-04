@@ -1,50 +1,113 @@
 package me.haroldmartin.detektrules
 
+import org.jetbrains.kotlin.builtins.isBuiltinFunctionalType
+import org.jetbrains.kotlin.descriptors.FunctionDescriptor
+import org.jetbrains.kotlin.descriptors.VariableDescriptorWithAccessors
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtTypeReference
+import org.jetbrains.kotlin.psi.ValueArgument
 import org.jetbrains.kotlin.resolve.BindingContext
-import org.jetbrains.kotlin.resolve.calls.util.getType
+import org.jetbrains.kotlin.resolve.calls.model.ArgumentMatch
+import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
+import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
 import org.jetbrains.kotlin.types.KotlinType
 import org.jetbrains.kotlin.types.checker.KotlinTypeChecker
 
-// A delegated property's value is covered by what its delegate is built from: a standard lazy initializer's result
-// that is a reported origin, or a reported argument or reportable type argument whose type includes the property's
-// type, e.g. `lazyOf(mutableListOf(1))` or `Delegates.notNull<MutableList<Int>>()`.
+// The full delegate expression is the reporting site, even if the factory call is qualified or wrapped.
+internal fun KtProperty.standardLazyDelegate(bindingContext: BindingContext): KtExpression? =
+    delegateExpression?.takeIf {
+        it.valueCall()?.isLazyFactory(bindingContext) == true && usesStandardLazyGetter(bindingContext)
+    }
+
+private fun KtProperty.usesStandardLazyGetter(bindingContext: BindingContext): Boolean =
+    delegateGetter(bindingContext)?.run {
+        fqNameSafe.asString() == "kotlin.getValue" && declaredReceiverType?.fqNameString == "kotlin.Lazy"
+    } == true
+
+private fun KtProperty.delegateGetter(bindingContext: BindingContext): FunctionDescriptor? {
+    val variable = bindingContext[BindingContext.VARIABLE, this] as? VariableDescriptorWithAccessors
+    return variable?.takeIf { bindingContext[BindingContext.PROVIDE_DELEGATE_RESOLVED_CALL, it] == null }
+        ?.getter
+        ?.let { bindingContext[BindingContext.DELEGATED_PROPERTY_RESOLVED_CALL, it] }
+        ?.run { resultingDescriptor.original }
+}
+
+private fun KtCallExpression.isLazyFactory(bindingContext: BindingContext): Boolean =
+    resolvedDescriptor(bindingContext)?.run { original.fqNameSafe.asString() } == LAZY_FACTORY
+
+internal fun KtCallExpression.isLazyInitializer(argument: ValueArgument, bindingContext: BindingContext): Boolean =
+    (getResolvedCall(bindingContext)?.getArgumentMapping(argument) as? ArgumentMatch)
+        ?.run { valueParameter.original.type.isBuiltinFunctionalType } == true
+
+// Check each possible delegate against a factory and getter that establish how it supplies the property's value.
 internal fun KtProperty.isCoveredByDelegate(
     flow: MutableValueFlow,
     reportableType: (KtTypeReference) -> KotlinType?,
-    isReportedOrigin: (KtExpression) -> Boolean,
+    isReportedSource: (KtExpression) -> Boolean,
 ): Boolean {
-    val type = flow.bindingContext[BindingContext.VARIABLE, this]?.type ?: return false
-    return delegateCalls(flow).any { call ->
-        call.lazyInitializerResults(this, flow.bindingContext).any(isReportedOrigin) ||
-            call.valueArguments.asSequence()
-                .mapNotNull { it.getArgumentExpression() }
-                .filter { it.getType(flow.bindingContext)?.let { argument -> type.isSubtypeOf(argument) } == true }
-                .any(isReportedOrigin) ||
-            call.typeArguments.mapNotNull { it.typeReference }
-                .mapNotNull(reportableType)
-                .any { type.isSubtypeOf(it) }
+    val bindingContext = flow.bindingContext
+    val type = bindingContext[BindingContext.VARIABLE, this]?.type ?: return false
+    val hasReadWriteGetter = delegateGetter(bindingContext)?.matchesOrOverrides(READ_WRITE_GETTERS) == true
+    val acceptedFactories = when {
+        usesStandardLazyGetter(bindingContext) -> LAZY_FACTORIES
+        hasReadWriteGetter -> PROPERTY_FACTORIES
+        else -> emptySet()
+    }
+    return acceptedFactories.isNotEmpty() && delegateExpression?.allValueOriginsCovered(flow) { origin ->
+        origin.valueCall()?.isCoveredFactory(
+            flow = flow,
+            acceptedFactories = acceptedFactories,
+            propertyType = type,
+            reportableType = reportableType,
+            isReportedSource = isReportedSource,
+        ) == true
+    } == true
+}
+
+private fun KtCallExpression.isCoveredFactory(
+    flow: MutableValueFlow,
+    acceptedFactories: Set<String>,
+    propertyType: KotlinType,
+    reportableType: (KtTypeReference) -> KotlinType?,
+    isReportedSource: (KtExpression) -> Boolean,
+): Boolean {
+    val bindingContext = flow.bindingContext
+    val call = getResolvedCall(bindingContext)
+    val name = call?.run { resultingDescriptor.original.fqNameSafe.asString() }
+    val typeArgument = typeArguments.singleOrNull()?.typeReference?.let(reportableType)
+    val valueArgument = call?.valueArgumentsByIndex?.firstOrNull()
+        ?.arguments
+        ?.singleOrNull()
+        ?.getArgumentExpression()
+    return name in acceptedFactories && when {
+        typeArgument != null && KotlinTypeChecker.DEFAULT.isSubtypeOf(propertyType, typeArgument) -> {
+            true
+        }
+        name == LAZY_FACTORY -> {
+            val results = lazyResults(bindingContext)
+            results.isNotEmpty() && results.all { it.allValueOriginsCovered(flow, isCovered = isReportedSource) }
+        }
+        else -> {
+            valueArgument?.allValueOriginsCovered(flow, isCovered = isReportedSource) == true
+        }
     }
 }
 
-// The calls a property's delegate can come from, through stable vals, wrappers, and calls that return their receiver,
-// e.g. `lazy { ... }` in `by lazy { ... }.also { }`, or in `by backing` where `val backing = lazy { ... }`.
-private fun KtProperty.delegateCalls(flow: MutableValueFlow): Sequence<KtCallExpression> =
-    delegateExpression?.run { stableOrigin(flow.bindingContext).valueSources(flow).mapNotNull { it.valueCall() } }
-        .orEmpty()
-
-// The results of this `lazy` call's initializer, when it is the property's delegate through Kotlin's standard getter.
-private fun KtCallExpression.lazyInitializerResults(
-    property: KtProperty,
-    bindingContext: BindingContext,
-): Sequence<KtExpression> = valueArguments.asSequence()
-    .filter { isLazyFactory(bindingContext) && property.usesStandardLazyGetter(bindingContext) }
+private fun KtCallExpression.lazyResults(bindingContext: BindingContext): List<KtExpression> = valueArguments
     .filter { isLazyInitializer(it, bindingContext) }
     .mapNotNull { it.lambdaLiteral() }
-    .flatMap { it.resultExpressions(bindingContext).asSequence() }
+    .flatMap { it.resultExpressions(bindingContext) }
+    .filter { it.canSupplyValue(bindingContext) }
 
-private fun KotlinType.isSubtypeOf(supertype: KotlinType): Boolean =
-    KotlinTypeChecker.DEFAULT.isSubtypeOf(this, supertype)
+private const val LAZY_FACTORY = "kotlin.lazy"
+
+private val LAZY_FACTORIES = setOf(LAZY_FACTORY, "kotlin.lazyOf")
+
+private val PROPERTY_FACTORIES = setOf("kotlin.properties.Delegates.observable", "kotlin.properties.Delegates.notNull")
+
+private val READ_WRITE_GETTERS = setOf(
+    "kotlin.properties.ReadWriteProperty.getValue",
+    "kotlin.properties.ReadOnlyProperty.getValue",
+)
