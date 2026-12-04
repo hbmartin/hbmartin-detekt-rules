@@ -4,6 +4,7 @@ import org.jetbrains.kotlin.descriptors.CallableDescriptor
 import org.jetbrains.kotlin.descriptors.CallableMemberDescriptor
 import org.jetbrains.kotlin.descriptors.containingPackage
 import org.jetbrains.kotlin.psi.KtAnnotatedExpression
+import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtExpression
@@ -33,6 +34,27 @@ internal fun KtExpression.outerValueWrapper(): KtExpression? = when (val enclosi
     is KtLabeledExpression -> enclosing
     is KtAnnotatedExpression -> enclosing
     else -> null
+}
+
+// The operands of a `kotlin.to` call, `a to b` or `a.to(b)`, in the order of the `Pair` it makes.
+internal fun KtExpression.pairOperands(bindingContext: BindingContext): List<KtExpression?>? {
+    val selector = (this as? KtQualifiedExpression)?.selectorExpression as? KtCallExpression
+    val name = (selector ?: this).getResolvedCall(bindingContext)
+        ?.run { resultingDescriptor.original.fqNameSafe.asString() }
+    return when {
+        name != "kotlin.to" -> {
+            null
+        }
+        this is KtBinaryExpression -> {
+            listOf(left, right)
+        }
+        this is KtQualifiedExpression -> {
+            listOf(receiverExpression, selector?.valueArguments?.singleOrNull()?.getArgumentExpression())
+        }
+        else -> {
+            null
+        }
+    }
 }
 
 internal fun KtExpression.valueCall(): KtCallExpression? = when (val expression = KtPsiUtil.deparenthesize(this)) {

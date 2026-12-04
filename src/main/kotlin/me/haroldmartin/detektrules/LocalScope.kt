@@ -54,12 +54,12 @@ private fun KtFunction.exposingDeclaration(reference: KtTypeReference, flow: Mut
     }
     val type = declaration?.inferredType(flow.bindingContext)
     return declaration.takeIf {
-        type != null && result?.exposesSignature(
+        type != null && result.exposesSignature(
             function = this,
             reference = reference,
             exposedType = type,
             flow = flow,
-        ) == true
+        )
     }
 }
 
