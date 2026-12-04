@@ -17,6 +17,7 @@ import org.jetbrains.kotlin.psi.KtLabeledExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtPostfixExpression
+import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtReturnExpression
@@ -27,7 +28,6 @@ import org.jetbrains.kotlin.psi.KtWhenEntry
 import org.jetbrains.kotlin.psi.KtWhenExpression
 import org.jetbrains.kotlin.psi.ValueArgument
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
-import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.bindingContextUtil.getTargetFunctionDescriptor
 import org.jetbrains.kotlin.resolve.source.getPsi
@@ -108,6 +108,17 @@ private fun KtCallExpression.returnedLambdaResults(bindingContext: BindingContex
     .mapNotNull { it.lambdaLiteral() }
     .flatMap { it.resultExpressions(bindingContext) }
 
+// An indirect standard lazy delegate can still be covered by the result of a known initializer in this file.
+internal fun KtProperty.indirectLazyResults(bindingContext: BindingContext): Sequence<KtExpression> {
+    val call = delegateExpression?.stableInitializer(bindingContext)?.valueCall()
+        ?.takeIf { it.isLazyFactory(bindingContext) && usesStandardLazyGetter(bindingContext) }
+        ?: return emptySequence()
+    return call.valueArguments.asSequence()
+        .filter { call.isLazyInitializer(it, bindingContext) }
+        .mapNotNull { it.lambdaLiteral() }
+        .flatMap { it.resultExpressions(bindingContext).asSequence() }
+}
+
 // This expression and every expression whose value can become its value.
 internal fun KtExpression.valueSources(flow: MutableValueFlow): Sequence<KtExpression> =
     sequenceOf(this) + valueParts(flow).asSequence().flatMap { it.valueSources(flow) }
@@ -121,9 +132,12 @@ internal fun KtDeclarationWithBody.resultExpressions(bindingContext: BindingCont
     return listOfNotNull(bodyExpression?.takeUnless { hasBlockBody() }) + returned
 }
 
-// Wrappers that pass their inner expression's value through unchanged.
-private val PsiElement.isValueWrapper: Boolean
-    get() = this is KtParenthesizedExpression || this is KtLabeledExpression || this is KtAnnotatedExpression
+private fun KtExpression.argumentCall(): Pair<KtCallExpression, KtValueArgument>? {
+    val outer = generateSequence(this) { it.outerValueWrapper() }.lastOrNull()
+    val argument = outer?.parent as? KtValueArgument ?: return null
+    val call = ((argument.parent as? KtValueArgumentList)?.parent ?: argument.parent) as? KtCallExpression
+    return call?.let { it to argument }
+}
 
 // The function literal passed as this argument, through labels, annotations, and parentheses.
 internal fun ValueArgument.lambdaLiteral(): KtFunctionLiteral? =
@@ -131,7 +145,6 @@ internal fun ValueArgument.lambdaLiteral(): KtFunctionLiteral? =
 
 // The call whose result is this lambda's result, e.g. `run { ... }` or `by lazy { ... }`, but not `forEach { ... }`.
 private fun KtFunctionLiteral.resultCall(bindingContext: BindingContext): KtCallExpression? {
-    val argument = parents.firstOrNull { it !is KtLambdaExpression && !it.isValueWrapper } as? KtValueArgument
-    val call = ((argument?.parent as? KtValueArgumentList)?.parent ?: argument?.parent) as? KtCallExpression
-    return call?.takeIf { argument != null && it.yieldsResultOf(argument, bindingContext) }
+    val (call, argument) = (parent as? KtLambdaExpression)?.argumentCall() ?: return null
+    return call.takeIf { it.yieldsResultOf(argument, bindingContext) }
 }

@@ -3,8 +3,14 @@ package me.haroldmartin.detektrules
 import org.jetbrains.kotlin.descriptors.CallableDescriptor
 import org.jetbrains.kotlin.descriptors.CallableMemberDescriptor
 import org.jetbrains.kotlin.descriptors.containingPackage
+import org.jetbrains.kotlin.psi.KtAnnotatedExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
+import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtLabeledExpression
+import org.jetbrains.kotlin.psi.KtParenthesizedExpression
+import org.jetbrains.kotlin.psi.KtPsiUtil
+import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
@@ -19,6 +25,21 @@ internal fun KtCallExpression.resolvedDescriptor(bindingContext: BindingContext)
 // The function a bound (`list::first`) or unbound (`List<Int>::first`) callable reference resolves to.
 internal fun KtCallableReferenceExpression.resolvedDescriptor(bindingContext: BindingContext): CallableDescriptor? =
     callableReference.getResolvedCall(bindingContext)?.resultingDescriptor
+
+// The enclosing expression for the same call, through wrappers and package qualifiers.
+internal fun KtExpression.outerValueWrapper(): KtExpression? = when (val enclosing = parent) {
+    is KtQualifiedExpression -> enclosing.takeIf { it.selectorExpression == this }
+    is KtParenthesizedExpression -> enclosing
+    is KtLabeledExpression -> enclosing
+    is KtAnnotatedExpression -> enclosing
+    else -> null
+}
+
+internal fun KtExpression.valueCall(): KtCallExpression? = when (val expression = KtPsiUtil.deparenthesize(this)) {
+    is KtCallExpression -> expression
+    is KtQualifiedExpression -> expression.selectorExpression as? KtCallExpression
+    else -> null
+}
 
 // The declared (substituted) receiver of the resolved function. Using the declaration rather than the
 // receiver value handles explicit, implicit, safe-call, smart-cast, and callable reference receivers alike.

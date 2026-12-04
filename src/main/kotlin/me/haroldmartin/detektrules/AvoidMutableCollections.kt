@@ -32,13 +32,16 @@ import org.jetbrains.kotlin.types.KotlinType
  * call's result only for standard library and kotlinx.coroutines calls known to return it, e.g. `run`, `with`,
  * `use`, `getOrElse`, `fold`, or `withContext`; with any other call, such as your own inline helper, the
  * collection is reported both inside the lambda and where the call's result is declared. A `by lazy { ... }`
- * delegate is reported like an initializer. Later uses of an already-reported value, e.g. `source.add(1)` or
+ * delegate using Kotlin's standard `Lazy.getValue` is reported at the delegate expression. Later uses of an
+ * already-reported value, e.g. `source.add(1)` or
  * `source.apply { clear() }`, are not reported again. Expressions inside the standard library
  * collection builders (`buildList`, `buildSet`, and `buildMap`) and kotlinx.collections.immutable's
  * `mutate` are not reported, since their whole purpose is localized mutation that produces a read-only
  * collection. Set `allowPrivateAndLocal` to allow mutable collections in private declarations and local
  * scopes (function, lambda, accessor, and `init` bodies); a non-private function or property whose
- * inferred type is a mutable collection, e.g. `fun make() = mutableListOf(1)`, is still reported.
+ * inferred type exposes a mutable collection or a callback's mutable signature is still reported. The rule
+ * keeps a reportable use when it cannot establish that a smart cast, generic property, or delegate came from
+ * another reportable expression or type.
  * Platform types from Java interop, e.g. `(MutableList..List)`, are not reported since they are only
  * possibly mutable.
  *
