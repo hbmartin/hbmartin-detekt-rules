@@ -6,7 +6,6 @@ import org.jetbrains.kotlin.builtins.getValueParameterTypesFromFunctionType
 import org.jetbrains.kotlin.builtins.isBuiltinFunctionalType
 import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
 import org.jetbrains.kotlin.descriptors.ValueParameterDescriptor
-import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
@@ -56,7 +55,12 @@ internal fun KtExpression?.exposesSignature(
             )
         }
         is Exposure.Opaque -> {
-            exposure.type.includes(functionType)
+            exposure.exposes(
+                function = function,
+                reference = reference,
+                functionType = functionType,
+                writtenType = writtenType,
+            )
         }
         Exposure.Discarded -> {
             false
@@ -80,7 +84,25 @@ private sealed interface Exposure {
     }
 
     // The function value is inside a call or operator the walk cannot follow, which produces this type.
-    data class Opaque(val type: KotlinType) : Exposure
+    class Opaque(private val type: KotlinType) : Exposure {
+        fun exposes(
+            function: KtFunction,
+            reference: KtTypeReference,
+            functionType: KotlinType,
+            writtenType: KotlinType,
+        ): Boolean = type.signatureTypes().any { candidate ->
+            Reached(candidate).exposes(
+                function = function,
+                reference = reference,
+                functionType = functionType,
+                writtenType = writtenType,
+            )
+        }
+
+        private fun KotlinType.signatureTypes(): Sequence<KotlinType> = sequenceOf(this) + arguments.asSequence()
+            .filterNot { it.isStarProjection }
+            .flatMap { it.type.signatureTypes() }
+    }
 
     // The function value is in a statement or condition whose value never becomes the result.
     data object Discarded : Exposure
@@ -97,38 +119,52 @@ private fun KtExpression.exposureOf(value: KtExpression, expectedType: KotlinTyp
             null
         }
         else -> {
-            val routes = valueParts(flow).map { it to expectedType } +
-                nestedResultParts(expectedType, flow.bindingContext)
+            val pair = pairOperands(flow.bindingContext)
+            val routes = if (pair != null) {
+                pair.mapIndexedNotNull { index, part -> expectedType.typeArgument(index)?.let { part?.to(it) } }
+            } else {
+                valueParts(flow).map { it to expectedType } + nestedResultParts(expectedType, flow.bindingContext)
+            }
             val exposures = routes.mapNotNull { (part, type) -> part.exposureOf(value, type, flow) }
             exposures.firstOrNull { it is Exposure.Reached }
                 ?: exposures.firstOrNull { it is Exposure.Opaque }
                 ?: exposures.firstOrNull()
-                ?: if (hasExhaustiveValueParts) Exposure.Discarded else Exposure.Opaque(expectedType)
+                ?: if (pair != null || discardsUnreached(value, flow)) {
+                    Exposure.Discarded
+                } else {
+                    Exposure.Opaque(expectedType)
+                }
         }
     }
 
-// The value parts of a block or branch are every way it produces a value, so anything else in it is discarded.
-private val KtExpression.hasExhaustiveValueParts: Boolean
-    get() = this is KtBlockExpression || this is KtIfExpression || this is KtWhenExpression || this is KtTryExpression
+// Blocks and branches select their result. Scope functions can also prove that an input is discarded.
+private fun KtExpression.discardsUnreached(value: KtExpression, flow: MutableValueFlow): Boolean = when (this) {
+    is KtBlockExpression, is KtIfExpression, is KtWhenExpression, is KtTryExpression -> {
+        true
+    }
+    is KtCallExpression -> {
+        returnsUnchangedReceiver(flow.bindingContext)
+    }
+    is KtQualifiedExpression -> {
+        receiverExpression.isAncestor(value, strict = false) &&
+            (selectorExpression as? KtCallExpression)?.ignoresScopeReceiver(flow.bindingContext) == true
+    }
+    else -> {
+        false
+    }
+}
 
 private fun KtExpression.nestedResultParts(
     expectedType: KotlinType,
     bindingContext: BindingContext,
-): List<Pair<KtExpression, KotlinType>> = when (this) {
-    is KtCallExpression -> {
-        containerParts(expectedType, bindingContext)
-    }
-    is KtBinaryExpression, is KtQualifiedExpression -> {
-        pairParts(expectedType, bindingContext)
-    }
-    else -> {
-        val function = (this as? KtLambdaExpression)?.functionLiteral ?: this as? KtNamedFunction
-        val returnType = expectedType.takeIf { it.isBuiltinFunctionalType }?.getReturnTypeFromFunctionType()
-        if (function != null && returnType != null) {
-            function.resultExpressions(bindingContext).map { it to returnType }
-        } else {
-            emptyList()
-        }
+): List<Pair<KtExpression, KotlinType>> {
+    if (this is KtCallExpression) return containerParts(expectedType, bindingContext)
+    val function = (this as? KtLambdaExpression)?.functionLiteral ?: this as? KtNamedFunction
+    val returnType = expectedType.takeIf { it.isBuiltinFunctionalType }?.getReturnTypeFromFunctionType()
+    return if (function != null && returnType != null) {
+        function.resultExpressions(bindingContext).map { it to returnType }
+    } else {
+        emptyList()
     }
 }
 
@@ -151,15 +187,6 @@ private fun KtCallExpression.containerParts(
         if (expression != null && type != null) expression to type else null
     }
 }
-
-private fun KtExpression.pairParts(
-    expectedType: KotlinType,
-    bindingContext: BindingContext,
-): List<Pair<KtExpression, KotlinType>> = pairOperands(bindingContext).orEmpty()
-    .mapIndexedNotNull { index, expression ->
-        val elementType = expectedType.typeArgument(index)
-        if (expression != null && elementType != null) expression to elementType else null
-    }
 
 private fun ResolvedCall<*>.constructorPropertyType(
     parameter: ValueParameterDescriptor,

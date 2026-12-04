@@ -41,7 +41,7 @@ internal class MutableCollectionAnalysis(
     private val bindingContext: BindingContext,
     private val isPrivateAndLocalAllowed: Boolean,
 ) {
-    private val valueFlow = MutableValueFlow(bindingContext)
+    private val valueFlow = MutableValueFlow(bindingContext, ::reportableType)
 
     fun reportableCallType(expression: KtCallExpression): KotlinType? {
         val type = expression.reportableCollectionType() ?: return null
@@ -103,14 +103,14 @@ internal class MutableCollectionAnalysis(
         val variable = referencedVariable(bindingContext) ?: return false
         val declaredType = variable.original.returnType
         // Follow a value back to where it was made only once, so a source's own origin is not searched in turn.
-        val isReportedOrigin = { origin: KtExpression ->
-            followOrigin && origin.valueSources(valueFlow).any { it.isReportedSource(followOrigin = false) }
+        val isReportedSource = { origin: KtExpression ->
+            followOrigin && origin.isReportedSource(followOrigin = false)
         }
         return when {
             declaredType?.isMutableCollection == true -> {
-                variable.hasReportableDeclaration(isReportedOrigin)
+                variable.hasReportableDeclaration(isReportedSource)
             }
-            hasReportableSmartCast(bindingContext, ::reportableType) -> {
+            hasReportableSmartCast(valueFlow) -> {
                 true
             }
             else -> {
@@ -118,7 +118,7 @@ internal class MutableCollectionAnalysis(
                     property = variable,
                     flow = valueFlow,
                     reportableType = ::reportableType,
-                    isReportedOrigin = isReportedOrigin,
+                    isReportedOrigin = { it.allValueOriginsCovered(valueFlow, isCovered = isReportedSource) },
                 )
             }
         }

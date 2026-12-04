@@ -40,12 +40,12 @@ import org.jetbrains.kotlin.types.KotlinType
  * collection. Set `allowPrivateAndLocal` to allow mutable collections in private declarations and local
  * scopes (function, lambda, accessor, and `init` bodies); a non-private function or property whose
  * inferred type exposes a mutable collection or a callback's mutable signature is still reported. A use
- * through a smart cast is covered by a reportable `is` check or `as` cast of the same value earlier in the
- * same declaration. A generic property read, e.g. `box.value`, is covered by the constructor or `to`
- * argument that set it, or by the type argument its receiver declares. A delegated property is covered by
- * a reported argument or type argument of its delegate, e.g. `lazyOf(mutableListOf(1))` or
- * `Delegates.notNull<MutableList<Int>>()`. Otherwise the rule keeps a reportable use, since it cannot
- * establish that the value was reported elsewhere.
+ * through a smart cast is covered by an earlier reportable `is` check or `as` cast in the same declaration
+ * when it still refers to the checked value. A generic property read, e.g. `box.value`, is covered by the
+ * receiver's declared type argument or a reported constructor or `to` argument that supplies the value.
+ * The rule can trace elements from known collection factories through iteration. For standard delegates
+ * such as `lazyOf` or `Delegates.notNull`, every possible source must identify a reported value or type.
+ * When any source is unknown, the rule keeps the reportable use.
  * Platform types from Java interop, e.g. `(MutableList..List)`, are not reported since they are only
  * possibly mutable.
  *

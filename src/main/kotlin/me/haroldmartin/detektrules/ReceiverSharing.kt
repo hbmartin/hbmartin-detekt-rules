@@ -4,7 +4,6 @@ import org.jetbrains.kotlin.builtins.getReturnTypeFromFunctionType
 import org.jetbrains.kotlin.builtins.isBuiltinFunctionalType
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
 import org.jetbrains.kotlin.descriptors.FunctionDescriptor
-import org.jetbrains.kotlin.descriptors.VariableDescriptorWithAccessors
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
@@ -12,6 +11,7 @@ import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPropertyDelegate
 import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.ValueArgument
+import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.calls.model.ArgumentMatch
@@ -52,30 +52,6 @@ internal fun KtCallExpression.returnsResultOf(argument: ValueArgument, bindingCo
     return typeParameter != null && lambdaTypeParameter == typeParameter
 }
 
-// The full delegate expression is the reporting site, even if the factory call is qualified or wrapped.
-internal fun KtProperty.standardLazyDelegate(bindingContext: BindingContext): KtExpression? =
-    delegateExpression?.takeIf {
-        it.valueCall()?.isLazyFactory(bindingContext) == true && usesStandardLazyGetter(bindingContext)
-    }
-
-internal fun KtProperty.usesStandardLazyGetter(bindingContext: BindingContext): Boolean {
-    val variable = bindingContext[BindingContext.VARIABLE, this] as? VariableDescriptorWithAccessors ?: return false
-    val getter = variable.getter?.let { bindingContext[BindingContext.DELEGATED_PROPERTY_RESOLVED_CALL, it] }
-        ?.run { resultingDescriptor.original }
-    val isLazyGetter = getter?.run {
-        fqNameSafe.asString() == "kotlin.getValue" && declaredReceiverType?.fqNameString == "kotlin.Lazy"
-    }
-    return isLazyGetter == true &&
-        bindingContext[BindingContext.PROVIDE_DELEGATE_RESOLVED_CALL, variable] == null
-}
-
-internal fun KtCallExpression.isLazyFactory(bindingContext: BindingContext): Boolean =
-    resolvedDescriptor(bindingContext)?.run { original.fqNameSafe.asString() } == LAZY_FQ_NAME
-
-internal fun KtCallExpression.isLazyInitializer(argument: ValueArgument, bindingContext: BindingContext): Boolean =
-    (getResolvedCall(bindingContext)?.getArgumentMapping(argument) as? ArgumentMatch)
-        ?.run { valueParameter.original.type.isBuiltinFunctionalType } == true
-
 // The value of this call, or of the property it delegates, is the result of the lambda passed as this argument.
 internal fun KtCallExpression.yieldsResultOf(argument: ValueArgument, bindingContext: BindingContext): Boolean {
     val delegate = generateSequence<KtExpression>(this) { it.outerValueWrapper() }.lastOrNull()
@@ -95,20 +71,50 @@ private fun KtCallExpression.lambdaMayReturnReceiver(flow: MutableValueFlow): Bo
 }
 
 // This is the lambda's parameter or receiver: `it`, a named parameter, `this`, or a call sharing the implicit receiver.
-private fun KtExpression.refersToReceiverOf(function: FunctionDescriptor, flow: MutableValueFlow): Boolean {
-    val bindingContext = flow.bindingContext
+private fun KtExpression.refersToReceiverOf(function: FunctionDescriptor, flow: MutableValueFlow): Boolean =
+    directlyRefersToReceiverOf(function, flow.bindingContext) || sharedImplicitReceiver(flow) == function
+
+private fun KtExpression.directlyRefersToReceiverOf(
+    function: FunctionDescriptor,
+    bindingContext: BindingContext,
+): Boolean {
     val target = when (this) {
         is KtNameReferenceExpression -> bindingContext[BindingContext.REFERENCE_TARGET, this]
         is KtThisExpression -> bindingContext[BindingContext.THIS_REFERENCE_TARGET, instanceReference]
         else -> null
     }
     val receivers = listOfNotNull(function.valueParameters.singleOrNull(), function.extensionReceiverParameter)
-    return target != null && target in receivers || sharedImplicitReceiver(flow) == function
+    return target != null && target in receivers
 }
 
-private const val LAZY_FQ_NAME = "kotlin.lazy"
+internal fun KtCallExpression.returnsUnchangedReceiver(bindingContext: BindingContext): Boolean =
+    resolvedDescriptor(bindingContext)?.run { original.fqNameSafe.asString() } in UNCHANGED_RECEIVER_SCOPE_FUNCTIONS
+
+internal fun KtCallExpression.returnsOnlyLambdaResult(bindingContext: BindingContext): Boolean =
+    resolvedDescriptor(bindingContext)?.run { original.fqNameSafe.asString() } in EXHAUSTIVE_LAMBDA_RESULTS
+
+// An extension let/run cannot return its input when its lambda never references that input.
+internal fun KtCallExpression.ignoresScopeReceiver(bindingContext: BindingContext): Boolean {
+    val descriptor = resolvedDescriptor(bindingContext)?.original
+    val literal = valueArguments.singleOrNull()?.lambdaLiteral()
+    val function = literal?.let { bindingContext[BindingContext.FUNCTION, it] }
+    val isScopeFunction = descriptor?.extensionReceiverParameter != null &&
+        descriptor.fqNameSafe.asString() in SCOPE_FUNCTION_FQ_NAMES
+    return isScopeFunction &&
+        literal != null && function != null && literal.collectDescendantsOfType<KtExpression>().none { expression ->
+            expression.directlyRefersToReceiverOf(function, bindingContext) ||
+                expression.getResolvedCall(bindingContext)?.run {
+                    (extensionReceiver as? ImplicitReceiver)?.declarationDescriptor == function ||
+                        (dispatchReceiver as? ImplicitReceiver)?.declarationDescriptor == function
+                } == true
+        }
+}
 
 private val SCOPE_FUNCTION_FQ_NAMES = setOf("kotlin.let", "kotlin.run")
+
+private val EXHAUSTIVE_LAMBDA_RESULTS = SCOPE_FUNCTION_FQ_NAMES + "kotlin.with"
+
+private val UNCHANGED_RECEIVER_SCOPE_FUNCTIONS = setOf("kotlin.apply", "kotlin.also")
 
 private val RESULT_FORWARDING_FQ_NAMES = SCOPE_FUNCTION_FQ_NAMES + setOf(
     // Standard library.
