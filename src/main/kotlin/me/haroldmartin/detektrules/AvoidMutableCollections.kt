@@ -28,8 +28,11 @@ import org.jetbrains.kotlin.types.KotlinType
  * Findings cover explicit types (of properties, parameters, receivers, and return values), expressions that
  * create or return a mutable collection, and individual untyped declarations that alias an existing mutable
  * value, e.g. `val alias = source`. A call that returns the same value or a view of it, e.g. `also`,
- * `let { it }`, `run { ... }`, or `keys`, shares the original collection. Later uses of an already-reported value,
- * e.g. `source.add(1)` or
+ * `let { it }`, `run { ... }`, or `keys`, shares the original collection. A lambda's result counts as the
+ * call's result only for standard library and kotlinx.coroutines calls known to return it, e.g. `run`, `with`,
+ * `use`, `getOrElse`, `fold`, or `withContext`; with any other call, such as your own inline helper, the
+ * collection is reported both inside the lambda and where the call's result is declared. A `by lazy { ... }`
+ * delegate is reported like an initializer. Later uses of an already-reported value, e.g. `source.add(1)` or
  * `source.apply { clear() }`, are not reported again. Expressions inside the standard library
  * collection builders (`buildList`, `buildSet`, and `buildMap`) and kotlinx.collections.immutable's
  * `mutate` are not reported, since their whole purpose is localized mutation that produces a read-only
@@ -90,7 +93,7 @@ class AvoidMutableCollections(config: Config) : Rule(config) {
 
     override fun visitProperty(property: KtProperty) {
         super.visitProperty(property)
-        property.valueExpression?.reportInferredMutableType(property)
+        property.valueExpression(bindingContext)?.reportInferredMutableType(property)
     }
 
     override fun visitNamedFunction(function: KtNamedFunction) {

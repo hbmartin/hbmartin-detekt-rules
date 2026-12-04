@@ -34,6 +34,7 @@ import org.jetbrains.kotlin.resolve.source.getPsi
 import java.util.IdentityHashMap
 
 internal class MutableValueFlow(val bindingContext: BindingContext) {
+    // A private memo cache for one file visit, the one place rule code may hold a mutable collection.
     @Suppress("AvoidMutableCollections")
     private val receiverSharing = IdentityHashMap<KtExpression, Boolean>()
 
@@ -66,7 +67,8 @@ internal fun KtExpression.enclosingResult(flow: MutableValueFlow): KtExpression?
     else -> lambdaResultCall(enclosing, flow.bindingContext)
 }
 
-// A lambda's body and its `return@label` values are the lambda's result, which a call such as `run` returns.
+// A lambda's body and its `return@label` values are the lambda's result, which a call such as `run` returns
+// and a `by lazy { ... }` delegate makes the property's value.
 private fun KtExpression.lambdaResultCall(enclosing: PsiElement?, bindingContext: BindingContext): KtExpression? =
     when (enclosing) {
         is KtFunctionLiteral -> enclosing.resultCall(bindingContext)
@@ -99,9 +101,10 @@ internal fun KtExpression.valueParts(flow: MutableValueFlow): List<KtExpression>
     else -> emptyList()
 }
 
-// The results of the lambdas whose result this call returns, e.g. `mutableListOf(1)` in `run { mutableListOf(1) }`.
+// The results of the lambdas whose result this call returns or delegates, e.g. `mutableListOf(1)` in
+// `run { mutableListOf(1) }` or `by lazy { mutableListOf(1) }`.
 private fun KtCallExpression.returnedLambdaResults(bindingContext: BindingContext): List<KtExpression> = valueArguments
-    .filter { returnsResultOf(it, bindingContext) }
+    .filter { yieldsResultOf(it, bindingContext) }
     .mapNotNull { it.lambdaLiteral() }
     .flatMap { it.resultExpressions(bindingContext) }
 
@@ -126,9 +129,9 @@ private val PsiElement.isValueWrapper: Boolean
 internal fun ValueArgument.lambdaLiteral(): KtFunctionLiteral? =
     (KtPsiUtil.deparenthesize(getArgumentExpression()) as? KtLambdaExpression)?.functionLiteral
 
-// The call whose result is this lambda's result, e.g. `run { ... }`, but not `forEach { ... }`.
+// The call whose result is this lambda's result, e.g. `run { ... }` or `by lazy { ... }`, but not `forEach { ... }`.
 private fun KtFunctionLiteral.resultCall(bindingContext: BindingContext): KtCallExpression? {
     val argument = parents.firstOrNull { it !is KtLambdaExpression && !it.isValueWrapper } as? KtValueArgument
     val call = ((argument?.parent as? KtValueArgumentList)?.parent ?: argument?.parent) as? KtCallExpression
-    return call?.takeIf { argument != null && it.returnsResultOf(argument, bindingContext) }
+    return call?.takeIf { argument != null && it.yieldsResultOf(argument, bindingContext) }
 }

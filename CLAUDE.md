@@ -26,7 +26,7 @@ A third-party detekt rule set (`HbmartinRuleSet`) published to Maven Central as 
 
 ## Self-lint gotchas
 
-The repo runs its own rules on itself, so rule code can't use `!!`, `as` casts (use `as?`), `.first()`/`.last()`, constant indexing like `xs[0]`, mutable collections, or `lateinit`. Also: `//` comments (not KDoc) on private helpers, at most 2 `return`s per function, multi-line `when` branches need braces on every branch, import `getResolvedCall` from `org.jetbrains.kotlin.resolve.calls.util`.
+The repo runs its own rules on itself, so rule code can't use `!!`, `as` casts (use `as?`), `.first()`/`.last()`, constant indexing like `xs[0]`, mutable collections, or `lateinit`. Also: `//` comments (not KDoc) on private helpers, at most 2 `return`s per function, multi-line `when` branches need braces on every branch, import `getResolvedCall` from `org.jetbrains.kotlin.resolve.calls.util`. The one allowed mutable collection is a private memo cache that lives for a single file visit, behind `@Suppress("AvoidMutableCollections")`, as in `MutableValueFlow`.
 
 ## Test snippets and platform differences
 
