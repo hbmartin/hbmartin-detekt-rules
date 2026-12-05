@@ -53,24 +53,20 @@ internal class MutableCollectionAnalysis(
         }
     }
 
-    // A private memo cache for one file visit. A call whose type is still being worked out counts as unreported, which
-    // breaks cycles through aliases and generic reads, so each call's sources are searched only once.
-    @Suppress("AvoidMutableCollections")
-    private val callTypes = IdentityHashMap<KtCallExpression, KotlinType?>()
+    private val callTypes = CallTypeCache { expression ->
+        expression.reportableCollectionType()?.takeUnless {
+            expression.isCoveredBySource(valueFlow) { source -> source.isReportedSource() }
+        }
+    }
 
     // The write lookup can only prove a call reports directly if there are no other sources to check, so it never
     // searches them and needs no cache.
-    fun reportableCallType(expression: KtCallExpression, isProducerOnly: Boolean = false): KotlinType? {
-        val isCached = !isProducerOnly && callTypes.containsKey(expression)
-        if (isCached) return callTypes[expression]
-
-        if (!isProducerOnly) callTypes[expression] = null
-        val type = expression.reportableCollectionType()?.takeUnless {
-            expression.isCoveredBySource(valueFlow) { source -> isProducerOnly || source.isReportedSource() }
+    fun reportableCallType(expression: KtCallExpression, isProducerOnly: Boolean = false): KotlinType? =
+        if (isProducerOnly) {
+            expression.reportableCollectionType()?.takeUnless { expression.isCoveredBySource(valueFlow) { true } }
+        } else {
+            callTypes.resolve(expression)
         }
-        if (!isProducerOnly) callTypes[expression] = type
-        return type
-    }
 
     fun reportableInferredType(value: KtExpression, declaration: KtNamedDeclaration): KotlinType? {
         val type = value.inferredDeclarationType(bindingContext)?.takeIf { it.isMutableCollection } ?: return null
@@ -130,12 +126,10 @@ internal class MutableCollectionAnalysis(
         // The it/this a forwarding scope call returns stands for its input, which may have no finding of its own. On
         // its own, only a reported check that narrowed it, or a reported type written on it, covers it.
         val isReportedInput = { input: KtExpression ->
-            val reference = (input as? KtNameReferenceExpression)
-                ?.takeIf { followOrigin && !it.isCollectionUseAllowed() }
-            val parameter = reference?.referencedVariable(bindingContext)
-                ?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtParameter
-            reference != null &&
-                (reference.hasReportableSmartCast(valueFlow) || parameter?.typeReference?.let(::reportableType) != null)
+            val reference = (input as? KtNameReferenceExpression)?.referencedVariable(bindingContext)
+            val parameter = reference?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtParameter
+            followOrigin && !input.isCollectionUseAllowed() &&
+                (input.hasReportableSmartCast(valueFlow) || parameter?.typeReference?.let(::reportableType) != null)
         }
         return when {
             declaredType?.isMutableCollection == true -> {
@@ -187,6 +181,33 @@ internal class MutableCollectionAnalysis(
             explicitType != null -> reportableType(explicitType) != null
             value != null -> reportableInferredType(value, this) != null
             else -> isCoveredByDelegate(valueFlow, ::reportableType, isReportedOrigin)
+        }
+    }
+}
+
+// An active call counts as unreported to break a cycle for the current walk. Its callers can observe that
+// provisional answer, so none of those active queries can settle a cached result.
+private class CallTypeCache(private val evaluate: (KtCallExpression) -> KotlinType?) {
+    @Suppress("AvoidMutableCollections")
+    private val settled = IdentityHashMap<KtCallExpression, KotlinType?>()
+
+    @Suppress("AvoidMutableCollections")
+    private val active = IdentityHashMap<KtCallExpression, Boolean>()
+
+    fun resolve(expression: KtCallExpression): KotlinType? {
+        if (settled.containsKey(expression)) return settled[expression]
+        return if (active.containsKey(expression)) {
+            active.replaceAll { _, _ -> true }
+            null
+        } else {
+            active[expression] = false
+            try {
+                val type = evaluate(expression)
+                if (active[expression] == false) settled[expression] = type
+                type
+            } finally {
+                active.remove(expression)
+            }
         }
     }
 }

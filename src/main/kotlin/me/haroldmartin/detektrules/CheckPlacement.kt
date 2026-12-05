@@ -13,6 +13,7 @@ import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtLoopExpression
 import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtPrefixExpression
+import org.jetbrains.kotlin.psi.KtSafeQualifiedExpression
 import org.jetbrains.kotlin.psi.KtTryExpression
 import org.jetbrains.kotlin.psi.KtWhenCondition
 import org.jetbrains.kotlin.psi.KtWhenConditionIsPattern
@@ -77,6 +78,9 @@ internal fun KtElement.conditionalRegions(): Set<KtElement> = parents.mapNotNull
         }
         is KtTryExpression -> {
             parent.tryBlock.takeIf { it.isAncestor(this, strict = false) }
+        }
+        is KtSafeQualifiedExpression -> {
+            parent.selectorExpression?.takeIf { it.isAncestor(this, strict = false) }
         }
         is KtWhenEntry, is KtLoopExpression, is KtCatchClause, is KtDeclarationWithBody -> {
             parent

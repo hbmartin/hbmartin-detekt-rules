@@ -31,7 +31,7 @@ import org.jetbrains.kotlin.types.KotlinType
 import org.jetbrains.kotlin.types.checker.KotlinTypeChecker
 
 // Kotlin records the resulting type. Look for an earlier reportable check of the same value in this declaration.
-internal fun KtNameReferenceExpression.hasReportableSmartCast(flow: MutableValueFlow): Boolean {
+internal fun KtExpression.hasReportableSmartCast(flow: MutableValueFlow): Boolean {
     val bindingContext = flow.bindingContext
     val reference = getQualifiedExpressionForSelector() ?: this
     val path = reference.stableReferencePath(bindingContext)
@@ -184,8 +184,17 @@ private fun KtWhenExpression.subjectPath(bindingContext: BindingContext): List<D
 // `var` is smart cast only while it is stable, but a `var` property never is.
 private fun KtExpression.stableReferencePath(bindingContext: BindingContext): List<DeclarationDescriptor>? {
     val expression = KtPsiUtil.deparenthesize(this)
-    val qualified = expression as? KtQualifiedExpression
-    val selector = (qualified?.selectorExpression ?: expression) as? KtNameReferenceExpression
+    return if (expression is KtThisExpression) {
+        bindingContext[BindingContext.THIS_REFERENCE_TARGET, expression.instanceReference]
+            ?.run { listOf(containingDeclaration) }
+    } else {
+        expression?.variableReferencePath(bindingContext)
+    }
+}
+
+private fun KtExpression.variableReferencePath(bindingContext: BindingContext): List<DeclarationDescriptor>? {
+    val qualified = this as? KtQualifiedExpression
+    val selector = (qualified?.selectorExpression ?: this) as? KtNameReferenceExpression
     val variable = selector?.referencedVariable(bindingContext)
         ?.takeUnless { it.isVar && it is PropertyDescriptor }
         ?: return null
@@ -193,15 +202,8 @@ private fun KtExpression.stableReferencePath(bindingContext: BindingContext): Li
         (extensionReceiver ?: dispatchReceiver) as? ImplicitReceiver
     }
     return if (qualified != null) {
-        qualified.receiverExpression.receiverPath(bindingContext)?.plus(variable.original)
+        qualified.receiverExpression.stableReferencePath(bindingContext)?.plus(variable.original)
     } else {
         listOfNotNull(implicit?.declarationDescriptor, variable.original)
     }
 }
-
-// An explicit `this` names the declaration whose receiver it is, as an implicit receiver does.
-private fun KtExpression.receiverPath(bindingContext: BindingContext): List<DeclarationDescriptor>? =
-    (KtPsiUtil.deparenthesize(this) as? KtThisExpression)
-        ?.let { bindingContext[BindingContext.THIS_REFERENCE_TARGET, it.instanceReference]?.containingDeclaration }
-        ?.let(::listOf)
-        ?: stableReferencePath(bindingContext)
