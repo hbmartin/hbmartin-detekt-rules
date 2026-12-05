@@ -1,5 +1,6 @@
 package me.haroldmartin.detektrules
 
+import org.jetbrains.kotlin.builtins.isBuiltinFunctionalType
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtExpression
@@ -16,6 +17,8 @@ import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 import org.jetbrains.kotlin.resolve.calls.model.VariableAsFunctionResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
+import org.jetbrains.kotlin.resolve.scopes.receivers.ExpressionReceiver
+import org.jetbrains.kotlin.util.OperatorNameConventions
 
 // A nested callable contributes its effects when it can run, or when the result retains it for later execution.
 internal class CallbackExecution(
@@ -56,21 +59,22 @@ internal class CallbackExecution(
         seeds.forEach { activate(it) }
     }
 
+    // Any call may run the functions it is given, unless it is known not to run them now, e.g. `lazy` or `repeat(0)`.
     private fun KtCallExpression.invokedBodies(): List<KtFunction> {
         val call = getResolvedCall(bindingContext) ?: return emptyList()
         val descriptor = call.resultingDescriptor.original
         val called = DescriptorToSourceUtils.descriptorToDeclaration(descriptor) as? KtNamedFunction
         val callee = (calleeExpression as? KtNameReferenceExpression)?.takeIf { call is VariableAsFunctionResolvedCall }
-        val invokedValue = callee?.callableBodies().orEmpty()
+        // `install.invoke()` runs the function value it is called on.
+        val invokedReceiver = (call.dispatchReceiver as? ExpressionReceiver)
+            ?.takeIf { descriptor.name == OperatorNameConventions.INVOKE && it.type.isBuiltinFunctionalType }
+            ?.expression
         val name = descriptor.fqNameSafe.asString()
-        val arguments = valueArguments.filter { argument ->
-            name in IMMEDIATE_CALLBACK_CALLS || returnsResultOf(argument, bindingContext)
-        }
         val isEmptyRepeat = name == "kotlin.repeat" &&
             valueArguments.firstOrNull()?.getArgumentExpression()?.integerValue(bindingContext)?.let { it <= 0 } == true
-        return listOfNotNull(called?.takeIf { it in bodies }) + invokedValue + arguments
-            .filterNot { isEmptyRepeat }
-            .flatMap { it.getArgumentExpression().callableBodies() }
+        val arguments = valueArguments.takeUnless { name in DEFERRED_CALLBACK_CALLS || isEmptyRepeat }.orEmpty()
+        return listOfNotNull(called?.takeIf { it in bodies }) + callee.callableBodies() +
+            invokedReceiver.callableBodies() + arguments.flatMap { it.getArgumentExpression().callableBodies() }
     }
 
     private fun KtExpression?.callableBodies(): Set<KtFunction> {
@@ -113,14 +117,7 @@ internal class CallbackExecution(
 private fun KtFunction.retainedValue(): KtExpression =
     parent?.parent?.parent as? KtObjectLiteralExpression ?: valueExpression
 
-private val IMMEDIATE_CALLBACK_CALLS = setOf(
-    "kotlin.also",
-    "kotlin.apply",
-    "kotlin.repeat",
-    "kotlin.runCatching",
-    "kotlin.collections.forEach",
-    "kotlin.sequences.forEach",
-)
+private val DEFERRED_CALLBACK_CALLS = setOf("kotlin.lazy")
 
 internal class CallbackGraph(edges: Sequence<Transfer>) {
     private val distinct = edges.filter { (source, destination) -> source != destination }.distinct().toList()

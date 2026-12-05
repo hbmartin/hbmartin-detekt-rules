@@ -85,16 +85,32 @@ internal class CallbackReferences(file: KtFile, private val flow: MutableValueFl
     }
 }
 
+// A compound reassignment such as `x += y` binds `x` to the operator's result, like `x = x + y`.
 internal fun KtExpression.localBinding(bindingContext: BindingContext): VariableDescriptor? = when (this) {
-    is KtProperty -> bindingContext[BindingContext.VARIABLE, this]?.takeIf { isLocal }
-    is KtBinaryExpression -> writtenLocal(bindingContext)?.takeIf { operationToken == KtTokens.EQ }
-    else -> null
+    is KtProperty -> {
+        bindingContext[BindingContext.VARIABLE, this]?.takeIf { isLocal }
+    }
+    is KtBinaryExpression -> {
+        writtenLocal(bindingContext)?.takeIf {
+            operationToken == KtTokens.EQ || bindingContext[BindingContext.VARIABLE_REASSIGNMENT, this] == true
+        }
+    }
+    else -> {
+        null
+    }
 }
 
+// The expression whose value a binding holds. For `x += y` that is the whole expression.
 internal fun KtExpression.boundValue(): KtExpression? = when (this) {
-    is KtProperty -> initializer
-    is KtBinaryExpression -> right.takeIf { operationToken == KtTokens.EQ }
-    else -> null
+    is KtProperty -> {
+        initializer
+    }
+    is KtBinaryExpression -> {
+        if (operationToken == KtTokens.EQ) right else takeIf { operationToken in KtTokens.AUGMENTED_ASSIGNMENTS }
+    }
+    else -> {
+        null
+    }
 }
 
 private fun KtExpression.writtenLocal(bindingContext: BindingContext): VariableDescriptor? {
@@ -112,7 +128,10 @@ private fun KtNameReferenceExpression.copyBinding(
 ): Pair<KtExpression, VariableDescriptor>? {
     val value = generateSequence<KtExpression>(this) { it.outerValueWrapper() }.lastOrNull()
     val binding = value?.parent as? KtExpression
-    return binding?.localBinding(bindingContext)?.takeIf { binding.boundValue() == value }?.let { binding to it }
+    // `x += y` copies the value of x into its result.
+    val isCompoundOperand = binding is KtBinaryExpression && binding.left == value && binding.boundValue() == binding
+    val isCopied = binding?.boundValue() == value || isCompoundOperand
+    return binding?.localBinding(bindingContext)?.takeIf { isCopied }?.let { binding to it }
 }
 
 private val UPDATES = setOf(KtTokens.PLUSPLUS, KtTokens.MINUSMINUS)

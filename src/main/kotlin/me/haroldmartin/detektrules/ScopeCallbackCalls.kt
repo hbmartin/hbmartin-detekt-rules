@@ -81,11 +81,8 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
         val receiver = values.receiver(call.extensionReceiver ?: call.dispatchReceiver)
         val descriptor = call.resultingDescriptor
         val name = descriptor.original.fqNameSafe.asString()
-        val forwarding = when {
-            name == "kotlin.collections.minus" -> receiver
-            name in REFERENCE_FACTORIES || !name.startsWith(KOTLIN_PACKAGE) -> input + receiver
-            else -> emptyList()
-        }
+        // Like a call, a reference can return what it is given, e.g. `::listOf` or `::lazyOf`, unless it removes it.
+        val forwarding = if (name in REMOVING_OPERATIONS) receiver else input + receiver
         val stores = possibleStores(descriptor = descriptor, name = name, receivers = receiver, arguments = input)
         return stores + if (result != null && descriptor.returnType.canCarry()) {
             forwarding.asSequence().map { it to result }
@@ -178,9 +175,11 @@ private fun KtArrayAccessExpression.selectedElements(context: BindingContext): L
     }?.let { listOfNotNull(it.valueArguments.getOrNull(index ?: -1)?.getArgumentExpression()) }
 }
 
-internal fun KtExpression.integerValue(context: BindingContext): Int? =
-    getType(context)?.let { context[BindingContext.COMPILE_TIME_VALUE, this]?.getValue(it) as? Int }
-        ?: text.toIntOrNull()
+internal fun KtExpression.integerValue(context: BindingContext): Int? {
+    val expression = KtPsiUtil.deparenthesize(this) ?: return null
+    return expression.getType(context)?.let { context[BindingContext.COMPILE_TIME_VALUE, expression]?.getValue(it) }
+        as? Int
+}
 
 private fun KotlinType?.canCarry(): Boolean = this?.run {
     val type = makeNotNullable()
@@ -192,7 +191,15 @@ private val RECEIVER_RESULTS = setOf("kotlin.apply", "kotlin.also")
 private const val KOTLIN_PACKAGE = "kotlin."
 private val SCOPE_FUNCTIONS = RECEIVER_RESULTS + setOf("kotlin.let", "kotlin.run", "kotlin.with")
 private val ITERATION_FUNCTIONS = setOf("kotlin.collections.forEach", "kotlin.sequences.forEach")
-private val REFERENCE_FACTORIES = setOf("kotlin.arrayOf", "kotlin.collections.listOf", "kotlin.collections.setOf")
+private val REMOVING_OPERATIONS = setOf(
+    "kotlin.collections.minus",
+    "kotlin.collections.minusElement",
+    "kotlin.sequences.minus",
+    "kotlin.sequences.minusElement",
+)
+
+// The JDK default methods on `MutableMap`, such as `putIfAbsent`, are listed under the member names K1 is expected to
+// give them. Test snippets cannot resolve them, so those entries are not covered by tests.
 private val RETAINING_OPERATIONS = setOf(
     "kotlin.Array.fill",
     "kotlin.Array.set",
@@ -206,12 +213,19 @@ private val RETAINING_OPERATIONS = setOf(
     "kotlin.collections.MutableListIterator.add",
     "kotlin.collections.MutableListIterator.set",
     "kotlin.collections.MutableMap.MutableEntry.setValue",
+    "kotlin.collections.MutableMap.compute",
+    "kotlin.collections.MutableMap.computeIfAbsent",
+    "kotlin.collections.MutableMap.computeIfPresent",
+    "kotlin.collections.MutableMap.merge",
     "kotlin.collections.MutableMap.put",
     "kotlin.collections.MutableMap.putAll",
+    "kotlin.collections.MutableMap.putIfAbsent",
+    "kotlin.collections.MutableMap.replace",
     "kotlin.collections.addAll",
     "kotlin.collections.fill",
     "kotlin.collections.getOrPut",
     "kotlin.collections.plusAssign",
+    "kotlin.collections.putAll",
     "kotlin.collections.set",
     "kotlin.fill",
 )

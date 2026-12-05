@@ -3,6 +3,7 @@ package me.haroldmartin.detektrules
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
 import org.jetbrains.kotlin.descriptors.FunctionDescriptor
 import org.jetbrains.kotlin.descriptors.Modality
+import org.jetbrains.kotlin.descriptors.PackageFragmentDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
@@ -41,16 +42,33 @@ internal class CallbackValues(private val flow: MutableValueFlow) {
     fun identities(expression: KtExpression): List<CallbackValue> {
         val value = KtPsiUtil.deparenthesize(expression) ?: expression
         return when (value) {
-            is KtBinaryExpressionWithTypeRHS -> identities(value.left)
-            is KtThisExpression -> listOfNotNull(
-                bindingContext[BindingContext.THIS_REFERENCE_TARGET, value.instanceReference]
-                    ?.run { Receiver(containingDeclaration.original) },
-            )
-            is KtNameReferenceExpression -> value.slots()
-            is KtQualifiedExpression -> (value.selectorExpression as? KtNameReferenceExpression)?.slots().orEmpty()
-            else -> emptyList()
+            is KtBinaryExpressionWithTypeRHS -> {
+                identities(value.left)
+            }
+            is KtThisExpression -> {
+                listOfNotNull(
+                    bindingContext[BindingContext.THIS_REFERENCE_TARGET, value.instanceReference]
+                        ?.run { Receiver(containingDeclaration.original) },
+                )
+            }
+            is KtNameReferenceExpression -> {
+                value.slots()
+            }
+            is KtQualifiedExpression -> {
+                (value.selectorExpression as? KtNameReferenceExpression)?.slots().orEmpty()
+            }
+            else -> {
+                emptyList()
+            }
         }.ifEmpty { listOf(ExpressionValue(value)) }
     }
+
+    // The objects holding the unstable fields this read gives the current value of. The read keeps its own identity,
+    // but a write into its value still reaches the object holding the field.
+    fun unstableFieldOwners(expression: KtExpression): List<CallbackValue> =
+        identities(expression).mapNotNull { value ->
+            (value as? Slot)?.takeIf { (it.declaration as? PropertyDescriptor)?.isStableField == false }?.owner
+        }
 
     fun receiver(value: ReceiverValue?): List<CallbackValue> = when (value) {
         is ExpressionReceiver -> receiverIdentities(value.expression)
@@ -76,6 +94,10 @@ internal class CallbackValues(private val flow: MutableValueFlow) {
             }
             variable.isVar && property == null -> {
                 flow.callbackReferences(containingKtFile).definitions(this, variable).map(::LocalVersion)
+            }
+            // A top-level val that aliases another names the same object.
+            property?.isStableField == true && property.containingDeclaration is PackageFragmentDescriptor -> {
+                listOf(Slot(property.fieldOrigin(bindingContext)))
             }
             else -> {
                 listOf(Slot(variable.original))
@@ -110,10 +132,16 @@ private fun PropertyDescriptor.fieldOrigin(bindingContext: BindingContext): Prop
         val declaration = DescriptorToSourceUtils.descriptorToDeclaration(field) as? KtProperty
         val initializer = KtPsiUtil.deparenthesize(declaration?.initializer)
         val read = when (initializer) {
-            is KtNameReferenceExpression -> initializer
-            is KtQualifiedExpression -> (initializer.selectorExpression as? KtNameReferenceExpression)
-                ?.takeIf { initializer.receiverExpression is KtThisExpression }
-            else -> null
+            is KtNameReferenceExpression -> {
+                initializer
+            }
+            is KtQualifiedExpression -> {
+                (initializer.selectorExpression as? KtNameReferenceExpression)
+                    ?.takeIf { initializer.receiverExpression is KtThisExpression }
+            }
+            else -> {
+                null
+            }
         }
         read?.referencedVariable(bindingContext)?.let { it as? PropertyDescriptor }?.takeIf {
             it.isStableField && it.containingDeclaration.original == field.containingDeclaration.original
@@ -122,10 +150,16 @@ private fun PropertyDescriptor.fieldOrigin(bindingContext: BindingContext): Prop
 
 internal val CallbackValue.hasStableIdentity: Boolean
     get() = when (this) {
-        is Slot -> (declaration as? PropertyDescriptor)?.isStableField != false &&
-            (declaration as? VariableDescriptor)?.isVar != true && owner?.hasStableIdentity != false
-        is Receiver, is LocalVersion -> true
-        is ExpressionValue, is Contents, is StoredIn -> false
+        is Slot -> {
+            (declaration as? PropertyDescriptor)?.isStableField != false &&
+                (declaration as? VariableDescriptor)?.isVar != true && owner?.hasStableIdentity != false
+        }
+        is Receiver, is LocalVersion -> {
+            true
+        }
+        is ExpressionValue, is Contents, is StoredIn -> {
+            false
+        }
     }
 
 // Value flow and writes through two names for the same object.
