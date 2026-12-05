@@ -2,6 +2,7 @@ package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.descriptors.CallableDescriptor
 import org.jetbrains.kotlin.descriptors.CallableMemberDescriptor
+import org.jetbrains.kotlin.descriptors.FunctionDescriptor
 import org.jetbrains.kotlin.descriptors.containingPackage
 import org.jetbrains.kotlin.psi.KtAnnotatedExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpression
@@ -16,12 +17,20 @@ import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
 import org.jetbrains.kotlin.resolve.descriptorUtil.overriddenTreeAsSequence
+import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
 import org.jetbrains.kotlin.types.KotlinType
 import org.jetbrains.kotlin.types.typeUtil.supertypes
 
 // The function a call resolves to, including calls on implicit receivers, e.g. `with(list) { first() }`.
 internal fun KtCallExpression.resolvedDescriptor(bindingContext: BindingContext): CallableDescriptor? =
     getResolvedCall(bindingContext)?.resultingDescriptor
+
+// Whether the call is on the implicit extension or dispatch receiver of the given function, e.g. a lambda's.
+internal fun KtExpression.hasImplicitReceiverOf(function: FunctionDescriptor, bindingContext: BindingContext): Boolean =
+    getResolvedCall(bindingContext)?.run {
+        (extensionReceiver as? ImplicitReceiver)?.declarationDescriptor == function ||
+            (dispatchReceiver as? ImplicitReceiver)?.declarationDescriptor == function
+    } == true
 
 // The function a bound (`list::first`) or unbound (`List<Int>::first`) callable reference resolves to.
 internal fun KtCallableReferenceExpression.resolvedDescriptor(bindingContext: BindingContext): CallableDescriptor? =

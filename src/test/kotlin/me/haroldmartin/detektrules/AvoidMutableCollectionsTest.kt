@@ -1455,6 +1455,41 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
     }
 
     @Test
+    fun `does not report uses after a safe call whose null result jumps away`() {
+        val code = """
+        import kotlin.contracts.ExperimentalContracts
+        import kotlin.contracts.contract
+
+        @OptIn(ExperimentalContracts::class)
+        fun isMutable(items: List<Int>): Boolean {
+            contract { returns(true) implies (items is MutableList<Int>) }
+            return items is MutableList<Int>
+        }
+        fun elvisJumps(old: List<Int>, next: List<Int>, sink: ((Boolean) -> Unit)?) {
+            var x = old
+            x = next
+            sink?.invoke(x is MutableList<Int>) ?: return
+            if (isMutable(x)) x.also { elvisJumps -> elvisJumps.clear() }
+        }
+        fun chainedJumps(old: List<Int>, next: List<Int>, sink: ((Boolean) -> Unit)?) {
+            var x = old
+            x = next
+            (sink?.invoke(x is MutableList<Int>))?.let { it } ?: return
+            if (isMutable(x)) x.also { chainedJumps -> chainedJumps.clear() }
+        }
+        fun elvisCompletes(old: List<Int>, next: List<Int>, sink: ((Boolean) -> Unit)?) {
+            var x = old
+            x = next
+            sink?.invoke(x is MutableList<Int>) ?: println(next)
+            if (isMutable(x)) x.also { elvisCompletes -> elvisCompletes.clear() }
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe List(5) { "MutableList<Int>" } +
+            "also { elvisCompletes -> elvisCompletes.clear() }"
+    }
+
+    @Test
     fun `does not report smart casts in lambdas unless a write can come between the check and the use`() {
         val code = """
         import kotlin.contracts.ExperimentalContracts
@@ -2298,6 +2333,202 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
         val findings = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
         findings.map { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
             listOf("left", "right", "kept", "keptId", "stored", "forwarded")
+    }
+
+    @Test
+    fun `checks scope blocks that invoke function values`() {
+        val code = """
+        class Registry<T>(var handler: T? = null)
+        class Widget(val onClick: (Int) -> Unit)
+        fun invokedApply(w: Widget) = Registry<(MutableList<Int>) -> Unit>().apply {
+            val log = { n: Int -> println(n) }
+            log(1)
+            w.onClick(2)
+            handler = { invokedApply: MutableList<Int> -> invokedApply.clear() }
+        }
+        fun invokedAlso(w: Widget) = Registry<(MutableList<Int>) -> Unit>().also {
+            it.handler = { invokedAlso: MutableList<Int> -> invokedAlso.clear() }
+            w.onClick(1)
+        }
+        fun invokedLet(w: Widget) = ({ invokedLet: MutableList<Int> -> invokedLet.size } to 1).let { (callback, _) ->
+            w.onClick(1)
+            callback
+        }
+        fun invokedDiscarded(w: Widget) = ({ dropped: MutableList<Int> -> dropped.size } to 1).let { (callback, n) ->
+            val log = { number: Int -> println(number) }
+            log(n)
+            w.onClick(n)
+            println(callback)
+            Registry<(MutableList<Int>) -> Int>()
+        }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to "true")
+        val findings = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
+        findings.map { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
+            listOf("invokedApply", "invokedAlso", "invokedLet")
+    }
+
+    @Test
+    fun `reports callbacks a scope block stores from nested code, references, indexes, and objects`() {
+        val code = """
+        class Registry<T>(var handler: T? = null) {
+            fun register(callback: T) { handler = callback }
+        }
+        fun repeated() = Registry<(MutableList<Int>) -> Unit>().apply {
+            repeat(1) { handler = { repeated: MutableList<Int> -> repeated.clear() } }
+        }
+        fun caught() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val callback = { caught: MutableList<Int> -> caught.clear() }
+            runCatching { register(callback) }
+        }
+        fun installed() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val callback = { installed: MutableList<Int> -> installed.clear() }
+            fun install() { handler = callback }
+            install()
+        }
+        fun referenced() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val callback = { referenced: MutableList<Int> -> referenced.clear() }
+            handler = callback::invoke
+        }
+        fun indexed() = ({ indexed: MutableList<Int> -> indexed.size } to 1).let { (callback, _) ->
+            arrayOf(callback)[0]
+        }
+        fun captured() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val callback = { captured: MutableList<Int> -> captured.clear() }
+            handler = object : (MutableList<Int>) -> Unit {
+                override fun invoke(items: MutableList<Int>) = callback(items)
+            }
+        }
+        fun letReference() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val callback = { letReference: MutableList<Int> -> letReference.clear() }
+            callback.let(::register)
+        }
+        fun alsoReference() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val callback = { alsoReference: MutableList<Int> -> alsoReference.clear() }
+            callback.also(::register)
+        }
+        fun elsewhere() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val callback = { dropped: MutableList<Int> -> dropped.clear() }
+            val local = Registry<(MutableList<Int>) -> Unit>()
+            local.handler = callback::invoke
+            println(arrayOf(callback)[0])
+            repeat(1) { local.register(callback) }
+            callback.let(local::register)
+        }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to "true")
+        val findings = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
+        findings.map { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe listOf(
+            "repeated", "caught", "installed", "referenced", "indexed", "captured", "letReference", "alsoReference",
+        )
+    }
+
+    @Test
+    fun `reports callbacks stored through outer aliases, object qualifiers, and container mutators`() {
+        val code = """
+        class Registry<T>(var handler: T? = null)
+        class Hub<T> {
+            @Suppress("AvoidMutableCollections")
+            val handlers = mutableMapOf<String, T>()
+
+            @Suppress("AvoidMutableCollections")
+            val queue = ArrayDeque<T>()
+        }
+        object Store {
+            @Suppress("AvoidMutableCollections")
+            val registry = Registry<(MutableList<Int>) -> Unit>()
+        }
+        fun aliased() = run {
+            val r = Registry<(MutableList<Int>) -> Unit>()
+            val alias = r
+            r.also { alias.handler = { aliased: MutableList<Int> -> aliased.clear() } }
+        }
+        fun reversed() = run {
+            val r = Registry<(MutableList<Int>) -> Unit>()
+            val alias = r
+            alias.also { r.handler = { reversed: MutableList<Int> -> reversed.clear() } }
+        }
+        fun objectQualified() = Store.registry.also {
+            Store.registry.handler = { objectQualified: MutableList<Int> -> objectQualified.clear() }
+        }
+        fun gotOrPut() = Hub<(MutableList<Int>) -> Unit>().apply {
+            val callback = { gotOrPut: MutableList<Int> -> gotOrPut.clear() }
+            handlers.getOrPut("k") { callback }
+        }
+        fun plusAssigned() = Hub<(MutableList<Int>) -> Unit>().apply {
+            handlers.plusAssign("k" to { plusAssigned: MutableList<Int> -> plusAssigned.clear() })
+        }
+        fun queued() = Hub<(MutableList<Int>) -> Unit>().apply {
+            queue.addLast { queued: MutableList<Int> -> queued.clear() }
+        }
+        fun addedAll() = Hub<(MutableList<Int>) -> Unit>().apply {
+            queue.addAll(arrayOf({ addedAll: MutableList<Int> -> addedAll.clear() }))
+        }
+        fun elsewhere() = Hub<(MutableList<Int>) -> Unit>().apply {
+            val callback = { dropped: MutableList<Int> -> dropped.clear() }
+            Hub<(MutableList<Int>) -> Unit>().handlers.getOrPut("k") { callback }
+            Registry<(MutableList<Int>) -> Unit>().handler = callback
+        }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to "true")
+        val findings = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
+        findings.map { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe listOf(
+            "aliased", "reversed", "objectQualified", "gotOrPut", "plusAssigned", "queued", "addedAll",
+        )
+    }
+
+    @Test
+    fun `reports a callback local that a later scope block stores on the result`() {
+        val code = """
+        class Registry<T>(var handler: T? = null)
+        fun outsideInferred() = run {
+            val callback = { outsideInferred: MutableList<Int> -> outsideInferred.clear() }
+            Registry<(MutableList<Int>) -> Unit>().apply { handler = callback }
+        }
+        val outsideProperty = run {
+            val callback = { outsideProperty: MutableList<Int> -> outsideProperty.clear() }
+            Registry<(MutableList<Int>) -> Unit>().also { it.handler = callback }
+        }
+        fun outsideDiscarded() = run {
+            val callback = { dropped: MutableList<Int> -> dropped.clear() }
+            Registry<(MutableList<Int>) -> Unit>().apply { println(callback) }
+        }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to "true")
+        val findings = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
+        findings.map { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
+            listOf("outsideInferred", "outsideProperty")
+    }
+
+    @Test
+    fun `does not treat an elvis fallback or a store on a reassigned receiver as a store on the result`() {
+        val code = """
+        class Registry<T>(var handler: T? = null)
+        fun fallback() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val callback = { fallback: MutableList<Int> -> fallback.clear() }
+            val chosen = handler ?: callback
+            println(chosen)
+        }
+        fun fallbackStored() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val callback = { fallbackStored: MutableList<Int> -> fallbackStored.clear() }
+            handler = handler ?: callback
+        }
+        fun reassigned() = run {
+            var r = Registry<(MutableList<Int>) -> Unit>()
+            r.also {
+                r = Registry()
+                r.handler = { reassigned: MutableList<Int> -> reassigned.clear() }
+            }
+        }
+        fun kept() = run {
+            var r = Registry<(MutableList<Int>) -> Unit>()
+            r.also { it.handler = { kept: MutableList<Int> -> kept.clear() } }
+        }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to "true")
+        val findings = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
+        findings.map { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
+            listOf("fallbackStored", "kept")
     }
 
     @Test

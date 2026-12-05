@@ -40,18 +40,43 @@ internal class CheckPlacement(check: KtElement, private val bindingContext: Bind
         // Offsets already put the check first. Inside the same condition, the use must also be inside every
         // short-circuited operand containing the check. The outcome of the whole condition is still unknown.
         val isWithinCondition = guard?.run { condition.isAncestor(use, strict = false) } == true
-        val required = (if (isWithinCondition) checkRegions else regions).filterNot { it.isCompletedTryBlock(use) }
+        val required = (if (isWithinCondition) checkRegions else regions).filterNot { it.isCompletedRegion(use) }
         return useRegions.containsAll(required) && required.containsAll(writtenRepeats) &&
             (isWithinCondition || guard == null || guard.admits(use, bindingContext))
     }
 
-    // K1 carries a try block's data flow past the try only when there is no `finally` and every catch jumps away. A
-    // use in a catch or `finally` block can still follow an exception thrown before the check.
-    private fun KtElement.isCompletedTryBlock(use: KtElement): Boolean {
+    // K1 carries a region's data flow past it when every way of leaving it early jumps away. For a try block, that
+    // means no `finally` and every catch jumps away. For a safe call's selector, it means a null result takes a `?:`
+    // that jumps away. A use inside the try or the `?:` can still follow an early exit.
+    private fun KtElement.isCompletedRegion(use: KtElement): Boolean {
         val tryExpression = (parent as? KtTryExpression)?.takeIf { it.tryBlock == this }
-        return tryExpression != null && !tryExpression.isAncestor(use, strict = true) &&
-            tryExpression.finallyBlock == null &&
-            tryExpression.catchClauses.all { it.catchBody.completesNever(bindingContext) }
+        val elvis = (parent as? KtSafeQualifiedExpression)?.takeIf { it.selectorExpression == this }?.jumpingElvis()
+        return when {
+            tryExpression != null -> {
+                !tryExpression.isAncestor(use, strict = true) && tryExpression.finallyBlock == null &&
+                    tryExpression.catchClauses.all { it.catchBody.completesNever(bindingContext) }
+            }
+            elvis != null -> {
+                !elvis.isAncestor(use, strict = true)
+            }
+            else -> {
+                false
+            }
+        }
+    }
+
+    // The `?:` that jumps away when this safe call, or a later safe call on its result, is null. A non-null left
+    // operand means each of those safe calls ran its selector.
+    private fun KtSafeQualifiedExpression.jumpingElvis(): KtBinaryExpression? {
+        val operand = generateSequence<KtExpression>(this) { current ->
+            when (val enclosing = current.parent) {
+                is KtParenthesizedExpression -> enclosing
+                is KtSafeQualifiedExpression -> enclosing.takeIf { it.receiverExpression == current }
+                else -> null
+            }
+        }.lastOrNull() ?: this
+        val elvis = (operand.parent as? KtBinaryExpression)?.takeIf { it.operationToken == KtTokens.ELVIS }
+        return elvis?.takeIf { it.left == operand && it.right.completesNever(bindingContext) }
     }
 }
 

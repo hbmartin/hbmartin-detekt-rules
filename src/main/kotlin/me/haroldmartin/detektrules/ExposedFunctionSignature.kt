@@ -33,17 +33,18 @@ import org.jetbrains.kotlin.types.typeUtil.makeNotNullable
 
 // Whether this result, of a declaration whose inferred type is the exposed type, can return the function value
 // with the written type in the given slot of its signature. A value the walk cannot follow, or that is outside
-// this result, is exposed if the narrowest type the walk reached includes the function value's type.
+// this result, is exposed if the narrowest type the walk reached includes the function value's type. The walk looks
+// for the carrier: the function value itself, or a reference that holds it.
 internal fun KtExpression?.exposesSignature(
     function: KtFunction,
     reference: KtTypeReference,
     exposedType: KotlinType,
     flow: MutableValueFlow,
+    carrier: KtExpression = function.valueExpression,
 ): Boolean {
-    val value = function.valueExpression
-    val functionType = value.getType(flow.bindingContext)
+    val functionType = function.valueExpression.getType(flow.bindingContext)
     val writtenType = reference.getAbbreviatedTypeOrType(flow.bindingContext)
-    val exposure = this?.exposureOf(value, exposedType, flow) ?: Exposure.Opaque(exposedType)
+    val exposure = this?.exposureOf(carrier, exposedType, flow) ?: Exposure.Opaque(exposedType)
     return functionType != null && writtenType != null && when (exposure) {
         is Exposure.Reached -> {
             exposure.exposes(
