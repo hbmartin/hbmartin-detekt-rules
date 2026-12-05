@@ -19,6 +19,7 @@ import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtObjectLiteralExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
@@ -26,15 +27,17 @@ import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
-import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
+import org.jetbrains.kotlin.resolve.calls.model.VariableAsFunctionResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
+import org.jetbrains.kotlin.resolve.scopes.receivers.ClassQualifier
 import org.jetbrains.kotlin.resolve.scopes.receivers.ExpressionReceiver
 import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
 import org.jetbrains.kotlin.resolve.scopes.receivers.ReceiverValue
 import org.jetbrains.kotlin.types.KotlinType
+import org.jetbrains.kotlin.types.checker.KotlinTypeChecker
 import org.jetbrains.kotlin.types.typeUtil.makeNotNullable
 
 // Null means there is no recognized receiver block and the caller should use ordinary exposure rules.
@@ -48,12 +51,6 @@ internal fun KtCallExpression.receiverBlockStoresCallback(value: KtExpression, f
         null
     }
 }
-
-internal fun KtExpression.hasImplicitReceiverOf(function: FunctionDescriptor, bindingContext: BindingContext): Boolean =
-    getResolvedCall(bindingContext)?.run {
-        (extensionReceiver as? ImplicitReceiver)?.declarationDescriptor == function ||
-            (dispatchReceiver as? ImplicitReceiver)?.declarationDescriptor == function
-    } == true
 
 // In a let that destructures a known Pair, only the component containing this callback can forward it.
 internal fun KtQualifiedExpression.discardsPairComponent(
@@ -83,6 +80,7 @@ internal class ScopeCallbackFlow(private val literal: KtFunctionLiteral, private
         ?.let { body -> sequenceOf(body) + body.collectDescendantsOfType<KtExpression>().asSequence() }
         .orEmpty()
         .flatMap(::transfersFrom)
+        .plus(literal.outerAliases(bindingContext))
         .filter { (source, destination) -> source != destination }
         .groupBy({ it.first }, { it.second })
 
@@ -130,10 +128,15 @@ internal class ScopeCallbackFlow(private val literal: KtFunctionLiteral, private
             is KtBinaryExpression -> {
                 expression.binaryTransfers()
             }
-            is KtCallExpression -> {
+            // A read such as `a[i]` is a call to the `get` operator.
+            is KtCallExpression, is KtArrayAccessExpression -> {
                 expression.getResolvedCall(bindingContext)?.let { expression.callTransfers(it) }.orEmpty()
             }
-            is KtLambdaExpression, is KtNamedFunction -> {
+            // A bound reference such as `callback::invoke` captures its receiver.
+            is KtCallableReferenceExpression -> {
+                sequenceOfNotNull(expression.receiverExpression?.let { it.node(bindingContext) to destination })
+            }
+            is KtLambdaExpression, is KtNamedFunction, is KtObjectLiteralExpression -> {
                 expression.collectDescendantsOfType<KtNameReferenceExpression>().asSequence()
                     .map { it.node(bindingContext) to destination }
             }
@@ -151,10 +154,15 @@ internal class ScopeCallbackFlow(private val literal: KtFunctionLiteral, private
         val target = KtPsiUtil.deparenthesize(left)
         val value = right?.node(bindingContext)
         return when {
+            // K1 resolves `?:` to a special call outside kotlin.*, which would look opaque. Its operands are already
+            // parts of its value.
+            operationToken == KtTokens.ELVIS -> {
+                emptySequence()
+            }
             operationToken !in KtTokens.ALL_ASSIGNMENTS -> {
                 operationReference.getResolvedCall(bindingContext)?.let { callTransfers(it) }.orEmpty()
             }
-            target == null || value == null || !isExecuted() -> {
+            target == null || value == null -> {
                 emptySequence()
             }
             target is KtArrayAccessExpression -> {
@@ -181,7 +189,7 @@ internal class ScopeCallbackFlow(private val literal: KtFunctionLiteral, private
                 if (name in RECEIVER_RESULTS) scope + bind(receiver, destination) else scope
             }
             name in ITERATION_FUNCTIONS -> {
-                if (isExecuted()) iterationTransfers(receiver, arguments.singleOrNull()) else emptySequence()
+                iterationTransfers(receiver, arguments.singleOrNull())
             }
             else -> {
                 val receivers = listOfNotNull(receiver, call.dispatchReceiver?.node(bindingContext))
@@ -191,19 +199,32 @@ internal class ScopeCallbackFlow(private val literal: KtFunctionLiteral, private
                 } else {
                     emptySequence()
                 }
-                result + if (isExecuted()) call.possibleStores(inputs) else emptySequence()
+                result + call.possibleStores(inputs) + call.receiverBlockTransfers(arguments, bindingContext)
             }
         }
     }
 
-    private fun scopeTransfers(
+    // The block gets the input as its parameter or receiver. A function reference block is called with the input, and
+    // unless the scope function returns its receiver, the scope function returns what the reference returns.
+    private fun KtExpression.scopeTransfers(
         name: String,
         receiver: CallbackValue?,
         arguments: List<KtExpression>,
     ): Sequence<Transfer> {
-        val body = (KtPsiUtil.deparenthesize(arguments.lastOrNull()) as? KtLambdaExpression)?.functionLiteral
         val input = if (name == "kotlin.with") arguments.firstOrNull()?.node(bindingContext) else receiver
-        return bind(input, body?.let { bindingContext[BindingContext.FUNCTION, it]?.scopeInput })
+        return when (val block = KtPsiUtil.deparenthesize(arguments.lastOrNull())) {
+            is KtLambdaExpression -> {
+                bind(input, bindingContext[BindingContext.FUNCTION, block.functionLiteral]?.scopeInput)
+            }
+            is KtCallableReferenceExpression -> {
+                val referenced = block.callableReference.getResolvedCall(bindingContext)?.resultingDescriptor
+                val result = input?.takeIf { name !in RECEIVER_RESULTS && referenced?.returnType.canCarryCallback() }
+                referenceTransfers(input, block) + sequenceOfNotNull(result?.let { it to node(bindingContext) })
+            }
+            else -> {
+                emptySequence()
+            }
+        }
     }
 
     private fun iterationTransfers(input: CallbackValue?, argument: KtExpression?): Sequence<Transfer> =
@@ -214,17 +235,26 @@ internal class ScopeCallbackFlow(private val literal: KtFunctionLiteral, private
                 sequenceOfNotNull(if (input != null && parameter != null) input to Slot(parameter.original) else null)
             }
             is KtCallableReferenceExpression -> {
-                val call = action.callableReference.getResolvedCall(bindingContext)
-                val receiver = call?.run { (extensionReceiver ?: dispatchReceiver)?.node(bindingContext) }
-                call?.possibleStores(listOfNotNull(receiver, input)).orEmpty()
+                referenceTransfers(input, action)
             }
             else -> {
                 emptySequence()
             }
         }
 
-    // An opaque call may store an input on another object it was given. For known standard-library operations,
-    // only model stores for collection mutators. Constructors transfer values to their result.
+    // A function reference called with the input can store it like the call it stands for.
+    private fun referenceTransfers(
+        input: CallbackValue?,
+        reference: KtCallableReferenceExpression,
+    ): Sequence<Transfer> {
+        val call = reference.callableReference.getResolvedCall(bindingContext)
+        val receiver = call?.run { (extensionReceiver ?: dispatchReceiver)?.node(bindingContext) }
+        return call?.possibleStores(listOfNotNull(receiver, input)).orEmpty()
+    }
+
+    // An opaque call may store an input on another object it was given. A standard-library call can store its other
+    // inputs only in a mutable container it is called on, e.g. `add`, `getOrPut`, or `Array.set`. Constructors transfer
+    // values to their result.
     private fun ResolvedCall<out CallableDescriptor>.possibleStores(inputs: List<CallbackValue>): Sequence<Transfer> {
         val descriptor = resultingDescriptor
         val isStdlib = descriptor.original.fqNameSafe.asString().startsWith("kotlin.")
@@ -234,7 +264,8 @@ internal class ScopeCallbackFlow(private val literal: KtFunctionLiteral, private
             }
             isStdlib -> {
                 val receiver = (extensionReceiver ?: dispatchReceiver)?.node(bindingContext)
-                if (receiver != null && descriptor.matchesOrOverrides(COLLECTION_STORES)) {
+                val isContainer = descriptor.declaredReceiverType?.isOrExtendsAnyOf(MUTABLE_CONTAINERS) == true
+                if (receiver != null && isContainer) {
                     inputs.asSequence().filterNot { it == receiver }.map { it to Contents(receiver) }
                 } else {
                     emptySequence()
@@ -247,27 +278,39 @@ internal class ScopeCallbackFlow(private val literal: KtFunctionLiteral, private
             }
         }
     }
+}
 
-    // Effects of a nested function value run only when this scope invokes it through a recognized call.
-    private fun KtExpression.isExecuted(): Boolean = parents.takeWhile { it != literal }.all { parent ->
-        when (parent) {
-            is KtNamedFunction -> {
-                false
+// A stable val declared before a scope block still names the object it was initialized with, whether the block or the
+// receiver it is called on refers to it.
+private fun KtFunctionLiteral.outerAliases(bindingContext: BindingContext): Sequence<Transfer> {
+    val call = (parent as? KtLambdaExpression)?.argumentCall()?.first
+    val receiver = call?.getQualifiedExpressionForSelector()?.receiverExpression
+    val references = collectDescendantsOfType<KtNameReferenceExpression>() + listOfNotNull(receiver)
+    return references.asSequence().flatMap { reference ->
+        generateSequence<KtExpression>(reference) { it.stableInitializer(bindingContext) }
+            .take(MAX_ALIAS_STEPS + 1)
+            .zipWithNext { alias, initializer ->
+                bind(initializer.node(bindingContext), alias.node(bindingContext))
             }
-            is KtFunctionLiteral -> {
-                parent.isInvoked(bindingContext)
-            }
-            else -> {
-                true
-            }
-        }
+            .flatten()
     }
 }
 
-private fun KtFunctionLiteral.isInvoked(bindingContext: BindingContext): Boolean {
-    val (call, argument) = (parent as? KtLambdaExpression)?.argumentCall() ?: return false
-    val name = call.resolvedDescriptor(bindingContext)?.run { original.fqNameSafe.asString() }
-    return name in SCOPE_FUNCTIONS || name in ITERATION_FUNCTIONS || call.returnsResultOf(argument, bindingContext)
+// A block with a receiver of the call receiver's type, e.g. in `runCatching { ... }`, gets the call's receiver.
+private fun ResolvedCall<out CallableDescriptor>.receiverBlockTransfers(
+    arguments: List<KtExpression>,
+    bindingContext: BindingContext,
+): Sequence<Transfer> {
+    val receiver = extensionReceiver ?: dispatchReceiver ?: return emptySequence()
+    val input = receiver.node(bindingContext)
+    return arguments.asSequence()
+        .mapNotNull { (KtPsiUtil.deparenthesize(it) as? KtLambdaExpression)?.functionLiteral }
+        .mapNotNull { bindingContext[BindingContext.FUNCTION, it] }
+        .filter { block ->
+            val blockReceiver = block.extensionReceiverParameter?.type
+            blockReceiver != null && KotlinTypeChecker.DEFAULT.isSubtypeOf(receiver.type, blockReceiver)
+        }
+        .flatMap { block -> bind(input, Receiver(block.original)) }
 }
 
 private fun KtExpression.node(bindingContext: BindingContext): CallbackValue =
@@ -279,8 +322,12 @@ private fun KtExpression.node(bindingContext: BindingContext): CallbackValue =
             val receiver = bindingContext[BindingContext.THIS_REFERENCE_TARGET, expression.instanceReference]
             receiver?.run { Receiver(containingDeclaration.original) } ?: ExpressionValue(expression)
         }
+        // An object or companion named as a qualifier, e.g. `Store` in `Store.registry`, is the object `this` names
+        // inside it.
         is KtNameReferenceExpression -> {
-            expression.slot(bindingContext) ?: ExpressionValue(expression)
+            val qualifier = bindingContext[BindingContext.QUALIFIER, expression] as? ClassQualifier
+            val namedObject = qualifier?.classValueReceiver?.run { type.constructor.declarationDescriptor?.original }
+            expression.slot(bindingContext) ?: namedObject?.let(::Receiver) ?: ExpressionValue(expression)
         }
         is KtQualifiedExpression -> {
             val selector = expression.selectorExpression as? KtNameReferenceExpression
@@ -293,9 +340,10 @@ private fun KtExpression.node(bindingContext: BindingContext): CallbackValue =
 
 private fun KtNameReferenceExpression.slot(bindingContext: BindingContext): Slot? {
     val variable = referencedVariable(bindingContext) ?: return null
-    val qualified = getQualifiedExpressionForSelector()
-    val owner = qualified?.run { receiverExpression.node(bindingContext) }
-        ?: getResolvedCall(bindingContext)?.run { (extensionReceiver ?: dispatchReceiver)?.node(bindingContext) }
+    // The callee of `callback(x)` resolves to `invoke` on itself, so take the receivers of the variable read instead.
+    val read = getResolvedCall(bindingContext)?.let { (it as? VariableAsFunctionResolvedCall)?.variableCall ?: it }
+    val owner = getQualifiedExpressionForSelector()?.run { receiverExpression.node(bindingContext) }
+        ?: read?.run { (extensionReceiver ?: dispatchReceiver)?.node(bindingContext) }
     return Slot(variable.original, owner)
 }
 
@@ -318,11 +366,12 @@ private data class Slot(val declaration: DeclarationDescriptor, val owner: Callb
 private data class Contents(val value: CallbackValue) : CallbackValue
 private typealias Transfer = Pair<CallbackValue, CallbackValue>
 
-// A second read through a custom getter or mutable property may name a different receiver.
+// A second read through a custom getter or a mutable variable or property may name a different receiver.
 private val CallbackValue.hasStableIdentity: Boolean
     get() = if (this is Slot) {
+        val isVar = (declaration as? VariableDescriptor)?.isVar == true
         val property = declaration as? PropertyDescriptor
-        val isStable = property?.run { !isVar && modality == Modality.FINAL && getter?.isDefault == true } != false
+        val isStable = !isVar && property?.run { modality == Modality.FINAL && getter?.isDefault == true } != false
         isStable && owner?.hasStableIdentity != false
     } else {
         this is Receiver
@@ -355,13 +404,10 @@ private fun <T : Any> sequenceOfNotNull(value: T?): Sequence<T> = value?.let { s
 private val RECEIVER_RESULTS = setOf("kotlin.apply", "kotlin.also")
 private val SCOPE_FUNCTIONS = RECEIVER_RESULTS + setOf("kotlin.let", "kotlin.run", "kotlin.with")
 private val ITERATION_FUNCTIONS = setOf("kotlin.collections.forEach", "kotlin.sequences.forEach")
-private val COLLECTION_STORES = setOf(
-    "kotlin.collections.MutableCollection.add",
-    "kotlin.collections.MutableCollection.addAll",
-    "kotlin.collections.MutableList.add",
-    "kotlin.collections.MutableList.addAll",
-    "kotlin.collections.MutableList.set",
-    "kotlin.collections.MutableMap.put",
-    "kotlin.collections.MutableMap.putAll",
-    "kotlin.collections.set",
+private val MUTABLE_CONTAINERS = setOf(
+    "kotlin.Array",
+    "kotlin.collections.MutableCollection",
+    "kotlin.collections.MutableIterator",
+    "kotlin.collections.MutableMap",
+    "kotlin.collections.MutableMap.MutableEntry",
 )
