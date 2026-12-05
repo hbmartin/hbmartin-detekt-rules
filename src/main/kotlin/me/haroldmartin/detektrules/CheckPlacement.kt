@@ -39,9 +39,18 @@ internal class CheckPlacement(check: KtElement, private val bindingContext: Bind
         // Offsets already put the check first. Inside the same condition, the use must also be inside every
         // short-circuited operand containing the check. The outcome of the whole condition is still unknown.
         val isWithinCondition = guard?.run { condition.isAncestor(use, strict = false) } == true
-        val required = if (isWithinCondition) checkRegions else regions
+        val required = (if (isWithinCondition) checkRegions else regions).filterNot { it.isCompletedTryBlock(use) }
         return useRegions.containsAll(required) && required.containsAll(writtenRepeats) &&
             (isWithinCondition || guard == null || guard.admits(use, bindingContext))
+    }
+
+    // K1 carries a try block's data flow past the try only when there is no `finally` and every catch jumps away. A
+    // use in a catch or `finally` block can still follow an exception thrown before the check.
+    private fun KtElement.isCompletedTryBlock(use: KtElement): Boolean {
+        val tryExpression = (parent as? KtTryExpression)?.takeIf { it.tryBlock == this }
+        return tryExpression != null && !tryExpression.isAncestor(use, strict = true) &&
+            tryExpression.finallyBlock == null &&
+            tryExpression.catchClauses.all { it.catchBody.completesNever(bindingContext) }
     }
 }
 
@@ -60,14 +69,14 @@ private class ConditionGuard(val owner: KtElement, val condition: KtElement, val
 }
 
 // A check confined to a branch, loop, or lambda cannot cover a changed value after the branches rejoin or outside it.
+// A try block can end early at an exception, but a `finally` block always runs before the code after it.
 internal fun KtElement.conditionalRegions(): Set<KtElement> = parents.mapNotNull { parent ->
     when (parent) {
         is KtIfExpression -> {
             listOfNotNull(parent.then, parent.`else`).firstOrNull { it.isAncestor(this, strict = false) }
         }
         is KtTryExpression -> {
-            listOfNotNull(parent.tryBlock, parent.finallyBlock?.finalExpression)
-                .firstOrNull { it.isAncestor(this, strict = false) }
+            parent.tryBlock.takeIf { it.isAncestor(this, strict = false) }
         }
         is KtWhenEntry, is KtLoopExpression, is KtCatchClause, is KtDeclarationWithBody -> {
             parent

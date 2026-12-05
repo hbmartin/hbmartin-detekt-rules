@@ -1360,7 +1360,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
             try {
                 if (flag() || x !is MutableList<Int>) return
                 x.also { it.clear() }
-            } catch (_: IllegalStateException) {
+            } catch (_: Throwable) {
             }
             if (isMutable(x)) x.also { caught -> caught.clear() }
         }
@@ -1377,6 +1377,54 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
         val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
         findings.map { it.entity.ktElement?.text } shouldBe List(3) { "MutableList<Int>" } +
             "also { caught -> caught.clear() }" + "MutableList<Int>" + "also { cleanup -> cleanup.clear() }"
+    }
+
+    @Test
+    fun `does not report uses after a try that always ran the check`() {
+        val code = """
+        import kotlin.contracts.ExperimentalContracts
+        import kotlin.contracts.contract
+
+        @OptIn(ExperimentalContracts::class)
+        fun isMutable(items: List<Int>): Boolean {
+            contract { returns(true) implies (items is MutableList<Int>) }
+            return items is MutableList<Int>
+        }
+        fun work() = Unit
+        fun finallyChecked(old: List<Int>, next: List<Int>) {
+            var x = old
+            x = next
+            try {
+                work()
+            } finally {
+                if (x !is MutableList<Int>) error("immutable")
+            }
+            x.also { it.clear() }
+        }
+        fun catchesJump(old: List<Int>, next: List<Int>, flag: Boolean) {
+            var x = old
+            x = next
+            try {
+                if (flag || x !is MutableList<Int>) return
+            } catch (_: Throwable) {
+                return
+            }
+            x.also { it.clear() }
+        }
+        fun catchCompletes(old: List<Int>, next: List<Int>, flag: Boolean) {
+            var x = old
+            x = next
+            try {
+                if (flag || x !is MutableList<Int>) return
+            } catch (_: Throwable) {
+                println(flag)
+            }
+            if (isMutable(x)) x.also { recovered -> recovered.clear() }
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe List(5) { "MutableList<Int>" } +
+            "also { recovered -> recovered.clear() }"
     }
 
     @Test
@@ -1659,6 +1707,10 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
             val box = Box(mutableListOf(7).let { if (flag) mutableListOf(8) else it })
             box.value.also { it.clear() }
         }
+        fun narrowed(old: List<Int>) {
+            val box = Box(old.let { if (it !is MutableList<Int>) return; it })
+            box.value.also { it.clear() }
+        }
         """
         val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
         findings.map { it.entity.ktElement?.text } shouldBe listOf(
@@ -1676,6 +1728,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
             "also { input -> input.clear() }",
             "mutableListOf(7)",
             "mutableListOf(8)",
+            "MutableList<Int>",
         )
     }
 
@@ -1710,6 +1763,32 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
         assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, context) }
         // The function parameter and each nested call's two type arguments and lambda parameter are explicit.
         rule.findings.map { it.entity.ktElement?.text } shouldBe List(1 + depth * 3) { "MutableList<Int>" }
+    }
+
+    @Test
+    fun `checks chained generic reads within the file visit budget`() {
+        val depth = 40
+        val levels = (1..depth).joinToString("\n") { level ->
+            "val b$level = Box(run { if (flag) b${level - 1}.value else b${level - 1}.value })"
+        }
+        val file = compileContentForTest(
+            """
+            class Box<T>(val value: T)
+            val b0 = buildList { add(Box(mutableListOf(1))) }.single()
+            fun chain(flag: Boolean) {
+            $levels
+            b$depth.value.also { it.clear() }
+            }
+            """.trimIndent(),
+        )
+        val context = env.getContextForPaths(listOf(file))
+        val rule = AvoidMutableCollections(Config.empty)
+        assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, context) }
+        // A run is covered by the reported run one level down, which the origin walk follows only once, so every
+        // other level is reported, and the last read is not covered.
+        rule.findings.map { it.entity.ktElement?.text } shouldBe (1..depth step 2).map { level ->
+            "run { if (flag) b${level - 1}.value else b${level - 1}.value }"
+        } + "also { it.clear() }"
     }
 
     @Test
@@ -1968,6 +2047,77 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
         val findings = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
         findings.map { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
             listOf("picked", "handled", "stored", "kept", "selected", "selected")
+    }
+
+    @Test
+    fun `reports callbacks a scope block passes on through calls, aliases, and casts`() {
+        val code = """
+        class Registry<T>(var handler: T? = null) {
+            fun register(callback: T) { handler = callback }
+        }
+        class Holder<T>(val registry: Registry<T>)
+        fun listed() = ({ listed: MutableList<Int> -> listed.size } to 1).let { (callback, _) -> listOf(callback).first() }
+        fun paired() = ({ paired: MutableList<Int> -> paired.size } to 1).let { (callback, _) -> (callback to 1).first }
+        fun received() = ({ received: MutableList<Int> -> received.size } to 1).let { (callback, _) ->
+            with(callback) { this }
+        }
+        fun returned() = ({ returned: MutableList<Int> -> returned.size } to 1).let { (callback, _) ->
+            val registry = Registry<(MutableList<Int>) -> Int>()
+            registry.register(callback)
+            registry
+        }
+        fun iterated() = Registry<(MutableList<Int>) -> Unit>().apply {
+            listOf({ iterated: MutableList<Int> -> iterated.clear() }).forEach { register(it) }
+        }
+        fun referenced() = Registry<(MutableList<Int>) -> Unit>().apply {
+            listOf({ referenced: MutableList<Int> -> referenced.clear() }).forEach(::register)
+        }
+        fun forwarded() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val callback = { forwarded: MutableList<Int> -> forwarded.clear() }
+            callback.let { register(it) }
+        }
+        fun cast() = Registry<(MutableList<Int>) -> Unit>().apply {
+            (this as Registry<(MutableList<Int>) -> Unit>).handler = { cast: MutableList<Int> -> cast.clear() }
+        }
+        fun aliased() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var target: Registry<(MutableList<Int>) -> Unit>? = null
+            target = this
+            target?.handler = { aliased: MutableList<Int> -> aliased.clear() }
+        }
+        fun held() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val holder = Holder(this)
+            holder.registry.handler = { held: MutableList<Int> -> held.clear() }
+        }
+        fun chained() = Registry<(MutableList<Int>) -> Unit>().also { r0 ->
+            val r1 = r0
+            val r2 = r1
+            val r3 = r2
+            val r4 = r3
+            val r5 = r4
+            val r6 = r5
+            val r7 = r6
+            val r8 = r7
+            val r9 = r8
+            r9.handler = { chained: MutableList<Int> -> chained.clear() }
+        }
+        fun separate() = Registry<(MutableList<Int>) -> Int>().apply {
+            val self = this
+            println(self)
+            val other = listOf({ dropped: MutableList<Int> -> dropped.size })
+            println(other)
+        }
+        fun unused() = ({ dropped: MutableList<Int> -> dropped.size } to 1).let { (callback, _) ->
+            val registry = Registry<(MutableList<Int>) -> Int>()
+            println(callback)
+            registry
+        }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to "true")
+        val findings = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
+        findings.map { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe listOf(
+            "listed", "paired", "received", "returned", "iterated", "referenced", "forwarded", "cast", "aliased",
+            "held", "chained",
+        )
     }
 
     @Test

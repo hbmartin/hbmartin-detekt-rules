@@ -1,18 +1,22 @@
 package me.haroldmartin.detektrules
 
+import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
 import org.jetbrains.kotlin.descriptors.FunctionDescriptor
-import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.psi.KtArrayAccessExpression
-import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.resolve.BindingContext
+import org.jetbrains.kotlin.resolve.DescriptorUtils
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
 import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
@@ -26,18 +30,10 @@ internal fun KtCallExpression.receiverBlockStoresCallback(value: KtExpression, f
     if (!returnsUnchangedReceiver(context) || literal == null || function == null) return null
 
     val receiver = ScopeReceiver(function, getQualifiedExpressionForSelector()?.receiverExpression, context)
-    val hasStoringCall = literal.collectDescendantsOfType<KtCallExpression>().any { call ->
-        val arguments = call.valueArguments.mapNotNull { it.getArgumentExpression() }
-        (receiver.includes(call) || arguments.any(receiver::includes)) &&
-            arguments.any { it.maySupplyValue(flow) { source -> source == value } }
-    }
-    val hasStoringAssignment = literal.collectDescendantsOfType<KtBinaryExpression> {
-        it.operationToken in KtTokens.ALL_ASSIGNMENTS
-    }.any { assignment ->
-        assignment.left?.let(receiver::includes) == true &&
-            assignment.right?.maySupplyValue(flow) { it == value } == true
-    }
-    return hasStoringCall || hasStoringAssignment
+    return literal.flowStatements(context).connects(
+        isSource = { statement -> statement.expression.isAncestor(value, strict = false) },
+        isTarget = { statement -> statement.parts.any(receiver::includes) },
+    )
 }
 
 internal fun KtExpression.hasImplicitReceiverOf(function: FunctionDescriptor, bindingContext: BindingContext): Boolean =
@@ -91,33 +87,43 @@ internal fun KtQualifiedExpression.discardsPairComponent(
 
     val component = components.getOrNull(index)?.takeUnless { it.nameIdentifier?.text == "_" }
     val variable = component?.let { context[BindingContext.VARIABLE, it]?.original }
-    return component == null || variable != null && literal.resultExpressions(context).none { result ->
-        result.maySupplyValue(flow) { source ->
-            (source as? KtNameReferenceExpression)?.referencedVariable(context)?.original == variable
-        }
+    // A lambda's expression body is its whole block, whose value is that of its last statement.
+    val results = literal.resultExpressions(context).map { result ->
+        (result as? KtBlockExpression)?.takeIf { it == literal.bodyExpression }?.run { statements.lastOrNull() }
+            ?: result
     }
+    return component == null || variable != null && !literal.flowStatements(context).connects(
+        isSource = { statement -> variable in statement.names },
+        isTarget = { statement -> results.any { statement.expression.isAncestor(it, strict = false) } },
+    )
 }
 
-// Follow known value-producing parts. For an opaque call or a returned function, a matching value or reference inside
-// the expression may be forwarded or captured. Stable aliases are followed with the same bound as other source walks.
-private fun KtExpression.maySupplyValue(
-    flow: MutableValueFlow,
-    aliases: Set<KtExpression> = emptySet(),
-    matches: (KtExpression) -> Boolean,
+// The statements of a scope lambda, each with the variables and local declarations it declares or names.
+private fun KtFunctionLiteral.flowStatements(context: BindingContext): List<FlowStatement> =
+    bodyExpression?.statements.orEmpty().map { FlowStatement(it, context) }
+
+// Statements that share a name may pass a value between them, so a value reaches a target through any chain of them.
+// A statement is taken whole: whatever it calls or stores, any value in it may reach any other part of it.
+private fun List<FlowStatement>.connects(
+    isSource: (FlowStatement) -> Boolean,
+    isTarget: (FlowStatement) -> Boolean,
 ): Boolean {
-    val parts = valueParts(flow)
-    return matches(this) || when {
-        parts.isNotEmpty() -> parts.any { it.maySupplyValue(flow, aliases, matches) }
-        this is KtNameReferenceExpression -> aliasMaySupplyValue(flow, aliases, matches)
-        else -> collectDescendantsOfType<KtExpression>().any {
-            matches(it) || it is KtNameReferenceExpression && it.aliasMaySupplyValue(flow, aliases, matches)
-        }
-    }
+    val reached = generateSequence(filter(isSource)) { current ->
+        val names = current.flatMap { it.names }.toSet()
+        filter { it in current || it.names.any(names::contains) }.takeIf { it.size > current.size }
+    }.lastOrNull().orEmpty()
+    return reached.any(isTarget)
 }
 
-private fun KtNameReferenceExpression.aliasMaySupplyValue(
-    flow: MutableValueFlow,
-    aliases: Set<KtExpression>,
-    matches: (KtExpression) -> Boolean,
-): Boolean = aliases.size < MAX_ALIAS_STEPS && this !in aliases &&
-    stableInitializer(flow.bindingContext)?.maySupplyValue(flow, aliases + this, matches) == true
+private class FlowStatement(val expression: KtExpression, context: BindingContext) {
+    val parts = (listOf(expression) + expression.collectDescendantsOfType<KtExpression>()).distinct()
+
+    val names: Set<DeclarationDescriptor> = run {
+        val declared = parts.filterIsInstance<KtNamedDeclaration>()
+            .mapNotNull { context[BindingContext.DECLARATION_TO_DESCRIPTOR, it] }
+        val named = parts.filterIsInstance<KtNameReferenceExpression>()
+            .mapNotNull { context[BindingContext.REFERENCE_TARGET, it] }
+            .filter { it is VariableDescriptor || DescriptorUtils.isLocal(it) }
+        (declared + named).map { it.original }.toSet()
+    }
+}
