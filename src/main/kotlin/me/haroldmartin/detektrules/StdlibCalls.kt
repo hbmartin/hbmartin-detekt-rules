@@ -104,3 +104,24 @@ internal val KtCallExpression.argumentsHint: String
         valueArguments.isEmpty() -> "()"
         else -> "(...)"
     }
+
+internal val ELEMENT_CONTAINER_FACTORIES = setOf(
+    "kotlin.arrayOf",
+    "kotlin.collections.arrayListOf",
+    "kotlin.collections.hashSetOf",
+    "kotlin.collections.linkedSetOf",
+    "kotlin.collections.listOf",
+    "kotlin.collections.listOfNotNull",
+    "kotlin.collections.mutableListOf",
+    "kotlin.collections.setOf",
+    "kotlin.collections.mutableSetOf",
+    "kotlin.sequences.sequenceOf",
+)
+
+internal val TUPLE_CONSTRUCTORS = setOf("kotlin.Pair.<init>", "kotlin.Triple.<init>")
+internal val MAP_FACTORIES = setOf(
+    "kotlin.collections.hashMapOf",
+    "kotlin.collections.linkedMapOf",
+    "kotlin.collections.mapOf",
+    "kotlin.collections.mutableMapOf",
+)

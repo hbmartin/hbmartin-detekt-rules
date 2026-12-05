@@ -118,16 +118,20 @@ internal class ScopeCallbackFlow(private val literal: KtFunctionLiteral, private
                 emptySequence()
             }
         }
-        val slots = values.identities(expression).filterIsInstance<Slot>().filter { it.owner != null }
-        val contents = sequenceOf(Contents(destination) to destination) + slots.asSequence().flatMap { slot ->
-            store(Contents(slot), slot.owner, expression.storageType())
-        }
-        // An unstable field read used as a receiver has its own identity, which still belongs to the field's owner.
-        val current = values.unstableFieldOwners(expression).asSequence().flatMap { owner ->
-            store(Contents(ExpressionValue(expression)), owner, expression.storageType())
-        }
-        return contents + current + results + transfers
+        return sequenceOf(Contents(destination) to destination) + fieldContents(expression) + results + transfers
     }
+
+    private fun fieldContents(expression: KtExpression): Sequence<Transfer> =
+        values.retainedFieldSlots(expression).asSequence().flatMap { slot ->
+            val type = expression.storageType()
+            val stored = store(Contents(slot), slot.owner, type)
+            // Separate reads of an unstable field have distinct receiver identities.
+            stored + if (slot.hasUnstableProperty) {
+                store(Contents(ExpressionValue(expression)), slot.owner, type)
+            } else {
+                emptySequence()
+            }
+        }
 
     // A local binding's value is followed at its reads instead. `x += y` on a property assigns the operator's result.
     private fun KtBinaryExpression.binaryTransfers(): Sequence<Transfer> {

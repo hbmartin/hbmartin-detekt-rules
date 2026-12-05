@@ -312,14 +312,23 @@ internal class CallbackFlowRegressionTest(private val env: KotlinCoreEnvironment
             var others: List<(MutableList<Int>) -> Unit> = emptyList()
             others += { notAdded: MutableList<Int> -> notAdded.clear() }
         }
+        fun removedFromProperty() = Registry<(MutableList<Int>) -> Unit>().apply {
+            listeners -= { removedFromProperty: MutableList<Int> -> removedFromProperty.clear() }
+        }
+        fun removedFromLocal() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var callbacks = emptyList<(MutableList<Int>) -> Unit>()
+            callbacks += { kept: MutableList<Int> -> kept.clear() }
+            callbacks -= { removedFromLocal: MutableList<Int> -> removedFromLocal.clear() }
+            listeners = callbacks
+        }
         """
-        names(code) shouldBe listOf("added", "localAdded", "addedLater")
+        names(code) shouldBe listOf("added", "localAdded", "addedLater", "kept")
     }
 
     @Test
     fun `follows stores inside lambdas that may run`() {
         val code = """
-        class Registry<T>(var handler: T? = null)
+        class Registry<T>(var handler: T? = null, var deferred: List<() -> Unit> = emptyList())
         inline fun <R> locked(block: () -> R): R = block()
         fun indexed() = Registry<(MutableList<Int>) -> Unit>().apply {
             listOf(1).forEachIndexed { _, _ -> handler = { indexed: MutableList<Int> -> indexed.clear() } }
@@ -334,9 +343,25 @@ internal class CallbackFlowRegressionTest(private val env: KotlinCoreEnvironment
         fun dormant() = Registry<(MutableList<Int>) -> Unit>().apply {
             val unread = lazy { handler = { unreadLazy: MutableList<Int> -> unreadLazy.clear() } }
             repeat((0)) { handler = { zeroRepeats: MutableList<Int> -> zeroRepeats.clear() } }
+            repeat(action = { handler = { namedZero: MutableList<Int> -> namedZero.clear() } }, times = 0)
+            listOf({ handler = { unusedList: MutableList<Int> -> unusedList.clear() } })
+            Pair(1, { handler = { unusedPair: MutableList<Int> -> unusedPair.clear() } })
+            sequence { handler = { unusedBuilder: MutableList<Int> -> unusedBuilder.clear() }; yield(1) }
+            sequenceOf(1).map { item -> handler = { unusedStage: MutableList<Int> -> unusedStage.clear() }; item }
+            sequenceOf({ handler = { element: MutableList<Int> -> element.clear() } }).toList()
+            val inner = sequenceOf(1).map { item -> handler = { nestedStage: MutableList<Int> -> nestedStage.clear() }; item }
+            sequenceOf(inner).toList()
+        }
+        fun consume() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val stages = sequenceOf(1).map { item -> handler = { consumed: MutableList<Int> -> consumed.clear() }; item }
+            val alias = stages
+            alias.filter { it > 0 }.toList()
+        }
+        fun keepForLater() = Registry<(MutableList<Int>) -> Unit>().apply {
+            deferred = listOf({ handler = { keptForLater: MutableList<Int> -> keptForLater.clear() } })
         }
         """
-        names(code) shouldBe listOf("indexed", "inHelper", "explicitInvoke")
+        names(code) shouldBe listOf("indexed", "inHelper", "explicitInvoke", "consumed", "keptForLater")
     }
 
     @Test
@@ -348,13 +373,57 @@ internal class CallbackFlowRegressionTest(private val env: KotlinCoreEnvironment
             cb = { second: MutableList<Int> -> second.clear() }
             onReady = { handler = cb }
         }
+        fun dormantWrite() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { initial: MutableList<Int> -> initial.clear() }
+            val unused = { cb = { impossible: MutableList<Int> -> impossible.clear() } }
+            onReady = { handler = cb }
+        }
+        fun synchronousRead() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { beforeLoop: MutableList<Int> -> beforeLoop.clear() }
+            listOf(1).forEach { _ -> handler = cb }
+            cb = { afterLoop: MutableList<Int> -> afterLoop.clear() }
+        }
+        fun invokedAlias() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { beforeAlias: MutableList<Int> -> beforeAlias.clear() }
+            val install = { handler = cb }
+            val alias = install
+            cb = { duringAlias: MutableList<Int> -> duringAlias.clear() }
+            alias.invoke()
+            cb = { afterAlias: MutableList<Int> -> afterAlias.clear() }
+        }
+        fun repeatedRead() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { firstIteration: MutableList<Int> -> firstIteration.clear() }
+            listOf(1, 2).forEachIndexed { _, _ ->
+                handler = cb
+                cb = { nextIteration: MutableList<Int> -> nextIteration.clear() }
+            }
+        }
+        fun directAndEscaped() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { atCall: MutableList<Int> -> atCall.clear() }
+            fun install() { handler = cb }
+            install()
+            cb = { atEscape: MutableList<Int> -> atEscape.clear() }
+            onReady = ::install
+            cb = { afterEscape: MutableList<Int> -> afterEscape.clear() }
+        }
+        fun escapeBetweenCalls() = Registry<(MutableList<Int>) -> Unit>().apply {
+            fun observe() = println()
+            observe()
+            var cb: (MutableList<Int>) -> Unit = { overwrittenBetween: MutableList<Int> -> overwrittenBetween.clear() }
+            cb = { afterOverwrite: MutableList<Int> -> afterOverwrite.clear() }
+            onReady = { handler = cb }
+            observe()
+        }
         val fromGetter get() = Registry<(MutableList<Int>) -> Unit>().apply {
             var cb: (MutableList<Int>) -> Unit = { overwritten: MutableList<Int> -> overwritten.clear() }
             cb = { inGetter: MutableList<Int> -> inGetter.clear() }
             handler = cb
         }
         """
-        names(code) shouldBe listOf("first", "second", "inGetter")
+        names(code) shouldBe listOf(
+            "second", "initial", "beforeLoop", "duringAlias", "firstIteration", "nextIteration",
+            "atCall", "atEscape", "afterEscape", "afterOverwrite", "inGetter",
+        )
     }
 
     @Test
@@ -363,6 +432,12 @@ internal class CallbackFlowRegressionTest(private val env: KotlinCoreEnvironment
         class Registry<T>(var handler: T? = null)
         class Holder<T> {
             var registry = Registry<T>()
+            var backed = Registry<T>()
+                get() = field
+            val computed: Registry<T>
+                get() = Registry()
+            var looksBacked = Registry<T>()
+                get() = Registry()
         }
         private val shared = Registry<(MutableList<Int>) -> Unit>()
         private val alias = shared
@@ -370,10 +445,19 @@ internal class CallbackFlowRegressionTest(private val env: KotlinCoreEnvironment
         fun throughVarField() = Holder<(MutableList<Int>) -> Unit>().apply {
             registry.handler = { varField: MutableList<Int> -> varField.clear() }
         }
+        fun throughBackingField() = Holder<(MutableList<Int>) -> Unit>().apply {
+            backed.handler = { backingField: MutableList<Int> -> backingField.clear() }
+        }
+        fun temporaryGetterResults() = Holder<(MutableList<Int>) -> Unit>().apply {
+            computed.handler = { computed: MutableList<Int> -> computed.clear() }
+            looksBacked.handler = { ignoredField: MutableList<Int> -> ignoredField.clear() }
+            val snapshot = computed
+            snapshot.handler = { temporaryAlias: MutableList<Int> -> temporaryAlias.clear() }
+        }
         fun throughAlias() = shared.also { alias.handler = { topLevelAlias: MutableList<Int> -> topLevelAlias.clear() } }
         fun throughOther() = shared.also { other.handler = { otherRegistry: MutableList<Int> -> otherRegistry.clear() } }
         """
-        names(code) shouldBe listOf("varField", "topLevelAlias")
+        names(code) shouldBe listOf("varField", "backingField", "topLevelAlias")
     }
 
     @Test
@@ -391,8 +475,57 @@ internal class CallbackFlowRegressionTest(private val env: KotlinCoreEnvironment
             val cb = { lookedUp: MutableList<Int> -> lookedUp.clear() }
             handlers.containsValue(cb)
         }
+        fun lookupReference() = run {
+            val map = emptyMap<(MutableList<Int>) -> Unit, (MutableList<Int>) -> Unit>()
+            ({ keyOnly: MutableList<Int> -> keyOnly.clear() } to 1).let { (cb, _) -> cb.let(map::get) }
+        }
+        fun transformReference(source: List<MutableList<Int>>) =
+            ({ transformOnly: MutableList<Int> -> transformOnly.size } to 1).let { (cb, _) ->
+                cb.let(source::map) to { returned: MutableList<Int> -> returned.size }
+            }
         """
-        names(code) shouldBe listOf("lazyRef", "putAll")
+        names(code) shouldBe listOf("lazyRef", "putAll", "returned")
+    }
+
+    @Test
+    fun `tracks only values stored by JDK map mutations`() {
+        val code = """
+        class Hub<T> {
+            @Suppress("AvoidMutableCollections")
+            val handlers = mutableMapOf<String, T>()
+        }
+        fun putIfAbsent() = Hub<(MutableList<Int>) -> Unit>().apply {
+            handlers.putIfAbsent("key") { inserted: MutableList<Int> -> inserted.clear() }
+        }
+        fun compute() = Hub<(MutableList<Int>) -> Unit>().apply {
+            handlers.compute("key") { _, _ -> { computed: MutableList<Int> -> computed.clear() } }
+        }
+        fun computeIfAbsent() = Hub<(MutableList<Int>) -> Unit>().apply {
+            fun make(key: String) = { created: MutableList<Int> -> if (key.isNotEmpty()) created.clear() }
+            handlers.computeIfAbsent("key", ::make)
+        }
+        fun computeIfPresent() = Hub<(MutableList<Int>) -> Unit>().apply {
+            handlers["key"] = { _ -> }
+            handlers.computeIfPresent("key") { _, _ -> { updated: MutableList<Int> -> updated.clear() } }
+        }
+        fun merge() = Hub<(MutableList<Int>) -> Unit>().apply {
+            handlers["existing"] = { _ -> }
+            handlers.merge("existing", { _ -> }) { _, _ -> { merged: MutableList<Int> -> merged.clear() } }
+            handlers.merge("missing", { supplied: MutableList<Int> -> supplied.clear() }) { _, current -> current }
+        }
+        fun replace() = Hub<(MutableList<Int>) -> Unit>().apply {
+            handlers["key"] = { _ -> }
+            handlers.replace("key") { replacement: MutableList<Int> -> replacement.clear() }
+        }
+        fun conditionalReplace(expected: (MutableList<Int>) -> Unit) = Hub<(MutableList<Int>) -> Unit>().apply {
+            handlers["key"] = expected
+            handlers.replace("key", expected, { newValue: MutableList<Int> -> newValue.clear() })
+            handlers.replace("key", { comparisonOnly: MutableList<Int> -> comparisonOnly.clear() }, { _ -> })
+        }
+        """
+        names(code) shouldBe listOf(
+            "inserted", "computed", "created", "updated", "merged", "supplied", "replacement", "newValue",
+        )
     }
 
     @Test
