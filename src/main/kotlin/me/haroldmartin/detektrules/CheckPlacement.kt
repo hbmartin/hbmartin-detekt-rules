@@ -30,7 +30,8 @@ import org.jetbrains.kotlin.resolve.calls.util.getType
 // the check is confined to, and the check must be inside every loop or lambda around the use that writes the variable,
 // since those can run the write again before the use. When the check is part of an `if`, `while`, or `when`
 // condition, the use must be reachable only after that condition ran the check.
-internal class CheckPlacement(check: KtElement, private val bindingContext: BindingContext) {
+internal class CheckPlacement(private val check: KtElement, private val flow: MutableValueFlow) {
+    private val bindingContext = flow.bindingContext
     private val guard = check.guardAbove(BOTH)
     private val checkRegions = check.conditionalRegions()
     private val regions = guard?.run { owner.conditionalRegions() + setOfNotNull(owner as? KtWhileExpression) }
@@ -50,14 +51,15 @@ internal class CheckPlacement(check: KtElement, private val bindingContext: Bind
     // that jumps away. A use inside the try or the `?:` can still follow an early exit.
     private fun KtElement.isCompletedRegion(use: KtElement): Boolean {
         val tryExpression = (parent as? KtTryExpression)?.takeIf { it.tryBlock == this }
-        val elvis = (parent as? KtSafeQualifiedExpression)?.takeIf { it.selectorExpression == this }?.jumpingElvis()
+        val safeCall = (parent as? KtSafeQualifiedExpression)?.takeIf { it.selectorExpression == this }
+        val elvis = safeCall?.jumpingElvis()
         return when {
             tryExpression != null -> {
                 !tryExpression.isAncestor(use, strict = true) && tryExpression.finallyBlock == null &&
                     tryExpression.catchClauses.all { it.catchBody.completesNever(bindingContext) }
             }
             elvis != null -> {
-                !elvis.isAncestor(use, strict = true)
+                !elvis.isAncestor(use, strict = true) && flow.controlFlow.evaluatesBefore(check, use, elvis)
             }
             else -> {
                 false

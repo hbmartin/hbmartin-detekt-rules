@@ -10,13 +10,11 @@ import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtLambdaExpression
-import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPropertyAccessor
 import org.jetbrains.kotlin.psi.KtTypeReference
-import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.isPrivate
@@ -51,53 +49,66 @@ private fun KtDeclaration.scopeBody(): PsiElement? = when (this) {
 
 // The declaration whose inferred type includes the lambda or anonymous function in whose signature this is.
 private fun KtFunction.exposingDeclaration(reference: KtTypeReference, flow: MutableValueFlow): KtDeclaration? {
-    val nearest = parents.filterIsInstance<KtDeclaration>().firstOrNull { !it.isFunctionValue }
-    // A local binding can name the callback before a scope block stores it on a receiver that escapes. The block can
-    // contain the binding, or come after it and store a reference to it.
-    val local = (nearest as? KtProperty)?.takeIf { it.isLocal }
-    val variable = local?.let { flow.bindingContext[BindingContext.VARIABLE, it]?.original }
-    val references = local?.parent?.collectDescendantsOfType<KtNameReferenceExpression> { use ->
-        variable != null && use.referencedVariable(flow.bindingContext)?.original == variable
-    }.orEmpty()
-    val starts = listOfNotNull(local?.let { it to valueExpression }) + references.map { it to it }
-    val receiverResults = starts.asSequence().flatMap { (start, value) ->
-        start.parents.takeWhile { it !is KtNamedFunction && it !is KtPropertyAccessor }
-            .filterIsInstance<KtCallExpression>()
-            .mapNotNull { call ->
-                val declaration = call.parents.filterIsInstance<KtDeclaration>().firstOrNull { !it.isFunctionValue }
-                val resultOwner = (declaration as? KtPropertyAccessor)?.property ?: declaration
-                declaration?.takeIf {
-                    (resultOwner as? KtNamedDeclaration)?.isExposed(flow) == true &&
-                        call.receiverBlockStoresCallback(value, flow) == true
-                }?.let { it to value }
-            }
-    }.distinct()
-    val ownResult = listOfNotNull(nearest?.let { it to valueExpression })
-    return (receiverResults + ownResult).firstOrNull { (declaration, carrier) ->
-        declaration.exposesCallback(function = this, reference = reference, flow = flow, carrier = carrier)
-    }?.first
+    val declarations = parents.filterIsInstance<KtDeclaration>().filterNot { it.isFunctionValue }
+    return declarations.firstOrNull { it.exposesStoredCallback(this, reference, flow) }
+        ?: declarations.firstOrNull()?.takeIf { declaration ->
+            val type = declaration.inferredType(flow.bindingContext)
+            type != null && declaration.resultValue(flow.bindingContext).exposesSignature(
+                function = this,
+                reference = reference,
+                exposedType = type,
+                flow = flow,
+            )
+        }
 }
 
-// The walk from this declaration's result looks for the carrier, the function value or a reference that holds it.
-private fun KtDeclaration.exposesCallback(
+// Look for calls in the exposed result, then check the references that actually carry this callback into their blocks.
+private fun KtDeclaration.exposesStoredCallback(
     function: KtFunction,
     reference: KtTypeReference,
     flow: MutableValueFlow,
-    carrier: KtExpression,
 ): Boolean {
-    val result = when (this) {
-        is KtProperty -> valueExpression(flow.bindingContext)
-        is KtDeclarationWithBody -> bodyExpression
-        else -> null
+    val context = flow.bindingContext
+    val resultOwner = (this as? KtPropertyAccessor)?.property ?: this
+    val type = inferredType(context)?.takeIf { (resultOwner as? KtNamedDeclaration)?.isExposed(flow) == true }
+    val calls = type?.let { flow.callbackReferences(containingKtFile).receiverResults(this, it) }.orEmpty()
+    if (calls.isEmpty()) return false
+
+    val value = function.valueExpression
+    val source = value.parents.filterIsInstance<KtExpression>().firstOrNull {
+        it.localBinding(context) != null && it.boundValue()?.isAncestor(value, strict = false) == true
     }
-    val type = inferredType(flow.bindingContext)
-    return type != null && result.exposesSignature(
+    val variable = source?.localBinding(context)
+    val isSource = source != null && variable != null && source.boundValue().exposesSignature(
         function = function,
         reference = reference,
-        exposedType = type,
+        exposedType = variable.type,
         flow = flow,
-        carrier = carrier,
     )
+    val reads = if (isSource) {
+        flow.callbackReferences(value.containingKtFile).carriers(source, variable)
+    } else {
+        emptySet()
+    }
+    return (sequenceOf(value) + reads.asSequence()).any { carrier ->
+        carrier.parents.filterIsInstance<KtCallExpression>().any { call ->
+            calls[call].orEmpty().any { expected ->
+                call.exposesSignature(
+                    function = function,
+                    reference = reference,
+                    exposedType = expected,
+                    flow = flow,
+                    carrier = carrier,
+                )
+            }
+        }
+    }
+}
+
+internal fun KtDeclaration.resultValue(context: BindingContext): KtExpression? = when (this) {
+    is KtProperty -> valueExpression(context)
+    is KtDeclarationWithBody -> bodyExpression
+    else -> null
 }
 
 internal val KtFunction.valueExpression: KtExpression
