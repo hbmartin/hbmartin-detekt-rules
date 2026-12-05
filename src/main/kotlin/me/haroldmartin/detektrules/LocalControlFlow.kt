@@ -8,6 +8,7 @@ import org.jetbrains.kotlin.cfg.pseudocode.instructions.eval.CallInstruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.eval.WriteValueInstruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.jumps.ConditionalJumpInstruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.InlinedLocalFunctionDeclarationInstruction
+import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.LocalFunctionDeclarationInstruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.MarkInstruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.SubroutineEnterInstruction
 import org.jetbrains.kotlin.config.LanguageVersionSettings
@@ -53,7 +54,7 @@ internal class LocalControlFlow(
     private fun bodyFor(element: KtElement): Body? = element.parents
         .takeWhile { (it as? KtClassOrObject)?.isLocal != false }
         .filterIsInstance<KtDeclaration>()
-        .lastOrNull { it is KtDeclarationWithBody || it is KtAnonymousInitializer || it is KtProperty && !it.isLocal }
+        .lastOrNull { it.hasPseudocodeFor(element) }
         ?.let { owner ->
             bodies.getOrPut(owner) {
                 Body(PseudocodeUtil.generatePseudocode(owner, context, languageVersionSettings))
@@ -64,6 +65,8 @@ internal class LocalControlFlow(
         private val bodies = root.bodies()
         private val instructions = bodies.flatMap { it.instructions }.filterIsInstance<KtElementInstruction>()
         private val byElement = instructions.groupBy { it.element }
+        private val declarations = instructions.filterIsInstance<LocalFunctionDeclarationInstruction>()
+            .groupBy { it.body }
         private val inlineEntries = instructions.filterIsInstance<InlinedLocalFunctionDeclarationInstruction>()
             .groupBy { it.body }
         private val namedBodies = bodies.filter { it.correspondingElement is KtNamedFunction && it != root }
@@ -71,6 +74,12 @@ internal class LocalControlFlow(
         private val namedCalls = instructions.filterIsInstance<CallInstruction>().mapNotNull { instruction ->
             instruction.localDeclaration()?.let { it to instruction }
         }.groupBy({ it.first }, { it.second })
+
+        // A lambda K1 does not inline, or a local function that is never called by name, runs some time after it is
+        // declared: e.g. a `forEach` action, a stored handler, or a function passed on as `::install`.
+        private val deferred = bodies.filter { body ->
+            body in declarations && body !in inlineEntries && namedCalls[body.correspondingElement].isNullOrEmpty()
+        }.toSet()
 
         fun reachingWrites(
             reference: KtNameReferenceExpression,
@@ -81,13 +90,18 @@ internal class LocalControlFlow(
             buildSet<Instruction> {
                 val walk = DeepRecursiveFunction<Instruction, Unit> { instruction ->
                     if (add(instruction)) {
-                        val write = (instruction as? WriteValueInstruction)?.takeIf {
-                            PseudocodeUtil.extractVariableDescriptorIfAny(it, context)?.original == variable
-                        }
-                        if (write != null) {
-                            (write.element as? KtExpression)?.let(writes::add)
-                        } else {
-                            predecessors(instruction).forEach { callRecursive(it) }
+                        val write = instruction.writeOf(variable, context)
+                        when {
+                            write != null -> {
+                                writes.add(write)
+                            }
+                            // A deferred body can run after any write, so every write can reach a read inside it.
+                            instruction is SubroutineEnterInstruction && instruction.owner in deferred -> {
+                                writes.addAll(instructions.mapNotNull { it.writeOf(variable, context) })
+                            }
+                            else -> {
+                                predecessors(instruction).forEach { callRecursive(it) }
+                            }
                         }
                     }
                 }
@@ -110,7 +124,7 @@ internal class LocalControlFlow(
                     if (instruction in guards || !add(instruction)) {
                         false
                     } else {
-                        val incoming = predecessors(instruction)
+                        val incoming = predecessors(instruction, entersCalls = false)
                         val element = (instruction as? KtElementInstruction)?.element
                         val isNullBranch = element != null && nullBranch.isAncestor(element, strict = false)
                         // The null edge cannot continue through the Elvis expression's non-null exit.
@@ -126,29 +140,33 @@ internal class LocalControlFlow(
             }
         }
 
-        private fun predecessors(instruction: Instruction): Collection<Instruction> = when (instruction) {
-            is SubroutineEnterInstruction -> {
-                val body = instruction.owner
-                inlineEntries[body].orEmpty().flatMap { it.previousInstructions } +
-                    namedCalls[body.correspondingElement].orEmpty().flatMap { it.previousInstructions }
-            }
-            is CallInstruction -> {
-                val called = instruction.localDeclaration()?.let(namedBodies::get)
-                called?.run { exitInstruction.previousInstructions.toList() } ?: instruction.previousInstructions
-            }
-            is InlinedLocalFunctionDeclarationInstruction -> {
-                val completed = instruction.body.exitInstruction.previousInstructions.toList()
-                val kind = instruction.kind
-                if (kind == EventOccurrencesRange.EXACTLY_ONCE || kind == EventOccurrencesRange.AT_LEAST_ONCE) {
-                    completed
-                } else {
-                    completed + instruction.previousInstructions
+        // Leaving a body continues before every place that runs it. Stepping over a local call instead of entering it
+        // keeps a walk from leaving the callee through one of its other call sites.
+        private fun predecessors(instruction: Instruction, entersCalls: Boolean = true): Collection<Instruction> =
+            when (instruction) {
+                is SubroutineEnterInstruction -> {
+                    val body = instruction.owner
+                    val runs = declarations[body].orEmpty().takeIf { body in deferred }.orEmpty() +
+                        inlineEntries[body].orEmpty() + namedCalls[body.correspondingElement].orEmpty()
+                    runs.flatMap { it.previousInstructions }
+                }
+                is CallInstruction -> {
+                    val called = instruction.localDeclaration()?.takeIf { entersCalls }?.let(namedBodies::get)
+                    called?.run { exitInstruction.previousInstructions.toList() } ?: instruction.previousInstructions
+                }
+                is InlinedLocalFunctionDeclarationInstruction -> {
+                    val completed = instruction.body.exitInstruction.previousInstructions.toList()
+                    val kind = instruction.kind
+                    if (kind == EventOccurrencesRange.EXACTLY_ONCE || kind == EventOccurrencesRange.AT_LEAST_ONCE) {
+                        completed
+                    } else {
+                        completed + instruction.previousInstructions
+                    }
+                }
+                else -> {
+                    instruction.previousInstructions
                 }
             }
-            else -> {
-                instruction.previousInstructions
-            }
-        }
 
         private fun CallInstruction.localDeclaration(): KtElement? {
             val descriptor = resolvedCall.resultingDescriptor.original
@@ -157,6 +175,18 @@ internal class LocalControlFlow(
         }
     }
 }
+
+// K1 builds a non-local property's accessors apart from its initializer and delegate.
+private fun KtDeclaration.hasPseudocodeFor(element: KtElement): Boolean = when (this) {
+    is KtDeclarationWithBody, is KtAnonymousInitializer -> true
+    is KtProperty -> !isLocal && accessors.none { it.isAncestor(element, strict = false) }
+    else -> false
+}
+
+private fun Instruction.writeOf(variable: CallableDescriptor, context: BindingContext): KtExpression? =
+    (this as? WriteValueInstruction)?.takeIf {
+        PseudocodeUtil.extractVariableDescriptorIfAny(it, context)?.original == variable
+    }?.element as? KtExpression
 
 private fun Pseudocode.bodies(): Set<Pseudocode> {
     val root = this

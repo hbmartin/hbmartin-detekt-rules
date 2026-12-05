@@ -122,31 +122,49 @@ internal class ScopeCallbackFlow(private val literal: KtFunctionLiteral, private
         val contents = sequenceOf(Contents(destination) to destination) + slots.asSequence().flatMap { slot ->
             store(Contents(slot), slot.owner, expression.storageType())
         }
-        return contents + results + transfers
+        // An unstable field read used as a receiver has its own identity, which still belongs to the field's owner.
+        val current = values.unstableFieldOwners(expression).asSequence().flatMap { owner ->
+            store(Contents(ExpressionValue(expression)), owner, expression.storageType())
+        }
+        return contents + current + results + transfers
     }
 
+    // A local binding's value is followed at its reads instead. `x += y` on a property assigns the operator's result.
     private fun KtBinaryExpression.binaryTransfers(): Sequence<Transfer> {
         val target = KtPsiUtil.deparenthesize(left)
-        val value = right?.let(values::node)
+        val isLocal = localBinding(bindingContext) != null
         return when {
             operationToken == KtTokens.ELVIS -> {
                 emptySequence()
             }
             operationToken != KtTokens.EQ -> {
-                operationReference.getResolvedCall(bindingContext)?.let { calls.transfers(this, it) }.orEmpty()
+                val isReassignment = bindingContext[BindingContext.VARIABLE_REASSIGNMENT, this] == true
+                val operator = operationReference.getResolvedCall(bindingContext)
+                    ?.let { calls.transfers(this, it) }
+                    .orEmpty()
+                operator + if (isReassignment && !isLocal) assign(target, values.node(this)) else emptySequence()
             }
-            target == null || value == null || localBinding(bindingContext) != null -> {
+            isLocal -> {
                 emptySequence()
             }
-            target is KtArrayAccessExpression -> {
-                target.arrayExpression?.let { array ->
-                    values.identities(array).asSequence().map { value to Contents(it) }
-                }.orEmpty()
-            }
             else -> {
-                values.identities(target).asSequence().flatMap { destination ->
-                    sequenceOf(value to destination) + store(value, (destination as? Slot)?.owner, target.storageType())
-                }
+                assign(target, right?.let(values::node))
+            }
+        }
+    }
+
+    private fun assign(target: KtExpression?, value: CallbackValue?): Sequence<Transfer> = when {
+        target == null || value == null -> {
+            emptySequence()
+        }
+        target is KtArrayAccessExpression -> {
+            target.arrayExpression?.let { array ->
+                values.identities(array).asSequence().map { value to Contents(it) }
+            }.orEmpty()
+        }
+        else -> {
+            values.identities(target).asSequence().flatMap { destination ->
+                sequenceOf(value to destination) + store(value, (destination as? Slot)?.owner, target.storageType())
             }
         }
     }

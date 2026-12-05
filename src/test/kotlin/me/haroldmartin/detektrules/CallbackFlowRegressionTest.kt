@@ -238,15 +238,161 @@ internal class CallbackFlowRegressionTest(private val env: KotlinCoreEnvironment
         fun throwsOnNull(old: List<Int>, next: List<Int>, sink: ((Boolean) -> Unit)?) {
             var x = old
             x = next
-            sink?.invoke(x is MutableList<Int>) ?: throw IllegalStateException()
+            sink?.invoke(x is MutableList<Int>) ?: error("missing")
             if (isMutable(x)) x.also { throwsOnNull -> throwsOnNull.clear() }
         }
         """
-        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
-        findings.map { it.entity.ktElement?.text }.filter { it?.startsWith("also") == true } shouldBe listOf(
+        alsoUses(code) shouldBe listOf(
             "also { nullPath -> nullPath.clear() }",
             "also { skipCheck -> skipCheck.clear() }",
         )
+    }
+
+    @Test
+    fun `checks run before uses in deferred lambdas getters and around local calls`() {
+        val code = """
+        import kotlin.contracts.ExperimentalContracts
+        import kotlin.contracts.contract
+
+        @OptIn(ExperimentalContracts::class)
+        fun isMutable(items: List<Int>): Boolean {
+            contract { returns(true) implies (items is MutableList<Int>) }
+            return items is MutableList<Int>
+        }
+        fun unchecked(old: List<Int>, next: List<Int>) {
+            var x = old
+            x = next
+            if (isMutable(x)) listOf(1).forEach { _ -> x.also { unchecked -> unchecked.clear() } }
+        }
+        fun inForEach(old: List<Int>, next: List<Int>, sink: ((Boolean) -> Unit)?) {
+            var x = old
+            x = next
+            sink?.invoke(x is MutableList<Int>) ?: return
+            if (isMutable(x)) listOf(1).forEach { _ -> x.also { inForEach -> inForEach.clear() } }
+        }
+        fun calledAround(old: List<Int>, next: List<Int>, sink: ((Boolean) -> Unit)?) {
+            var x = old
+            x = next
+            fun log() = println()
+            log()
+            sink?.invoke(x is MutableList<Int>) ?: return
+            log()
+            if (isMutable(x)) x.also { calledAround -> calledAround.clear() }
+        }
+        class Holder(private val old: List<Int>, private val next: List<Int>, private val sink: ((Boolean) -> Unit)?) {
+            val size: Int
+                get() {
+                    var x = old
+                    x = next
+                    sink?.invoke(x is MutableList<Int>) ?: return 0
+                    if (isMutable(x)) x.also { inGetter -> inGetter.clear() }
+                    return x.size
+                }
+        }
+        """
+        alsoUses(code) shouldBe listOf("also { unchecked -> unchecked.clear() }")
+    }
+
+    @Test
+    fun `tracks callbacks added by compound assignment`() {
+        val code = """
+        class Registry<T> {
+            var listeners: List<T> = emptyList()
+        }
+        fun member() = Registry<(MutableList<Int>) -> Unit>().apply {
+            listeners += { added: MutableList<Int> -> added.clear() }
+        }
+        fun local() = run {
+            var callbacks: List<(MutableList<Int>) -> Unit> = emptyList()
+            callbacks += { localAdded: MutableList<Int> -> localAdded.clear() }
+            callbacks += { addedLater: MutableList<Int> -> addedLater.clear() }
+            Registry<(MutableList<Int>) -> Unit>().apply { listeners = callbacks }
+        }
+        fun discarded() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var others: List<(MutableList<Int>) -> Unit> = emptyList()
+            others += { notAdded: MutableList<Int> -> notAdded.clear() }
+        }
+        """
+        names(code) shouldBe listOf("added", "localAdded", "addedLater")
+    }
+
+    @Test
+    fun `follows stores inside lambdas that may run`() {
+        val code = """
+        class Registry<T>(var handler: T? = null)
+        inline fun <R> locked(block: () -> R): R = block()
+        fun indexed() = Registry<(MutableList<Int>) -> Unit>().apply {
+            listOf(1).forEachIndexed { _, _ -> handler = { indexed: MutableList<Int> -> indexed.clear() } }
+        }
+        fun helper() = Registry<(MutableList<Int>) -> Unit>().apply {
+            locked { handler = { inHelper: MutableList<Int> -> inHelper.clear() } }
+        }
+        fun explicitInvoke() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val install = { handler = { explicitInvoke: MutableList<Int> -> explicitInvoke.clear() } }
+            install.invoke()
+        }
+        fun dormant() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val unread = lazy { handler = { unreadLazy: MutableList<Int> -> unreadLazy.clear() } }
+            repeat((0)) { handler = { zeroRepeats: MutableList<Int> -> zeroRepeats.clear() } }
+        }
+        """
+        names(code) shouldBe listOf("indexed", "inHelper", "explicitInvoke")
+    }
+
+    @Test
+    fun `resolves reassigned locals read in deferred lambdas and getters`() {
+        val code = """
+        class Registry<T>(var handler: T? = null, var onReady: (() -> Unit)? = null)
+        fun deferredRead() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { first: MutableList<Int> -> first.clear() }
+            cb = { second: MutableList<Int> -> second.clear() }
+            onReady = { handler = cb }
+        }
+        val fromGetter get() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { overwritten: MutableList<Int> -> overwritten.clear() }
+            cb = { inGetter: MutableList<Int> -> inGetter.clear() }
+            handler = cb
+        }
+        """
+        names(code) shouldBe listOf("first", "second", "inGetter")
+    }
+
+    @Test
+    fun `links writes through var fields and top level aliases`() {
+        val code = """
+        class Registry<T>(var handler: T? = null)
+        class Holder<T> {
+            var registry = Registry<T>()
+        }
+        private val shared = Registry<(MutableList<Int>) -> Unit>()
+        private val alias = shared
+        private val other = Registry<(MutableList<Int>) -> Unit>()
+        fun throughVarField() = Holder<(MutableList<Int>) -> Unit>().apply {
+            registry.handler = { varField: MutableList<Int> -> varField.clear() }
+        }
+        fun throughAlias() = shared.also { alias.handler = { topLevelAlias: MutableList<Int> -> topLevelAlias.clear() } }
+        fun throughOther() = shared.also { other.handler = { otherRegistry: MutableList<Int> -> otherRegistry.clear() } }
+        """
+        names(code) shouldBe listOf("varField", "topLevelAlias")
+    }
+
+    @Test
+    fun `forwards stdlib references and stores`() {
+        val code = """
+        class Hub<T> {
+            @Suppress("AvoidMutableCollections")
+            val handlers = mutableMapOf<String, T>()
+        }
+        fun lazyReference() = ({ lazyRef: MutableList<Int> -> lazyRef.size } to 1).let { (cb, _) -> cb.let(::lazyOf) }
+        fun putAllPairs() = Hub<(MutableList<Int>) -> Unit>().apply {
+            handlers.putAll(listOf("k" to { putAll: MutableList<Int> -> putAll.clear() }))
+        }
+        fun lookup() = Hub<(MutableList<Int>) -> Unit>().apply {
+            val cb = { lookedUp: MutableList<Int> -> lookedUp.clear() }
+            handlers.containsValue(cb)
+        }
+        """
+        names(code) shouldBe listOf("lazyRef", "putAll")
     }
 
     @Test
@@ -270,4 +416,9 @@ internal class CallbackFlowRegressionTest(private val env: KotlinCoreEnvironment
     private fun names(code: String): List<String?> =
         AvoidMutableCollections(config).compileAndLintWithContext(env, code)
             .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }
+
+    private fun alsoUses(code: String): List<String?> =
+        AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+            .map { it.entity.ktElement?.text }
+            .filter { it?.startsWith("also") == true }
 }
