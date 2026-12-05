@@ -6,6 +6,7 @@ import org.jetbrains.kotlin.builtins.getValueParameterTypesFromFunctionType
 import org.jetbrains.kotlin.builtins.isBuiltinFunctionalType
 import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
 import org.jetbrains.kotlin.descriptors.ValueParameterDescriptor
+import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
@@ -149,6 +150,10 @@ private fun KtExpression.discardsUnreached(value: KtExpression, flow: MutableVal
             selector?.returnsOnlyLambdaResult(flow.bindingContext) == true &&
             (selector.ignoresScopeReceiver(flow.bindingContext) || discardsPairComponent(value, selector, flow))
     }
+    is KtBinaryExpression -> {
+        val operation = operationReference.getResolvedCall(flow.bindingContext)?.resultingDescriptor
+        right?.isAncestor(value, strict = false) == true && operation?.isRemovingOperation == true
+    }
     else -> {
         false
     }
@@ -225,24 +230,3 @@ private fun KtFunction.signatureSlot(reference: KtTypeReference, exposed: Kotlin
 
 private fun KotlinType.typeArgument(index: Int): KotlinType? =
     arguments.getOrNull(index)?.takeUnless { it.isStarProjection }?.type
-
-private val ELEMENT_CONTAINER_FACTORIES = setOf(
-    "kotlin.arrayOf",
-    "kotlin.collections.arrayListOf",
-    "kotlin.collections.hashSetOf",
-    "kotlin.collections.linkedSetOf",
-    "kotlin.collections.listOf",
-    "kotlin.collections.listOfNotNull",
-    "kotlin.collections.mutableListOf",
-    "kotlin.collections.setOf",
-    "kotlin.collections.mutableSetOf",
-    "kotlin.sequences.sequenceOf",
-)
-
-private val TUPLE_CONSTRUCTORS = setOf("kotlin.Pair.<init>", "kotlin.Triple.<init>")
-private val MAP_FACTORIES = setOf(
-    "kotlin.collections.hashMapOf",
-    "kotlin.collections.linkedMapOf",
-    "kotlin.collections.mapOf",
-    "kotlin.collections.mutableMapOf",
-)

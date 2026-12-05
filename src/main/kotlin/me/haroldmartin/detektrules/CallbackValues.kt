@@ -6,6 +6,7 @@ import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.PackageFragmentDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
+import org.jetbrains.kotlin.descriptors.impl.SyntheticFieldDescriptor
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
@@ -63,11 +64,9 @@ internal class CallbackValues(private val flow: MutableValueFlow) {
         }.ifEmpty { listOf(ExpressionValue(value)) }
     }
 
-    // The objects holding the unstable fields this read gives the current value of. The read keeps its own identity,
-    // but a write into its value still reaches the object holding the field.
-    fun unstableFieldOwners(expression: KtExpression): List<CallbackValue> =
-        identities(expression).mapNotNull { value ->
-            (value as? Slot)?.takeIf { (it.declaration as? PropertyDescriptor)?.isStableField == false }?.owner
+    fun retainedFieldSlots(expression: KtExpression): List<Slot> =
+        identities(expression).filterIsInstance<Slot>().filter { slot ->
+            slot.owner != null && (slot.declaration as? PropertyDescriptor)?.readsBackingField(bindingContext) == true
         }
 
     fun receiver(value: ReceiverValue?): List<CallbackValue> = when (value) {
@@ -107,8 +106,7 @@ internal class CallbackValues(private val flow: MutableValueFlow) {
 
     private fun receiverIdentities(expression: KtExpression): List<CallbackValue> =
         identities(expression).map { value ->
-            val property = (value as? Slot)?.declaration as? PropertyDescriptor
-            if (property?.isStableField == false) ExpressionValue(expression) else value
+            if ((value as? Slot)?.hasUnstableProperty == true) ExpressionValue(expression) else value
         }
 
     private fun KtNameReferenceExpression.readReceiver(): List<CallbackValue> {
@@ -126,6 +124,26 @@ internal class CallbackValues(private val flow: MutableValueFlow) {
 
 private val PropertyDescriptor.isStableField: Boolean
     get() = !isVar && modality == Modality.FINAL && getter?.isDefault == true && extensionReceiverParameter == null
+
+internal val Slot.hasUnstableProperty: Boolean
+    get() = (declaration as? PropertyDescriptor)?.isStableField == false
+
+private fun PropertyDescriptor.readsBackingField(context: BindingContext): Boolean {
+    if (modality != Modality.FINAL || extensionReceiverParameter != null || isDelegated) return false
+    val property = original
+    val hasField = property.backingField != null || context[BindingContext.BACKING_FIELD_REQUIRED, property] == true
+    return hasField && (getter?.isDefault == true || property.getterReturnsField(context))
+}
+
+private fun PropertyDescriptor.getterReturnsField(context: BindingContext): Boolean {
+    val body = (DescriptorToSourceUtils.descriptorToDeclaration(this) as? KtProperty)?.getter
+    val results = body?.resultExpressions(context).orEmpty()
+    return results.isNotEmpty() && results.all { result ->
+        val read = KtPsiUtil.deparenthesize(result) as? KtNameReferenceExpression
+        val field = read?.referencedVariable(context) as? SyntheticFieldDescriptor
+        field?.run { propertyDescriptor.original } == this
+    }
+}
 
 private fun PropertyDescriptor.fieldOrigin(bindingContext: BindingContext): PropertyDescriptor =
     generateSequence(this) { field ->

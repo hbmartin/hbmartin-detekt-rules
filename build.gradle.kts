@@ -79,6 +79,11 @@ tasks.withType<Test>().configureEach {
     systemProperty("compile-test-snippets", project.hasProperty("compile-test-snippets"))
 }
 
+tasks.named<Test>("test") {
+    // Detekt's snippet compiler reads JAVA_HOME when it resolves JDK types.
+    environment("JAVA_HOME", javaLauncher.get().metadata.installationPath.asFile.absolutePath)
+}
+
 tasks.jacocoTestReport {
     dependsOn(tasks.test) // tests are required to run before generating the report
     reports {

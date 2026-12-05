@@ -6,6 +6,7 @@ import org.jetbrains.kotlin.descriptors.ConstructorDescriptor
 import org.jetbrains.kotlin.psi.KtArrayAccessExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
+import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtPsiUtil
@@ -19,6 +20,7 @@ import org.jetbrains.kotlin.types.typeUtil.makeNotNullable
 
 internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: CallbackValues) {
     private val context = flow.bindingContext
+    private val sources = flow.callbackSources()
 
     fun transfers(expression: KtExpression, call: ResolvedCall<out CallableDescriptor>): Sequence<Transfer> {
         val descriptor = call.resultingDescriptor
@@ -27,6 +29,7 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
         val arguments = call.valueArgumentsByIndex.orEmpty().flatMap { it.arguments }
             .mapNotNull { it.getArgumentExpression() }
         val selected = (expression as? KtArrayAccessExpression)?.selectedElements(context)
+        val mapMutation = descriptor.mapMutation()
         return when {
             selected != null -> {
                 selected.asSequence().map { values.node(it) to values.node(expression) }
@@ -36,6 +39,14 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
             }
             name in ITERATION_FUNCTIONS -> {
                 blockTransfers(receiver, arguments.singleOrNull(), null)
+            }
+            mapMutation != null -> {
+                mapTransfers(
+                    expression = expression,
+                    receiver = receiver,
+                    arguments = arguments,
+                    mutation = mapMutation,
+                )
             }
             else -> {
                 callTransfers(
@@ -81,10 +92,13 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
         val receiver = values.receiver(call.extensionReceiver ?: call.dispatchReceiver)
         val descriptor = call.resultingDescriptor
         val name = descriptor.original.fqNameSafe.asString()
-        // Like a call, a reference can return what it is given, e.g. `::listOf` or `::lazyOf`, unless it removes it.
-        val forwarding = if (name in REMOVING_OPERATIONS) receiver else input + receiver
+        val forwarding = when {
+            descriptor.isRemovingOperation -> receiver
+            name in REFERENCE_FACTORIES || !name.startsWith(KOTLIN_PACKAGE) -> input + receiver
+            else -> emptyList()
+        }
         val stores = possibleStores(descriptor = descriptor, name = name, receivers = receiver, arguments = input)
-        return stores + if (result != null && descriptor.returnType.canCarry()) {
+        return stores + if (result != null && descriptor.returnType.canCarryCallback()) {
             forwarding.asSequence().map { it to result }
         } else {
             emptySequence()
@@ -100,8 +114,9 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
     ): Sequence<Transfer> {
         val descriptor = call.resultingDescriptor
         val result = values.node(expression)
-        val inputs = receiver + values.receiver(call.dispatchReceiver) + arguments.map(values::node)
-        val forwarded = inputs.asSequence().filter { descriptor.returnType.canCarry() }.map { it to result }
+        val input = arguments.takeUnless { descriptor.isRemovingOperation }.orEmpty()
+        val inputs = receiver + values.receiver(call.dispatchReceiver) + input.map(values::node)
+        val forwarded = inputs.asSequence().filter { descriptor.returnType.canCarryCallback() }.map { it to result }
         val retained = arguments.flatMap { argument ->
             val literal = (KtPsiUtil.deparenthesize(argument) as? KtLambdaExpression)?.functionLiteral
             when {
@@ -130,6 +145,34 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
             emptySequence()
         }
         return forwarded + stores + runCatching
+    }
+
+    private fun mapTransfers(
+        expression: KtExpression,
+        receiver: List<CallbackValue>,
+        arguments: List<KtExpression>,
+        mutation: String,
+    ): Sequence<Transfer> {
+        val key = arguments.firstOrNull().takeIf { mutation in MAP_INSERTIONS }
+        val suppliedValue = when (mutation) {
+            "putIfAbsent", MERGE -> arguments.getOrNull(1)
+            "replace" -> arguments.lastOrNull()
+            else -> null
+        }
+        val mappedValues = if (mutation in MAP_REMAPPERS) {
+            sources.functions(arguments.lastOrNull())
+                .filterIsInstance<KtDeclarationWithBody>()
+                .flatMap { it.resultExpressions(context) }
+        } else {
+            emptyList()
+        }
+        val stored = (listOfNotNull(key, suppliedValue) + mappedValues).map(values::node)
+        val stores = receiver.asSequence().flatMap { owner -> stored.asSequence().flatMap { store(it, owner, null) } }
+        val returned = receiver + mappedValues.map(values::node) +
+            listOfNotNull(suppliedValue?.takeIf { mutation == MERGE }?.let(values::node))
+        val result = values.node(expression)
+        val forwarded = returned.takeIf { expression.getType(context).canCarryCallback() }.orEmpty()
+        return stores + forwarded.asSequence().map { it to result }
     }
 
     private fun possibleStores(
@@ -181,7 +224,7 @@ internal fun KtExpression.integerValue(context: BindingContext): Int? {
         as? Int
 }
 
-private fun KotlinType?.canCarry(): Boolean = this?.run {
+internal fun KotlinType?.canCarryCallback(): Boolean = this?.run {
     val type = makeNotNullable()
     !KotlinBuiltIns.isUnit(type) && !KotlinBuiltIns.isNothing(type) &&
         !KotlinBuiltIns.isPrimitiveType(type) && !KotlinBuiltIns.isString(type)
@@ -191,6 +234,11 @@ private val RECEIVER_RESULTS = setOf("kotlin.apply", "kotlin.also")
 private const val KOTLIN_PACKAGE = "kotlin."
 private val SCOPE_FUNCTIONS = RECEIVER_RESULTS + setOf("kotlin.let", "kotlin.run", "kotlin.with")
 private val ITERATION_FUNCTIONS = setOf("kotlin.collections.forEach", "kotlin.sequences.forEach")
+private val REFERENCE_FACTORIES = ELEMENT_CONTAINER_FACTORIES + MAP_FACTORIES + TUPLE_CONSTRUCTORS +
+    setOf("kotlin.lazyOf", "kotlin.to")
+internal val CallableDescriptor.isRemovingOperation: Boolean
+    get() = original.fqNameSafe.asString() in REMOVING_OPERATIONS
+
 private val REMOVING_OPERATIONS = setOf(
     "kotlin.collections.minus",
     "kotlin.collections.minusElement",
@@ -198,8 +246,15 @@ private val REMOVING_OPERATIONS = setOf(
     "kotlin.sequences.minusElement",
 )
 
-// The JDK default methods on `MutableMap`, such as `putIfAbsent`, are listed under the member names K1 is expected to
-// give them. Test snippets cannot resolve them, so those entries are not covered by tests.
+private const val MERGE = "merge"
+private val MAP_INSERTIONS = setOf("putIfAbsent", "compute", "computeIfAbsent", MERGE)
+private val MAP_REMAPPERS = setOf("compute", "computeIfAbsent", "computeIfPresent", MERGE)
+private val MAP_MUTATIONS = MAP_INSERTIONS + MAP_REMAPPERS + "replace"
+
+private fun CallableDescriptor.mapMutation(): String? = name.asString().takeIf {
+    it in MAP_MUTATIONS && matchesOrOverrides(setOf("kotlin.collections.MutableMap.$it"))
+}
+
 private val RETAINING_OPERATIONS = setOf(
     "kotlin.Array.fill",
     "kotlin.Array.set",
@@ -213,14 +268,8 @@ private val RETAINING_OPERATIONS = setOf(
     "kotlin.collections.MutableListIterator.add",
     "kotlin.collections.MutableListIterator.set",
     "kotlin.collections.MutableMap.MutableEntry.setValue",
-    "kotlin.collections.MutableMap.compute",
-    "kotlin.collections.MutableMap.computeIfAbsent",
-    "kotlin.collections.MutableMap.computeIfPresent",
-    "kotlin.collections.MutableMap.merge",
     "kotlin.collections.MutableMap.put",
     "kotlin.collections.MutableMap.putAll",
-    "kotlin.collections.MutableMap.putIfAbsent",
-    "kotlin.collections.MutableMap.replace",
     "kotlin.collections.addAll",
     "kotlin.collections.fill",
     "kotlin.collections.getOrPut",
