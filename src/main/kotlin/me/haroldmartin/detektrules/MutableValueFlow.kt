@@ -1,6 +1,7 @@
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.com.intellij.psi.PsiElement
+import org.jetbrains.kotlin.config.LanguageVersionSettings
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtAnnotatedExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpression
@@ -12,6 +13,7 @@ import org.jetbrains.kotlin.psi.KtContainerNode
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtLabeledExpression
@@ -39,9 +41,12 @@ import java.util.IdentityHashMap
 // where it is made or cast, without following smart casts, which the smart-cast index itself is built for.
 internal class MutableValueFlow(
     val bindingContext: BindingContext,
+    languageVersionSettings: LanguageVersionSettings,
     private val reportableType: (KtTypeReference) -> KotlinType?,
     private val isReportedValue: (KtExpression) -> Boolean,
 ) {
+    val controlFlow = LocalControlFlow(bindingContext, languageVersionSettings)
+
     // A private memo cache for one file visit, the one place rule code may hold a mutable collection.
     @Suppress("AvoidMutableCollections")
     private val receiverSharing = IdentityHashMap<KtExpression, Boolean>()
@@ -52,8 +57,14 @@ internal class MutableValueFlow(
     @Suppress("AvoidMutableCollections")
     private val callbackFlows = IdentityHashMap<KtFunctionLiteral, ScopeCallbackFlow>()
 
+    @Suppress("AvoidMutableCollections")
+    private val callbackIndexes = IdentityHashMap<KtFile, CallbackReferences>()
+
     fun callbackFlow(literal: KtFunctionLiteral): ScopeCallbackFlow =
         callbackFlows.getOrPut(literal) { ScopeCallbackFlow(literal, this) }
+
+    fun callbackReferences(file: KtFile): CallbackReferences =
+        callbackIndexes.getOrPut(file) { CallbackReferences(file, this) }
 
     fun sharesReceiver(expression: KtExpression): Boolean =
         receiverSharing.getOrPut(expression) { expression.computeReceiverSharing(this) }

@@ -1,6 +1,7 @@
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.com.intellij.psi.PsiElement
+import org.jetbrains.kotlin.config.LanguageVersionSettings
 import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
@@ -42,10 +43,11 @@ import java.util.IdentityHashMap
 internal class MutableCollectionAnalysis(
     private val bindingContext: BindingContext,
     private val isPrivateAndLocalAllowed: Boolean,
+    languageVersionSettings: LanguageVersionSettings,
 ) {
     // Write coverage must stay independent of the smart-cast index. The origin walk can follow scope calls
     // through to their casts or producers, without consulting a smart cast of its own.
-    private val valueFlow = MutableValueFlow(bindingContext, ::reportableType) { value ->
+    private val valueFlow = MutableValueFlow(bindingContext, languageVersionSettings, ::reportableType) { value ->
         when (value) {
             is KtCallExpression -> reportableCallType(value, isProducerOnly = true) != null
             is KtBinaryExpressionWithTypeRHS -> value.isReportedSource()

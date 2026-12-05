@@ -44,68 +44,64 @@ internal fun KtExpression?.exposesSignature(
 ): Boolean {
     val functionType = function.valueExpression.getType(flow.bindingContext)
     val writtenType = reference.getAbbreviatedTypeOrType(flow.bindingContext)
+    if (functionType == null || writtenType == null) return false
     val exposure = this?.exposureOf(carrier, exposedType, flow) ?: Exposure.Opaque(exposedType)
-    return functionType != null && writtenType != null && when (exposure) {
-        is Exposure.Reached -> {
-            exposure.exposes(
-                function = function,
-                reference = reference,
-                functionType = functionType,
-                writtenType = writtenType,
-            )
-        }
-        is Exposure.Opaque -> {
-            exposure.exposes(
-                function = function,
-                reference = reference,
-                functionType = functionType,
-                writtenType = writtenType,
-            )
-        }
-        Exposure.Discarded -> {
-            false
-        }
-    }
+    return exposure.exposes(
+        CallbackSignature(
+            function = function,
+            reference = reference,
+            functionType = functionType,
+            writtenType = writtenType,
+        ),
+    )
+}
+
+internal class CallbackSignature(
+    private val function: KtFunction,
+    private val reference: KtTypeReference,
+    private val functionType: KotlinType,
+    private val writtenType: KotlinType,
+) {
+    fun fits(type: KotlinType): Boolean = type.isBuiltinFunctionalType &&
+        KotlinTypeChecker.DEFAULT.isSubtypeOf(functionType.makeNotNullable(), type.makeNotNullable()) &&
+        function.signatureSlot(reference, type)?.includes(writtenType) == true
+
+    fun canBeExposedBy(type: KotlinType): Boolean =
+        fits(type) || type.arguments.any { !it.isStarProjection && canBeExposedBy(it.type) }
+
+    private fun KotlinType.includes(type: KotlinType): Boolean =
+        KotlinTypeChecker.DEFAULT.equalTypes(makeNotNullable(), type.makeNotNullable()) ||
+            arguments.any { !it.isStarProjection && it.type.includes(type) }
 }
 
 // How a function value reaches a declaration's result, found by walking down from that result.
 private sealed interface Exposure {
+    fun exposes(signature: CallbackSignature): Boolean
+
     // The walk reached the function value, expecting this type there.
     class Reached(val type: KotlinType) : Exposure {
         // The function value fits the expected function type, whose slot for the written type includes it.
-        fun exposes(
-            function: KtFunction,
-            reference: KtTypeReference,
-            functionType: KotlinType,
-            writtenType: KotlinType,
-        ): Boolean = type.isBuiltinFunctionalType &&
-            KotlinTypeChecker.DEFAULT.isSubtypeOf(functionType.makeNotNullable(), type.makeNotNullable()) &&
-            function.signatureSlot(reference, type)?.includes(writtenType) == true
+        override fun exposes(signature: CallbackSignature): Boolean = signature.fits(type)
+    }
+
+    class Stored(
+        private val type: KotlinType,
+        private val block: ScopeCallbackFlow,
+        private val value: KtExpression,
+    ) : Exposure {
+        override fun exposes(signature: CallbackSignature): Boolean =
+            signature.canBeExposedBy(type) && block.stores(value, signature)
     }
 
     // The function value is inside a call or operator the walk cannot follow, which produces this type.
     class Opaque(private val type: KotlinType) : Exposure {
-        fun exposes(
-            function: KtFunction,
-            reference: KtTypeReference,
-            functionType: KotlinType,
-            writtenType: KotlinType,
-        ): Boolean = type.signatureTypes().any { candidate ->
-            Reached(candidate).exposes(
-                function = function,
-                reference = reference,
-                functionType = functionType,
-                writtenType = writtenType,
-            )
-        }
-
-        private fun KotlinType.signatureTypes(): Sequence<KotlinType> = sequenceOf(this) + arguments.asSequence()
-            .filterNot { it.isStarProjection }
-            .flatMap { it.type.signatureTypes() }
+        override fun exposes(signature: CallbackSignature): Boolean = signature.canBeExposedBy(type)
     }
 
     // The function value is in a statement or condition whose value never becomes the result.
-    data object Discarded : Exposure
+    data object Discarded : Exposure {
+        override fun exposes(signature: CallbackSignature): Boolean = false
+    }
 }
 
 // Walk the parts that can produce the result, narrowing the expected type when descending into a function or container.
@@ -119,17 +115,16 @@ private fun KtExpression.exposureOf(value: KtExpression, expectedType: KotlinTyp
             null
         }
         else -> {
-            val pair = pairOperands(flow.bindingContext)
-            val routes = if (pair != null) {
-                pair.mapIndexedNotNull { index, part -> expectedType.typeArgument(index)?.let { part?.to(it) } }
-            } else {
-                valueParts(flow).map { it to expectedType } + nestedResultParts(expectedType, flow.bindingContext)
+            val block = (this as? KtCallExpression)?.receiverBlock(value, flow)
+            val exposures = resultRoutes(expectedType, flow).mapNotNull { (part, type) ->
+                part.exposureOf(value, type, flow)
             }
-            val exposures = routes.mapNotNull { (part, type) -> part.exposureOf(value, type, flow) }
             exposures.firstOrNull { it is Exposure.Reached }
+                ?: block?.let { Exposure.Stored(expectedType, it, value) }
+                ?: exposures.firstOrNull { it is Exposure.Stored }
                 ?: exposures.firstOrNull { it is Exposure.Opaque }
                 ?: exposures.firstOrNull()
-                ?: if (pair != null || discardsUnreached(value, flow)) {
+                ?: if (pairOperands(flow.bindingContext) != null || discardsUnreached(value, flow)) {
                     Exposure.Discarded
                 } else {
                     Exposure.Opaque(expectedType)
@@ -137,14 +132,16 @@ private fun KtExpression.exposureOf(value: KtExpression, expectedType: KotlinTyp
         }
     }
 
+internal fun KtExpression.resultRoutes(type: KotlinType, flow: MutableValueFlow): List<Pair<KtExpression, KotlinType>> =
+    pairOperands(flow.bindingContext)?.mapIndexedNotNull { index, part ->
+        type.typeArgument(index)?.let { part?.to(it) }
+    } ?: valueParts(flow).map { it to type } + nestedResultParts(type, flow.bindingContext)
+
 // Blocks and branches select their result. A scope block can also discard a callback that does not reach its result
 // or the receiver it returns.
 private fun KtExpression.discardsUnreached(value: KtExpression, flow: MutableValueFlow): Boolean = when (this) {
     is KtBlockExpression, is KtIfExpression, is KtWhenExpression, is KtTryExpression -> {
         true
-    }
-    is KtCallExpression -> {
-        receiverBlockStoresCallback(value, flow) == false
     }
     is KtQualifiedExpression -> {
         val selector = selectorExpression as? KtCallExpression
@@ -171,7 +168,7 @@ private fun KtExpression.nestedResultParts(
     }
 }
 
-// Map an argument to the particular slot it supplies. Matching another argument's type cannot expose this value.
+// Map an argument to the particular type slot it initializes.
 private fun KtCallExpression.containerParts(
     expectedType: KotlinType,
     bindingContext: BindingContext,
@@ -228,10 +225,6 @@ private fun KtFunction.signatureSlot(reference: KtTypeReference, exposed: Kotlin
 
 private fun KotlinType.typeArgument(index: Int): KotlinType? =
     arguments.getOrNull(index)?.takeUnless { it.isStarProjection }?.type
-
-private fun KotlinType.includes(type: KotlinType): Boolean =
-    KotlinTypeChecker.DEFAULT.equalTypes(makeNotNullable(), type.makeNotNullable()) ||
-        arguments.any { !it.isStarProjection && it.type.includes(type) }
 
 private val ELEMENT_CONTAINER_FACTORIES = setOf(
     "kotlin.arrayOf",

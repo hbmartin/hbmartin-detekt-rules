@@ -63,7 +63,7 @@ internal class SmartCastIndex(
         .mapNotNull { element ->
             element.typeCheck(flow.bindingContext)?.let { (path, reference) ->
                 reportableType(reference)?.let { type ->
-                    Check(path = path, type = type, element = element, bindingContext = flow.bindingContext)
+                    Check(path = path, type = type, element = element, flow = flow)
                 }
             }
         }
@@ -107,10 +107,10 @@ internal class SmartCastIndex(
         val path: List<DeclarationDescriptor>,
         val type: KotlinType,
         element: KtElement,
-        bindingContext: BindingContext,
+        flow: MutableValueFlow,
     ) {
         val end = element.textRange.endOffset
-        val placement by lazy(LazyThreadSafetyMode.NONE) { CheckPlacement(element, bindingContext) }
+        val placement by lazy(LazyThreadSafetyMode.NONE) { CheckPlacement(element, flow) }
     }
 }
 

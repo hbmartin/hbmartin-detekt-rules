@@ -10,6 +10,7 @@ import io.gitlab.arturbosch.detekt.api.Severity
 import io.gitlab.arturbosch.detekt.api.config
 import io.gitlab.arturbosch.detekt.api.internal.Configuration
 import io.gitlab.arturbosch.detekt.api.internal.RequiresTypeResolution
+import org.jetbrains.kotlin.config.LanguageVersionSettingsImpl
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtElement
@@ -87,7 +88,8 @@ class AvoidMutableCollections(config: Config) : Rule(config) {
         get() = checkNotNull(fileAnalysis) { "Collection analysis requires an active file visit" }
 
     override fun visit(root: KtFile) {
-        fileAnalysis = MutableCollectionAnalysis(bindingContext, allowPrivateAndLocal)
+        val languageVersion = compilerResources?.languageVersionSettings ?: LanguageVersionSettingsImpl.DEFAULT
+        fileAnalysis = MutableCollectionAnalysis(bindingContext, allowPrivateAndLocal, languageVersion)
         try {
             super.visit(root)
         } finally {
