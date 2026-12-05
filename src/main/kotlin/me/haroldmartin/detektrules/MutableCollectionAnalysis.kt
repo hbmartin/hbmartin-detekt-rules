@@ -36,6 +36,7 @@ import org.jetbrains.kotlin.types.checker.KotlinTypeChecker
 import org.jetbrains.kotlin.types.isFlexible
 import org.jetbrains.kotlin.types.typeUtil.isTypeParameter
 import org.jetbrains.kotlin.types.typeUtil.supertypes
+import java.util.IdentityHashMap
 
 // The rule's reporting and value-flow decisions for a single file.
 internal class MutableCollectionAnalysis(
@@ -46,32 +47,26 @@ internal class MutableCollectionAnalysis(
     // through to their casts or producers, without consulting a smart cast of its own.
     private val valueFlow = MutableValueFlow(bindingContext, ::reportableType) { value ->
         when (value) {
-            is KtCallExpression -> reportableCallType(value, producerOnly = true) != null
-            is KtBinaryExpressionWithTypeRHS -> value.isReportedSource(emptySet())
+            is KtCallExpression -> reportableCallType(value, isProducerOnly = true) != null
+            is KtBinaryExpressionWithTypeRHS -> value.isReportedSource()
             else -> false
         }
     }
 
-    fun reportableCallType(
-        expression: KtCallExpression,
-        visiting: Set<KtCallExpression> = emptySet(),
-        producerOnly: Boolean = false,
-    ): KotlinType? {
-        val type = expression.takeUnless { it in visiting }?.reportableCollectionType() ?: return null
-        val receiver = expression.getQualifiedExpressionForSelector()
-            ?.takeIf { valueFlow.sharesReceiver(expression) }
-            ?.receiverExpression
-        val sources = listOfNotNull(receiver) + expression.valueParts(valueFlow)
-        // The write lookup can only prove a call reports directly if there are no other sources to check.
-        val isCoveredBySource = expression.sharedImplicitReceiver(valueFlow) != null ||
-            if (producerOnly) {
-                sources.isNotEmpty()
-            } else {
-                val path = visiting + expression
-                sources.asSequence().flatMap { it.valueSources(valueFlow) }.any { it.isReportedSource(path) }
-            }
-        return type.takeUnless { isCoveredBySource }
+    private val callTypes = CallTypeCache { expression ->
+        expression.reportableCollectionType()?.takeUnless {
+            expression.isCoveredBySource(valueFlow) { source -> source.isReportedSource() }
+        }
     }
+
+    // The write lookup can only prove a call reports directly if there are no other sources to check, so it never
+    // searches them and needs no cache.
+    fun reportableCallType(expression: KtCallExpression, isProducerOnly: Boolean = false): KotlinType? =
+        if (isProducerOnly) {
+            expression.reportableCollectionType()?.takeUnless { expression.isCoveredBySource(valueFlow) { true } }
+        } else {
+            callTypes.resolve(expression)
+        }
 
     fun reportableInferredType(value: KtExpression, declaration: KtNamedDeclaration): KotlinType? {
         val type = value.inferredDeclarationType(bindingContext)?.takeIf { it.isMutableCollection } ?: return null
@@ -107,30 +102,34 @@ internal class MutableCollectionAnalysis(
     }
 
     // A value already reported where it was made, declared, or cast, so a call returning it is not reported again.
-    private fun KtExpression.isReportedSource(visiting: Set<KtCallExpression>, followOrigin: Boolean = true): Boolean =
-        when (this) {
-            is KtCallExpression -> reportableCollectionType() != null
-            is KtBinaryExpressionWithTypeRHS -> !isCollectionUseAllowed() &&
-                right?.getAbbreviatedTypeOrType(bindingContext)?.isMutableCollection == true
-            is KtThisExpression -> !isCollectionUseAllowed()
-            is KtNameReferenceExpression -> !isCollectionUseAllowed() && isCoveredValue(visiting, followOrigin)
-            else -> false
-        }
+    private fun KtExpression.isReportedSource(followOrigin: Boolean = true): Boolean = when (this) {
+        is KtCallExpression -> reportableCollectionType() != null
+        is KtBinaryExpressionWithTypeRHS -> !isCollectionUseAllowed() &&
+            right?.getAbbreviatedTypeOrType(bindingContext)?.isMutableCollection == true
+        is KtThisExpression -> !isCollectionUseAllowed()
+        is KtNameReferenceExpression -> !isCollectionUseAllowed() && isCoveredValue(followOrigin)
+        else -> false
+    }
 
-    private fun KtNameReferenceExpression.isCoveredValue(
-        visiting: Set<KtCallExpression>,
-        followOrigin: Boolean,
-    ): Boolean {
+    private fun KtNameReferenceExpression.isCoveredValue(followOrigin: Boolean): Boolean {
         val variable = referencedVariable(bindingContext) ?: return false
         val declaredType = variable.original.returnType
         // A wrapper covers every value it can supply only if it actually gets a finding. Otherwise the origin walk
-        // must reach a reported source on each path. The call path bounds recursive queries through aliases.
+        // must reach a reported source on each path. The call memo bounds recursive queries through aliases.
         val isReportedSource = { origin: KtExpression ->
             followOrigin && if (origin is KtCallExpression) {
-                reportableCallType(origin, visiting) != null
+                reportableCallType(origin) != null
             } else {
-                origin.isReportedSource(visiting, followOrigin = false)
+                origin.isReportedSource(followOrigin = false)
             }
+        }
+        // The it/this a forwarding scope call returns stands for its input, which may have no finding of its own. On
+        // its own, only a reported check that narrowed it, or a reported type written on it, covers it.
+        val isReportedInput = { input: KtExpression ->
+            val reference = (input as? KtNameReferenceExpression)?.referencedVariable(bindingContext)
+            val parameter = reference?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtParameter
+            followOrigin && !input.isCollectionUseAllowed() &&
+                (input.hasReportableSmartCast(valueFlow) || parameter?.typeReference?.let(::reportableType) != null)
         }
         return when {
             declaredType?.isMutableCollection == true -> {
@@ -144,7 +143,13 @@ internal class MutableCollectionAnalysis(
                     property = variable,
                     flow = valueFlow,
                     reportableType = ::reportableType,
-                    isReportedOrigin = { it.allValueOriginsCovered(valueFlow, isCovered = isReportedSource) },
+                    isReportedOrigin = { origin ->
+                        origin.allValueOriginsCovered(
+                            flow = valueFlow,
+                            isCoveredInput = isReportedInput,
+                            isCovered = isReportedSource,
+                        )
+                    },
                 )
             }
         }
@@ -178,6 +183,44 @@ internal class MutableCollectionAnalysis(
             else -> isCoveredByDelegate(valueFlow, ::reportableType, isReportedOrigin)
         }
     }
+}
+
+// An active call counts as unreported to break a cycle for the current walk. Its callers can observe that
+// provisional answer, so none of those active queries can settle a cached result.
+private class CallTypeCache(private val evaluate: (KtCallExpression) -> KotlinType?) {
+    @Suppress("AvoidMutableCollections")
+    private val settled = IdentityHashMap<KtCallExpression, KotlinType?>()
+
+    @Suppress("AvoidMutableCollections")
+    private val active = IdentityHashMap<KtCallExpression, Boolean>()
+
+    fun resolve(expression: KtCallExpression): KotlinType? {
+        if (settled.containsKey(expression)) return settled[expression]
+        return if (active.containsKey(expression)) {
+            active.replaceAll { _, _ -> true }
+            null
+        } else {
+            active[expression] = false
+            try {
+                val type = evaluate(expression)
+                if (active[expression] == false) settled[expression] = type
+                type
+            } finally {
+                active.remove(expression)
+            }
+        }
+    }
+}
+
+// A call that shares its receiver or returns a lambda's result is covered when one of those values is reported.
+private fun KtCallExpression.isCoveredBySource(
+    flow: MutableValueFlow,
+    isReportedSource: (KtExpression) -> Boolean,
+): Boolean {
+    val receiver = getQualifiedExpressionForSelector()?.takeIf { flow.sharesReceiver(this) }?.receiverExpression
+    val sources = listOfNotNull(receiver) + valueParts(flow)
+    return sharedImplicitReceiver(flow) != null ||
+        sources.asSequence().flatMap { it.valueSources(flow) }.any(isReportedSource)
 }
 
 // Destructured lambda and loop parameters only read elements, like plain lambda and loop parameters.

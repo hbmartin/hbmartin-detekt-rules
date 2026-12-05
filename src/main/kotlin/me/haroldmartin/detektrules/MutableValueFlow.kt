@@ -49,6 +49,12 @@ internal class MutableValueFlow(
     @Suppress("AvoidMutableCollections")
     private val smartCasts = IdentityHashMap<KtDeclaration, SmartCastIndex>()
 
+    @Suppress("AvoidMutableCollections")
+    private val callbackFlows = IdentityHashMap<KtFunctionLiteral, ScopeCallbackFlow>()
+
+    fun callbackFlow(literal: KtFunctionLiteral): ScopeCallbackFlow =
+        callbackFlows.getOrPut(literal) { ScopeCallbackFlow(literal, this) }
+
     fun sharesReceiver(expression: KtExpression): Boolean =
         receiverSharing.getOrPut(expression) { expression.computeReceiverSharing(this) }
 

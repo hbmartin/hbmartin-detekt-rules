@@ -18,10 +18,12 @@ import org.jetbrains.kotlin.resolve.calls.util.getType
 import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
 
 // Each branch must supply a covered value. An unknown leaf or an alias cycle keeps the use-site finding. A cast or
-// scope call that is itself covered covers its value, before looking through it to the value it passes along.
+// scope call that is itself covered covers its value, before looking through it to the value it passes along. The
+// it/this a forwarding scope call returns is covered on its own only by `isCoveredInput`, or else through its input.
 internal fun KtExpression.allValueOriginsCovered(
     flow: MutableValueFlow,
     aliases: Set<KtExpression> = emptySet(),
+    isCoveredInput: (KtExpression) -> Boolean = { false },
     isCovered: (KtExpression) -> Boolean,
 ): Boolean {
     val expression = KtPsiUtil.deparenthesize(this) ?: this
@@ -36,13 +38,25 @@ internal fun KtExpression.allValueOriginsCovered(
             true
         }
         parts.isNotEmpty() -> {
-            parts.all { it.allValueOriginsCovered(flow, aliases, isCovered) }
+            parts.all { part ->
+                part.allValueOriginsCovered(
+                    flow = flow,
+                    aliases = aliases,
+                    isCoveredInput = isCoveredInput,
+                    isCovered = isCovered,
+                )
+            }
         }
-        scopeInput == null && isCovered(expression) -> {
+        if (scopeInput == null) isCovered(expression) else isCoveredInput(expression) -> {
             true
         }
         initializer != null && aliases.size < MAX_ALIAS_STEPS && expression !in aliases -> {
-            initializer.allValueOriginsCovered(flow, aliases + expression, isCovered)
+            initializer.allValueOriginsCovered(
+                flow = flow,
+                aliases = aliases + expression,
+                isCoveredInput = isCoveredInput,
+                isCovered = isCovered,
+            )
         }
         else -> {
             false

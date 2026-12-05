@@ -6,6 +6,7 @@ import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
 import io.gitlab.arturbosch.detekt.test.TestConfig
 import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
 import io.gitlab.arturbosch.detekt.test.getContextForPaths
+import io.gitlab.arturbosch.detekt.test.lintWithContext
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
@@ -1360,7 +1361,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
             try {
                 if (flag() || x !is MutableList<Int>) return
                 x.also { it.clear() }
-            } catch (_: IllegalStateException) {
+            } catch (_: Throwable) {
             }
             if (isMutable(x)) x.also { caught -> caught.clear() }
         }
@@ -1377,6 +1378,80 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
         val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
         findings.map { it.entity.ktElement?.text } shouldBe List(3) { "MutableList<Int>" } +
             "also { caught -> caught.clear() }" + "MutableList<Int>" + "also { cleanup -> cleanup.clear() }"
+    }
+
+    @Test
+    fun `does not report uses after a try that always ran the check`() {
+        val code = """
+        import kotlin.contracts.ExperimentalContracts
+        import kotlin.contracts.contract
+
+        @OptIn(ExperimentalContracts::class)
+        fun isMutable(items: List<Int>): Boolean {
+            contract { returns(true) implies (items is MutableList<Int>) }
+            return items is MutableList<Int>
+        }
+        fun work() = Unit
+        fun finallyChecked(old: List<Int>, next: List<Int>) {
+            var x = old
+            x = next
+            try {
+                work()
+            } finally {
+                if (x !is MutableList<Int>) error("immutable")
+            }
+            x.also { it.clear() }
+        }
+        fun catchesJump(old: List<Int>, next: List<Int>, flag: Boolean) {
+            var x = old
+            x = next
+            try {
+                if (flag || x !is MutableList<Int>) return
+            } catch (_: Throwable) {
+                return
+            }
+            x.also { it.clear() }
+        }
+        fun catchCompletes(old: List<Int>, next: List<Int>, flag: Boolean) {
+            var x = old
+            x = next
+            try {
+                if (flag || x !is MutableList<Int>) return
+            } catch (_: Throwable) {
+                println(flag)
+            }
+            if (isMutable(x)) x.also { recovered -> recovered.clear() }
+        }
+        fun finallyCanSkipCheck(old: List<Int>, next: List<Int>, sink: ((Boolean) -> Unit)?) {
+            var x = old
+            x = next
+            try {
+                work()
+            } finally {
+                sink?.invoke(x is MutableList<Int>)
+            }
+            if (isMutable(x)) x.also { skippedFinally -> skippedFinally.clear() }
+        }
+        fun tryCanSkipCheck(old: List<Int>, next: List<Int>, sink: ((Boolean) -> Unit)?) {
+            var x = old
+            x = next
+            try {
+                sink?.invoke(x is MutableList<Int>)
+            } catch (_: Throwable) {
+                return
+            }
+            if (isMutable(x)) x.also { skippedTry -> skippedTry.clear() }
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
+        findings.map { it.entity.ktElement?.text } shouldBe List(5) { "MutableList<Int>" } +
+            listOf(
+                "also { recovered -> recovered.clear() }",
+                "MutableList<Int>",
+                "also { skippedFinally -> skippedFinally.clear() }",
+                "MutableList<Int>",
+                "also { skippedTry -> skippedTry.clear() }",
+            )
     }
 
     @Test
@@ -1659,6 +1734,18 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
             val box = Box(mutableListOf(7).let { if (flag) mutableListOf(8) else it })
             box.value.also { it.clear() }
         }
+        fun narrowed(old: List<Int>) {
+            val box = Box(old.let { if (it !is MutableList<Int>) return; it })
+            box.value.also { it.clear() }
+        }
+        fun narrowedReceiver(old: List<Int>) {
+            val box = Box(old.run input@ { if (this@input !is MutableList<Int>) return; this@input })
+            box.value.also { it.clear() }
+        }
+        fun narrowedWith(old: List<Int>) {
+            val box = Box(with(old) { if (this !is MutableList<Int>) return; this })
+            box.value.also { it.clear() }
+        }
         """
         val findings = AvoidMutableCollections(Config.empty).compileAndLintWithContext(env, code)
         findings.map { it.entity.ktElement?.text } shouldBe listOf(
@@ -1676,6 +1763,9 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
             "also { input -> input.clear() }",
             "mutableListOf(7)",
             "mutableListOf(8)",
+            "MutableList<Int>",
+            "MutableList<Int>",
+            "MutableList<Int>",
         )
     }
 
@@ -1710,6 +1800,67 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
         assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, context) }
         // The function parameter and each nested call's two type arguments and lambda parameter are explicit.
         rule.findings.map { it.entity.ktElement?.text } shouldBe List(1 + depth * 3) { "MutableList<Int>" }
+    }
+
+    @Test
+    fun `checks chained generic reads within the file visit budget`() {
+        val depth = 40
+        val levels = (1..depth).joinToString("\n") { level ->
+            "val b$level = Box(run { if (flag) b${level - 1}.value else b${level - 1}.value })"
+        }
+        val file = compileContentForTest(
+            """
+            class Box<T>(val value: T)
+            val b0 = buildList { add(Box(mutableListOf(1))); Unit }.single()
+            fun chain(flag: Boolean) {
+            $levels
+            b$depth.value.also { it.clear() }
+            }
+            """.trimIndent(),
+        )
+        val context = env.getContextForPaths(listOf(file))
+        val rule = AvoidMutableCollections(Config.empty)
+        assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, context) }
+        // A run is covered by the reported run one level down, which the origin walk follows only once, so every
+        // other level is reported, and the last read is not covered.
+        rule.findings.map { it.entity.ktElement?.text } shouldBe (1..depth step 2).map { level ->
+            "run { if (flag) b${level - 1}.value else b${level - 1}.value }"
+        } + "also { it.clear() }"
+    }
+
+    @Test
+    fun `reports the same uses in either order of cyclic generic reads`() {
+        val declarations = listOf(
+            """object First {
+                val one: Wrapped = Box(run { if (route == "second") two.value else source.value })
+            }""",
+            """object Second {
+                val two: Wrapped = Box(run { if (route == "first") one.value else source.value })
+            }""",
+        )
+        listOf(declarations, declarations.reversed()).forEach { ordered ->
+            val code = """
+            import First.one
+            import Second.two
+
+            class Box<T>(val value: T)
+            typealias Wrapped = Box<MutableList<Int>>
+            private val source = buildList { add(Box(mutableListOf(0))); Unit }.single()
+            private val route = listOf("first").single()
+            ${ordered.joinToString("\n")}
+
+            fun inspectBoth() {
+                one.value.also { first -> first.clear() }
+                two.value.also { second -> second.clear() }
+            }
+            """
+            val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+            findings.map { it.entity.ktElement?.text } shouldBe listOf(
+                "MutableList<Int>",
+                "also { first -> first.clear() }",
+                "also { second -> second.clear() }",
+            )
+        }
     }
 
     @Test
@@ -1968,6 +2119,203 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinCoreEnvironmen
         val findings = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
         findings.map { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
             listOf("picked", "handled", "stored", "kept", "selected", "selected")
+    }
+
+    @Test
+    fun `reports callbacks a scope block passes on through calls, aliases, and casts`() {
+        val code = """
+        class Registry<T>(var handler: T? = null) {
+            fun register(callback: T) { handler = callback }
+        }
+        class Holder<T>(val registry: Registry<T>)
+        fun listed() = ({ listed: MutableList<Int> -> listed.size } to 1).let { (callback, _) -> listOf(callback).first() }
+        fun paired() = ({ paired: MutableList<Int> -> paired.size } to 1).let { (callback, _) -> (callback to 1).first }
+        fun received() = ({ received: MutableList<Int> -> received.size } to 1).let { (callback, _) ->
+            with(callback) { this }
+        }
+        fun returned() = ({ returned: MutableList<Int> -> returned.size } to 1).let { (callback, _) ->
+            val registry = Registry<(MutableList<Int>) -> Int>()
+            registry.register(callback)
+            registry
+        }
+        fun iterated() = Registry<(MutableList<Int>) -> Unit>().apply {
+            listOf({ iterated: MutableList<Int> -> iterated.clear() }).forEach { register(it) }
+        }
+        fun referenced() = Registry<(MutableList<Int>) -> Unit>().apply {
+            listOf({ referenced: MutableList<Int> -> referenced.clear() }).forEach(::register)
+        }
+        fun forwarded() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val callback = { forwarded: MutableList<Int> -> forwarded.clear() }
+            callback.let { register(it) }
+        }
+        fun cast() = Registry<(MutableList<Int>) -> Unit>().apply {
+            (this as Registry<(MutableList<Int>) -> Unit>).handler = { cast: MutableList<Int> -> cast.clear() }
+        }
+        fun aliased() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var target: Registry<(MutableList<Int>) -> Unit>? = null
+            target = this
+            target?.handler = { aliased: MutableList<Int> -> aliased.clear() }
+        }
+        fun held() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val holder = Holder(this)
+            holder.registry.handler = { held: MutableList<Int> -> held.clear() }
+        }
+        fun chained() = Registry<(MutableList<Int>) -> Unit>().also { r0 ->
+            val r1 = r0
+            val r2 = r1
+            val r3 = r2
+            val r4 = r3
+            val r5 = r4
+            val r6 = r5
+            val r7 = r6
+            val r8 = r7
+            val r9 = r8
+            r9.handler = { chained: MutableList<Int> -> chained.clear() }
+        }
+        fun separate() = Registry<(MutableList<Int>) -> Int>().apply {
+            val self = this
+            println(self)
+            val other = listOf({ dropped: MutableList<Int> -> dropped.size })
+            println(other)
+        }
+        fun unused() = ({ dropped: MutableList<Int> -> dropped.size } to 1).let { (callback, _) ->
+            val registry = Registry<(MutableList<Int>) -> Int>()
+            println(callback)
+            registry
+        }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to "true")
+        val findings = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
+        findings.map { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe listOf(
+            "listed", "paired", "received", "returned", "iterated", "referenced", "forwarded", "cast", "aliased",
+            "held", "chained",
+        )
+    }
+
+    @Test
+    fun `reports stores on the exposed receiver without confusing reads or other instances with stores`() {
+        val code = """
+        class Registry<T>(var handler: T? = null) {
+            infix fun register(callback: T) { handler = callback }
+        }
+        class Holder<T>(val registry: Registry<T>)
+        private val holder = Holder(Registry<(MutableList<Int>) -> Int>())
+        private val freshRegistry: Registry<(MutableList<Int>) -> Int> get() = Registry()
+        fun qualified() = holder.registry.also {
+            holder.registry.handler = { qualified: MutableList<Int> -> qualified.size }
+        }
+        fun customGetter() = freshRegistry.also {
+            freshRegistry.handler = { discarded: MutableList<Int> -> discarded.size }
+        }
+        fun infixStore() = Registry<(MutableList<Int>) -> Int>().also {
+            it register { infixStore: MutableList<Int> -> infixStore.size }
+        }
+        fun <T> T.installInto(registry: Registry<T>) {
+            registry.handler = this
+        }
+        fun extensionStore() = Registry<(MutableList<Int>) -> Int>().apply {
+            ({ extensionStore: MutableList<Int> -> extensionStore.size }).installInto(this)
+        }
+        fun runAlias() = Registry<(MutableList<Int>) -> Int>().apply {
+            val target = run { this }
+            target.handler = { runAlias: MutableList<Int> -> runAlias.size }
+        }
+        fun letAlias() = Registry<(MutableList<Int>) -> Int>().also { receiver ->
+            val target = receiver.let { it }
+            target.handler = { letAlias: MutableList<Int> -> letAlias.size }
+        }
+        fun nested() = Registry<(MutableList<Int>) -> Int>().apply outer@ {
+            val scratch = Registry<(MutableList<Int>) -> Int>().apply {
+                val callback = { outerStore: MutableList<Int> -> outerStore.size }
+                println(this to callback)
+                this@outer.handler = callback
+            }
+            println(scratch)
+        }
+        fun storedOnBoth() = Registry<(MutableList<Int>) -> Int>().apply outer@ {
+            val scratch = Registry<(MutableList<Int>) -> Int>().apply {
+                var callback = { bothStores: MutableList<Int> -> bothStores.size }
+                handler = callback
+                this@outer.handler = callback
+            }
+            println(scratch)
+        }
+        fun logged() = Registry<(MutableList<Int>) -> Int>().apply {
+            println(this to { discarded: MutableList<Int> -> discarded.size })
+        }
+        fun distinctReceiver() = Registry<(MutableList<Int>) -> Int>().apply {
+            val local = Registry<(MutableList<Int>) -> Int>()
+            local.handler = { discarded: MutableList<Int> -> discarded.size }
+            println(handler)
+        }
+        fun sharedRead(id: Int) = Registry<(MutableList<Int>) -> Int>().apply {
+            println(id to { discarded: MutableList<Int> -> discarded.size })
+            println(this to id)
+        }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to "true")
+        val findings = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
+        findings.map { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
+            listOf("qualified", "infixStore", "extensionStore", "runAlias", "letAlias", "outerStore", "bothStores")
+    }
+
+    @Test
+    fun `tracks results and stores in destructured let independently of reads`() {
+        val code = """
+        class Registry<T>(var handler: T? = null)
+        fun onlyCondition() = ({ discarded: MutableList<Int> -> discarded.size } to 1).let { (callback, _) ->
+            if (callback.toString().isEmpty()) {
+                { left: MutableList<Int> -> left.size }
+            } else {
+                { right: MutableList<Int> -> right.size }
+            }
+        }
+        fun onlyFinally() = ({ discarded: MutableList<Int> -> discarded.size } to 1).let { (callback, _) ->
+            try {
+                { kept: MutableList<Int> -> kept.size }
+            } finally {
+                println(callback)
+            }
+        }
+        fun sharedRead() = ({ discarded: MutableList<Int> -> discarded.size } to 1).let { (callback, id) ->
+            println(callback to id)
+            return@let { keptId: MutableList<Int> -> keptId.size + id }
+        }
+        fun storeInFinally() = ({ stored: MutableList<Int> -> stored.size } to 1).let { (callback, _) ->
+            val registry = Registry<(MutableList<Int>) -> Int>()
+            try {
+                return@let registry
+            } finally {
+                registry.handler = callback
+            }
+        }
+        fun <T> T.forward(): T = this
+        fun forward() = ({ forwarded: MutableList<Int> -> forwarded.size } to 1).let { (callback, _) ->
+            callback.forward()
+        }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to "true")
+        val findings = AvoidMutableCollections(config).compileAndLintWithContext(env, code)
+        findings.map { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
+            listOf("left", "right", "kept", "keptId", "stored", "forwarded")
+    }
+
+    @Test
+    fun `checks callback alias chains within the file visit budget`() {
+        val aliases = (1..4800).joinToString("\n") { level -> "val c$level = c${level - 1}" }
+        val file = compileContentForTest(
+            """
+            fun callback() = ({ kept: MutableList<Int> -> kept.size } to 1).let { (callback, _) ->
+                val c0 = callback
+                $aliases
+                c0
+            }
+            """.trimIndent(),
+        )
+        val context = env.getContextForPaths(listOf(file))
+        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
+        assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, context) }
+        rule.findings.map { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe listOf("kept")
     }
 
     @Test

@@ -72,7 +72,7 @@ internal fun KtNameReferenceExpression.isCoveredGenericRead(
 
 // A read of a constructor val can be tied to the argument that set it when the receiver comes from that constructor,
 // directly or through stable vals, or from the `to` call that made a `Pair`.
-private fun KtExpression.constructorPropertySource(
+internal fun KtExpression.constructorPropertySource(
     property: VariableDescriptor,
     bindingContext: BindingContext,
 ): KtExpression? {
