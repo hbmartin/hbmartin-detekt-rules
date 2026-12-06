@@ -2,6 +2,7 @@ package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
 import org.jetbrains.kotlin.descriptors.ClassDescriptor
+import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
@@ -35,13 +36,43 @@ private fun PropertyDescriptor.effectiveProperty(
     val read = if (expression is KtQualifiedExpression) expression.selectorExpression else expression
     val receiver = read.getResolvedCall(context)?.dispatchReceiver
     val staticClass = receiver?.run { type.constructor.declarationDescriptor } as? ClassDescriptor
-    val exact = staticClass?.takeIf { it.modality == Modality.FINAL } ?: receiver?.exactClass(context)
+    val exact = if (staticClass?.kind == ClassKind.ENUM_CLASS) {
+        receiver.sourceExpression(context)?.enumEntry(context)
+    } else {
+        staticClass?.takeIf { it.modality == Modality.FINAL } ?: receiver?.exactClass(context)
+    }
     val resolved = exact?.run {
         unsubstitutedMemberScope.getContributedVariables(this@effectiveProperty.name, NoLookupLocation.FROM_IDE)
             .singleOrNull()
     }
     return resolved?.let(DescriptorUtils::unwrapFakeOverride)
 }
+
+private fun ReceiverValue.sourceExpression(context: BindingContext): KtExpression? = when (this) {
+    is ExpressionReceiver -> expression
+    is ImplicitReceiver -> declarationDescriptor.scopeReceiver(context)
+    else -> null
+}
+
+private fun KtExpression.enumEntry(context: BindingContext): ClassDescriptor? {
+    val origin = stableOrigin(context)
+    val read = enumReference(origin)
+    val property = read?.referencedVariable(context)
+    val source = property?.let { field ->
+        val owner = read.getResolvedCall(context)?.dispatchReceiver?.sourceExpression(context)
+        owner?.constructorPropertySource(field, context)
+    }
+    val candidate = if (source == null) read else enumReference(source.stableOrigin(context))
+    val entry = candidate?.let { context[BindingContext.REFERENCE_TARGET, it] } as? ClassDescriptor
+    return entry?.takeIf { it.kind == ClassKind.ENUM_ENTRY }
+}
+
+private fun enumReference(expression: KtExpression): KtNameReferenceExpression? =
+    when (val value = KtPsiUtil.deparenthesize(expression)) {
+        is KtQualifiedExpression -> value.selectorExpression as? KtNameReferenceExpression
+        is KtNameReferenceExpression -> value
+        else -> null
+    }
 
 private fun ReceiverValue.exactClass(context: BindingContext): ClassDescriptor? = when (this) {
     is ExpressionReceiver -> expression.constructionClass(context)

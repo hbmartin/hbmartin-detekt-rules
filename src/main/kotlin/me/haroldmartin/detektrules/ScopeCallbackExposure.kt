@@ -89,7 +89,11 @@ internal class ScopeCallbackFlow(private val literal: KtFunctionLiteral, private
         val alias = (expression as? KtQualifiedExpression)?.selectorExpression ?: parts.singleOrNull()
         val results = parts.asSequence().flatMap { part ->
             val source = values.node(part)
-            if (part == alias) bind(source, destination) else sequenceOf(source to destination)
+            if (part == alias) {
+                bind(source, destination)
+            } else {
+                sequenceOf(source to destination) + componentTransfers(source, destination)
+            }
         }
         val transfers = when (expression) {
             is KtNameReferenceExpression -> {
@@ -118,7 +122,13 @@ internal class ScopeCallbackFlow(private val literal: KtFunctionLiteral, private
                 emptySequence()
             }
         }
-        return sequenceOf(Contents(destination) to destination) + fieldContents(expression) + results + transfers
+        return storedContents(expression, destination) + results + transfers
+    }
+
+    private fun storedContents(expression: KtExpression, destination: CallbackValue): Sequence<Transfer> {
+        val pair = expression.pairOperands(bindingContext)?.getOrNull(1)
+        val value = sequenceOfNotNull(pair?.let { values.node(it) to PairValues(destination) })
+        return sequenceOf(Contents(destination) to destination) + value + fieldContents(expression)
     }
 
     private fun fieldContents(expression: KtExpression): Sequence<Transfer> =
@@ -162,13 +172,18 @@ internal class ScopeCallbackFlow(private val literal: KtFunctionLiteral, private
             emptySequence()
         }
         target is KtArrayAccessExpression -> {
+            val operator = bindingContext[BindingContext.INDEXED_LVALUE_SET, target]?.resultingDescriptor
             target.arrayExpression?.let { array ->
-                values.identities(array).asSequence().map { value to Contents(it) }
+                values.identities(array).asSequence().flatMap { owner ->
+                    val stored = (value to MapValues(owner)).takeIf { operator?.storesMapIndex() == true }
+                    sequenceOf(value to Contents(owner)) + sequenceOfNotNull(stored)
+                }
             }.orEmpty()
         }
         else -> {
             values.identities(target).asSequence().flatMap { destination ->
-                sequenceOf(value to destination) + store(value, (destination as? Slot)?.owner, target.storageType())
+                sequenceOf(value to destination) + componentTransfers(value, destination) +
+                    store(value, (destination as? Slot)?.owner, target.storageType())
             }
         }
     }
@@ -193,6 +208,7 @@ internal class ScopeCallbackFlow(private val literal: KtFunctionLiteral, private
                             val destination = values.node(read)
                             edges.add(slot to destination)
                             edges.add(Contents(destination) to Contents(slot))
+                            edges.addAll(componentTransfers(slot, destination))
                         }
                         (KtPsiUtil.deparenthesize(input) as? KtNameReferenceExpression)?.let { callRecursive(it) }
                     }

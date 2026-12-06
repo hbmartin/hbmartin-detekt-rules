@@ -43,9 +43,12 @@ internal fun ResolvedCall<*>.callbackTiming(context: BindingContext): CallbackTi
 internal fun ResolvedCall<*>.calledFunction(): KtNamedFunction? =
     DescriptorToSourceUtils.descriptorToDeclaration(resultingDescriptor.original) as? KtNamedFunction
 
-private fun ResolvedCall<*>.invokedFunctionValue(): KtExpression? = (dispatchReceiver as? ExpressionReceiver)
-    ?.takeIf { resultingDescriptor.name == OperatorNameConventions.INVOKE && it.type.isBuiltinFunctionalType }
-    ?.expression
+internal fun ResolvedCall<*>.functionValue(): KtExpression? {
+    val callee = (call.callElement as? KtCallExpression)?.calleeExpression
+        .takeIf { this is VariableAsFunctionResolvedCall }
+    val expression = (dispatchReceiver as? ExpressionReceiver)?.takeIf { it.type.isBuiltinFunctionalType }?.expression
+    return (callee ?: expression).takeIf { resultingDescriptor.name == OperatorNameConventions.INVOKE }
+}
 
 internal fun ResolvedCall<*>.canRepeatCallback(context: BindingContext): Boolean = when (val name = callbackName) {
     REPEAT -> repeatCount(context)?.let { it > 1 } != false
@@ -63,7 +66,8 @@ internal fun ResolvedCall<*>.callbackArguments(context: BindingContext): List<Kt
     val hasDeclaredParameters = hasDeclaredCallbackParameters
     return valueArguments.flatMap { (parameter, argument) ->
         val type = parameter.original.type
-        val isCallable = type.isBuiltinFunctionalType || type.fqNameString?.startsWith("java.util.function.") == true
+        val isCallable = type.isBuiltinFunctionalType || type.fqNameString in COMPARATORS ||
+            type.fqNameString?.startsWith("java.util.function.") == true
         argument.arguments.mapNotNull { it.getArgumentExpression() }
             .filter { (!hasDeclaredParameters || isCallable) && it.getType(context).canCarryCallback() }
     }
@@ -84,9 +88,17 @@ internal val ResolvedCall<*>.expressionReceiver: KtExpression?
 // A missing definition model means some target is unknown. An empty reaching set can still grow as calls resolve.
 internal class CallbackSources(
     private val bindingContext: BindingContext,
+    private val schedules: CallbackSchedules<KtFunction>,
     private val definitions: (KtNameReferenceExpression) -> Collection<KtExpression>?,
 ) {
     private enum class Search { VALUE, CONTAINED }
+
+    private val sequences = SequenceCallbacks(
+        context = bindingContext,
+        schedules = schedules,
+        functions = { targets(it) },
+        inputs = { it.sourceInputs(Search.VALUE).orEmpty() },
+    )
 
     fun functions(expression: KtExpression?): Set<KtFunction> =
         expression?.let { find(it, Search.VALUE).functions }.orEmpty()
@@ -96,64 +108,53 @@ internal class CallbackSources(
 
     fun schedule(call: ResolvedCall<*>, element: KtElement): CallbackSchedule<KtFunction> {
         val range = call.loopConsumption(element, bindingContext)
-        val consumed = range ?: call.streamReceiver()
-        val callbacks = if (call.callbackTiming(bindingContext) == CallbackTiming.DORMANT) {
-            emptyList()
-        } else {
-            call.callbackArguments(bindingContext).flatMap { functions(it) }.distinct()
-        }
-        val argumentSteps = chooseCallbacks(
-            listOf(CallbackSchedule.Skip) + callbacks.map { CallbackSchedule.Invoke(it) },
-        )
-        val arguments = if (callbacks.isNotEmpty() && call.canRepeatCallback(bindingContext)) {
-            CallbackSchedule.Repeat(argumentSteps)
-        } else {
-            argumentSteps
-        }
-        val stages = consumed?.let { pipeline(it).schedule } ?: CallbackSchedule.Skip
-        val consumption = when {
+        val consumed = range ?: call.streamReceiver(bindingContext)
+        val callbacks = call.argumentTargets()
+        val body = callbacks.schedule(schedules)
+        val optional = schedules.choice(listOf(CallbackSchedule.Skip, body))
+        val arguments = if (call.canRepeatCallback(bindingContext)) schedules.repeat(optional) else optional
+        val stages = when {
             range != null -> {
-                stages
+                sequences.consume(range, CallbackSchedule.Skip, isSingle = true)
             }
-            stages == CallbackSchedule.Skip -> {
-                arguments
-            }
-            call.callbackName in PER_ELEMENT_TERMINALS -> {
-                val perElement = callbacks.map { CallbackSchedule.Invoke(it) }
-                val action = perElement.takeIf { it.isNotEmpty() }?.let(::chooseCallbacks) ?: CallbackSchedule.Skip
-                CallbackSchedule.Repeat(chainCallbacks(listOf(stages, action)))
+            consumed != null && call.callbackName in PER_ELEMENT_TERMINALS -> {
+                sequences.consume(consumed, body, isSingle = false)
             }
             else -> {
-                chainCallbacks(listOf(CallbackSchedule.Repeat(stages), arguments))
+                val upstream = consumed?.let { sequences.consume(it, CallbackSchedule.Skip, isSingle = false) }
+                schedules.chain(upstream ?: CallbackSchedule.Skip, arguments)
             }
         }
-        return chainCallbacks(listOf(directSchedule(call), consumption))
+        return schedules.chain(directSchedule(call), stages)
     }
 
     fun iteration(range: KtExpression): CallbackSchedule<KtFunction> =
         if (bindingContext[BindingContext.LOOP_RANGE_NEXT_RESOLVED_CALL, range] != null) {
-            pipeline(range).schedule
+            sequences.consume(range, CallbackSchedule.Skip, isSingle = true)
         } else {
             CallbackSchedule.Skip
         }
 
     private fun directSchedule(call: ResolvedCall<*>): CallbackSchedule<KtFunction> {
-        val callee = (call.call.callElement as? KtCallExpression)?.calleeExpression
-            ?.takeIf { call is VariableAsFunctionResolvedCall }
-            ?: call.invokedFunctionValue()
-        val named = call.calledFunction()?.let { CallbackSchedule.Invoke(it) } ?: CallbackSchedule.Skip
-        return if (callee == null) {
-            named
+        val named = call.calledFunction()
+        val callee = call.functionValue()
+        return if (named != null) {
+            schedules.invoke(named)
         } else {
-            val targets = find(callee, Search.VALUE)
-            val alternatives = targets.functions.map { CallbackSchedule.Invoke(it) }
-            chooseCallbacks(alternatives + listOfNotNull(CallbackSchedule.Skip.takeIf { targets.hasUnknown }))
+            callee?.let { targets(it).schedule(schedules) } ?: CallbackSchedule.Skip
         }
     }
 
-    private data class Targets(val functions: Set<KtFunction>, val hasUnknown: Boolean)
+    private fun ResolvedCall<*>.argumentTargets(): CallbackTargets =
+        if (callbackTiming(bindingContext) == CallbackTiming.DORMANT) {
+            UNKNOWN_TARGET
+        } else {
+            callbackArguments(bindingContext).map { targets(it) }.combined()
+        }
 
-    private fun find(expression: KtExpression, search: Search): Targets {
+    internal fun targets(expression: KtExpression): CallbackTargets = find(expression, Search.VALUE)
+
+    private fun find(expression: KtExpression, search: Search): CallbackTargets {
         val targets = buildSet<KtFunction?> {
             val found = this
             buildSet<KtExpression> {
@@ -172,7 +173,7 @@ internal class CallbackSources(
                 walk(expression)
             }
         }
-        return Targets(targets.filterNotNull().toSet(), null in targets)
+        return CallbackTargets(targets.filterNotNull().toSet(), null in targets)
     }
 
     private fun KtExpression.sourceInputs(search: Search): Collection<KtExpression>? =
@@ -181,10 +182,6 @@ internal class CallbackSources(
         } else {
             callbackInputs(search == Search.CONTAINED, bindingContext).takeIf { it.isNotEmpty() }
         }
-
-    private fun pipeline(expression: KtExpression): SequencePipeline =
-        SequenceCallbacks(bindingContext, ::functions) { it.sourceInputs(Search.VALUE).orEmpty() }
-            .pipeline(expression)
 }
 
 private fun ResolvedCall<*>.loopConsumption(element: KtElement, context: BindingContext): KtExpression? {
@@ -196,12 +193,13 @@ private fun ResolvedCall<*>.loopConsumption(element: KtElement, context: Binding
 internal fun ResolvedCall<*>.arguments(): List<KtExpression> =
     valueArguments.values.flatMap { it.arguments }.mapNotNull { it.getArgumentExpression() }
 
-internal fun MutableValueFlow.callbackSources(): CallbackSources = CallbackSources(bindingContext) { read ->
-    val variable = read.referencedVariable(bindingContext)
-    variable?.let { callbackReferences(read.containingKtFile).definitions(read, it) }.orEmpty()
-        .mapNotNull { it.boundValue() }
-        .takeIf { it.isNotEmpty() }
-}
+internal fun MutableValueFlow.callbackSources(): CallbackSources =
+    CallbackSources(bindingContext, CallbackSchedules()) { read ->
+        val variable = read.referencedVariable(bindingContext)
+        variable?.let { callbackReferences(read.containingKtFile).definitions(read, it) }.orEmpty()
+            .mapNotNull { it.boundValue() }
+            .takeIf { it.isNotEmpty() }
+    }
 
 internal const val SEQUENCE = "kotlin.sequences.Sequence"
 private const val REPEAT = "kotlin.repeat"
@@ -222,11 +220,15 @@ private val SINGLE_INVOCATION_CALLS = setOf(
     "kotlin.collections.MutableMap.computeIfPresent",
     "kotlin.collections.MutableMap.merge",
 )
-private val PER_ELEMENT_TERMINALS = setOf(
-    "kotlin.collections.forEach",
-    "kotlin.collections.forEachIndexed",
-    "kotlin.sequences.forEach",
-    "kotlin.sequences.forEachIndexed",
+private val PER_ELEMENT_TERMINALS = setOf("forEach", "forEachIndexed", "fold", "foldIndexed")
+    .flatMap { listOf("kotlin.collections.$it", "kotlin.sequences.$it") }
+    .toSet() + setOf(
+    "kotlin.collections.map",
+    "kotlin.collections.mapNotNull",
+    "kotlin.collections.mapIndexed",
+    "kotlin.collections.filter",
 )
+
+private val COMPARATORS = setOf("kotlin.Comparator", "java.util.Comparator")
 
 private val ITERATOR_NEXT = setOf("kotlin.collections.Iterator.next")
