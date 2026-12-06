@@ -1,0 +1,333 @@
+package me.haroldmartin.detektrules
+
+import io.github.detekt.test.utils.compileContentForTest
+import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
+import io.gitlab.arturbosch.detekt.test.TestConfig
+import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
+import io.gitlab.arturbosch.detekt.test.getContextForPaths
+import io.kotest.matchers.shouldBe
+import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
+import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtParameter
+import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
+import org.junit.jupiter.api.Test
+
+@KotlinCoreEnvironmentTest
+internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment) {
+    @Test
+    fun `copies only map values into bound lookups`() {
+        names(
+            """
+            fun copiedValue() =
+                ({ value: MutableList<Int> -> value.clear() } to 1).let { (cb, _) ->
+                    val map = mapOf("key" to cb).toMutableMap()
+                    "key".let(map::get)
+                }
+            fun copiedKey() =
+                ({ key: MutableList<Int> -> key.clear() } to 1).let { (cb, _) ->
+                    val harmless: (MutableList<Int>) -> Unit = { _: List<Int> -> }
+                    val map = mapOf(cb to harmless).toMutableMap()
+                    cb.let(map::get)
+                }
+            """,
+        ) shouldBe listOf("value")
+    }
+
+    @Test
+    fun `resolves a producer independently of earlier terminals`() {
+        names(
+            """
+            fun forward(again: () -> Boolean) = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = { _: List<Int> -> }
+                val next = { forward: MutableList<Int> -> forward.clear() }
+                var a = emptySequence<Int>()
+                var b = sequenceOf(1).onEach { cb = next }
+                do {
+                    val old = a
+                    a = b
+                    b = old
+                } while (again())
+                a.toList()
+                cb = { _: List<Int> -> }
+                b.toList()
+                handler = cb
+            }
+            fun reverse(again: () -> Boolean) = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = { _: List<Int> -> }
+                val next = { reverse: MutableList<Int> -> reverse.clear() }
+                var a = emptySequence<Int>()
+                var b = sequenceOf(1).onEach { cb = next }
+                do {
+                    val old = a
+                    a = b
+                    b = old
+                } while (again())
+                b.toList()
+                cb = { _: List<Int> -> }
+                a.toList()
+                handler = cb
+            }
+            """,
+        ) shouldBe listOf("forward", "reverse")
+    }
+
+    @Test
+    fun `uses function bindings from sequence construction`() {
+        names(
+            """
+            fun buildTwice() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = { _: List<Int> -> }
+                val first = { firstBuild: MutableList<Int> -> firstBuild.clear() }
+                val later = { secondBuild: MutableList<Int> -> secondBuild.clear() }
+                var action: (Int) -> Int = { cb = first; it }
+                fun consume() { sequenceOf(1).map(action).toList() }
+                consume()
+                handler = cb
+                action = { cb = later; it }
+                consume()
+            }
+            fun buildBeforeAssignment() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = { _: List<Int> -> }
+                val first = { captured: MutableList<Int> -> captured.clear() }
+                val later = { reassigned: MutableList<Int> -> reassigned.clear() }
+                var action: (Int) -> Int = { cb = first; it }
+                val sequence = sequenceOf(1).map(action)
+                action = { cb = later; it }
+                sequence.toList()
+                handler = cb
+            }
+            fun mixedReads() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = { _: List<Int> -> }
+                val next = { upstream: MutableList<Int> -> upstream.clear() }
+                var other: () -> Unit = {}
+                var action: (Int) -> Int = { cb = next; it }
+                fun consume() {
+                    other()
+                    sequenceOf(1).map(action).forEach { _ -> }
+                }
+                consume()
+                handler = cb
+            }
+            """,
+        ) shouldBe listOf("firstBuild", "captured", "upstream")
+    }
+
+    @Test
+    fun `escapes callbacks at the point where the collection is retained`() {
+        names(
+            """
+            fun stored() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = { _: List<Int> -> }
+                val materialized = sequenceOf(1).map { { handler = cb } }.toList()
+                val alias = materialized
+                deferred = alias
+                cb = { afterStorage: MutableList<Int> -> afterStorage.clear() }
+            }
+            fun returned() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = { _: List<Int> -> }
+                fun collect(): List<() -> Unit> {
+                    val result = sequenceOf(1).map { { handler = cb } }.toList()
+                    cb = { afterCollection: MutableList<Int> -> afterCollection.clear() }
+                    return result
+                }
+                deferred = collect()
+            }
+            fun dropped() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = { _: List<Int> -> }
+                sequenceOf(1).map { { handler = cb } }.toList()
+                cb = { discarded: MutableList<Int> -> discarded.clear() }
+            }
+            fun consumed() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = { beforeConsumption: MutableList<Int> -> beforeConsumption.clear() }
+                sequenceOf(1).flatMap { sequenceOf(1).onEach { handler = cb } }.toList()
+                cb = { afterConsumption: MutableList<Int> -> afterConsumption.clear() }
+            }
+            """,
+        ) shouldBe listOf("afterStorage", "afterCollection", "beforeConsumption")
+    }
+
+    @Test
+    fun `preserves aliased inputs for materializing operations`() {
+        names(
+            """
+            fun takeList() =
+                (listOf { listAlias: MutableList<Int> -> listAlias.clear() } to 1).let { (actions, _) ->
+                    actions.take(1)
+                }
+            fun collectSequence() =
+                (sequenceOf({ sequenceAlias: MutableList<Int> -> sequenceAlias.clear() }) to 1).let { (actions, _) ->
+                    actions.toList()
+                }
+            fun takeZero() =
+                (listOf { zero: MutableList<Int> -> zero.clear() } to 1).let { (actions, _) ->
+                    actions.take(0)
+                }
+            """,
+        ) shouldBe listOf("listAlias", "sequenceAlias")
+    }
+
+    @Test
+    fun `preserves mapper identity and drops known null results`() {
+        names(
+            """
+            fun identity() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val inner = sequenceOf(1).onEach { handler = { identity: MutableList<Int> -> identity.clear() } }
+                sequenceOf(inner).map { item -> item }.flatten().toList()
+            }
+            fun indexedIdentity() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val inner = sequenceOf(1).onEach { handler = { indexed: MutableList<Int> -> indexed.clear() } }
+                sequenceOf(inner).mapIndexedNotNull { _, item -> item }.flatten().toList()
+            }
+            fun replacement() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val inner = sequenceOf(1).onEach { handler = { replaced: MutableList<Int> -> replaced.clear() } }
+                sequenceOf(inner).map { emptySequence<Int>() }.flatten().toList()
+            }
+            fun dropped() = Registry<(MutableList<Int>) -> Unit>().apply {
+                sequenceOf(1).mapNotNull {
+                    handler = { mapper: MutableList<Int> -> mapper.clear() }
+                    null as Int?
+                }.forEach { handler = { downstream: MutableList<Int> -> downstream.clear() } }
+            }
+            fun forwardedNull() = Registry<(MutableList<Int>) -> Unit>().apply {
+                sequenceOf(null as Int?).mapNotNull { it }
+                    .forEach { handler = { forwardedNull: MutableList<Int> -> forwardedNull.clear() } }
+            }
+            fun indexedDrop() = Registry<(MutableList<Int>) -> Unit>().apply {
+                sequenceOf(1).mapIndexedNotNull { _, _ ->
+                    handler = { indexedMapper: MutableList<Int> -> indexedMapper.clear() }
+                    null as Int?
+                }.forEach { handler = { indexedDownstream: MutableList<Int> -> indexedDownstream.clear() } }
+            }
+            """,
+        ) shouldBe listOf("identity", "indexed", "mapper", "indexedMapper")
+    }
+
+    @Test
+    fun `take limits accepted emissions through filters and nested producers`() {
+        names(
+            """
+            fun eager() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = { first: MutableList<Int> -> first.clear() }
+                val next = { second: MutableList<Int> -> second.clear() }
+                sequenceOf(1, 2).map { handler = cb; cb = next; it }.asIterable().take(1)
+            }
+            fun lazy() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = { lazyFirst: MutableList<Int> -> lazyFirst.clear() }
+                val next = { lazySecond: MutableList<Int> -> lazySecond.clear() }
+                sequenceOf(1, 2).map { handler = cb; cb = next; it }.take(1).toList()
+            }
+            fun filterBeforeLimit() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = { firstChecked: MutableList<Int> -> firstChecked.clear() }
+                val next = { secondChecked: MutableList<Int> -> secondChecked.clear() }
+                sequenceOf(1, 2).filter { handler = cb; cb = next; it == 2 }.asIterable().take(1)
+            }
+            fun nested() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = { innerFirst: MutableList<Int> -> innerFirst.clear() }
+                val next = { innerSecond: MutableList<Int> -> innerSecond.clear() }
+                sequenceOf(1, 2).flatMap { sequenceOf(1, 2).onEach { handler = cb; cb = next } }.take(1).count()
+            }
+            fun takesTwo() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val first = sequenceOf(1).onEach { handler = { firstOfTwo: MutableList<Int> -> firstOfTwo.clear() } }
+                val second = sequenceOf(2).onEach { handler = { secondOfTwo: MutableList<Int> -> secondOfTwo.clear() } }
+                val third = sequenceOf(3).onEach { handler = { thirdOfTwo: MutableList<Int> -> thirdOfTwo.clear() } }
+                sequenceOf(first, second, third).flatten().take(2).toList()
+            }
+            fun boundedUnknown(source: Sequence<Int>) = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = { unknownFirst: MutableList<Int> -> unknownFirst.clear() }
+                val next = { unknownSecond: MutableList<Int> -> unknownSecond.clear() }
+                source.take(2_000_000_000).onEach { handler = cb; cb = next }.take(1).count()
+            }
+            fun mutableSource() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val values = mutableListOf<Int>()
+                values.add(1)
+                values.asSequence().onEach {
+                    handler = { added: MutableList<Int> -> added.clear() }
+                }.take(1).toList()
+            }
+            fun limitedResult() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = { _: List<Int> -> }
+                val first: () -> Unit = { handler = cb }
+                val second: () -> Unit = { handler = { notCollected: MutableList<Int> -> notCollected.clear() } }
+                deferred = sequenceOf(first, second).take(1).toList()
+                cb = { collected: MutableList<Int> -> collected.clear() }
+            }
+            """,
+        ) shouldBe listOf(
+            "first", "lazyFirst", "firstChecked", "secondChecked", "innerFirst", "firstOfTwo", "secondOfTwo",
+            "unknownFirst", "added", "collected",
+        )
+    }
+
+    @Test
+    fun `shares compilation across equivalent branches`() {
+        val sizes = listOf(4, 8, 16)
+        val counts = sizes.map { depth ->
+            val source = buildString {
+                appendLine("val flag = System.currentTimeMillis() > 0")
+                appendLine("fun observe(item: Int) = Unit")
+                appendLine("fun other(item: Int) = Unit")
+                appendLine("val stage0 = sequenceOf(1)")
+                for (index in 1..depth) {
+                    val previous = "stage${index - 1}"
+                    val alternative = if (index == depth) "other" else "observe"
+                    appendLine("val stage$index = if (flag) $previous.onEach(::observe) else $previous.onEach(::$alternative)")
+                }
+            }
+            val result = compile(source)
+            result.schedule.invokedBodies().map { it.name }.toSet() shouldBe setOf("observe", "other")
+            result.requests
+        }
+        counts.zipWithNext().all { (smaller, larger) -> larger <= smaller * 5 / 2 } shouldBe true
+    }
+
+    @Test
+    fun `bounds recursive compilation while keeping nonrecursive effects`() {
+        val result = compile(
+            """
+            fun observe(item: Int) = Unit
+            fun other(item: Int) = Unit
+            fun nested(item: Int): Sequence<Int> =
+                if (item == 0) sequenceOf(0).onEach(::observe)
+                else sequenceOf(item - 1).flatMap(::nested).map { it }
+            val stage = sequenceOf(1).flatMap(::nested).flatMap { sequenceOf(it).onEach(::other) }
+            """,
+        )
+        val namedBodies = result.schedule.invokedBodies().filterIsInstance<KtNamedFunction>()
+        namedBodies.mapNotNull { it.name }.toSet() shouldBe setOf("nested", "observe", "other")
+        (result.requests in 1..96) shouldBe true
+    }
+
+    private fun compile(source: String): SequenceCallbacks.Compilation {
+        val file = compileContentForTest(source)
+        val context = env.getContextForPaths(listOf(file))
+        val expression = (file.declarations.last() as KtProperty).initializer
+        val sequence = SequenceCallbacks(
+            context,
+            CallbackSchedules(),
+            functions = { callback ->
+                callback.callbackFunction(context)?.let { CallbackTargets(setOf(it), false) } ?: UNKNOWN_TARGET
+            },
+            inputs = { value ->
+                if (value is KtNameReferenceExpression) {
+                    val descriptor = value.referencedVariable(context)
+                    val declaration = descriptor?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtProperty
+                    listOfNotNull(declaration?.initializer)
+                } else {
+                    value.callbackInputs(false, context)
+                }
+            },
+        )
+        return sequence.analyze(checkNotNull(expression))
+    }
+
+    private fun names(code: String): List<String?> =
+        AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
+            .compileAndLintWithContext(env, REGISTRY + code.trimIndent())
+            .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }
+}
+
+private const val REGISTRY = """
+    class Registry<T>(var handler: T? = null, var deferred: List<() -> Unit> = emptyList())
+"""

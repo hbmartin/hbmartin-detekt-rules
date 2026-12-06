@@ -15,6 +15,7 @@ import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
 import org.jetbrains.kotlin.resolve.calls.model.VariableAsFunctionResolvedCall
+import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getType
 import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
 import org.jetbrains.kotlin.resolve.sam.SamConstructorDescriptor
@@ -111,6 +112,11 @@ internal class CallbackSources(
     fun containedFunctions(expression: KtExpression?): Set<KtFunction> =
         expression?.let { find(it, Search.CONTAINED).functions }.orEmpty()
 
+    fun collectedValues(call: ResolvedCall<*>): MaterializedSequenceValues? =
+        call.expressionReceiver?.takeIf { call.callbackName in MATERIALIZING_TERMINALS }?.let { input ->
+            sequences.collectedValues(input, call.takeLimit(bindingContext))
+        }
+
     fun schedule(call: ResolvedCall<*>, element: KtElement): CallbackSchedule<KtFunction> {
         val range = call.loopConsumption(element, bindingContext)
         val consumed = call.consumedStreams(bindingContext)
@@ -127,7 +133,10 @@ internal class CallbackSources(
                 sequences.consume(perElement, body, isSingle = false)
             }
             else -> {
-                val upstream = consumed.map { sequences.consume(it, CallbackSchedule.Skip, isSingle = false) }
+                val limit = call.takeLimit(bindingContext)
+                val upstream = consumed.map {
+                    sequences.consume(expression = it, action = CallbackSchedule.Skip, isSingle = false, take = limit)
+                }
                 schedules.chain(upstream.reduceOrNull(schedules::chain) ?: CallbackSchedule.Skip, arguments)
             }
         }
@@ -213,7 +222,19 @@ internal class CallbackSources(
             val added = if (search == Search.CONTAINED) storedElements() else emptyList()
             definitions(this)?.plus(added)
         } else {
-            callbackInputs(search == Search.CONTAINED, bindingContext).takeIf { it.isNotEmpty() }
+            val isContained = search == Search.CONTAINED
+            val call = (this as? KtCallExpression)?.takeIf { isContained }?.getResolvedCall(bindingContext)
+            val output = call?.let { resolved ->
+                val emitted = collectedValues(resolved)
+                if (emitted == null) {
+                    resolved.calledFunction()?.takeIf { it.isLocal }?.resultExpressions(bindingContext)
+                } else if (emitted.hasUnresolvedInput) {
+                    emitted.expressions + listOfNotNull(resolved.expressionReceiver)
+                } else {
+                    emitted.expressions
+                }
+            }
+            output ?: callbackInputs(isContained, bindingContext).takeIf { it.isNotEmpty() }
         }
 
     // A local collection also holds what retaining calls such as `add` or `+=` put in it.
@@ -223,6 +244,9 @@ internal class CallbackSources(
         return local?.let { stored.getOrPut(it) { it.retainedArguments(variable, bindingContext) } }.orEmpty()
     }
 }
+
+internal fun ResolvedCall<*>.consumesStream(element: KtElement, context: BindingContext): Boolean =
+    loopConsumption(element, context) != null || consumedStreams(context).isNotEmpty()
 
 private fun ResolvedCall<*>.loopConsumption(element: KtElement, context: BindingContext): KtExpression? {
     val loop = element.takeIf { resultingDescriptor.matchesOrOverrides(ITERATOR_NEXT) }
@@ -267,6 +291,16 @@ private val PER_ELEMENT_TERMINALS = setOf("forEach", "forEachIndexed", "fold", "
     "kotlin.collections.mapNotNull",
     "kotlin.collections.mapIndexed",
     "kotlin.collections.filter",
+)
+
+private val MATERIALIZING_TERMINALS = setOf(
+    "kotlin.collections.take",
+    "kotlin.sequences.toList",
+    "kotlin.sequences.toMutableList",
+    "kotlin.sequences.toSet",
+    "kotlin.sequences.toMutableSet",
+    "kotlin.sequences.toHashSet",
+    "kotlin.sequences.toCollection",
 )
 
 private val COMPARATORS = setOf("kotlin.Comparator", "java.util.Comparator")

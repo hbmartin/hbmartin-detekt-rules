@@ -279,6 +279,17 @@ internal class CallbackScheduleRegressionTest(private val env: KotlinCoreEnviron
                 repeat = { it },
             ) shouldBe size
             visited shouldBe (1..size).toList()
+
+            visited.clear()
+            schedules.chain(pipeline, pipeline).fold(
+                skip = 0,
+                pending = 0,
+                invoke = { visited.add(it.body); 1 },
+                choice = { it.sum() },
+                chain = Int::plus,
+                repeat = { it },
+            ) shouldBe 2 * size
+            visited shouldBe (1..size).toList()
         }
     }
 

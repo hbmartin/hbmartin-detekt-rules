@@ -130,7 +130,20 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
         val result = values.node(expression)
         val input = arguments.takeUnless { descriptor.isRemovingOperation }.orEmpty()
         val inputs = receiver + values.receiver(call.dispatchReceiver) + input.map(values::node)
-        val forwarded = inputs.asSequence().filter { descriptor.returnType.canCarryCallback() }.map { it to result }
+        val emitted = sources.collectedValues(call)
+        val hasLocalReturn = call.calledFunction()?.isLocal == true && descriptor.returnType.canCarryCallback()
+        val returned = when {
+            emitted != null -> {
+                emitted.expressions.map(values::node) + receiver.takeIf { emitted.hasUnresolvedInput }.orEmpty()
+            }
+            hasLocalReturn -> {
+                inputs + sources.containedFunctions(expression).map { values.node(it.valueExpression) }
+            }
+            else -> {
+                inputs
+            }
+        }
+        val forwarded = returned.asSequence().filter { descriptor.returnType.canCarryCallback() }.map { it to result }
         val retained = arguments.flatMap { argument ->
             val literal = (KtPsiUtil.deparenthesize(argument) as? KtLambdaExpression)?.functionLiteral
             when {
