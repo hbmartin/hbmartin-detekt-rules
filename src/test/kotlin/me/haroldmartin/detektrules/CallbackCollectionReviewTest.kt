@@ -217,6 +217,12 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
             listOf(1).mapTo(ids) { it }
             ids.forEach { handler = { throughMapTo: MutableList<Int> -> throughMapTo.clear() } }
         }
+        fun insertThroughSubList() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val items = mutableListOf<() -> Unit>({})
+            val view = items.subList(0, 0)
+            view.add { handler = { insertedThroughView: MutableList<Int> -> insertedThroughView.clear() } }
+            for (action in items.take(1)) action()
+        }
         fun materializeIntoDestination() = Registry<(MutableList<Int>) -> Unit>().apply {
             val previous = { handler = { destinationInitial: MutableList<Int> -> destinationInitial.clear() } }
             val added = { handler = { destinationNew: MutableList<Int> -> destinationNew.clear() } }
@@ -231,7 +237,8 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
         """
         names(code) shouldBe listOf(
             "combinedA", "combinedB", "combinedC", "throughApply", "throughAlso", "throughWith", "throughIterator",
-            "throughSubList", "throughToCollection", "throughMapTo", "destinationInitial", "destinationNew", "built",
+            "throughSubList", "throughToCollection", "throughMapTo", "insertedThroughView", "destinationInitial",
+            "destinationNew", "built",
         )
     }
 
@@ -303,6 +310,20 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
         }
         """
         names(code) shouldBe listOf("minusAssign", "removeAll", "retainAll", "putAll")
+    }
+
+    @Test
+    fun `does not replay an eager sequence concatenation when reading its result`() {
+        val code = """
+        class Registry<T>(var handler: T? = null)
+        fun example() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { original: MutableList<Int> -> original.clear() }
+            val later: (MutableList<Int>) -> Unit = { replayed: MutableList<Int> -> replayed.clear() }
+            val out = emptyList<Int>() + sequenceOf(1).onEach { handler = cb; cb = later }
+            out.forEach { _ -> }
+        }
+        """
+        names(code) shouldBe listOf("original")
     }
 
     private fun names(code: String): List<String?> =

@@ -148,7 +148,8 @@ internal class SequenceScheduleCompiler(
         consumers.getOrPut(ConsumerKey(step, downstream, hasEffects)) { Consumer(step, downstream, hasEffects) }
 
     private suspend fun DeepRecursiveScope<Request, Paths>.consume(request: Request.Consume): Paths {
-        val (producer, consumer, iteration) = request
+        val producer = request.producer
+        val iteration = request.iteration
         val demand = request.demand
         if (demand.isSatisfied) return complete(pass(demand), request)
         return when (producer) {
@@ -166,23 +167,18 @@ internal class SequenceScheduleCompiler(
             is Producer.Concatenated -> {
                 concatenate(producer, request)
             }
+            is Producer.Snapshot -> {
+                val snapshot = request.copy(
+                    producer = producer.upstream,
+                    iteration = iteration.copy(hasEffects = false),
+                )
+                callRecursive(snapshot)
+            }
             is Producer.Cyclic -> {
                 consumeCycle(producer, request)
             }
             is Producer.Stage -> {
-                val next = consumer(producer.step, consumer, iteration.hasEffects)
-                val take = (producer.step as? Step.Take)?.count
-                val required = take?.let { demand.copy(remaining = demand.remaining + (next to it)) } ?: demand
-                val upstream = request.copy(producer = producer.upstream, consumer = next, demand = required)
-                val result = callRecursive(upstream)
-                if (take == null) {
-                    result
-                } else {
-                    val withoutLimit = result.map { (left, schedule) ->
-                        mapOf(left.copy(remaining = left.remaining - next) to schedule)
-                    }
-                    merge(withoutLimit)
-                }
+                consumeStage(producer, request)
             }
             is Producer.Prefetch -> {
                 prefetch(producer, request)
@@ -190,6 +186,26 @@ internal class SequenceScheduleCompiler(
             is Producer.Buffer -> {
                 buffer(producer, request)
             }
+        }
+    }
+
+    private suspend fun DeepRecursiveScope<Request, Paths>.consumeStage(
+        producer: Producer.Stage,
+        request: Request.Consume,
+    ): Paths {
+        val next = consumer(producer.step, request.consumer, request.iteration.hasEffects)
+        val demand = request.demand
+        val take = (producer.step as? Step.Take)?.count
+        val required = take?.let { demand.copy(remaining = demand.remaining + (next to it)) } ?: demand
+        val upstream = request.copy(producer = producer.upstream, consumer = next, demand = required)
+        val result = callRecursive(upstream)
+        return if (take == null) {
+            result
+        } else {
+            val withoutLimit = result.map { (left, schedule) ->
+                mapOf(left.copy(remaining = left.remaining - next) to schedule)
+            }
+            merge(withoutLimit)
         }
     }
 

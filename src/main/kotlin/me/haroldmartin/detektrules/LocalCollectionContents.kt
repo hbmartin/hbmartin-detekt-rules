@@ -214,8 +214,7 @@ internal class LocalCollectionContents(
                     if (target.size == 1) changed else incoming.join(changed)
                 }
                 factory in receiver && call.modelsMutation() -> {
-                    val changed = mutate(site, incoming)
-                    if (receiver.size == 1) changed else incoming.join(changed)
+                    mutateReceiver(site = site, incoming = incoming, origins = receiver, bindings = bindings)
                 }
                 call.isOpaque() && (factory in receiver || call.receivesAllocation(bindings)) -> {
                     incoming.uncertain()
@@ -241,6 +240,36 @@ internal class LocalCollectionContents(
                     emptySet()
                 }
             }
+
+        private fun mutateReceiver(
+            site: CallInstruction,
+            incoming: CollectionContents,
+            origins: Set<KtExpression>,
+            bindings: CollectionBindings,
+        ): CollectionContents {
+            val changed = mutate(site, incoming)
+            val isView = site.resolvedCall.expressionReceiver?.let { isView(it, bindings) } == true
+            val joined = incoming.join(changed)
+            return when {
+                isView -> joined.copy(ordered = null)
+                origins.size == 1 -> changed
+                else -> joined
+            }
+        }
+
+        private fun isView(receiver: KtExpression, bindings: CollectionBindings): Boolean {
+            val visited = mutableSetOf<KtExpression>()
+            val visit = DeepRecursiveFunction<KtExpression, Boolean> { source ->
+                val value = KtPsiUtil.deparenthesize(source) ?: source
+                val call = (value as? KtCallExpression)?.getResolvedCall(context)
+                val isView = call?.isCollectionView() == true
+                visited.add(value) && (isView || value.origins(bindings).any { callRecursive(it) })
+            }
+            return visit(receiver)
+        }
+
+        private fun ResolvedCall<*>.isCollectionView(): Boolean =
+            callbackName in COLLECTION_VIEWS || resultingDescriptor.matchesOrOverrides(COLLECTION_VIEWS)
 
         private fun ResolvedCall<*>.modelsMutation(): Boolean =
             resultingDescriptor.isRetainingOperation || resultingDescriptor.matchesOrOverrides(MUTATING_MEMBERS) ||
@@ -456,10 +485,19 @@ internal class LocalCollectionContents(
             }
             is KtCallExpression -> {
                 val call = getResolvedCall(this@LocalCollectionContents.context)
-                when (call?.callbackName) {
-                    in COLLECTION_RECEIVER_RESULTS, in COLLECTION_VIEWS -> listOfNotNull(call?.expressionReceiver)
-                    in COLLECTION_DESTINATIONS -> listOfNotNull(call?.destination())
-                    else -> emptyList()
+                when {
+                    call == null -> {
+                        emptyList()
+                    }
+                    call.callbackName in COLLECTION_RECEIVER_RESULTS || call.isCollectionView() -> {
+                        listOfNotNull(call.expressionReceiver)
+                    }
+                    call.callbackName in COLLECTION_DESTINATIONS -> {
+                        listOfNotNull(call.destination())
+                    }
+                    else -> {
+                        emptyList()
+                    }
                 }
             }
             else -> {

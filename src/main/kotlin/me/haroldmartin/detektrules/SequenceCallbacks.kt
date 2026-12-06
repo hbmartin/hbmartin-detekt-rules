@@ -37,6 +37,7 @@ internal class SequenceCallbacks(
         class Values(val elements: List<Element>, val isMutable: Boolean = false) : Producer
         class Alternatives(val paths: List<Producer>) : Producer
         class Concatenated(val inputs: List<Producer>) : Producer
+        class Snapshot(val upstream: Producer) : Producer
         class Cyclic(val paths: List<Producer>) : Producer
         class Stage(val upstream: Producer, val step: Step) : Producer
         class Buffer(val upstream: Producer, val compare: SequenceSchedule) : Producer
@@ -268,7 +269,17 @@ internal class SequenceCallbacks(
 
     private fun concatenate(call: ResolvedCall<*>, sources: List<Producer>): Producer {
         val element = call.arguments().singleOrNull()
-        val parts = if (call.hasBulkOperand()) sources else sources + Producer.Values(listOf(Element(element, false)))
+        val parts = when {
+            call.eagerSequenceArguments().isNotEmpty() && sources.size == 2 -> {
+                sources.take(1) + sources.drop(1).map { Producer.Snapshot(it) }
+            }
+            call.hasBulkOperand() -> {
+                sources
+            }
+            else -> {
+                sources + Producer.Values(listOf(Element(element, isSpread = false)))
+            }
+        }
         return Producer.Concatenated(parts)
     }
 
@@ -557,6 +568,7 @@ private fun SequenceCallbacks.Producer.exactElements(): List<KtExpression>? = wh
     is SequenceCallbacks.Producer.Stage,
     is SequenceCallbacks.Producer.Buffer,
     is SequenceCallbacks.Producer.Prefetch,
+    is SequenceCallbacks.Producer.Snapshot,
     SequenceCallbacks.Producer.Unknown,
     -> {
         null
@@ -673,8 +685,7 @@ internal val ResolvedCall<*>.isEagerSequenceConcatenation: Boolean
     get() = callbackName == COLLECTION_PLUS && eagerSequenceArguments().isNotEmpty()
 
 internal val ResolvedCall<*>.isExhaustiveSequenceConsumption: Boolean
-    get() = callbackName in COLLECTION_TRANSFORMS ||
-        callbackName == ITERABLE_MINUS && eagerSequenceArguments().isNotEmpty()
+    get() = callbackName in COLLECTION_TRANSFORMS || eagerSequenceArguments().isNotEmpty()
 
 internal val COLLECTION_TRANSFORMS = setOf("mapTo", "mapIndexedTo", "mapNotNullTo", "mapIndexedNotNullTo")
     .map { "kotlin.sequences.$it" }

@@ -77,7 +77,12 @@ internal class LocalCallbackSites(
         .flatMap { (site, escaped) -> escaped.map { it to site } }
         .groupBy({ it.first }, { it.second })
 
-    val registrations = CallbackRegistrations(instructions, context, entries)
+    val registrations = CallbackRegistrations(
+        instructions = instructions,
+        bindingContext = context,
+        entries = entries,
+        escapes = escapeSites,
+    )
 
     private val writesByReference = instructions.groupBy { it.element }
     private val targetReads = instructions.filterIsInstance<CallInstruction>()
