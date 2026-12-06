@@ -15,6 +15,7 @@ import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
@@ -131,9 +132,45 @@ private fun PropertyDescriptor.delegateReturnsFreshObject(context: BindingContex
         ?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtNamedFunction
     val results = body?.resultExpressions(context).orEmpty()
     return results.isNotEmpty() && results.all { result ->
-        KtPsiUtil.deparenthesize(result)?.valueCall()?.resolvedDescriptor(context) is ClassConstructorDescriptor
+        val call = KtPsiUtil.deparenthesize(result)?.valueCall().getResolvedCall(context)
+        call?.resultingDescriptor is ClassConstructorDescriptor && result.hasFreshInputs(context)
     }
 }
+
+private fun KtExpression.hasFreshInputs(context: BindingContext): Boolean {
+    val visit = DeepRecursiveFunction<KtExpression, Boolean> { input ->
+        val expression = KtPsiUtil.deparenthesize(input) ?: input
+        val call = expression.valueCall().getResolvedCall(context)
+        when {
+            context[BindingContext.COMPILE_TIME_VALUE, expression] != null -> {
+                true
+            }
+            call?.callbackName in EMPTY_FACTORIES -> {
+                true
+            }
+            call?.resultingDescriptor is ClassConstructorDescriptor -> {
+                call.valueArguments.all { (parameter, argument) ->
+                    if (argument.arguments.isEmpty() && parameter.declaresDefaultValue()) {
+                        val declaration = DescriptorToSourceUtils.descriptorToDeclaration(
+                            parameter.original,
+                        ) as? KtParameter
+                        declaration?.defaultValue?.let { callRecursive(it) } == true
+                    } else {
+                        argument.arguments.all { value ->
+                            value.getArgumentExpression()?.let { callRecursive(it) } == true
+                        }
+                    }
+                }
+            }
+            else -> {
+                false
+            }
+        }
+    }
+    return visit(this)
+}
+
+private val EMPTY_FACTORIES = setOf("emptyList", "emptySet", "emptyMap").map { "kotlin.collections.$it" }.toSet()
 
 private fun PropertyDescriptor.getterReturnsField(context: BindingContext): Boolean {
     val body = (DescriptorToSourceUtils.descriptorToDeclaration(this) as? KtProperty)?.getter
