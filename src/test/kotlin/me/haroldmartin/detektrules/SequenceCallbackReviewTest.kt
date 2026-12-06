@@ -7,11 +7,15 @@ import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
 import io.gitlab.arturbosch.detekt.test.getContextForPaths
 import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
+import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
+import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
+import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.junit.jupiter.api.Test
 
 @KotlinCoreEnvironmentTest
@@ -493,6 +497,64 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
     }
 
     @Test
+    fun `uses reified and JVM class filters for destinations`() {
+        val cases = mapOf(
+            "filterIsInstanceTo<Int, MutableList<Any?>>(mutableListOf<Any?>())" to listOf("2"),
+            "filterIsInstanceTo<String?, MutableList<Any?>>(mutableListOf<Any?>())" to listOf("\"skip\"", "null"),
+            "filterIsInstanceTo(mutableListOf<Any?>(), Int::class.javaObjectType)" to listOf("2"),
+            "filterIsInstanceTo(mutableListOf<Any?>(), Int::class.java)" to emptyList(),
+        )
+        cases.forEach { (terminal, expected) ->
+            val source = "val stage = sequenceOf(\"skip\", 2, null).$terminal"
+            withSequence(source) { file, context, sequence ->
+                val initializer = stage(file).initializer as KtDotQualifiedExpression
+                val call = checkNotNull(initializer.selectorExpression.getResolvedCall(context))
+                val values = sequence.destinationValues(call, initializer)
+                values.ordered?.map { it.text } shouldBe expected
+                values.expressions.map { it.text }.toSet() shouldBe expected.toSet()
+            }
+        }
+    }
+
+    @Test
+    fun `keeps nullable bounds and contravariant array components uncertain`() {
+        val cases = mapOf(
+            "inline fun <reified T : CharSequence?> example(value: Int?) = sequenceOf(value).filterIsInstance<T>()" to
+                setOf("value"),
+            "inline fun <reified T : CharSequence> example(value: Int?) = sequenceOf(value).filterIsInstance<T>()" to
+                emptySet(),
+            "inline fun <reified T : CharSequence?> example(value: Int) = sequenceOf(value).filterIsInstance<T>()" to
+                emptySet(),
+            "inline fun <reified T : CharSequence> example(value: Int?) = sequenceOf(value).filterIsInstance<T?>()" to
+                setOf("value"),
+        )
+        cases.forEach { (source, expected) ->
+            withSequence(source) { file, _, sequence ->
+                val function = file.declarations.single() as KtNamedFunction
+                val values = sequence.collectedValues(checkNotNull(function.bodyExpression), null)
+                values.expressions.map { it.text }.toSet() shouldBe expected
+            }
+        }
+
+        val arrays = """
+            fun projected(value: Array<in String>) =
+                sequenceOf(value).filterIsInstanceTo<Array<String>, MutableList<Array<String>>>(mutableListOf())
+            fun invariant(value: Array<String>) =
+                sequenceOf(value).filterIsInstanceTo<Array<String>, MutableList<Array<String>>>(mutableListOf())
+        """.trimIndent()
+        withSequence(arrays) { file, context, sequence ->
+            val outputs = file.declarations.filterIsInstance<KtNamedFunction>().associate { function ->
+                val body = function.bodyExpression as KtDotQualifiedExpression
+                val call = checkNotNull(body.selectorExpression.getResolvedCall(context))
+                function.name to sequence.destinationValues(call, body)
+            }
+            outputs["projected"]?.expressions?.map { it.text } shouldBe listOf("value")
+            outputs["projected"]?.ordered shouldBe null
+            outputs["invariant"]?.ordered?.map { it.text } shouldBe listOf("value")
+        }
+    }
+
+    @Test
     fun `scopes the state of an iterator to one traversal`() {
         val cases = mapOf(
             "sequenceOf(inner, inner).flatten().take(2)" to 2,
@@ -576,10 +638,20 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         reconnect: Boolean = false,
         collect: Boolean = false,
         limit: Int? = null,
-    ): SequenceCallbacks.Compilation {
+    ): SequenceCallbacks.Compilation = withSequence(source, reconnect) { file, _, sequence ->
+        val value = checkNotNull(stage(file).initializer)
+        if (collect) sequence.analyzeCollection(value, limit) else sequence.analyze(value)
+    }
+
+    private fun stage(file: KtFile): KtProperty = file.declarations.last() as KtProperty
+
+    private fun <T> withSequence(
+        source: String,
+        reconnect: Boolean = false,
+        inspect: (KtFile, BindingContext, SequenceCallbacks) -> T,
+    ): T {
         val file = compileContentForTest(source)
         val context = env.getContextForPaths(listOf(file))
-        val expression = (file.declarations.last() as KtProperty).initializer
         val sequence = SequenceCallbacks(
             context,
             CallbackSchedules(),
@@ -601,8 +673,7 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
                 }
             },
         )
-        val value = checkNotNull(expression)
-        return if (collect) sequence.analyzeCollection(value, limit) else sequence.analyze(value)
+        return inspect(file, context, sequence)
     }
 
     private fun names(code: String): List<String?> =

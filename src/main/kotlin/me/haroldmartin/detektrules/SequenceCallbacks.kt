@@ -13,6 +13,7 @@ import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtClassLiteralExpression
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
@@ -27,7 +28,9 @@ import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getType
 import org.jetbrains.kotlin.types.KotlinType
 import org.jetbrains.kotlin.types.TypeUtils
+import org.jetbrains.kotlin.types.Variance
 import org.jetbrains.kotlin.types.checker.KotlinTypeChecker
+import org.jetbrains.kotlin.types.expressions.DoubleColonLHS
 import org.jetbrains.kotlin.types.typeUtil.makeNotNullable
 import org.jetbrains.kotlin.types.typeUtil.replaceArgumentsWithStarProjections
 
@@ -58,7 +61,7 @@ internal class SequenceCallbacks(
         data class Action(val schedule: SequenceSchedule) : Step
         data class Preserve(val schedule: SequenceSchedule, val isFilter: Boolean) : Step
         data class Distinct(val selector: SequenceSchedule, val isIdentityKey: Boolean) : Step
-        data class FilterType(val type: KotlinType?) : Step
+        data class FilterType(val type: KotlinType?, val kind: TypeTest = TypeTest.REIFIED) : Step
         data class Predicate(val results: Set<PredicateResult>, val isInverted: Boolean) : Step
         data class Minus(val isSingle: Boolean, val values: Set<SequenceKey>?) : Step
         data class Group(val size: Int?, val stride: Int?, val hasPartialWindows: Boolean) : Step
@@ -71,6 +74,8 @@ internal class SequenceCallbacks(
         data object Flatten : Step
         data object Collect : Step
     }
+
+    internal enum class TypeTest { REIFIED, JVM_REFERENCE, JVM_PRIMITIVE }
 
     internal sealed interface Output {
         data class Value(val expression: KtExpression) : Output
@@ -173,8 +178,28 @@ internal class SequenceCallbacks(
         return when {
             name in DESTINATION_MAPPERS -> mapper(targets, "kotlin.sequences." + name.removeSuffix("To"))
             name in DESTINATION_PREDICATES -> predicate(targets, name == "filterNotTo")
-            name == "filterIsInstanceTo" -> Step.FilterType(call.typeArguments.values.singleOrNull())
+            name == "filterIsInstanceTo" -> call.typeFilter(classArgument = 1)
             else -> null
+        }
+    }
+
+    private fun ResolvedCall<*>.typeFilter(classArgument: Int): Step.FilterType {
+        val reified = typeArguments.entries.singleOrNull { it.key.isReified }?.value
+        return if (reified != null) Step.FilterType(reified) else classFilter(argumentAt(classArgument))
+    }
+
+    private fun classFilter(argument: KtExpression?): Step.FilterType {
+        val access = KtPsiUtil.deparenthesize(argument) as? KtQualifiedExpression
+        val literal = access?.receiverExpression?.unwrapped() as? KtClassLiteralExpression
+        val receiver = literal?.receiverExpression
+        val type = receiver?.let { context[BindingContext.DOUBLE_COLON_LHS, it] as? DoubleColonLHS.Type }?.type
+        val conversion = access?.selectorExpression?.getResolvedCall(context)?.callbackName
+        val isPrimitive = type != null && KotlinBuiltIns.isPrimitiveType(type)
+        return when (conversion) {
+            "kotlin.jvm.java" -> Step.FilterType(type, if (isPrimitive) TypeTest.JVM_PRIMITIVE else TypeTest.JVM_REFERENCE)
+            "kotlin.jvm.javaObjectType" -> Step.FilterType(type, TypeTest.JVM_REFERENCE)
+            "kotlin.jvm.javaPrimitiveType" -> Step.FilterType(null, if (isPrimitive) TypeTest.JVM_PRIMITIVE else TypeTest.JVM_REFERENCE)
+            else -> Step.FilterType(null, TypeTest.JVM_REFERENCE)
         }
     }
 
@@ -454,7 +479,7 @@ internal class SequenceCallbacks(
                 distinct(upstream, name, targets)
             }
             name == "kotlin.sequences.filterIsInstance" -> {
-                Producer.Stage(upstream, Step.FilterType(call.typeArguments.values.singleOrNull()))
+                Producer.Stage(upstream, call.typeFilter(classArgument = 0))
             }
             name == SEQUENCE_MINUS || name == "kotlin.sequences.minusElement" -> {
                 minus(call, sources)
@@ -587,7 +612,7 @@ private fun destinationOrder(step: Step, order: List<KtExpression>, context: Bin
     val outcomes = order.map { value ->
         when (step) {
             is Step.Transform -> exactMappedValue(step, value, context)
-            is Step.FilterType -> selected(value.matchesType(step.type, context), value)
+            is Step.FilterType -> selected(step.accepts(value, context), value)
             is Step.Predicate -> selected(step.accepts(value, context), value)
             is Step.Action, Step.Collect, is Step.Distinct, Step.Flatten, is Step.Group, is Step.Minus,
             is Step.Preserve, is Step.Take,
@@ -640,25 +665,36 @@ internal fun KtExpression.sequenceKey(context: BindingContext): SequenceKey? {
 internal fun KtExpression?.mayBeNull(context: BindingContext): Boolean =
     this?.getType(context)?.let(TypeUtils::isNullableType) != false
 
+internal fun Step.FilterType.accepts(value: KtExpression?, context: BindingContext): Boolean? = when (kind) {
+    SequenceCallbacks.TypeTest.REIFIED -> value.matchesType(type, context)
+    SequenceCallbacks.TypeTest.JVM_REFERENCE ->
+        if (value?.isNullLiteral() == true) false else value.matchesType(type?.makeNotNullable(), context)
+    SequenceCallbacks.TypeTest.JVM_PRIMITIVE -> false
+}
+
 internal fun KtExpression?.matchesType(target: KotlinType?, context: BindingContext): Boolean? {
     val actual = this?.getType(context)
     val typeParameter = target?.run { constructor.declarationDescriptor } as? TypeParameterDescriptor
+    val isNullable = actual?.let(TypeUtils::isNullableType) == true
+    val isNullAllowed = target?.let(TypeUtils::isNullableType) == true
     return when {
         actual == null || target == null -> {
             null
         }
         this.isNullLiteral() -> {
-            TypeUtils.isNullableType(target).takeIf { !it || typeParameter == null }
+            isNullAllowed.takeIf { !it || typeParameter == null || target.isMarkedNullable }
         }
         KotlinTypeChecker.DEFAULT.isSubtypeOf(actual, target) -> {
             true
         }
         typeParameter != null -> {
-            false.takeIf { typeParameter.upperBounds.any { bound -> actual.runtimeMatch(bound) == false } }
+            false.takeIf {
+                (!isNullable || !isNullAllowed) && typeParameter.upperBounds.any { bound ->
+                    actual.runtimeMatch(bound) == false
+                }
+            }
         }
         else -> {
-            val isNullable = TypeUtils.isNullableType(actual)
-            val isNullAllowed = TypeUtils.isNullableType(target)
             val isClassMatch = actual.runtimeMatch(target)
             isClassMatch.takeIf { !isNullable || isClassMatch == isNullAllowed }
         }
@@ -675,9 +711,14 @@ private fun KotlinType.runtimeMatch(target: KotlinType): Boolean? {
             null
         }
         KotlinBuiltIns.isArray(actual) && KotlinBuiltIns.isArray(expected) -> {
-            val actualElement = actual.arguments.singleOrNull()?.takeUnless { it.isStarProjection }?.type
-            val expectedElement = expected.arguments.singleOrNull()?.takeUnless { it.isStarProjection }?.type
-            if (expectedElement == null) true else actualElement?.runtimeMatch(expectedElement)
+            val source = actual.arguments.singleOrNull()
+            val target = expected.arguments.singleOrNull()
+            when {
+                target == null || target.isStarProjection -> true
+                source == null || source.isStarProjection || source.projectionKind == Variance.IN_VARIANCE ||
+                    target.projectionKind == Variance.IN_VARIANCE -> null
+                else -> source.type.runtimeMatch(target.type)
+            }
         }
         else -> {
             val erased = actual.replaceArgumentsWithStarProjections()

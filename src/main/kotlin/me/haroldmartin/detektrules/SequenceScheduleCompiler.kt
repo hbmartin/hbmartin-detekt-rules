@@ -409,7 +409,7 @@ internal class SequenceScheduleCompiler(
                 distinct(step, consumer, next)
             }
             is Step.FilterType -> {
-                filter(next.value.matchesType(step.type, context), next)
+                filter(step.accepts(next.value, context), next)
             }
             is Step.Predicate -> {
                 filter(step.accepts(next.value, context), next)
