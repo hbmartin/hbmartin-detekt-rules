@@ -299,7 +299,42 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         (result.requests in 1..96) shouldBe true
     }
 
-    private fun compile(source: String): SequenceCallbacks.Compilation {
+    @Test
+    fun `terminates when a mapper is reassigned from its own materialized output`() {
+        names(
+            """
+            fun interface Mapper : (Int) -> Mapper {
+                override fun invoke(value: Int): Mapper
+            }
+            fun example(flag: Boolean, initial: Mapper) = Registry<(MutableList<Int>) -> Unit>().apply {
+                var step = initial
+                while (flag) {
+                    val values = sequenceOf(1).map(step).toList()
+                    for (value in values) step = value
+                    sequenceOf(1).map(step).toList()
+                }
+                handler = { positive: MutableList<Int> -> positive.clear() }
+            }
+            """,
+        ) shouldBe listOf("positive")
+    }
+
+    @Test
+    fun `plans each expression in a cyclic producer graph once`() {
+        listOf(5, 10, 20).forEach { width ->
+            val source = buildString {
+                appendLine("fun observe(item: Int) = Unit")
+                appendLine("val original = sequenceOf(1)")
+                for (index in 1..width) appendLine("val stage$index = original.onEach(::observe)")
+                appendLine("val result = original")
+            }
+            val result = compile(source, reconnect = true)
+            result.schedule.invokedBodies().map { it.name }.toSet() shouldBe setOf("observe")
+            result.producerPlans shouldBe width * 3 + 2
+        }
+    }
+
+    private fun compile(source: String, reconnect: Boolean = false): SequenceCallbacks.Compilation {
         val file = compileContentForTest(source)
         val context = env.getContextForPaths(listOf(file))
         val expression = (file.declarations.last() as KtProperty).initializer
@@ -313,7 +348,12 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
                 if (value is KtNameReferenceExpression) {
                     val descriptor = value.referencedVariable(context)
                     val declaration = descriptor?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtProperty
-                    listOfNotNull(declaration?.initializer)
+                    if (reconnect && declaration?.name == "original") {
+                        file.declarations.filterIsInstance<KtProperty>()
+                            .filter { it.name != "result" }.mapNotNull { it.initializer }
+                    } else {
+                        listOfNotNull(declaration?.initializer)
+                    }
                 } else {
                     value.callbackInputs(false, context)
                 }

@@ -116,6 +116,9 @@ internal class SequenceScheduleCompiler(
             is Producer.Alternatives -> {
                 merge(producer.paths.map { callRecursive(request.copy(producer = it)) })
             }
+            is Producer.Cyclic -> {
+                consumeCycle(producer, request)
+            }
             is Producer.Stage -> {
                 val next = consumer(producer.step, consumer, iteration.hasEffects)
                 val take = (producer.step as? Step.Take)?.count
@@ -153,6 +156,24 @@ internal class SequenceScheduleCompiler(
                 }
             }
         }
+    }
+
+    private suspend fun DeepRecursiveScope<Request, Paths>.consumeCycle(
+        producer: Producer.Cyclic,
+        request: Request.Consume,
+    ): Paths {
+        val possible = merge(producer.paths.map { callRecursive(request.copy(producer = it)) })
+        if (!request.iteration.hasEffects) return possible
+        val loop = producer.paths.flatMap { path ->
+            val drain = Request.Consume(
+                producer = path,
+                consumer = null,
+                iteration = Iteration(isSingle = false),
+                demand = Demand(),
+            )
+            callRecursive(drain).values
+        }
+        return possible.prepend(schedules.repeat(schedules.choice(loop)))
     }
 
     private suspend fun DeepRecursiveScope<Request, Paths>.emissions(

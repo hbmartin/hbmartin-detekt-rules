@@ -28,6 +28,7 @@ internal class SequenceCallbacks(
         data object Unknown : Producer
         class Values(val elements: List<Element>, val isMutable: Boolean = false) : Producer
         class Alternatives(val paths: List<Producer>) : Producer
+        class Cyclic(val paths: List<Producer>) : Producer
         class Stage(val upstream: Producer, val step: Step) : Producer
         class Buffer(val upstream: Producer, val compare: SequenceSchedule) : Producer
     }
@@ -58,8 +59,18 @@ internal class SequenceCallbacks(
     private data class Read(val expression: KtExpression, val isPublication: Boolean = false)
     private data class IterationSite(val source: KtExpression, val use: Read)
 
+    private data class Materialization(val site: IterationSite, val take: Int?)
+
     private val producers = mutableMapOf<IterationSite, Producer>()
-    private val materialized = mutableMapOf<Pair<IterationSite, Int?>, MaterializedSequenceValues>()
+    private val materialized = mutableMapOf<Materialization, MaterializedSequenceValues>()
+    private val collecting = mutableSetOf<Materialization>()
+    private val building = mutableSetOf<IterationSite>()
+
+    @Suppress("AvoidVarsExceptWithDelegate")
+    private var materializationCutoffs = 0
+
+    @Suppress("AvoidVarsExceptWithDelegate")
+    private var producerPlans = 0
     private val activeCopies = mutableSetOf<KtExpression>()
 
     fun consume(
@@ -85,23 +96,36 @@ internal class SequenceCallbacks(
     fun publishedValues(expression: KtExpression, use: KtExpression): MaterializedSequenceValues =
         collect(expression, null, Read(use, isPublication = true))
 
-    private fun collect(expression: KtExpression, take: Int?, use: Read): MaterializedSequenceValues =
-        materialized.getOrPut(IterationSite(expression, use) to take) {
-            val result = compile(
-                expression = expression,
-                step = Step.Collect,
-                mode = StreamIteration.MAY_STOP,
-                take = take,
-                use = use,
-            ).materialized
-            val ordered = producer(expression, use).exactElements()
-            result.copy(ordered = if (take == null) ordered else ordered?.take(take.coerceAtLeast(0)))
+    private fun collect(expression: KtExpression, take: Int?, use: Read): MaterializedSequenceValues {
+        val key = Materialization(IterationSite(expression.unwrapped(), use), take)
+        return materialized[key] ?: if (collecting.add(key)) {
+            try {
+                val before = materializationCutoffs
+                val result = compile(
+                    expression = expression,
+                    step = Step.Collect,
+                    mode = StreamIteration.MAY_STOP,
+                    take = take,
+                    use = use,
+                ).materialized
+                val ordered = producer(expression, use).exactElements()
+                val values = result.copy(ordered = if (take == null) ordered else ordered?.take(take.coerceAtLeast(0)))
+                if (materializationCutoffs == before) materialized[key] = values
+                values
+            } finally {
+                collecting.remove(key)
+            }
+        } else {
+            materializationCutoffs++
+            MaterializedSequenceValues(emptySet(), hasUnresolvedInput = true)
         }
+    }
 
     internal data class Compilation(
         val schedule: SequenceSchedule,
         val materialized: MaterializedSequenceValues,
         val requests: Int,
+        val producerPlans: Int = 0,
     )
 
     fun analyze(expression: KtExpression): Compilation =
@@ -114,63 +138,98 @@ internal class SequenceCallbacks(
         take: Int?,
         use: Read = Read(expression),
     ): Compilation {
+        val before = producerPlans
         val upstream = producer(expression, use)
         val capped = if (take != null) Producer.Stage(upstream, Step.Take(take.coerceAtLeast(0))) else upstream
         return SequenceScheduleCompiler(schedules) { producer(it, use) }.compile(capped, step, mode)
+            .copy(producerPlans = producerPlans - before)
     }
+
+    private data class Plan(val call: ResolvedCall<*>?, val sources: List<KtExpression>)
 
     private fun producer(expression: KtExpression, use: Read): Producer {
-        val active = mutableSetOf<KtExpression>()
-
-        @Suppress("AvoidVarsExceptWithDelegate")
-        var cutoffs = 0
-        val walk = DeepRecursiveFunction<KtExpression, Producer> { source ->
-            val value = KtPsiUtil.deparenthesize(source) ?: source
-            val site = IterationSite(value, use)
-            producers[site] ?: if (!active.add(value)) {
-                cutoffs++
-                Producer.Unknown
-            } else {
-                val before = cutoffs
-                val call = (value as? KtCallExpression)?.getResolvedCall(context)
-                val result = if (call == null) {
-                    alternatives(inputs(value).map { callRecursive(it) })
-                } else {
-                    produce(call, inputs(value), use)
-                }
-                active.remove(value)
-                if (cutoffs == before) producers[site] = result
-                result
+        val source = expression.unwrapped()
+        val site = IterationSite(source, use)
+        return producers[site] ?: if (building.add(site)) {
+            try {
+                buildProducer(source, use)
+            } finally {
+                building.remove(site)
             }
+        } else {
+            materializationCutoffs++
+            Producer.Unknown
         }
-        return walk(expression)
     }
 
-    private suspend fun DeepRecursiveScope<KtExpression, Producer>.produce(
-        call: ResolvedCall<*>,
-        sources: Collection<KtExpression>,
-        use: Read,
-    ): Producer = when (call.callbackName) {
-        in STREAM_FACTORIES -> {
-            val arguments = call.valueArguments.values.flatMap { it.arguments }
-            val elements = arguments.map { Element(it.getArgumentExpression(), it.getSpreadElement() != null) }
-            val factory = (call.call.callElement as? KtCallExpression)
-                ?.takeIf { call.callbackName in MUTABLE_FACTORIES }
-            val isUnordered = call.callbackName == "kotlin.collections.hashSetOf"
-            val initial = Producer.Values(elements, isMutable = isUnordered)
-            val contents = factory?.let { readCollection(it, use, initial.seed()) }
-            val orderedContents = if (isUnordered) contents?.copy(ordered = null) else contents
-            orderedContents?.producer() ?: initial
+    private fun buildProducer(source: KtExpression, use: Read): Producer {
+        val before = materializationCutoffs
+        val plans = mutableMapOf<KtExpression, Plan>()
+        val graph = ProducerDependencies(source) { expression ->
+            val site = IterationSite(expression, use)
+            if (site in producers || expression != source && site in building) {
+                emptyList()
+            } else {
+                producerPlans++
+                plan(expression).also { plans[expression] = it }.sources
+            }
         }
-        in MUTABLE_COLLECTION_COPIES -> {
-            copiedCollection(call, use)
+        val results = mutableMapOf<KtExpression, Producer>()
+        graph.components.forEach { group ->
+            val lowered = group.map { resultAt(IterationSite(it, use), plans[it], results) }
+            val isCyclic = group.size > 1 || plans[group.singleOrNull()]?.sources.orEmpty().any { it in group }
+            val summary = Producer.Cyclic(lowered.distinct()).takeIf { isCyclic }
+            group.zip(lowered).forEach { (input, value) -> results[input] = summary ?: value }
         }
-        in STREAM_ADAPTERS -> {
-            call.expressionReceiver?.let { callRecursive(it) } ?: Producer.Unknown
+        if (materializationCutoffs == before) {
+            results.forEach { (input, result) -> producers[IterationSite(input, use)] = result }
         }
-        else -> {
-            if (call.isSequenceStage) stage(call) else alternatives(sources.map { callRecursive(it) })
+        return results.getValue(source)
+    }
+
+    private fun resultAt(site: IterationSite, plan: Plan?, results: Map<KtExpression, Producer>): Producer {
+        return producers[site] ?: if (plan != null) {
+            lower(plan, site.use, plan.sources.map { results[it] ?: Producer.Unknown })
+        } else {
+            materializationCutoffs++
+            Producer.Unknown
         }
+    }
+
+    private fun plan(source: KtExpression): Plan {
+        val call = (source as? KtCallExpression)?.getResolvedCall(context)
+        val dependencies = when {
+            call == null -> inputs(source)
+            call.callbackName in STREAM_FACTORIES || call.callbackName in MUTABLE_COLLECTION_COPIES -> emptyList()
+            call.callbackName in STREAM_ADAPTERS -> listOfNotNull(call.expressionReceiver)
+            call.isSequenceStage -> listOfNotNull(call.expressionReceiver) +
+                call.valueArguments.filterKeys { it.original.type.fqNameString == SEQUENCE }.values
+                    .flatMap { it.arguments }
+                    .mapNotNull { it.getArgumentExpression() }
+            else -> inputs(source)
+        }
+        return Plan(call, dependencies.map { it.unwrapped() })
+    }
+
+    private fun lower(plan: Plan, use: Read, sources: List<Producer>): Producer {
+        val call = plan.call ?: return alternatives(sources)
+        return when (call.callbackName) {
+            in STREAM_FACTORIES -> factory(call, use)
+            in MUTABLE_COLLECTION_COPIES -> copiedCollection(call, use)
+            in STREAM_ADAPTERS -> sources.singleOrNull() ?: Producer.Unknown
+            else -> if (call.isSequenceStage) attach(call, alternatives(sources)) else alternatives(sources)
+        }
+    }
+
+    private fun factory(call: ResolvedCall<*>, use: Read): Producer {
+        val arguments = call.valueArguments.values.flatMap { it.arguments }
+        val elements = arguments.map { Element(it.getArgumentExpression(), it.getSpreadElement() != null) }
+        val factory = (call.call.callElement as? KtCallExpression)?.takeIf { call.callbackName in MUTABLE_FACTORIES }
+        val isUnordered = call.callbackName == "kotlin.collections.hashSetOf"
+        val initial = Producer.Values(elements, isMutable = isUnordered)
+        val contents = factory?.let { readCollection(it, use, initial.seed()) }
+        val orderedContents = if (isUnordered) contents?.copy(ordered = null) else contents
+        return orderedContents?.producer() ?: initial
     }
 
     private fun copiedCollection(call: ResolvedCall<*>, use: Read): Producer {
@@ -194,16 +253,6 @@ internal class SequenceCallbacks(
             isPublication = use.isPublication,
         )
         return collectionContents(query)
-    }
-
-    private suspend fun DeepRecursiveScope<KtExpression, Producer>.stage(call: ResolvedCall<*>): Producer {
-        val receiver = call.expressionReceiver?.let { callRecursive(it) } ?: Producer.Unknown
-        val others = call.valueArguments.filterKeys { it.original.type.fqNameString == SEQUENCE }
-            .values
-            .flatMap { it.arguments }
-            .mapNotNull { it.getArgumentExpression() }
-        val sources = listOf(receiver) + others.map { callRecursive(it) }
-        return attach(call, alternatives(sources))
     }
 
     private fun attach(call: ResolvedCall<*>, upstream: Producer): Producer {
@@ -273,6 +322,8 @@ internal class SequenceCallbacks(
         return distinct.singleOrNull() ?: if (distinct.isEmpty()) Producer.Unknown else Producer.Alternatives(distinct)
     }
 }
+
+private fun KtExpression.unwrapped(): KtExpression = KtPsiUtil.deparenthesize(this) ?: this
 
 internal fun KtExpression.isNullLiteral(): Boolean {
     val value = KtPsiUtil.deparenthesize(this)
