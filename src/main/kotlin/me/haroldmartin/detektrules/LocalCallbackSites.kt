@@ -70,12 +70,15 @@ internal class LocalCallbackSites(
     val escapes = possibleEscapes.filterKeys { site ->
         site !is ReturnValueInstruction || site.owner !in consumedReturns || site.owner in externallyRetained
     }
+    val bindingContext: BindingContext get() = context
     private val reachable = reachableBodies(root)
     val entries = invocations.filter { (_, invocation) -> invocation.site.owner in reachable }
         .groupBy({ it.first }, { it.second })
     val escapeSites = escapes.filterKeys { it.owner in reachable }
         .flatMap { (site, escaped) -> escaped.map { it to site } }
         .groupBy({ it.first }, { it.second })
+
+    val registrations = CallbackRegistrations(instructions, context, entries)
 
     private val writesByReference = instructions.groupBy { it.element }
     private val targetReads = instructions.filterIsInstance<CallInstruction>()

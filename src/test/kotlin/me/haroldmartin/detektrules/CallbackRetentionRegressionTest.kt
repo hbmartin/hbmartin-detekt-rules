@@ -135,6 +135,68 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
         names(code) shouldBe listOf("backed", "visible", "current", "retained")
     }
 
+    @Test
+    fun `joins earlier callback writes only when the registration can run`() {
+        val code = """
+        class Registry<T>(
+            var handler: T? = null,
+            var reader: (() -> Unit)? = null,
+            var writer: (() -> Unit)? = null,
+        )
+        fun contextual(flag: Boolean) = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { first: MutableList<Int> -> first.clear() }
+            var action: () -> Unit = {}
+            fun dispatch() { action() }
+            if (flag) {
+                action = { writer = { cb = { exclusive: MutableList<Int> -> exclusive.clear() } } }
+                dispatch()
+            } else {
+                action = {}
+                dispatch()
+                reader = { handler = cb }
+            }
+        }
+        fun cleared() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { atClear: MutableList<Int> -> atClear.clear() }
+            writer = { cb = { cleared: MutableList<Int> -> cleared.clear() } }
+            writer = null
+            reader = { handler = cb }
+        }
+        fun clearedAfter() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { atReader: MutableList<Int> -> atReader.clear() }
+            writer = { cb = { beforePublication: MutableList<Int> -> beforePublication.clear() } }
+            reader = { handler = cb }
+            writer = null
+        }
+        fun overwritten() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { atOverwrite: MutableList<Int> -> atOverwrite.clear() }
+            writer = { cb = { overwritten: MutableList<Int> -> overwritten.clear() } }
+            writer = { handler = cb }
+        }
+        fun survives() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { initial: MutableList<Int> -> initial.clear() }
+            writer = { cb = { escaped: MutableList<Int> -> escaped.clear() } }
+            reader = { handler = cb }
+        }
+        """
+        names(code) shouldBe listOf("first", "atClear", "atReader", "atOverwrite", "initial", "escaped")
+    }
+
+    @Test
+    fun `retains a live writer across many reader registrations`() {
+        val code = buildString {
+            appendLine("class Registry<T>(var handler: T? = null, var writer: (() -> Unit)? = null) {")
+            appendLine("    val readers = arrayOfNulls<() -> Unit>(128)")
+            appendLine("}")
+            appendLine("fun many() = Registry<(MutableList<Int>) -> Unit>().apply {")
+            appendLine("    var cb: (MutableList<Int>) -> Unit = { initial: MutableList<Int> -> initial.clear() }")
+            appendLine("    writer = { cb = { later: MutableList<Int> -> later.clear() } }")
+            repeat(128) { index -> appendLine("    readers[$index] = { handler = cb }") }
+            appendLine("}")
+        }
+        names(code) shouldBe listOf("initial", "later")
+    }
+
     private fun names(code: String): List<String?> =
         AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true")).compileAndLintWithContext(env, code)
             .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }
