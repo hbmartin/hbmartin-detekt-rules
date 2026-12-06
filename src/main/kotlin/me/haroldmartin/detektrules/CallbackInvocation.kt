@@ -13,6 +13,8 @@ import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtForExpression
 import org.jetbrains.kotlin.psi.KtFunction
+import org.jetbrains.kotlin.psi.KtFunctionLiteral
+import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtPsiUtil
@@ -29,6 +31,7 @@ import org.jetbrains.kotlin.resolve.calls.util.getType
 import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
 import org.jetbrains.kotlin.resolve.sam.SamConstructorDescriptor
 import org.jetbrains.kotlin.resolve.scopes.receivers.ExpressionReceiver
+import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
 import org.jetbrains.kotlin.util.OperatorNameConventions
 
 internal enum class CallbackTiming { DORMANT, SYNCHRONOUS, UNKNOWN }
@@ -95,6 +98,20 @@ internal val ResolvedCall<*>.isSequenceStage: Boolean
 
 internal val ResolvedCall<*>.expressionReceiver: KtExpression?
     get() = ((extensionReceiver ?: dispatchReceiver) as? ExpressionReceiver)?.expression
+
+internal fun ResolvedCall<*>.destinationInput(context: BindingContext): KtExpression? {
+    val implicit = (extensionReceiver ?: dispatchReceiver) as? ImplicitReceiver
+    val enclosing = generateSequence(implicit?.declarationDescriptor) { descriptor ->
+        val literal = DescriptorToSourceUtils.descriptorToDeclaration(descriptor) as? KtFunctionLiteral
+        val scope = (literal?.parent as? KtLambdaExpression)?.argumentCall()?.first
+            ?.getResolvedCall(context)
+        val receiver = scope?.extensionReceiver as? ImplicitReceiver
+        receiver?.declarationDescriptor.takeIf { scope?.callbackName in IMPLICIT_RECEIVER_SCOPES }
+    }
+    return expressionReceiver ?: enclosing.firstNotNullOfOrNull { it.scopeReceiver(context) }
+}
+
+private val IMPLICIT_RECEIVER_SCOPES = setOf("kotlin.apply", "kotlin.run")
 
 // A missing definition model means some target is unknown. An empty reaching set can still grow as calls resolve.
 @Suppress("TooManyFunctions")

@@ -80,9 +80,9 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
         val output = sources.destinationValues(call, expression)
         val name = call.callbackName.substringAfterLast('.')
         val mapper = call.argumentAt(1).takeIf { name in DESTINATION_MAPPERS }
-        val available = call.expressionReceiver?.let { sources.collectionValues(it, expression) }
-        val input = available?.takeIf { it.hasUnknownElements || it.expressions.isNotEmpty() }
-        val bindings = if (mapper != null && input != null) {
+        val input = call.destinationInput(context)?.let { sources.collectionValues(it, expression) }
+        val mayHaveElements = input == null || input.hasUnknownElements || input.expressions.isNotEmpty()
+        val bindings = if (mapper != null && mayHaveElements) {
             mapperBindings(mapper = mapper, name = name, input = input, receiver = receiver)
         } else {
             emptySequence()
@@ -96,11 +96,11 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
     private fun mapperBindings(
         mapper: KtExpression,
         name: String,
-        input: MaterializedSequenceValues,
+        input: MaterializedSequenceValues?,
         receiver: List<CallbackValue>,
     ): Sequence<Transfer> {
         val position = if (name.startsWith("mapIndexed")) 1 else 0
-        val elements = input.expressions.map(values::node) + receiver.map(::Contents)
+        val elements = input?.expressions.orEmpty().map(values::node) + receiver.map(::Contents)
         return sources.functions(mapper).asSequence().flatMap { function ->
             val descriptor = context[BindingContext.FUNCTION, function]
             val target = descriptor?.valueParameters?.getOrNull(position)?.let { Slot(it.original) }

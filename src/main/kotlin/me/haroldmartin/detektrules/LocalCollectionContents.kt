@@ -77,6 +77,18 @@ private fun CollectionContents.insert(
     return CollectionContents(elements + values.expressions, exact, hasUnknown || values.hasUnknownElements)
 }
 
+private fun CollectionContents.insertSet(values: MaterializedSequenceValues, context: BindingContext): CollectionContents {
+    val existing = ordered
+    val inserted = values.ordered
+    val candidates = if (existing == null || inserted == null) null else existing + inserted
+    val canDeduplicate = !hasUnknown && !values.hasUnknownElements && candidates?.all { it.sequenceKey(context) != null } == true
+    return if (canDeduplicate) {
+        CollectionContents.ordered(candidates.orEmpty().distinctBy { it.sequenceKey(context) })
+    } else {
+        CollectionContents(elements + values.expressions, ordered = null, hasUnknown || values.hasUnknownElements)
+    }
+}
+
 private fun CollectionContents.replace(index: Int?, value: KtExpression): CollectionContents {
     val exact = ordered?.takeIf { index != null && index in it.indices }
     return if (exact == null || index == null) {
@@ -132,6 +144,8 @@ internal class LocalCollectionContents(
     private data class Fact(val value: CollectionContents?)
 
     private inner class ContentsFlow(private val factory: KtCallExpression, private val seed: CollectionContents) {
+        private val isSet = factory.getResolvedCall(context)?.resultingDescriptor?.returnType
+            ?.isOrExtendsAnyOf(SET_RESULT_TYPES) == true
         private val facts = LocalFlowWorklist<Point, Fact>(Fact(null), ::evaluate)
         private val origins = mutableMapOf<Pair<KtExpression, CollectionBindings>, Set<CollectionOrigin>>()
 
@@ -327,11 +341,18 @@ internal class LocalCollectionContents(
             val use = site.element as? KtExpression
             val output = use?.let { callbackSources?.destinationValues(call, it) }
                 ?: MaterializedSequenceValues(emptySet(), hasUnresolvedInput = true)
-            return if (output.ordered?.isEmpty() == true) {
-                incoming
-            } else {
-                incoming.insert(output, index = null, isIndexed = false)
-            }
+            return insertValues(incoming, output, index = null, isIndexed = false)
+        }
+
+        private fun insertValues(
+            incoming: CollectionContents,
+            output: MaterializedSequenceValues,
+            index: Int?,
+            isIndexed: Boolean,
+        ): CollectionContents = when {
+            output.ordered?.isEmpty() == true -> incoming
+            isSet -> incoming.insertSet(output, context)
+            else -> incoming.insert(output, index, isIndexed)
         }
 
         private fun mutate(site: CallInstruction, incoming: CollectionContents): CollectionContents {
@@ -429,7 +450,7 @@ internal class LocalCollectionContents(
             val parameter = call.valueArgumentsByIndex?.firstOrNull()
             val first = parameter?.run { arguments.singleOrNull() }
             val index = first?.run { getArgumentExpression()?.integerValue(context) }
-            return incoming.insert(values = emitted, index = index, isIndexed = isIndexed)
+            return insertValues(incoming, emitted, index, isIndexed)
         }
 
         private fun collectionOrigins(expression: KtExpression, bindings: CollectionBindings): Set<CollectionOrigin> =

@@ -130,7 +130,7 @@ internal class SequenceCallbacks(
 
     fun destinationValues(call: ResolvedCall<*>, use: KtExpression): MaterializedSequenceValues {
         val expression = call.call.callElement as? KtExpression
-        val source = call.expressionReceiver
+        val source = call.destinationInput(context)
         if (expression == null || source == null) {
             return MaterializedSequenceValues(emptySet(), hasUnresolvedInput = true)
         }
@@ -790,7 +790,7 @@ private fun CollectionContents.producer(): SequenceCallbacks.Producer.Values {
 
 internal typealias SequenceSchedule = CallbackSchedule<KtFunction>
 
-private val SET_RESULT_TYPES = setOf("kotlin.collections.Set")
+internal val SET_RESULT_TYPES = setOf("kotlin.collections.Set")
 private const val COLLECTION_PLUS = "kotlin.collections.plus"
 private const val ARRAY_TYPE = "kotlin.Array"
 internal const val BUILD_LIST = "kotlin.collections.buildList"
@@ -871,7 +871,8 @@ internal fun ResolvedCall<*>.consumedStreams(context: BindingContext): List<KtEx
         name.startsWith("kotlin.collections.") -> receiverType == ITERABLE && canConsumeIterable(context)
         else -> false
     }
-    val receiver = listOfNotNull(expressionReceiver.takeIf { isReceiverConsumed })
+    val source = if (name in COLLECTION_DESTINATIONS) destinationInput(context) else expressionReceiver
+    val receiver = listOfNotNull(source.takeIf { isReceiverConsumed })
     val arguments = eagerSequenceArguments()
     return if (name == ITERABLE_MINUS) arguments + receiver else receiver + arguments
 }
