@@ -1,33 +1,116 @@
 package me.haroldmartin.detektrules
 
-// A call may run one of several bodies, or run stages in order when it consumes a lazy pipeline.
+// Interned nodes compare by identity. Child references in the table's keys never trigger recursive hashing.
+@Suppress("UseDataClass")
 internal sealed interface CallbackSchedule<out T> {
     data object Skip : CallbackSchedule<Nothing>
     data object Pending : CallbackSchedule<Nothing>
-    data class Invoke<T>(val body: T) : CallbackSchedule<T>
-    data class Choice<T>(val options: List<CallbackSchedule<T>>) : CallbackSchedule<T>
-    data class Chain<T>(val steps: List<CallbackSchedule<T>>) : CallbackSchedule<T>
-    data class Repeat<T>(val iteration: CallbackSchedule<T>) : CallbackSchedule<T>
+    class Invoke<T>(val body: T, val isConsumedResult: Boolean) : CallbackSchedule<T>
+    class Choice<T>(val options: List<CallbackSchedule<T>>) : CallbackSchedule<T>
+    class Chain<T>(val before: CallbackSchedule<T>, val after: CallbackSchedule<T>) : CallbackSchedule<T>
+    class Repeat<T>(val iteration: CallbackSchedule<T>) : CallbackSchedule<T>
 }
 
-internal fun <T> chooseCallbacks(options: List<CallbackSchedule<T>>): CallbackSchedule<T> {
-    val paths = options.filterNot { it == CallbackSchedule.Pending }.distinct()
-    return paths.singleOrNull() ?: CallbackSchedule.Choice(paths).takeIf { paths.isNotEmpty() }
-        ?: CallbackSchedule.Pending
-}
+@Suppress("AvoidMutableCollections")
+internal class CallbackSchedules<T : Any> {
+    private val calls = mutableMapOf<Pair<T, Boolean>, CallbackSchedule.Invoke<T>>()
+    private val choices = mutableMapOf<Set<CallbackSchedule<T>>, CallbackSchedule.Choice<T>>()
+    private val chains = mutableMapOf<Pair<CallbackSchedule<T>, CallbackSchedule<T>>, CallbackSchedule.Chain<T>>()
+    private val repeats = mutableMapOf<CallbackSchedule<T>, CallbackSchedule.Repeat<T>>()
 
-internal fun <T> chainCallbacks(steps: List<CallbackSchedule<T>>): CallbackSchedule<T> {
-    val calls = steps.filterNot { it == CallbackSchedule.Skip }
-    return calls.singleOrNull() ?: CallbackSchedule.Chain(calls).takeIf { calls.isNotEmpty() }
-        ?: CallbackSchedule.Skip
-}
+    fun invoke(body: T, isConsumedResult: Boolean = false): CallbackSchedule<T> =
+        calls.getOrPut(body to isConsumedResult) { CallbackSchedule.Invoke(body, isConsumedResult) }
 
-internal fun <T, R> CallbackSchedule<T>.mapBodies(transform: (T) -> CallbackSchedule<R>): CallbackSchedule<R> =
-    when (this) {
-        CallbackSchedule.Skip -> CallbackSchedule.Skip
-        CallbackSchedule.Pending -> CallbackSchedule.Pending
-        is CallbackSchedule.Invoke -> transform(body)
-        is CallbackSchedule.Choice -> chooseCallbacks(options.map { it.mapBodies(transform) })
-        is CallbackSchedule.Chain -> chainCallbacks(steps.map { it.mapBodies(transform) })
-        is CallbackSchedule.Repeat -> CallbackSchedule.Repeat(iteration.mapBodies(transform))
+    fun choice(options: Collection<CallbackSchedule<T>>): CallbackSchedule<T> {
+        val paths = options.filterNot { it == CallbackSchedule.Pending }.toSet()
+        return paths.singleOrNull() ?: if (paths.isEmpty()) {
+            CallbackSchedule.Pending
+        } else {
+            choices.getOrPut(paths) { CallbackSchedule.Choice(paths.toList()) }
+        }
     }
+
+    fun chain(before: CallbackSchedule<T>, after: CallbackSchedule<T>): CallbackSchedule<T> = when {
+        before == CallbackSchedule.Skip -> after
+        after == CallbackSchedule.Skip -> before
+        else -> chains.getOrPut(before to after) { CallbackSchedule.Chain(before, after) }
+    }
+
+    fun repeat(iteration: CallbackSchedule<T>): CallbackSchedule<T> = when (iteration) {
+        CallbackSchedule.Skip, CallbackSchedule.Pending -> {
+            CallbackSchedule.Skip
+        }
+        is CallbackSchedule.Repeat -> {
+            iteration
+        }
+        is CallbackSchedule.Invoke, is CallbackSchedule.Choice, is CallbackSchedule.Chain -> {
+            repeats.getOrPut(iteration) { CallbackSchedule.Repeat(iteration) }
+        }
+    }
+
+    @Suppress("NoCallbacksInFunctions")
+    fun <R> map(
+        schedule: CallbackSchedule<R>,
+        transform: (CallbackSchedule.Invoke<R>) -> CallbackSchedule<T>,
+    ): CallbackSchedule<T> = schedule.fold(
+        skip = CallbackSchedule.Skip,
+        pending = CallbackSchedule.Pending,
+        invoke = transform,
+        choice = ::choice,
+        chain = ::chain,
+        repeat = ::repeat,
+    )
+}
+
+// Memoize by node identity within one evaluation. The trampoline advances child nodes without JVM recursion.
+@Suppress("AvoidMutableCollections", "LongParameterList", "NamedArguments")
+internal fun <T, R : Any> CallbackSchedule<T>.fold(
+    skip: R,
+    pending: R,
+    invoke: (CallbackSchedule.Invoke<T>) -> R,
+    choice: (List<R>) -> R,
+    chain: (R, R) -> R,
+    repeat: (R) -> R,
+): R {
+    val results = mutableMapOf<CallbackSchedule<T>, R>()
+    val visit = DeepRecursiveFunction<CallbackSchedule<T>, R> { node ->
+        results[node] ?: when (node) {
+            CallbackSchedule.Skip -> skip
+            CallbackSchedule.Pending -> pending
+            is CallbackSchedule.Invoke -> invoke(node)
+            is CallbackSchedule.Choice -> choice(node.options.map { callRecursive(it) })
+            is CallbackSchedule.Chain -> chain(callRecursive(node.before), callRecursive(node.after))
+            is CallbackSchedule.Repeat -> repeat(callRecursive(node.iteration))
+        }.also { results[node] = it }
+    }
+    return visit(this)
+}
+
+internal fun <T> CallbackSchedule<T>.invokedBodies(): Set<T> = buildSet {
+    val found = this
+    buildSet<CallbackSchedule<T>> {
+        val visit = DeepRecursiveFunction<CallbackSchedule<T>, Unit> { node ->
+            if (add(node)) {
+                when (node) {
+                    CallbackSchedule.Skip, CallbackSchedule.Pending -> {
+                        // A terminal node has no bodies to visit.
+                    }
+                    is CallbackSchedule.Invoke -> {
+                        found.add(node.body)
+                    }
+                    is CallbackSchedule.Choice -> {
+                        node.options.forEach { callRecursive(it) }
+                    }
+                    is CallbackSchedule.Chain -> {
+                        callRecursive(node.before)
+                        callRecursive(node.after)
+                    }
+                    is CallbackSchedule.Repeat -> {
+                        callRecursive(node.iteration)
+                    }
+                }
+            }
+        }
+        visit(this@invokedBodies)
+    }
+}

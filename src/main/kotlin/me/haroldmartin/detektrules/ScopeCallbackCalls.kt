@@ -97,9 +97,11 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
         val receiver = values.receiver(call.extensionReceiver ?: call.dispatchReceiver)
         val descriptor = call.resultingDescriptor
         val name = descriptor.original.fqNameSafe.asString()
-        val hasReceiverResult = receiver.isNotEmpty() && descriptor.matchesOrOverrides(REFERENCE_GETTERS)
         val forwarding = when {
-            descriptor.isRemovingOperation || hasReceiverResult -> {
+            descriptor.matchesOrOverrides(MAP_GET) -> {
+                receiver.map(::MapValues)
+            }
+            descriptor.isRemovingOperation || descriptor.matchesOrOverrides(LIST_GET) -> {
                 receiver
             }
             name in REFERENCE_FACTORIES || !name.startsWith(KOTLIN_PACKAGE) -> {
@@ -132,7 +134,7 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
         val retained = arguments.flatMap { argument ->
             val literal = (KtPsiUtil.deparenthesize(argument) as? KtLambdaExpression)?.functionLiteral
             when {
-                name == "kotlin.collections.getOrPut" && literal != null -> {
+                name == GET_OR_PUT && literal != null -> {
                     literal.resultExpressions(context).map(values::node)
                 }
                 // An extension block's type alone tells us neither that it is retained nor what it runs on.
@@ -156,7 +158,18 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
         } else {
             emptySequence()
         }
-        return forwarded + stores + runCatching
+        val inserted = retained.takeIf { name == GET_OR_PUT }.orEmpty()
+        val valueStores = receiver.asSequence().flatMap { owner ->
+            inserted.asSequence().map { it to MapValues(owner) }
+        }
+        val mapValues = mapValueTransfers(
+            call = call,
+            values = values,
+            receiver = receiver,
+            result = result,
+            arguments = arguments,
+        )
+        return forwarded + stores + runCatching + mapValues + valueStores
     }
 
     private fun mapTransfers(
@@ -179,7 +192,11 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
             emptyList()
         }
         val stored = (listOfNotNull(key, suppliedValue) + mappedValues).map(values::node)
-        val stores = receiver.asSequence().flatMap { owner -> stored.asSequence().flatMap { store(it, owner, null) } }
+        val storedValues = (listOfNotNull(suppliedValue) + mappedValues).map(values::node)
+        val stores = receiver.asSequence().flatMap { owner ->
+            stored.asSequence().flatMap { store(it, owner, null) } +
+                storedValues.asSequence().map { it to MapValues(owner) }
+        }
         val returned = receiver + mappedValues.map(values::node) +
             listOfNotNull(suppliedValue?.takeIf { mutation == MERGE }?.let(values::node))
         val result = values.node(expression)
@@ -217,7 +234,9 @@ private fun bindInputs(input: List<CallbackValue>, target: CallbackValue?): Sequ
     if (target == null || input.size <= 1) {
         bind(input.singleOrNull(), target)
     } else {
-        input.asSequence().flatMap { value -> sequenceOf(value to target, Contents(target) to Contents(value)) }
+        input.asSequence().flatMap { value ->
+            sequenceOf(value to target, Contents(target) to Contents(value)) + componentTransfers(value, target)
+        }
     }
 
 // Null means the index or factory is unknown. An out-of-bounds constant has no resulting element.
@@ -248,7 +267,8 @@ private val SCOPE_FUNCTIONS = RECEIVER_RESULTS + setOf("kotlin.let", "kotlin.run
 private val ITERATION_FUNCTIONS = setOf("kotlin.collections.forEach", "kotlin.sequences.forEach")
 private val REFERENCE_FACTORIES = ELEMENT_CONTAINER_FACTORIES + MAP_FACTORIES + TUPLE_CONSTRUCTORS +
     setOf("kotlin.lazyOf", "kotlin.to", "kotlin.requireNotNull", "kotlin.collections.plus")
-private val REFERENCE_GETTERS = setOf("kotlin.collections.List.get", "kotlin.collections.Map.get")
+private val LIST_GET = setOf("kotlin.collections.List.get")
+private val MAP_GET = setOf("kotlin.collections.Map.get")
 private const val PLUS_ASSIGN = "kotlin.collections.plusAssign"
 
 internal fun KtBinaryExpression.retainsCompoundOperand(context: BindingContext): Boolean {
@@ -269,6 +289,7 @@ internal fun KtBinaryExpression.escapingAssignmentOperand(context: BindingContex
             (operationToken == KtTokens.EQ || retainsCompoundOperand(context))
     }
 }
+
 internal val CallableDescriptor.isRemovingOperation: Boolean
     get() = original.fqNameSafe.asString() in REMOVING_OPERATIONS
 
@@ -279,6 +300,7 @@ private val REMOVING_OPERATIONS = setOf(
     "kotlin.sequences.minusElement",
 )
 
+private const val GET_OR_PUT = "kotlin.collections.getOrPut"
 private const val MERGE = "merge"
 private val MAP_INSERTIONS = setOf("putIfAbsent", "compute", "computeIfAbsent", MERGE)
 private val MAP_REMAPPERS = setOf("compute", "computeIfAbsent", "computeIfPresent", MERGE)
@@ -305,7 +327,7 @@ private val RETAINING_OPERATIONS = setOf(
     "kotlin.collections.MutableMap.putAll",
     "kotlin.collections.addAll",
     "kotlin.collections.fill",
-    "kotlin.collections.getOrPut",
+    GET_OR_PUT,
     PLUS_ASSIGN,
     "kotlin.collections.putAll",
     "kotlin.collections.set",

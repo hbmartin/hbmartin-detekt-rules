@@ -21,6 +21,7 @@ import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtSafeQualifiedExpression
@@ -71,6 +72,8 @@ internal class LocalControlFlow(
             instruction.resolvedCall.calledFunction()?.let { it to instruction }
         }.groupBy({ it.first }, { it.second })
 
+        private val sourceSchedules = CallbackSchedules<KtFunction>()
+        private val schedules = CallbackSchedules<Pseudocode>()
         private val analysis by lazy(LazyThreadSafetyMode.NONE) { resolveCalls() }
 
         // Start with only resolved declarations and literals. Unknown runtime targets permit a bypass, while a
@@ -81,6 +84,8 @@ internal class LocalControlFlow(
                 bodies = bodies,
                 instructions = instructions,
                 context = context,
+                sourceSchedules = sourceSchedules,
+                schedules = schedules,
                 definitions = current::definitionsAt,
             )
             val previous = current.sites
@@ -95,19 +100,15 @@ internal class LocalControlFlow(
             analysis.reachingWrites(reference, variable)
 
         private inner class Analysis(val sites: LocalCallbackSites?) {
-            @Suppress("AvoidMutableCollections")
-            private val summaries = mutableMapOf<CallableDescriptor, LocalReachingWrites>()
+            private val summary by lazy(LazyThreadSafetyMode.NONE) {
+                sites?.let { LocalReachingWrites(root, it, context) }
+            }
 
             @Suppress("AvoidMutableCollections")
             private val definitions = IdentityHashMap<KtNameReferenceExpression, Collection<KtExpression>?>()
 
             fun reachingWrites(reference: KtNameReferenceExpression, variable: CallableDescriptor): Set<KtExpression> =
-                sites?.let {
-                    summaries.getOrPut(variable) {
-                        LocalReachingWrites(root = root, sites = it, variable = variable, context = context)
-                    }
-                        .before(byElement[reference].orEmpty())
-                }.orEmpty()
+                summary?.before(byElement[reference].orEmpty(), variable).orEmpty()
 
             fun definitionsAt(read: KtNameReferenceExpression): Collection<KtExpression>? = definitions.getOrPut(read) {
                 val variable = read.referencedVariable(context)

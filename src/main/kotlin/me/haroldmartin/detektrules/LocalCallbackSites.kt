@@ -1,5 +1,6 @@
 package me.haroldmartin.detektrules
 
+import org.jetbrains.kotlin.builtins.isBuiltinFunctionalType
 import org.jetbrains.kotlin.cfg.pseudocode.Pseudocode
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.Instruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.KtElementInstruction
@@ -8,26 +9,34 @@ import org.jetbrains.kotlin.cfg.pseudocode.instructions.eval.WriteValueInstructi
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.jumps.ReturnValueInstruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.InlinedLocalFunctionDeclarationInstruction
 import org.jetbrains.kotlin.contracts.description.EventOccurrencesRange
+import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.resolve.BindingContext
+import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 
 internal data class LocalInvocation(
     val site: Instruction,
     val before: CallbackSchedule<Pseudocode>,
     val after: CallbackSchedule<Pseudocode>,
+    val isConsumedResult: Boolean,
 )
 
 // Each invocation has its own continuation. An escape enters a detached body with no return to the escape site.
+@Suppress("LongParameterList")
 internal class LocalCallbackSites(
     root: Pseudocode,
     bodies: Set<Pseudocode>,
     instructions: List<KtElementInstruction>,
     private val context: BindingContext,
-    definitions: (KtNameReferenceExpression) -> Collection<KtExpression>?,
+    private val sourceSchedules: CallbackSchedules<KtFunction>,
+    private val schedules: CallbackSchedules<Pseudocode>,
+    private val definitions: (KtNameReferenceExpression) -> Collection<KtExpression>?,
 ) {
-    private val sources = CallbackSources(context, definitions)
+    private val sources = CallbackSources(context, sourceSchedules, definitions)
     private val byFunction = bodies.associateBy { it.correspondingElement }
     private val inlineBodies = instructions.filterIsInstance<InlinedLocalFunctionDeclarationInstruction>()
         .groupBy { it.owner }
@@ -37,18 +46,75 @@ internal class LocalCallbackSites(
         val schedule = site.schedule()
         schedule.takeUnless { it == CallbackSchedule.Skip }?.let { site to it }
     }.toMap()
-    val escapes = instructions.mapNotNull { site ->
+    private val invocations = calls.flatMap { (site, schedule) -> schedules.invocations(schedule, site) }
+    private val consumedReturns = invocations.groupBy({ it.first }, { it.second })
+        .filterValues { entries -> entries.all { it.isConsumedResult } }
+        .keys
+    private val possibleEscapes = instructions.mapNotNull { site ->
         val escaped = site.escapedBodies()
         escaped.takeIf { it.isNotEmpty() }?.let { site to it }
     }.toMap()
-
-    private val invocations = calls.flatMap { (site, schedule) -> schedule.invocations(site) }
+    private val externallyRetained = possibleEscapes.filterKeys { site ->
+        site !is ReturnValueInstruction || site.owner !in consumedReturns
+    }.values.flatten().toSet()
+    val escapes = possibleEscapes.filterKeys { site ->
+        site !is ReturnValueInstruction || site.owner !in consumedReturns || site.owner in externallyRetained
+    }
     private val reachable = reachableBodies(root)
     val entries = invocations.filter { (_, invocation) -> invocation.site.owner in reachable }
         .groupBy({ it.first }, { it.second })
     val escapeSites = escapes.filterKeys { it.owner in reachable }
         .flatMap { (site, escaped) -> escaped.map { it to site } }
         .groupBy({ it.first }, { it.second })
+
+    private val writesByReference = instructions.groupBy { it.element }
+    private val targetReads = instructions.filterIsInstance<CallInstruction>()
+        .groupBy { it.owner }
+        .mapValues { (_, calls) -> collectTargetReads(calls) }
+    private val callees = invocations.groupBy({ it.second.site.owner }, { it.first })
+    private val dependencies = LocalFlowWorklist<Pseudocode, Set<VariableDescriptor>>(emptySet()) { body, fact ->
+        targetReads[body].orEmpty() + callees[body].orEmpty().flatMap { fact[it] }
+    }
+
+    @Suppress("AvoidMutableCollections")
+    private val scheduleInputs = mutableMapOf<CallbackSchedule<Pseudocode>, Set<VariableDescriptor>>()
+
+    fun inputsFor(schedule: CallbackSchedule<Pseudocode>): Set<VariableDescriptor> =
+        scheduleInputs.getOrPut(schedule) { dependencies.resolve(schedule.invokedBodies()).flatten().toSet() }
+
+    fun inputsFor(body: Pseudocode): Set<VariableDescriptor> =
+        dependencies.resolve(listOf(body)).singleOrNull().orEmpty()
+
+    private fun collectTargetReads(calls: List<CallInstruction>): Set<VariableDescriptor> = buildSet {
+        val reader = CallbackSources(context, sourceSchedules) { expression ->
+            expression.localFunctionBinding(context)?.let(::add)
+            definitions(expression)
+        }
+        calls.forEach { instruction ->
+            val call = instruction.resolvedCall
+            if (call.calledFunction() == null) call.functionValue()?.let(reader::targets)
+            if (call.callbackTiming(context) != CallbackTiming.DORMANT) {
+                call.callbackArguments(context).forEach { reader.targets(it) }
+            }
+        }
+    }
+
+    fun readInstructions(reference: KtNameReferenceExpression): List<Instruction> =
+        writesByReference[reference].orEmpty()
+
+    @Suppress("NoCallbacksInFunctions")
+    fun contextualSchedule(
+        instruction: Instruction,
+        override: (KtNameReferenceExpression) -> Collection<KtExpression>?,
+    ): CallbackSchedule<Pseudocode>? {
+        val call = (instruction as? CallInstruction)?.resolvedCall
+        return if (call?.functionValue() != null || call?.callbackArguments(context).orEmpty().isNotEmpty()) {
+            val contextual = CallbackSources(context, sourceSchedules) { read -> override(read) ?: definitions(read) }
+            (instruction as? CallInstruction)?.scheduleWith(contextual)
+        } else {
+            calls[instruction]
+        }
+    }
 
     private fun reachableBodies(root: Pseudocode): Set<Pseudocode> = buildSet {
         val entered = invocations.map { (body, invocation) -> invocation.site.owner to body }
@@ -62,28 +128,25 @@ internal class LocalCallbackSites(
 
     private fun KtElementInstruction.schedule(): CallbackSchedule<Pseudocode> = when (this) {
         is CallInstruction -> {
-            sources.schedule(resolvedCall, element).mapBodies { function ->
-                val body = byFunction[function]?.takeUnless { function in inlineBodies[owner].orEmpty() }
-                body?.let { CallbackSchedule.Invoke(it) } ?: CallbackSchedule.Skip
-            }
+            scheduleWith(sources)
         }
         is InlinedLocalFunctionDeclarationInstruction -> {
-            val call = CallbackSchedule.Invoke(body)
+            val call = schedules.invoke(body)
             when (kind) {
                 EventOccurrencesRange.EXACTLY_ONCE -> {
                     call
                 }
                 EventOccurrencesRange.AT_LEAST_ONCE, EventOccurrencesRange.MORE_THAN_ONCE -> {
-                    chainCallbacks(listOf(call, CallbackSchedule.Repeat(call)))
+                    schedules.chain(call, schedules.repeat(call))
                 }
                 EventOccurrencesRange.ZERO -> {
                     CallbackSchedule.Skip
                 }
                 EventOccurrencesRange.AT_MOST_ONCE -> {
-                    chooseCallbacks(listOf(CallbackSchedule.Skip, call))
+                    schedules.choice(listOf(CallbackSchedule.Skip, call))
                 }
                 EventOccurrencesRange.UNKNOWN -> {
-                    CallbackSchedule.Repeat(call)
+                    schedules.repeat(call)
                 }
             }
         }
@@ -91,6 +154,13 @@ internal class LocalCallbackSites(
             CallbackSchedule.Skip
         }
     }
+
+    private fun CallInstruction.scheduleWith(source: CallbackSources): CallbackSchedule<Pseudocode> =
+        schedules.map(source.schedule(resolvedCall, element)) { invocation ->
+            val function = invocation.body
+            val body = byFunction[function]?.takeUnless { function in inlineBodies[owner].orEmpty() }
+            body?.let { schedules.invoke(it, invocation.isConsumedResult) } ?: CallbackSchedule.Skip
+        }
 
     private fun KtElementInstruction.escapedBodies(): List<Pseudocode> {
         val functions = when (this) {
@@ -124,30 +194,53 @@ internal class LocalCallbackSites(
     }
 }
 
-private fun CallbackSchedule<Pseudocode>.invocations(site: Instruction): List<Pair<Pseudocode, LocalInvocation>> =
-    buildList {
-        fun visit(
-            schedule: CallbackSchedule<Pseudocode>,
-            before: List<CallbackSchedule<Pseudocode>>,
-            after: List<CallbackSchedule<Pseudocode>>,
-        ) {
-            when (schedule) {
-                is CallbackSchedule.Invoke -> {
-                    add(schedule.body to LocalInvocation(site, chainCallbacks(before), chainCallbacks(after)))
-                }
-                is CallbackSchedule.Choice -> {
-                    schedule.options.forEach { visit(it, before, after) }
-                }
-                is CallbackSchedule.Chain -> {
-                    schedule.steps.forEachIndexed { index, step ->
-                        visit(step, before + schedule.steps.take(index), schedule.steps.drop(index + 1) + after)
+internal fun KtNameReferenceExpression.localFunctionBinding(context: BindingContext): VariableDescriptor? =
+    referencedVariable(context)?.takeIf { variable ->
+        val property = DescriptorToSourceUtils.descriptorToDeclaration(variable.original) as? KtProperty
+        property?.isLocal == true && variable.isVar && variable.type.isBuiltinFunctionalType
+    }?.original as? VariableDescriptor
+
+private data class InvocationPath(
+    val node: CallbackSchedule<Pseudocode>,
+    val before: CallbackSchedule<Pseudocode> = CallbackSchedule.Skip,
+    val after: CallbackSchedule<Pseudocode> = CallbackSchedule.Skip,
+)
+
+private fun CallbackSchedules<Pseudocode>.invocations(
+    schedule: CallbackSchedule<Pseudocode>,
+    site: Instruction,
+): List<Pair<Pseudocode, LocalInvocation>> = buildList {
+    val entries = this
+    buildSet<InvocationPath> {
+        val visit = DeepRecursiveFunction<InvocationPath, Unit> { path ->
+            val (node, before, after) = path
+            if (add(path)) {
+                when (node) {
+                    is CallbackSchedule.Invoke -> {
+                        val invocation = LocalInvocation(
+                            site = site,
+                            before = before,
+                            after = after,
+                            isConsumedResult = node.isConsumedResult,
+                        )
+                        entries.add(node.body to invocation)
+                    }
+                    is CallbackSchedule.Choice -> {
+                        node.options.forEach { callRecursive(path.copy(node = it)) }
+                    }
+                    is CallbackSchedule.Chain -> {
+                        callRecursive(InvocationPath(node.before, before, chain(node.after, after)))
+                        callRecursive(InvocationPath(node.after, chain(before, node.before), after))
+                    }
+                    is CallbackSchedule.Repeat -> {
+                        callRecursive(InvocationPath(node.iteration, chain(before, node), chain(node, after)))
+                    }
+                    CallbackSchedule.Skip, CallbackSchedule.Pending -> {
+                        // A terminal node has no invocations to index.
                     }
                 }
-                is CallbackSchedule.Repeat -> {
-                    visit(schedule.iteration, before + schedule, listOf(schedule) + after)
-                }
-                CallbackSchedule.Skip, CallbackSchedule.Pending -> {}
             }
         }
-        visit(this@invocations, emptyList(), emptyList())
+        visit(InvocationPath(schedule))
     }
+}

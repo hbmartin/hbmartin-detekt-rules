@@ -30,6 +30,8 @@ internal data class Receiver(val declaration: DeclarationDescriptor) : CallbackV
 internal data class Slot(val declaration: DeclarationDescriptor, val owner: CallbackValue? = null) : CallbackValue
 internal data class LocalVersion(val definition: KtExpression) : CallbackValue
 internal data class Contents(val value: CallbackValue) : CallbackValue
+internal data class MapValues(val value: CallbackValue) : CallbackValue
+internal data class PairValues(val value: CallbackValue) : CallbackValue
 internal data class StoredIn(val owner: CallbackValue, val type: KotlinType?) : CallbackValue
 internal typealias Transfer = Pair<CallbackValue, CallbackValue>
 
@@ -158,7 +160,7 @@ internal val CallbackValue.hasStableIdentity: Boolean
         is Receiver, is LocalVersion -> {
             true
         }
-        is ExpressionValue, is Contents, is StoredIn -> {
+        is ExpressionValue, is Contents, is MapValues, is PairValues, is StoredIn -> {
             false
         }
     }
@@ -172,8 +174,11 @@ internal fun bind(source: CallbackValue?, destination: CallbackValue?): Sequence
             source to destination,
             Contents(source) to Contents(destination),
             Contents(destination) to Contents(source),
-        )
+        ) + componentTransfers(source, destination) + componentTransfers(destination, source)
     }
+
+internal fun componentTransfers(source: CallbackValue, destination: CallbackValue): Sequence<Transfer> =
+    sequenceOf(MapValues(source) to MapValues(destination), PairValues(source) to PairValues(destination))
 
 internal val FunctionDescriptor.scopeInput: CallbackValue?
     get() = valueParameters.singleOrNull()?.run { Slot(original) }

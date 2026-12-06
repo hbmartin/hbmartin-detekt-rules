@@ -63,24 +63,6 @@ internal class CallbackExecution(
     }
 }
 
-private fun CallbackSchedule<KtFunction>.invokedBodies(): Set<KtFunction> = buildSet {
-    val found = this
-    buildSet<CallbackSchedule<KtFunction>> {
-        val walk = DeepRecursiveFunction<CallbackSchedule<KtFunction>, Unit> { schedule ->
-            if (add(schedule)) {
-                when (schedule) {
-                    is CallbackSchedule.Invoke -> found.add(schedule.body)
-                    is CallbackSchedule.Choice -> schedule.options.forEach { callRecursive(it) }
-                    is CallbackSchedule.Chain -> schedule.steps.forEach { callRecursive(it) }
-                    is CallbackSchedule.Repeat -> callRecursive(schedule.iteration)
-                    CallbackSchedule.Skip, CallbackSchedule.Pending -> Unit
-                }
-            }
-        }
-        walk(this@invokedBodies)
-    }
-}
-
 private fun KtFunction.retainedValue(): KtExpression =
     parent?.parent?.parent as? KtObjectLiteralExpression ?: valueExpression
 
