@@ -120,7 +120,7 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
             fun hidden() = Registry<(MutableList<Int>) -> Unit>().apply {
                 hook = object : Hook() {
                     override fun runHook() {}
-                    override fun perform() { handler = { unreachable: MutableList<Int> -> unreachable.clear() } }
+                    override fun perform() { handler = { viaParameter: MutableList<Int> -> viaParameter.clear() } }
                 }
             }
             fun explicitSuper() = Registry<(MutableList<Int>) -> Unit>().apply {
@@ -130,7 +130,56 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
                 }
             }
         """
-        names(code) shouldBe listOf("reached", "throughSuper")
+        names(code) shouldBe listOf("reached", "viaParameter", "throughSuper")
+    }
+
+    @Test
+    fun `follows invoked hook helpers and skips empty traversals and distinct receivers`() {
+        val code = """
+            abstract class Hook {
+                protected abstract fun perform()
+            }
+            abstract class Local : Hook() {
+                fun runHook() {
+                    fun dormant() { never() }
+                    fun invokeHook() { perform() }
+                    invokeHook()
+                }
+                protected abstract fun never()
+            }
+            abstract class Traversal : Hook() {
+                fun runHook() {
+                    emptyList<Unit>().forEach { never() }
+                    listOf(Unit).forEach { perform() }
+                }
+                protected abstract fun never()
+            }
+            abstract class Separate : Hook() {
+                fun runHook() {
+                    val other: Separate = object : Separate() { override fun perform() {} }
+                    other.run { perform() }
+                }
+            }
+            class Registry<T, H>(var handler: T? = null, var hook: H? = null)
+            fun local() = Registry<(MutableList<Int>) -> Unit, Local>().apply {
+                hook = object : Local() {
+                    override fun perform() { handler = { invoked: MutableList<Int> -> invoked.clear() } }
+                    override fun never() { handler = { dormant: MutableList<Int> -> dormant.clear() } }
+                }
+            }
+            fun traversal() = Registry<(MutableList<Int>) -> Unit, Traversal>().apply {
+                hook = object : Traversal() {
+                    override fun perform() { handler = { nonempty: MutableList<Int> -> nonempty.clear() } }
+                    override fun never() { handler = { empty: MutableList<Int> -> empty.clear() } }
+                }
+            }
+            fun distinct() = Registry<(MutableList<Int>) -> Unit, Separate>().apply {
+                hook = object : Separate() {
+                    override fun perform() { handler = { distinct: MutableList<Int> -> distinct.clear() } }
+                }
+            }
+        """
+        names(code) shouldBe listOf("invoked", "nonempty")
     }
 
     private fun names(code: String): List<String?> =

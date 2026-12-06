@@ -420,6 +420,46 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
         names(code) shouldBe listOf("acceptedFilter", "namedMap", "identity", "replacement")
     }
 
+    @Test
+    fun `keeps unique set positions through destination writes and removal`() {
+        val code = """
+            class Registry<T>(var handler: T? = null)
+            fun example() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val q = mutableSetOf(1)
+                listOf(1).mapTo(q) { it }
+                q.add(1)
+                q.remove(1)
+                listOf(2).mapTo(q) { it }
+                q.asSequence().take(1).minus(1).forEach {
+                    handler = { survivor: MutableList<Int> -> survivor.clear() }
+                }
+            }
+        """
+        names(code) shouldBe listOf("survivor")
+    }
+
+    @Test
+    fun `binds mapper inputs from explicit and implicit destination receivers`() {
+        val code = """
+            class Registry<T>(var handler: T? = null)
+            fun implicit() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val cb = { implicitInput: MutableList<Int> -> implicitInput.clear() }
+                with(listOf(cb)) { mapTo(mutableListOf()) { handler = it } }
+            }
+            fun explicit() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val cb = { explicitInput: MutableList<Int> -> explicitInput.clear() }
+                listOf(cb).mapTo(mutableListOf()) { handler = it }
+            }
+            fun empty() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val cb = { emptyInput: MutableList<Int> -> emptyInput.clear() }
+                with(emptyList<(MutableList<Int>) -> Unit>()) {
+                    run { mapTo(mutableListOf()) { handler = cb } }
+                }
+            }
+        """
+        names(code) shouldBe listOf("implicitInput", "explicitInput")
+    }
+
     private fun names(code: String): List<String?> =
         AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true")).compileAndLintWithContext(env, code)
             .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }

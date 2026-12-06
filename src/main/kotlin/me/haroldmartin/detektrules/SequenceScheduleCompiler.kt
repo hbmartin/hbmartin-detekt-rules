@@ -20,7 +20,6 @@ private data class ConsumerKey(val step: Step, val downstream: Consumer?, val ha
 // A cap is scoped to its producer. An outer cap remains active while an inner producer emits.
 private data class Demand(
     val remaining: Map<Consumer, Int> = emptyMap(),
-    val minimum: Map<Consumer, Int> = emptyMap(),
     val windows: Map<Consumer, Window> = emptyMap(),
     val seen: Map<Consumer, Set<SequenceKey>?> = emptyMap(),
     val removed: Set<Consumer> = emptySet(),
@@ -179,8 +178,7 @@ internal class SequenceScheduleCompiler(
                 complete(callRecursive(request.repeating(listOf(null))), request)
             }
             is Producer.Values -> {
-                val isUnordered = iteration.isUnordered && !producer.hasEquivalentPositions()
-                val order = iteration.copy(isUnordered = isUnordered || producer.isMutable)
+                val order = iteration.copy(isUnordered = iteration.isUnordered || producer.isMutable)
                 val ordered = request.copy(iteration = order)
                 complete(emissions(producer.elements, ordered), ordered)
             }
@@ -212,13 +210,6 @@ internal class SequenceScheduleCompiler(
         }
     }
 
-    private fun Producer.Values.hasEquivalentPositions(): Boolean {
-        val key = elements.firstOrNull()?.expression?.sequenceKey(context)
-        return key != null && elements.all {
-            !it.isSpread && !it.isOptional && it.expression?.sequenceKey(context) == key
-        }
-    }
-
     private suspend fun DeepRecursiveScope<Request, Paths>.consumeStage(
         producer: Producer.Stage,
         request: Request.Consume,
@@ -233,7 +224,7 @@ internal class SequenceScheduleCompiler(
             result
         } else {
             val withoutLimit = result.map { (left, schedule) ->
-                mapOf(left.copy(remaining = left.remaining - next, minimum = left.minimum - next) to schedule)
+                mapOf(left.copy(remaining = left.remaining - next) to schedule)
             }
             merge(withoutLimit)
         }
@@ -268,7 +259,11 @@ internal class SequenceScheduleCompiler(
         producer: Producer.Buffer,
         request: Request.Consume,
     ): Paths {
-        val iteration = request.iteration.copy(hasEffects = false, isUnordered = true)
+        val isUniform = producer.upstream.hasEquivalentPositions(context)
+        val iteration = request.iteration.copy(
+            hasEffects = false,
+            isUnordered = request.iteration.isUnordered || !isUniform,
+        )
         val downstream = callRecursive(request.copy(producer = producer.upstream, iteration = iteration))
         val before = if (request.iteration.hasEffects) {
             schedules.chain(drain(producer.upstream), schedules.repeat(producer.compare))
@@ -333,7 +328,7 @@ internal class SequenceScheduleCompiler(
                                 if (item.isOptional) merge(listOf(emitted, pass(left))) else emitted
                             }
                         }
-                        merge(listOf(result, stopPaths(left))).prepend(before)
+                        result.prepend(before)
                     },
                 )
             }
@@ -346,7 +341,7 @@ internal class SequenceScheduleCompiler(
         if (large.isNotEmpty()) {
             return widen(request, large)
         }
-        val next = merge(request.candidates.map { callRecursive(request.emitting(it)) })
+        val next = merge(request.candidates.map { callRecursive(request.emitting(it)) }, joinUnorderedWindows = true)
         return repeatEmissions(next, request)
     }
 
@@ -361,7 +356,7 @@ internal class SequenceScheduleCompiler(
             val rest = if (left.isSatisfied) pass(left) else callRecursive(request.copy(demand = left))
             rest.prepend(schedules.chain(skipped, before))
         }
-        return merge(listOf(mapOf(demand to skipped), stopPaths(demand)) + paths)
+        return merge(listOf(mapOf(demand to skipped)) + paths)
     }
 
     // Summarize large opaque runs without widening a smaller active limit on the same stream.
@@ -371,18 +366,15 @@ internal class SequenceScheduleCompiler(
     ): Paths {
         val widened = request.demand.copy(
             remaining = request.demand.remaining + large.mapValues { UNKNOWN_REMAINING },
-            minimum = request.demand.minimum - large.keys,
         )
         val paths = callRecursive(request.copy(demand = widened))
         return merge(
             paths.flatMap { (left, schedule) ->
                 val stillOpen = left.copy(
                     remaining = left.remaining + large,
-                    minimum = left.minimum + request.demand.minimum.filterKeys { it in large },
                 )
                 val exhausted = stillOpen.copy(
                     remaining = stillOpen.remaining + large.mapValues { 0 },
-                    minimum = stillOpen.minimum - large.keys,
                 )
                 listOf(mapOf(stillOpen to schedule), mapOf(exhausted to schedule))
             },
@@ -415,7 +407,7 @@ internal class SequenceScheduleCompiler(
                 distinct(step, consumer, next)
             }
             is Step.FilterType -> {
-                filter(next.value.matchesType(step.type, context), next)
+                filter(step.accepts(next.value, context), next)
             }
             is Step.Predicate -> {
                 filter(step.accepts(next.value, context), next)
@@ -629,7 +621,6 @@ internal class SequenceScheduleCompiler(
         val groups = window?.open.orEmpty().map { GroupMembers(it, isExact = true) } + listOfNotNull(unknown)
         val remaining = demand.copy(
             remaining = demand.remaining - consumer,
-            minimum = demand.minimum - consumer,
             windows = demand.windows - consumer,
             seen = demand.seen - consumer,
             removed = demand.removed - consumer,
@@ -683,14 +674,18 @@ internal class SequenceScheduleCompiler(
     private fun Paths.prepend(before: SequenceSchedule): Paths =
         mapValues { (_, schedule) -> schedules.chain(before, schedule) }
 
-    private fun merge(paths: List<Paths>): Paths {
-        val grouped = paths.asSequence().flatMap { it.entries.asSequence() }.groupBy({ it.key }, { it.value })
-        if (grouped.size <= MAX_DEMAND_STATES) return grouped.mapValues { schedules.choice(it.value) }
-        val counts = grouped.entries.groupBy { it.key.remaining }
-        val widened = if (counts.size <= MAX_DEMAND_STATES) counts.values else listOf(grouped.entries.toList())
-        return widened.associate { entries ->
-            val demands = entries.map { it.key }
-            joinDemands(demands) to schedules.choice(entries.flatMap { it.value })
+    private fun merge(paths: List<Paths>, joinUnorderedWindows: Boolean = false): Paths {
+        val entries = paths.flatMap { it.entries }
+        val grouped = entries.groupBy { if (joinUnorderedWindows) it.key.withoutWindowCandidates() else it.key }
+        val widened = if (grouped.size <= MAX_DEMAND_STATES) {
+            grouped.values
+        } else {
+            entries.groupBy { it.key.remaining }.values
+        }
+        return widened.associate { alternatives ->
+            val demands = alternatives.map { it.key }.distinct()
+            val demand = demands.singleOrNull() ?: joinDemands(demands)
+            demand to schedules.choice(alternatives.map { it.value })
         }
     }
 }
@@ -735,26 +730,27 @@ private fun Consumer?.needsCompletion(boundary: Consumer?): Boolean =
 
 private fun afterEmission(demand: Demand, at: Consumer): Demand {
     val left = demand.remaining.getValue(at)
-    val minimum = demand.minimum[at]
-    val nextMinimum = if (minimum == null || left <= 1) {
-        demand.minimum - at
-    } else {
-        demand.minimum + (at to (minimum - 1).coerceAtLeast(0))
-    }
     return if (left == UNKNOWN_REMAINING) {
         demand
     } else {
-        demand.copy(remaining = demand.remaining + (at to left - 1), minimum = nextMinimum)
+        demand.copy(remaining = demand.remaining + (at to left - 1))
     }
 }
 
 private fun pass(demand: Demand): Paths = mapOf(demand to CallbackSchedule.Skip)
 
-private fun Demand.stop(consumer: Consumer): Demand =
-    copy(remaining = remaining + (consumer to 0), minimum = minimum - consumer)
+private fun Demand.stop(consumer: Consumer): Demand = copy(remaining = remaining + (consumer to 0))
 
-private fun stopPaths(demand: Demand): Paths =
-    demand.minimum.filterValues { it == 0 }.keys.associate { demand.stop(it) to CallbackSchedule.Skip }
+// Repeated unordered inputs share their possible members before exploring another emission.
+private fun Demand.withoutWindowCandidates(): Demand = if (windows.isEmpty()) {
+    this
+} else {
+    copy(
+        windows = windows.mapValues { (_, window) ->
+            if (window.candidates != null) Window(candidates = emptySet()) else window
+        },
+    )
+}
 
 private fun Demand.recordRemoval(consumer: Consumer): Demand =
     copy(removed = removed + consumer, mayHaveRemoved = mayHaveRemoved - consumer)
@@ -780,16 +776,7 @@ private fun Request.Finish.pendingGroup(group: GroupMembers, consumer: Consumer?
     }
 
 private fun joinDemands(demands: List<Demand>): Demand {
-    val limits = demands.flatMap { it.remaining.keys }.toSet()
-    val remaining = limits.associateWith { key ->
-        val counts = demands.map { it.remaining[key] ?: UNKNOWN_REMAINING }
-        if (UNKNOWN_REMAINING in counts) UNKNOWN_REMAINING else counts.maxOrNull() ?: UNKNOWN_REMAINING
-    }
-    val minimum = limits.associateWith { key ->
-        demands.mapNotNull { it.minimum[key] ?: it.remaining[key]?.takeIf { left -> left >= 0 } }
-            .minOrNull()
-            ?: UNKNOWN_REMAINING
-    }.filter { (key, lower) -> lower >= 0 && lower != remaining[key] }
+    val first = checkNotNull(demands.firstOrNull())
     val windows = demands.flatMap { it.windows.keys }.toSet().associateWith { key ->
         val options = demands.map { it.windows[key] }.distinct()
         options.singleOrNull() ?: Window(candidates = options.filterNotNull().flatMap { it.possibleMembers() }.toSet())
@@ -802,8 +789,7 @@ private fun joinDemands(demands: List<Demand>): Demand {
     val removed = demands.map { it.removed }.reduceOrNull(Set<Consumer>::intersect).orEmpty()
     val maybe = demands.flatMap { it.removed + it.mayHaveRemoved }.toSet() - removed
     return Demand(
-        remaining = remaining,
-        minimum = minimum,
+        remaining = first.remaining,
         windows = windows,
         seen = seen,
         removed = removed,
