@@ -1,0 +1,90 @@
+package me.haroldmartin.detektrules
+
+import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
+import org.jetbrains.kotlin.descriptors.ClassDescriptor
+import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
+import org.jetbrains.kotlin.descriptors.Modality
+import org.jetbrains.kotlin.descriptors.PropertyDescriptor
+import org.jetbrains.kotlin.descriptors.impl.SyntheticFieldDescriptor
+import org.jetbrains.kotlin.incremental.components.NoLookupLocation
+import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtFunctionLiteral
+import org.jetbrains.kotlin.psi.KtLambdaExpression
+import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.KtPsiUtil
+import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.KtThisExpression
+import org.jetbrains.kotlin.resolve.BindingContext
+import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
+import org.jetbrains.kotlin.resolve.DescriptorUtils
+import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
+import org.jetbrains.kotlin.resolve.scopes.receivers.ExpressionReceiver
+import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
+import org.jetbrains.kotlin.resolve.scopes.receivers.ReceiverValue
+
+internal fun PropertyDescriptor.readsRetainedField(expression: KtExpression, context: BindingContext): Boolean {
+    val implementation = if (modality == Modality.FINAL) this else effectiveProperty(expression, context)
+    return implementation?.readsBackingField(context) == true
+}
+
+private fun PropertyDescriptor.effectiveProperty(
+    expression: KtExpression,
+    context: BindingContext,
+): PropertyDescriptor? {
+    val read = if (expression is KtQualifiedExpression) expression.selectorExpression else expression
+    val receiver = read.getResolvedCall(context)?.dispatchReceiver
+    val staticClass = receiver?.run { type.constructor.declarationDescriptor } as? ClassDescriptor
+    val exact = staticClass?.takeIf { it.modality == Modality.FINAL } ?: receiver?.exactClass(context)
+    val resolved = exact?.run {
+        unsubstitutedMemberScope.getContributedVariables(this@effectiveProperty.name, NoLookupLocation.FROM_IDE)
+            .singleOrNull()
+    }
+    return resolved?.let(DescriptorUtils::unwrapFakeOverride)
+}
+
+private fun ReceiverValue.exactClass(context: BindingContext): ClassDescriptor? = when (this) {
+    is ExpressionReceiver -> expression.constructionClass(context)
+    is ImplicitReceiver -> declarationDescriptor.scopeReceiver(context)?.constructionClass(context)
+    else -> null
+}
+
+private fun KtExpression.constructionClass(context: BindingContext): ClassDescriptor? {
+    val origin = stableOrigin(context)
+    val actual = if (origin is KtThisExpression) {
+        context[BindingContext.THIS_REFERENCE_TARGET, origin.instanceReference]
+            ?.run { containingDeclaration.scopeReceiver(context) }
+    } else {
+        origin
+    }
+    val constructor = actual?.run { stableOrigin(context).valueCall() }?.resolvedDescriptor(context)
+    return (constructor as? ClassConstructorDescriptor)?.constructedClass
+}
+
+private fun DeclarationDescriptor.scopeReceiver(context: BindingContext): KtExpression? {
+    val function = DescriptorToSourceUtils.descriptorToDeclaration(this) as? KtFunctionLiteral
+    val (call, _) = (function?.parent as? KtLambdaExpression)?.argumentCall() ?: return null
+    val resolved = call.getResolvedCall(context)
+    return when (resolved?.callbackName) {
+        "kotlin.apply", "kotlin.run" -> resolved.expressionReceiver
+        "kotlin.with" -> resolved.arguments().firstOrNull()
+        else -> null
+    }
+}
+
+private fun PropertyDescriptor.readsBackingField(context: BindingContext): Boolean {
+    if (extensionReceiverParameter != null || isDelegated) return false
+    val property = original
+    val hasField = property.backingField != null || context[BindingContext.BACKING_FIELD_REQUIRED, property] == true
+    return hasField && (getter?.isDefault == true || property.getterReturnsField(context))
+}
+
+private fun PropertyDescriptor.getterReturnsField(context: BindingContext): Boolean {
+    val body = (DescriptorToSourceUtils.descriptorToDeclaration(this) as? KtProperty)?.getter
+    val results = body?.resultExpressions(context).orEmpty()
+    return results.isNotEmpty() && results.all { result ->
+        val read = KtPsiUtil.deparenthesize(result) as? KtNameReferenceExpression
+        val field = read?.referencedVariable(context) as? SyntheticFieldDescriptor
+        field?.run { propertyDescriptor.original } == this
+    }
+}

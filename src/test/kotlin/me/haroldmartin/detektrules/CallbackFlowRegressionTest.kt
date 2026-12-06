@@ -546,6 +546,312 @@ internal class CallbackFlowRegressionTest(private val env: KotlinCoreEnvironment
         rule.findings.mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe listOf("callback1")
     }
 
+    @Test
+    fun `runs only consumed nested sequence stages in element order`() {
+        val code = """
+        class Registry<T>(var handler: T? = null)
+
+        fun throughIterable() = Registry<(MutableList<Int>) -> Unit>().apply {
+            sequenceOf(1).map {
+                handler = { iterable: MutableList<Int> -> iterable.clear() }
+                it
+            }.asIterable().forEach { }
+        }
+        fun throughLoop() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val items = sequenceOf(1).map {
+                handler = { loop: MutableList<Int> -> loop.clear() }
+                it
+            }
+            for (item in items) { println(item) }
+        }
+        fun throughLoopWithCapturedRead() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { beforeLoopSetup: MutableList<Int> -> beforeLoopSetup.clear() }
+            val items = sequenceOf(1).map { handler = cb; it }.asIterable()
+            cb = { atLoopConsumption: MutableList<Int> -> atLoopConsumption.clear() }
+            for (item in items) println(item)
+            cb = { afterLoopConsumption: MutableList<Int> -> afterLoopConsumption.clear() }
+        }
+        fun throughIterableWithStages() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { beforeIterable: MutableList<Int> -> beforeIterable.clear() }
+            val second: (MutableList<Int>) -> Unit = { fromIterableStage: MutableList<Int> -> fromIterableStage.clear() }
+            sequenceOf(1).map { cb = second; it }.asIterable().forEach { handler = cb }
+        }
+        fun throughUnusedAdapter() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val unused = sequenceOf(1).map {
+                handler = { unusedAdapter: MutableList<Int> -> unusedAdapter.clear() }
+                it
+            }.asIterable()
+        }
+        fun throughFlatten() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val inner = sequenceOf(1).map {
+                handler = { flattened: MutableList<Int> -> flattened.clear() }
+                it
+            }
+            sequenceOf(inner).flatten().toList()
+        }
+        fun throughFlatMap() = Registry<(MutableList<Int>) -> Unit>().apply {
+            sequenceOf(1).flatMap {
+                sequenceOf(it).map { n ->
+                    handler = { mapped: MutableList<Int> -> mapped.clear() }
+                    n
+                }
+            }.toList()
+        }
+        fun collectAsElements() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val inner = sequenceOf(1).map {
+                handler = { unconsumed: MutableList<Int> -> unconsumed.clear() }
+                it
+            }
+            sequenceOf(inner).toList()
+        }
+        fun successiveStages() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { upstreamInitial: MutableList<Int> -> upstreamInitial.clear() }
+            val second: (MutableList<Int>) -> Unit = { upstreamSecond: MutableList<Int> -> upstreamSecond.clear() }
+            sequenceOf(1).map { cb = second; it }.map { handler = cb; it }.toList()
+        }
+        fun sequenceControl() = Registry<(MutableList<Int>) -> Unit>().apply {
+            sequenceOf(1).map {
+                handler = { directTerminal: MutableList<Int> -> directTerminal.clear() }
+                it
+            }.toList()
+        }
+        """
+        names(code) shouldBe listOf(
+            "iterable", "loop", "atLoopConsumption", "fromIterableStage", "flattened", "mapped",
+            "upstreamSecond", "directTerminal",
+        )
+    }
+
+    @Test
+    fun `distinguishes reference results from inputs that are only consumed`() {
+        val code = """
+        fun plusResult() =
+            ({ plusOperand: MutableList<Int> -> plusOperand.size } to 1).let { (cb, _) ->
+                cb.let(emptyList<(MutableList<Int>) -> Int>()::plus)
+            }
+        fun identityResult() =
+            ({ identity: MutableList<Int> -> identity.clear() } to 1).let { (cb, _) ->
+                cb.let(::requireNotNull)
+            }
+        fun getterResult() =
+            (listOf { boundGet: MutableList<Int> -> boundGet.clear() } to 1).let { (actions, _) ->
+                0.let(actions::get)
+            }
+        fun subscriptControl() =
+            (listOf { directGet: MutableList<Int> -> directGet.clear() } to 1).let { (actions, _) ->
+                actions[0]
+            }
+        fun transformInput(source: List<MutableList<Int>>) =
+            ({ transform: MutableList<Int> -> transform.size } to 1).let { (cb, _) ->
+                cb.let(source::map) to { transformControl: MutableList<Int> -> transformControl.size }
+            }
+        fun lookupInput() = run {
+            val map = emptyMap<(MutableList<Int>) -> Unit, (MutableList<Int>) -> Unit>()
+            ({ keyOnly: MutableList<Int> -> keyOnly.clear() } to 1).let { (cb, _) -> cb.let(map::get) }
+        }
+        """
+        names(code) shouldBe listOf(
+            "plusOperand", "identity", "boundGet", "directGet", "transformControl",
+        )
+    }
+
+    @Test
+    fun `tracks concrete backed open properties and returned values from Java SAM remappers`() {
+        val code = """
+        open class Holder<T> {
+            @Suppress("AvoidMutableCollections")
+            open val callbacks = mutableListOf<T>()
+        }
+        class FreshHolder<T> : Holder<T>() {
+            @Suppress("AvoidMutableCollections")
+            override val callbacks: MutableList<T> get() = mutableListOf()
+        }
+        class Hub<T> {
+            @Suppress("AvoidMutableCollections")
+            val handlers = mutableMapOf<String, T>()
+        }
+        fun openBacked() = Holder<(MutableList<Int>) -> Unit>().apply {
+            callbacks.add { openBacked: MutableList<Int> -> openBacked.clear() }
+        }
+        fun openAliased() = run {
+            val original = Holder<(MutableList<Int>) -> Unit>()
+            val alias = original
+            alias.also { alias.callbacks.add { aliased: MutableList<Int> -> aliased.clear() } }
+        }
+        fun openTyped(holder: Holder<(MutableList<Int>) -> Unit>) = holder.also {
+            holder.callbacks.add { openTyped: MutableList<Int> -> openTyped.clear() }
+        }
+        fun overrideGetter() = FreshHolder<(MutableList<Int>) -> Unit>().apply {
+            callbacks.add { computedOverride: MutableList<Int> -> computedOverride.clear() }
+        }
+        fun baseTypedOverride() = run {
+            val holder: Holder<(MutableList<Int>) -> Unit> = FreshHolder()
+            holder.apply { callbacks.add { baseTypedOverride: MutableList<Int> -> baseTypedOverride.clear() } }
+        }
+        fun unusedSam() = Holder<(MutableList<Int>) -> Unit>().apply {
+            val unused = java.util.function.Function<String, Unit> {
+                callbacks.add { unusedSam: MutableList<Int> -> unusedSam.clear() }
+            }
+        }
+        fun samRemapper() = Hub<(MutableList<Int>) -> Unit>().apply {
+            val cb = { sam: MutableList<Int> -> sam.clear() }
+            handlers.computeIfAbsent("key", java.util.function.Function { cb })
+        }
+        fun samDiscards() = Hub<(MutableList<Int>) -> Unit>().apply {
+            val cb = { samDiscarded: MutableList<Int> -> samDiscarded.clear() }
+            val harmless = { _: List<Int> -> }
+            handlers.computeIfAbsent("key", java.util.function.Function { println(cb); harmless })
+        }
+        fun directRemapper() = Hub<(MutableList<Int>) -> Unit>().apply {
+            val cb = { directRemapper: MutableList<Int> -> directRemapper.clear() }
+            handlers.computeIfAbsent("key") { cb }
+        }
+        """
+        names(code) shouldBe listOf(
+            "openBacked", "aliased", "sam", "directRemapper",
+        )
+    }
+
+    @Test
+    fun `tracks rewritten and incomplete call targets and compound escapes`() {
+        val code = """
+        class Registry<T>(
+            var handler: T? = null,
+            var deferred: List<() -> Unit> = emptyList(),
+            var onReady: (() -> Unit)? = null,
+        ) {
+            val mutableDeferred = mutableListOf<() -> Unit>()
+        }
+        fun compoundEscape() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { plusOriginal: MutableList<Int> -> plusOriginal.clear() }
+            deferred += { handler = cb }
+            cb = { plusLater: MutableList<Int> -> plusLater.clear() }
+        }
+        fun mutatingCompoundEscape() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { mutatingPlusOriginal: MutableList<Int> -> mutatingPlusOriginal.clear() }
+            mutableDeferred += { handler = cb }
+            cb = { mutatingPlusLater: MutableList<Int> -> mutatingPlusLater.clear() }
+        }
+        fun compoundRemove() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { minusOriginal: MutableList<Int> -> minusOriginal.clear() }
+            deferred -= { handler = cb }
+            cb = { minusLater: MutableList<Int> -> minusLater.clear() }
+        }
+        fun simpleEscapeControl() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { eqOriginal: MutableList<Int> -> eqOriginal.clear() }
+            onReady = { handler = cb }
+            cb = { eqLater: MutableList<Int> -> eqLater.clear() }
+        }
+        fun rewriteTarget() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { rewriteBefore: MutableList<Int> -> rewriteBefore.clear() }
+            var install: () -> Unit = { }
+            val rewrite: () -> Unit = { install = { handler = cb } }
+            cb = { rewritten: MutableList<Int> -> rewritten.clear() }
+            rewrite.invoke()
+            install.invoke()
+        }
+        fun mixedTarget(flag: Boolean, unknown: () -> Unit) = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { mixedOriginal: MutableList<Int> -> mixedOriginal.clear() }
+            val second: (MutableList<Int>) -> Unit = { mixedSecond: MutableList<Int> -> mixedSecond.clear() }
+            val action: () -> Unit = if (flag) ({ cb = second }) else unknown
+            action.invoke()
+            handler = cb
+        }
+        fun knownTarget(flag: Boolean) = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { knownOriginal: MutableList<Int> -> knownOriginal.clear() }
+            val first: (MutableList<Int>) -> Unit = { knownFirst: MutableList<Int> -> knownFirst.clear() }
+            val second: (MutableList<Int>) -> Unit = { knownSecond: MutableList<Int> -> knownSecond.clear() }
+            val action: () -> Unit = if (flag) ({ cb = first }) else ({ cb = second })
+            action.invoke()
+            handler = cb
+        }
+        fun rewriteWithLiteral() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var install: () -> Unit = { }
+            val rewrite: () -> Unit = {
+                install = { handler = { rewrittenLiteral: MutableList<Int> -> rewrittenLiteral.clear() } }
+            }
+            rewrite.invoke()
+            install.invoke()
+        }
+        fun rewriteUsingNamedFunction() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { namedBefore: MutableList<Int> -> namedBefore.clear() }
+            var install: () -> Unit = { }
+            fun rewrite() { install = { handler = cb } }
+            cb = { namedRewritten: MutableList<Int> -> namedRewritten.clear() }
+            rewrite()
+            install.invoke()
+        }
+        """
+        names(code) shouldBe listOf(
+            "plusOriginal", "plusLater", "mutatingPlusOriginal", "mutatingPlusLater", "eqOriginal",
+            "eqLater", "rewritten", "mixedOriginal", "mixedSecond", "knownFirst", "knownSecond",
+            "rewrittenLiteral", "namedRewritten",
+        )
+    }
+
+    @Test
+    fun `pairs local call continuations and handles recursive functions`() {
+        val code = """
+        class Registry<T>(var handler: T? = null, var onReady: (() -> Unit)? = null)
+        fun separateContinuations(flag: Boolean) = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { overwritten: MutableList<Int> -> overwritten.clear() }
+            fun observe() = println()
+            if (flag) {
+                cb = { reachableEscape: MutableList<Int> -> reachableEscape.clear() }
+                onReady = { handler = cb }
+                observe()
+            } else {
+                observe()
+                cb = { otherContinuation: MutableList<Int> -> otherContinuation.clear() }
+            }
+        }
+        fun ignoreDormantCaller() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { beforeRegister: MutableList<Int> -> beforeRegister.clear() }
+            fun register() { onReady = { handler = cb } }
+            val unused = {
+                register()
+                cb = { fromUncalledCaller: MutableList<Int> -> fromUncalledCaller.clear() }
+            }
+            register()
+            cb = { afterRegister: MutableList<Int> -> afterRegister.clear() }
+        }
+        fun recursive(flag: Boolean) = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { beforeRecursion: MutableList<Int> -> beforeRecursion.clear() }
+            fun update(again: Boolean) {
+                if (again) update(false) else cb = { afterRecursion: MutableList<Int> -> afterRecursion.clear() }
+            }
+            update(flag)
+            handler = cb
+        }
+        """
+        names(code) shouldBe listOf("reachableEscape", "beforeRegister", "afterRegister", "afterRecursion")
+    }
+
+    @Test
+    fun `summarizes shared local callees within the file visit budget`() {
+        val helpers = (1..10).joinToString("\n") { "fun step$it() { step${it - 1}(); step${it - 1}() }" }
+        val file = compileContentForTest(
+            """
+            class Registry<T>(var handler: T? = null, var onReady: (() -> Unit)? = null)
+            fun example() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = { before: MutableList<Int> -> before.clear() }
+                cb = { atEscape: MutableList<Int> -> atEscape.clear() }
+                fun step0() {}
+                $helpers
+                step10()
+                onReady = { handler = cb }
+                step10()
+                cb = { later: MutableList<Int> -> later.clear() }
+            }
+            """.trimIndent(),
+        )
+        val context = env.getContextForPaths(listOf(file))
+        val rule = AvoidMutableCollections(config)
+        assertTimeoutPreemptively(Duration.ofSeconds(5)) { rule.visitFile(file, context) }
+        rule.findings.mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
+            listOf("atEscape", "later")
+    }
+
     private fun names(code: String): List<String?> =
         AvoidMutableCollections(config).compileAndLintWithContext(env, code)
             .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }
