@@ -15,8 +15,10 @@ import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
+import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
 
 internal data class LocalInvocation(
     val site: Instruction,
@@ -172,6 +174,10 @@ internal class LocalCallbackSites(
                     retained != null -> {
                         sources.containedFunctions(retained)
                     }
+                    // A local collection's elements escape only with the collection, which CONTAINED search follows.
+                    call.resultingDescriptor.isRetainingOperation && !call.hasLocalReceiver(context) -> {
+                        call.arguments().flatMap(sources::containedFunctions)
+                    }
                     call.callbackTiming(context) == CallbackTiming.UNKNOWN -> {
                         call.callbackArguments(context).flatMap(sources::containedFunctions)
                     }
@@ -243,4 +249,11 @@ private fun CallbackSchedules<Pseudocode>.invocations(
         }
         visit(InvocationPath(schedule))
     }
+}
+
+internal fun ResolvedCall<*>.hasLocalReceiver(context: BindingContext): Boolean {
+    val receiver = KtPsiUtil.deparenthesize(expressionReceiver) as? KtNameReferenceExpression
+    val variable = receiver?.referencedVariable(context)
+    val declaration = variable?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtProperty
+    return declaration?.isLocal == true
 }

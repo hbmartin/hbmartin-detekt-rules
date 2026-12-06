@@ -7,7 +7,7 @@ import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.impl.SyntheticFieldDescriptor
-import org.jetbrains.kotlin.incremental.components.NoLookupLocation
+import org.jetbrains.kotlin.load.java.descriptors.JavaPropertyDescriptor
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtLambdaExpression
@@ -24,9 +24,19 @@ import org.jetbrains.kotlin.resolve.scopes.receivers.ExpressionReceiver
 import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
 import org.jetbrains.kotlin.resolve.scopes.receivers.ReceiverValue
 
+// When the runtime class is unknown, every implementation it could be must read stored state. An enum's entries are all
+// known, so each one's getter is a candidate. Otherwise the statically resolved declaration stands in for
+// implementations that this file cannot see.
 internal fun PropertyDescriptor.readsRetainedField(expression: KtExpression, context: BindingContext): Boolean {
-    val implementation = if (modality == Modality.FINAL) this else effectiveProperty(expression, context)
-    return implementation?.readsBackingField(context) == true
+    val exact = if (modality == Modality.FINAL) this else effectiveProperty(expression, context)
+    val static = DescriptorUtils.unwrapFakeOverride(this)
+    val enumClass = (containingDeclaration as? ClassDescriptor)?.takeIf { it.kind == ClassKind.ENUM_CLASS }
+    val entries = enumClass?.run { unsubstitutedInnerClassesScope.getContributedDescriptors() }.orEmpty()
+        .filterIsInstance<ClassDescriptor>()
+        .filter { it.kind == ClassKind.ENUM_ENTRY }
+    val possible = entries.map { it.memberProperty(name) ?: static }.ifEmpty { listOf(static) }
+    val candidates = exact?.let(::listOf) ?: possible
+    return candidates.all { it.mayReadStoredValue(context) }
 }
 
 private fun PropertyDescriptor.effectiveProperty(
@@ -41,11 +51,7 @@ private fun PropertyDescriptor.effectiveProperty(
     } else {
         staticClass?.takeIf { it.modality == Modality.FINAL } ?: receiver?.exactClass(context)
     }
-    val resolved = exact?.run {
-        unsubstitutedMemberScope.getContributedVariables(this@effectiveProperty.name, NoLookupLocation.FROM_IDE)
-            .singleOrNull()
-    }
-    return resolved?.let(DescriptorUtils::unwrapFakeOverride)
+    return exact?.memberProperty(name)
 }
 
 private fun ReceiverValue.sourceExpression(context: BindingContext): KtExpression? = when (this) {
@@ -103,11 +109,16 @@ private fun DeclarationDescriptor.scopeReceiver(context: BindingContext): KtExpr
     }
 }
 
-private fun PropertyDescriptor.readsBackingField(context: BindingContext): Boolean {
-    if (extensionReceiverParameter != null || isDelegated) return false
+// An unknown getter (abstract, delegated, or a Java field) may return stored state. Only a visible getter that
+// computes its result without reading the field is known to return a fresh value.
+private fun PropertyDescriptor.mayReadStoredValue(context: BindingContext): Boolean {
     val property = original
     val hasField = property.backingField != null || context[BindingContext.BACKING_FIELD_REQUIRED, property] == true
-    return hasField && (getter?.isDefault == true || property.getterReturnsField(context))
+    return when {
+        extensionReceiverParameter != null -> false
+        isDelegated || modality == Modality.ABSTRACT || property is JavaPropertyDescriptor -> true
+        else -> hasField && (getter?.isDefault == true || property.getterReturnsField(context))
+    }
 }
 
 private fun PropertyDescriptor.getterReturnsField(context: BindingContext): Boolean {

@@ -2,8 +2,12 @@ package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.descriptors.CallableDescriptor
 import org.jetbrains.kotlin.descriptors.CallableMemberDescriptor
+import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.FunctionDescriptor
+import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.containingPackage
+import org.jetbrains.kotlin.incremental.components.NoLookupLocation
+import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.psi.KtAnnotatedExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
@@ -14,6 +18,7 @@ import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.resolve.BindingContext
+import org.jetbrains.kotlin.resolve.DescriptorUtils
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
 import org.jetbrains.kotlin.resolve.descriptorUtil.overriddenTreeAsSequence
@@ -125,3 +130,8 @@ internal val MAP_FACTORIES = setOf(
     "kotlin.collections.mapOf",
     "kotlin.collections.mutableMapOf",
 )
+
+// The property this class declares or inherits under the name, unwrapped to the declaration that implements it.
+internal fun ClassDescriptor.memberProperty(name: Name): PropertyDescriptor? =
+    unsubstitutedMemberScope.getContributedVariables(name, NoLookupLocation.FROM_IDE).singleOrNull()
+        ?.let(DescriptorUtils::unwrapFakeOverride)

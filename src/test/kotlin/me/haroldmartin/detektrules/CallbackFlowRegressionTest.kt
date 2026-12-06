@@ -708,7 +708,7 @@ internal class CallbackFlowRegressionTest(private val env: KotlinCoreEnvironment
         }
         """
         names(code) shouldBe listOf(
-            "openBacked", "aliased", "sam", "directRemapper",
+            "openBacked", "aliased", "openTyped", "sam", "directRemapper",
         )
     }
 
@@ -850,6 +850,179 @@ internal class CallbackFlowRegressionTest(private val env: KotlinCoreEnvironment
         assertTimeoutPreemptively(Duration.ofSeconds(5)) { rule.visitFile(file, context) }
         rule.findings.mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
             listOf("atEscape", "later")
+    }
+
+    @Test
+    fun `treats receiver properties with unknown getters as stored`() {
+        val code = """
+        class Registry<T>(var handler: T? = null)
+        interface HasRegistry<T> { val registry: Registry<T> }
+        interface FreshRegistry<T> { val registry: Registry<T> get() = Registry() }
+        class LazyHolder<T> { val registry by lazy { Registry<T>() } }
+        class PlainHolder<T> { val registry = Registry<T>() }
+        fun throughLazy() = LazyHolder<(MutableList<Int>) -> Unit>().apply {
+            registry.handler = { lazyField: MutableList<Int> -> lazyField.clear() }
+        }
+        fun throughInterface(holder: HasRegistry<(MutableList<Int>) -> Unit>) = holder.apply {
+            registry.handler = { interfaceField: MutableList<Int> -> interfaceField.clear() }
+        }
+        fun throughComputedDefault(holder: FreshRegistry<(MutableList<Int>) -> Unit>) = holder.apply {
+            registry.handler = { computedDefault: MutableList<Int> -> computedDefault.clear() }
+        }
+        fun throughPlain() = PlainHolder<(MutableList<Int>) -> Unit>().apply {
+            registry.handler = { plainField: MutableList<Int> -> plainField.clear() }
+        }
+        """
+        names(code) shouldBe listOf("lazyField", "interfaceField", "plainField")
+    }
+
+    @Test
+    fun `escapes lambdas stored by collection calls and concatenation`() {
+        val code = """
+        class Registry<T>(var handler: T? = null, var actions: List<() -> Unit> = emptyList()) {
+            @Suppress("AvoidMutableCollections")
+            val queued = mutableListOf<() -> Unit>()
+        }
+        fun added() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { initialAdd: MutableList<Int> -> initialAdd.clear() }
+            queued.add { handler = cb }
+            cb = { laterAdd: MutableList<Int> -> laterAdd.clear() }
+        }
+        fun concatenated() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { initialPlusEq: MutableList<Int> -> initialPlusEq.clear() }
+            actions = actions + { handler = cb }
+            cb = { laterPlusEq: MutableList<Int> -> laterPlusEq.clear() }
+        }
+        fun removed() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { initialRemove: MutableList<Int> -> initialRemove.clear() }
+            queued.remove { handler = cb }
+            actions = actions - { handler = cb }
+            cb = { laterRemove: MutableList<Int> -> laterRemove.clear() }
+        }
+        """
+        names(code) shouldBe listOf("initialAdd", "laterAdd", "initialPlusEq", "laterPlusEq")
+    }
+
+    @Test
+    fun `escapes object literal methods`() {
+        val code = """
+        interface Action { fun perform() }
+        class Registry<T>(var handler: T? = null, var onRun: Action? = null)
+        fun stored() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { beforeObject: MutableList<Int> -> beforeObject.clear() }
+            onRun = object : Action { override fun perform() { handler = cb } }
+            cb = { afterObject: MutableList<Int> -> afterObject.clear() }
+        }
+        fun unused() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { unusedObject: MutableList<Int> -> unusedObject.clear() }
+            val unused = object : Action { override fun perform() { handler = cb } }
+        }
+        """
+        names(code) shouldBe listOf("beforeObject", "afterObject")
+    }
+
+    @Test
+    fun `runs lambdas queued in local collections when their elements are invoked`() {
+        val code = """
+        class Registry<T>(var handler: T? = null)
+        fun queued() = Registry<(MutableList<Int>) -> Unit>().apply {
+            @Suppress("AvoidMutableCollections")
+            val queue = mutableListOf<() -> Unit>()
+            queue.add { handler = { queuedRun: MutableList<Int> -> queuedRun.clear() } }
+            queue.forEach { it() }
+        }
+        fun looped() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { beforeQueue: MutableList<Int> -> beforeQueue.clear() }
+            @Suppress("AvoidMutableCollections")
+            val queue = mutableListOf<() -> Unit>()
+            queue += { handler = cb }
+            cb = { atLoop: MutableList<Int> -> atLoop.clear() }
+            for (action in queue) action()
+        }
+        fun neverRun() = Registry<(MutableList<Int>) -> Unit>().apply {
+            @Suppress("AvoidMutableCollections")
+            val queue = mutableListOf<() -> Unit>()
+            queue.add { handler = { neverRun: MutableList<Int> -> neverRun.clear() } }
+        }
+        """
+        names(code) shouldBe listOf("queuedRun", "atLoop")
+    }
+
+    @Test
+    fun `consumes sequences in any eager call`() {
+        val code = """
+        class Registry<T>(var handler: T? = null)
+        fun maxOfTerminal() = Registry<(MutableList<Int>) -> Unit>().apply {
+            sequenceOf(1).map { handler = { maxOfStage: MutableList<Int> -> maxOfStage.clear() }; it }.maxOf { it }
+        }
+        fun mapToTerminal() = Registry<(MutableList<Int>) -> Unit>().apply {
+            @Suppress("AvoidMutableCollections")
+            val out = mutableListOf<Int>()
+            sequenceOf(1).map { handler = { mapToStage: MutableList<Int> -> mapToStage.clear() }; it }.mapTo(out) { it }
+        }
+        fun addAllArgument() = Registry<(MutableList<Int>) -> Unit>().apply {
+            @Suppress("AvoidMutableCollections")
+            val out = mutableListOf<Int>()
+            out.addAll(sequenceOf(1).map { handler = { addAllStage: MutableList<Int> -> addAllStage.clear() }; it })
+        }
+        fun plusArgument() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val combined = listOf(0) + sequenceOf(1).map { handler = { plusStage: MutableList<Int> -> plusStage.clear() }; it }
+        }
+        fun unconsumed() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val staged = sequenceOf(1).map { handler = { unconsumedStage: MutableList<Int> -> unconsumedStage.clear() }; it }
+            val adapted = sequenceOf(1).map { handler = { adaptedStage: MutableList<Int> -> adaptedStage.clear() }; it }
+                .asIterable()
+        }
+        """
+        names(code) shouldBe listOf("maxOfStage", "mapToStage", "addAllStage", "plusStage")
+    }
+
+    @Test
+    fun `sees writes from lambdas that escaped before the reader`() {
+        val code = """
+        class Registry<T>(
+            var handler: T? = null,
+            var onReady: (() -> Unit)? = null,
+            var onOther: (() -> Unit)? = null,
+        )
+        fun writerFirst() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { initialWriter: MutableList<Int> -> initialWriter.clear() }
+            onOther = { cb = { fromOther: MutableList<Int> -> fromOther.clear() } }
+            onReady = { handler = cb }
+        }
+        fun exclusive(flag: Boolean) = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { initialExclusive: MutableList<Int> -> initialExclusive.clear() }
+            if (flag) {
+                onOther = { cb = { exclusiveWriter: MutableList<Int> -> exclusiveWriter.clear() } }
+            } else {
+                onReady = { handler = cb }
+            }
+        }
+        """
+        names(code) shouldBe listOf("initialWriter", "fromOther", "initialExclusive")
+    }
+
+    @Test
+    fun `keeps possible external call targets and later function values`() {
+        val code = """
+        class Registry<T>(var handler: T? = null, var onReady: (() -> Unit)? = null)
+        fun maybeExternal(external: () -> Unit, flag: Boolean) = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { beforeMaybe: MutableList<Int> -> beforeMaybe.clear() }
+            var action: () -> Unit = external
+            if (flag) action = { cb = { insideMaybe: MutableList<Int> -> insideMaybe.clear() } }
+            action()
+            handler = cb
+        }
+        fun laterFunctionValue() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { beforeRaw: MutableList<Int> -> beforeRaw.clear() }
+            var action: () -> Unit = {}
+            val runner = { action() }
+            action = { handler = cb }
+            cb = { afterRaw: MutableList<Int> -> afterRaw.clear() }
+            onReady = runner
+        }
+        """
+        names(code) shouldBe listOf("beforeMaybe", "insideMaybe", "afterRaw")
     }
 
     private fun names(code: String): List<String?> =

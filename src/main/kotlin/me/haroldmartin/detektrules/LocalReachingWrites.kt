@@ -38,6 +38,9 @@ internal class LocalReachingWrites(
     private val definitions = LocalFlowWorklist<Incoming, WriteEffect>(UNREACHABLE, ::incoming)
     private val future = LocalFlowWorklist<Subsequent, WriteEffect>(UNREACHABLE, ::subsequent)
 
+    @Suppress("AvoidMutableCollections")
+    private val earlierEscapes = mutableMapOf<Instruction, Set<Instruction>>()
+
     fun before(instructions: List<Instruction>, variable: CallableDescriptor): Set<KtExpression> = buildSet {
         val entries = instructions.flatMap { instruction ->
             listOf(Incoming.Entry(instruction.owner, variable)) +
@@ -138,15 +141,58 @@ internal class LocalReachingWrites(
     private fun atSite(node: Incoming.After, fact: FlowFacts<Incoming, WriteEffect>): WriteEffect =
         fact[Incoming.Entry(node.instruction.owner, node.variable)].followedBy(before(node, fact))
 
+    // A body that escaped earlier on the way here can run at any time after this escape too.
     private fun afterEscape(site: Instruction, variable: CallableDescriptor): Set<KtExpression> {
         val next = site.successors().map { Subsequent.Before(it, variable) }
-        val detached = sites.escapes[site].orEmpty().map { Subsequent.Before(it.enterInstruction, variable) }
+        val escaped = sites.escapes[site].orEmpty() + escapesBefore(site).flatMap { sites.escapes[it].orEmpty() }
+        val detached = escaped.distinct().map { Subsequent.Before(it.enterInstruction, variable) }
         val continuation = Subsequent.Continuation(site.owner, variable)
         val facts = (next + detached + continuation).let { it.zip(future.resolve(it)).toMap() }
         val remainder = next.fold(UNREACHABLE) { result, node -> result + facts.getValue(node) }
         val resumed = remainder.thenCollect(facts.getValue(continuation))
         return detached.fold(resumed.writes) { writes, node -> writes + facts.getValue(node).writes }
     }
+
+    // A node pairs an instruction with whether the walk entered its body from a call site it has yet to pass.
+    private fun escapesBefore(site: Instruction): Set<Instruction> = earlierEscapes.getOrPut(site) {
+        val visited = buildSet<Pair<Instruction, Boolean>> {
+            val visit = DeepRecursiveFunction<Pair<Instruction, Boolean>, Unit> { node ->
+                if (add(node)) earlierNodes(node).forEach { callRecursive(it) }
+            }
+            site.predecessors().forEach { visit(it to false) }
+        }
+        visited.flatMap { (instruction, isNested) -> leftThrough(instruction, isNested) + instruction }
+            .filter { it in sites.escapes }
+            .toSet()
+    }
+
+    // Walk back into a local call's bodies from their exits. A body entered that way ends at its entry, since the walk
+    // continues before its call site. A body the walk started in leaves before every site that calls or detaches it.
+    private fun earlierNodes(node: Pair<Instruction, Boolean>): List<Pair<Instruction, Boolean>> {
+        val (instruction, isNested) = node
+        return when {
+            !instruction.entersLocalBody() -> {
+                sites.calls[instruction].exits() + instruction.predecessors().map { it to isNested }
+            }
+            isNested -> {
+                emptyList()
+            }
+            else -> {
+                val earlierAtSite = sites.entries[instruction.owner].orEmpty().flatMap { it.before.exits() }
+                earlierAtSite + leftThrough(instruction, false).flatMap { it.predecessors() }.map { it to false }
+            }
+        }
+    }
+
+    // The sites a body leaves through when the walk reaches the entry of a body it started in.
+    private fun leftThrough(instruction: Instruction, isNested: Boolean): List<Instruction> =
+        if (instruction.entersLocalBody() && !isNested) {
+            sites.entries[instruction.owner].orEmpty().map { it.site } + sites.escapeSites[instruction.owner].orEmpty()
+        } else {
+            emptyList()
+        }
+
+    private fun Instruction.entersLocalBody(): Boolean = this is SubroutineEnterInstruction && owner != root
 
     private fun subsequent(node: Subsequent, fact: FlowFacts<Subsequent, WriteEffect>): WriteEffect = when (node) {
         is Subsequent.Before -> {
@@ -183,6 +229,9 @@ internal class LocalReachingWrites(
         fact: FlowFacts<Subsequent, WriteEffect>,
     ): WriteEffect = effect({ fact[Subsequent.Before(it.enterInstruction, variable)] }, WriteEffect::thenCollect)
 }
+
+private fun CallbackSchedule<Pseudocode>?.exits(): List<Pair<Instruction, Boolean>> =
+    this?.invokedBodies().orEmpty().map { it.exitInstruction to true }
 
 private fun Instruction.predecessors(): List<Instruction> = previousInstructions.filter { it.owner == owner }
 private fun Instruction.successors(): List<Instruction> = nextInstructions.filter { it.owner == owner }

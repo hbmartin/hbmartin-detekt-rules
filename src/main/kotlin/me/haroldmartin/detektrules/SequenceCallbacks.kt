@@ -84,7 +84,9 @@ internal class SequenceCallbacks(
     ): Producer = when (call.callbackName) {
         in STREAM_FACTORIES -> {
             val arguments = call.valueArguments.values.flatMap { it.arguments }
-            Producer.Values(arguments.map { it.getArgumentExpression().takeIf { _ -> it.getSpreadElement() == null } })
+            val elements = arguments.map { it.getArgumentExpression().takeIf { _ -> it.getSpreadElement() == null } }
+            // A mutable collection can gain elements after it is made.
+            Producer.Values(if (call.callbackName in MUTABLE_FACTORIES) elements + null else elements)
         }
         in STREAM_ADAPTERS -> {
             call.expressionReceiver?.let { callRecursive(it) } ?: Producer.Unknown
@@ -242,6 +244,9 @@ internal class SequenceCallbacks(
 private typealias Schedule = CallbackSchedule<KtFunction>
 
 private val STREAM_FACTORIES = ELEMENT_CONTAINER_FACTORIES + "kotlin.sequences.emptySequence"
+private val MUTABLE_FACTORIES = setOf("arrayListOf", "hashSetOf", "linkedSetOf", "mutableListOf", "mutableSetOf")
+    .map { "kotlin.collections.$it" }
+    .toSet()
 private val STREAM_ADAPTERS = setOf(
     "kotlin.sequences.asIterable",
     "kotlin.collections.asSequence",
@@ -254,9 +259,23 @@ private val FILTERS = sequenceNames("filter", "filterNot", "filterIndexed", "fil
 
 private fun sequenceNames(vararg names: String): Set<String> = names.map { "kotlin.sequences.$it" }.toSet()
 
-internal fun ResolvedCall<*>.streamReceiver(context: BindingContext): KtExpression? = expressionReceiver.takeIf {
-    callbackName in SEQUENCE_TERMINALS || callbackName in ITERABLE_TERMINALS &&
-        resultingDescriptor.declaredReceiverType?.fqNameString == ITERABLE && canConsumeIterable(context)
+// The lazy sources a call iterates now: the Sequence or Iterable receiver of an eager stdlib call, and any Sequence
+// argument of a call that does not itself build a lazy pipeline.
+internal fun ResolvedCall<*>.consumedStreams(context: BindingContext): List<KtExpression> {
+    val name = callbackName
+    val receiverType = resultingDescriptor.declaredReceiverType?.fqNameString
+    val isLazy = isSequenceStage || name in DEFERRED_CALLS || name in PACKAGING_CALLS || name in LAZY_VIEWS
+    val isReceiverConsumed = when {
+        isLazy -> false
+        name.startsWith("kotlin.sequences.") -> receiverType == SEQUENCE
+        name.startsWith("kotlin.collections.") -> receiverType == ITERABLE && canConsumeIterable(context)
+        else -> false
+    }
+    val arguments = valueArguments.filterKeys { it.original.type.fqNameString == SEQUENCE }
+        .values
+        .flatMap { it.arguments }
+        .mapNotNull { it.getArgumentExpression() }
+    return listOfNotNull(expressionReceiver.takeIf { isReceiverConsumed }) + arguments.takeUnless { isLazy }.orEmpty()
 }
 
 private fun ResolvedCall<*>.canConsumeIterable(context: BindingContext): Boolean {
@@ -265,26 +284,10 @@ private fun ResolvedCall<*>.canConsumeIterable(context: BindingContext): Boolean
 }
 
 private const val ITERABLE = "kotlin.collections.Iterable"
-private val SEQUENCE_TERMINALS = sequenceNames(
-    "all", "any", "associate", "associateBy", "associateWith", "average", "contains", "count", "elementAt",
-    "elementAtOrElse", "elementAtOrNull", "find", "findLast", "first", "firstNotNullOf", "firstNotNullOfOrNull",
-    "firstOrNull", "fold", "foldIndexed", "forEach", "forEachIndexed", "groupBy", "indexOf", "indexOfFirst",
-    "indexOfLast", "joinTo", "joinToString", "last", "lastIndexOf", "lastOrNull", "max", "maxByOrNull", "maxOrNull",
-    "min", "minByOrNull", "minOrNull", "none", "partition", "reduce", "reduceIndexed", "reduceOrNull", "single",
-    "singleOrNull", "sum", "sumOf", "toCollection", "toHashSet", "toList", "toMap", "toMutableList", "toMutableSet",
-    "toSet", "unzip",
+private val LAZY_VIEWS = setOf(
+    "kotlin.collections.Iterable.iterator",
+    "kotlin.collections.asIterable",
+    "kotlin.collections.asSequence",
+    "kotlin.collections.withIndex",
+    "kotlin.sequences.Sequence.iterator",
 )
-
-private val ITERABLE_TRANSFORMS = listOf(
-    "map",
-    "mapNotNull",
-    "mapIndexed",
-    "filter",
-    "filterNot",
-    "filterNotNull",
-    "flatMap",
-    "take",
-)
-private val ITERABLE_TERMINALS = (SEQUENCE_TERMINALS.map { it.substringAfterLast('.') } + ITERABLE_TRANSFORMS)
-    .map { "kotlin.collections.$it" }
-    .toSet()
