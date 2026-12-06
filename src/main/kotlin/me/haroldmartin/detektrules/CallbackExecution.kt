@@ -1,5 +1,6 @@
 package me.haroldmartin.detektrules
 
+import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtForExpression
@@ -31,6 +32,12 @@ internal class CallbackExecution(
                 }
                 is KtForExpression -> {
                     expression.loopRange?.let(sources::iteration)
+                }
+                // An operator such as `list + sequence` runs the stages of the sequence it consumes.
+                is KtBinaryExpression -> {
+                    expression.getResolvedCall(bindingContext)
+                        ?.takeIf { it.consumedStreams(bindingContext).isNotEmpty() }
+                        ?.let { sources.schedule(it, expression) }
                 }
                 else -> {
                     null

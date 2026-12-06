@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtObjectLiteralExpression
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtTryExpression
 import org.jetbrains.kotlin.psi.KtWhenExpression
@@ -55,13 +56,17 @@ internal fun KtExpression.callbackInputs(isContained: Boolean, context: BindingC
         is KtTryExpression -> {
             listOf(tryBlock) + catchClauses.mapNotNull { it.catchBody }
         }
+        // An object keeps its methods. Calling the object itself resolves to the method it overrides.
+        is KtObjectLiteralExpression -> {
+            objectDeclaration.declarations.filterIsInstance<KtNamedFunction>().takeIf { isContained }.orEmpty()
+        }
         else -> {
             emptyList()
         }
     }
 
 private fun ResolvedCall<*>.inputs(isContained: Boolean, context: BindingContext): List<KtExpression> = when {
-    isContained && callbackName in PACKAGING_CALLS -> {
+    isContained && (callbackName in PACKAGING_CALLS || callbackName in CONCATENATIONS) -> {
         arguments() + listOfNotNull((extensionReceiver as? ExpressionReceiver)?.expression)
     }
     resultingDescriptor.original is SamConstructorDescriptor -> {
@@ -82,6 +87,9 @@ private fun KtBinaryExpression.binaryInputs(isContained: Boolean, context: Bindi
     isContained && operationToken in KtTokens.AUGMENTED_ASSIGNMENTS -> {
         listOfNotNull(left, right.takeIf { retainsCompoundOperand(context) })
     }
+    isContained && operationReference.getResolvedCall(context)?.callbackName in CONCATENATIONS -> {
+        listOfNotNull(left, right)
+    }
     isContained -> {
         pairOperands(context).orEmpty().filterNotNull()
     }
@@ -89,6 +97,14 @@ private fun KtBinaryExpression.binaryInputs(isContained: Boolean, context: Bindi
         emptyList()
     }
 }
+
+// The result holds both the receiver's elements and the added ones. Removals such as `minus` keep neither.
+private val CONCATENATIONS = setOf(
+    "kotlin.collections.plus",
+    "kotlin.collections.plusElement",
+    "kotlin.sequences.plus",
+    "kotlin.sequences.plusElement",
+)
 
 private fun ResolvedCall<*>.sequenceInputs(context: BindingContext): List<KtExpression> {
     val arguments = valueArguments.filterKeys { it.original.type.fqNameString == SEQUENCE }

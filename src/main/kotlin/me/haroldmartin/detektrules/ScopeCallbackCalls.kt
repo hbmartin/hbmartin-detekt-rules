@@ -213,7 +213,7 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
         descriptor is ConstructorDescriptor -> {
             emptySequence()
         }
-        name.startsWith(KOTLIN_PACKAGE) && !descriptor.matchesOrOverrides(RETAINING_OPERATIONS) -> {
+        name.startsWith(KOTLIN_PACKAGE) && !descriptor.isRetainingOperation -> {
             emptySequence()
         }
         name.startsWith(KOTLIN_PACKAGE) -> {
@@ -289,6 +289,10 @@ internal fun KtBinaryExpression.escapingAssignmentOperand(context: BindingContex
             (operationToken == KtTokens.EQ || retainsCompoundOperand(context))
     }
 }
+
+// A stdlib call that keeps its arguments in its receiver, such as `add`, `put`, or `+=` on a mutable collection.
+internal val CallableDescriptor.isRetainingOperation: Boolean
+    get() = matchesOrOverrides(RETAINING_OPERATIONS)
 
 internal val CallableDescriptor.isRemovingOperation: Boolean
     get() = original.fqNameSafe.asString() in REMOVING_OPERATIONS
