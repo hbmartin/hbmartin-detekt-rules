@@ -5,6 +5,7 @@ import me.haroldmartin.detektrules.SequenceCallbacks.Element
 import me.haroldmartin.detektrules.SequenceCallbacks.Output
 import me.haroldmartin.detektrules.SequenceCallbacks.Producer
 import me.haroldmartin.detektrules.SequenceCallbacks.Step
+import org.jetbrains.kotlin.psi.KtConstantExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtPsiUtil
@@ -22,6 +23,7 @@ private data class Iteration(
     val isSingle: Boolean,
     val hasEffects: Boolean = true,
     val isUnordered: Boolean = false,
+    val isExhaustive: Boolean = false,
 )
 
 private sealed interface Request {
@@ -70,8 +72,8 @@ internal class SequenceScheduleCompiler(
     @Suppress("AvoidVarsExceptWithDelegate")
     private var requests = 0
 
-    fun compile(producer: Producer, step: Step?, isSingle: Boolean): Compilation {
-        val iteration = Iteration(isSingle)
+    fun compile(producer: Producer, step: Step?, mode: StreamIteration): Compilation {
+        val iteration = Iteration(mode == StreamIteration.SINGLE, isExhaustive = mode == StreamIteration.EXHAUSTIVE)
         val visit = DeepRecursiveFunction<Request, Paths> { request ->
             val cached = compiled[request]
             if (cached != null) {
@@ -160,7 +162,7 @@ internal class SequenceScheduleCompiler(
         elements.isEmpty() -> {
             pass(request.demand)
         }
-        request.demand.remaining.isEmpty() || request.iteration.isUnordered -> {
+        request.iteration.isUnordered || request.demand.remaining.isEmpty() && !request.iteration.isExhaustive -> {
             val candidates = elements.map { it.expression.takeUnless { _ -> it.isSpread } }
             callRecursive(request.repeating(candidates))
         }
@@ -233,7 +235,7 @@ internal class SequenceScheduleCompiler(
                 pass(demand)
             }
             is Step.Action -> {
-                mapOf(demand to step.schedule)
+                mapOf(demand to step.schedule.forElement(value.takeIf { iteration.isExhaustive }))
             }
             is Step.Take -> {
                 val downstream = callRecursive(next)
@@ -269,7 +271,10 @@ internal class SequenceScheduleCompiler(
             val outputs = alternative.results.map { outcome ->
                 transformedOutput(outcome, following, step.isNullDropping)
             }
-            merge(outputs).prepend(alternative.invoke.takeIf { hasEffects } ?: CallbackSchedule.Skip)
+            val invoked = alternative.invoke.takeIf {
+                hasEffects
+            }?.forElement(request.value.takeIf { request.iteration.isExhaustive })
+            merge(outputs).prepend(invoked ?: CallbackSchedule.Skip)
         }
         return merge(paths)
     }
@@ -319,6 +324,13 @@ internal class SequenceScheduleCompiler(
         active.remove(source)
         return consumed
     }
+
+    private fun SequenceSchedule.forElement(value: KtExpression?): SequenceSchedule =
+        if (value is KtConstantExpression && value.text.toIntOrNull() != null) {
+            schedules.map(this) { schedules.invoke(it.body, it.isConsumedResult, value) }
+        } else {
+            this
+        }
 
     private fun Request.Consume.repeating(candidates: List<KtExpression?>): Request.Repeated =
         Request.Repeated(candidates = candidates, consumer = consumer, iteration = iteration, demand = demand)

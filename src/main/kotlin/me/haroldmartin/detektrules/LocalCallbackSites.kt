@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.InlinedLocalFunc
 import org.jetbrains.kotlin.contracts.description.EventOccurrencesRange
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
@@ -25,6 +26,7 @@ internal data class LocalInvocation(
     val before: CallbackSchedule<Pseudocode>,
     val after: CallbackSchedule<Pseudocode>,
     val isConsumedResult: Boolean,
+    val element: KtExpression?,
 )
 
 // Each invocation has its own continuation. An escape enters a detached body with no return to the escape site.
@@ -37,8 +39,14 @@ internal class LocalCallbackSites(
     private val sourceSchedules: CallbackSchedules<KtFunction>,
     private val schedules: CallbackSchedules<Pseudocode>,
     private val definitions: (KtNameReferenceExpression) -> Collection<KtExpression>?,
+    private val collectionContents: (KtCallExpression, KtExpression) -> CollectionContents?,
 ) {
-    private val sources = CallbackSources(context, sourceSchedules, definitions)
+    private val sources = CallbackSources(
+        bindingContext = context,
+        schedules = sourceSchedules,
+        collectionContents = collectionContents,
+        definitions = definitions,
+    )
     private val byFunction = bodies.associateBy { it.correspondingElement }
     private val inlineBodies = instructions.filterIsInstance<InlinedLocalFunctionDeclarationInstruction>()
         .groupBy { it.owner }
@@ -88,7 +96,7 @@ internal class LocalCallbackSites(
         dependencies.resolve(listOf(body)).singleOrNull().orEmpty()
 
     private fun collectTargetReads(calls: List<CallInstruction>): Set<VariableDescriptor> = buildSet {
-        val reader = CallbackSources(context, sourceSchedules) { expression ->
+        val reader = CallbackSources(context, sourceSchedules, collectionContents) { expression ->
             expression.localFunctionBinding(context)?.let(::add)
             definitions(expression)
         }
@@ -103,6 +111,9 @@ internal class LocalCallbackSites(
         }
     }
 
+    fun collectionValues(source: KtExpression, use: KtExpression): MaterializedSequenceValues =
+        sources.collectionValues(source, use)
+
     fun readInstructions(reference: KtNameReferenceExpression): List<Instruction> =
         writesByReference[reference].orEmpty()
 
@@ -116,7 +127,9 @@ internal class LocalCallbackSites(
         val hasContextualTargets = call.functionValue() != null || call.callbackArguments(context).isNotEmpty() ||
             call.consumesStream(site.element, context)
         return if (hasContextualTargets) {
-            val contextual = CallbackSources(context, sourceSchedules) { read -> override(read) ?: definitions(read) }
+            val contextual = CallbackSources(context, sourceSchedules, collectionContents) { read ->
+                override(read) ?: definitions(read)
+            }
             site.scheduleWith(contextual)
         } else {
             calls[instruction]
@@ -166,7 +179,7 @@ internal class LocalCallbackSites(
         schedules.map(source.schedule(resolvedCall, element)) { invocation ->
             val function = invocation.body
             val body = byFunction[function]?.takeUnless { function in inlineBodies[owner].orEmpty() }
-            body?.let { schedules.invoke(it, invocation.isConsumedResult) } ?: CallbackSchedule.Skip
+            body?.let { schedules.invoke(it, invocation.isConsumedResult, invocation.element) } ?: CallbackSchedule.Skip
         }
 
     private fun KtElementInstruction.escapedBodies(): List<Pseudocode> {
@@ -181,7 +194,7 @@ internal class LocalCallbackSites(
                     }
                     // A local collection's elements escape only with the collection, which CONTAINED search follows.
                     call.resultingDescriptor.isRetainingOperation && !call.hasLocalReceiver(context) -> {
-                        call.arguments().flatMap(sources::containedFunctions)
+                        sources.retainedArguments(call).flatMap(sources::containedFunctions)
                     }
                     call.callbackTiming(context) == CallbackTiming.UNKNOWN -> {
                         call.callbackArguments(context).flatMap(sources::containedFunctions)
@@ -233,6 +246,7 @@ private fun CallbackSchedules<Pseudocode>.invocations(
                             before = before,
                             after = after,
                             isConsumedResult = node.isConsumedResult,
+                            element = node.element,
                         )
                         entries.add(node.body to invocation)
                     }

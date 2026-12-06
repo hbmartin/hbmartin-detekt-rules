@@ -4,11 +4,18 @@ import org.jetbrains.kotlin.cfg.pseudocode.Pseudocode
 import org.jetbrains.kotlin.cfg.pseudocode.PseudocodeUtil
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.Instruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.eval.WriteValueInstruction
+import org.jetbrains.kotlin.cfg.pseudocode.instructions.jumps.ConditionalJumpInstruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.SubroutineEnterInstruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.SubroutineExitInstruction
 import org.jetbrains.kotlin.descriptors.CallableDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
+import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtFunction
+import org.jetbrains.kotlin.psi.KtIfExpression
+import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.resolve.BindingContext
 
 private typealias CallBindings = Map<VariableDescriptor, Set<KtExpression>>
@@ -25,6 +32,7 @@ internal class LocalReachingWrites(
             val instruction: Instruction,
             val variable: CallableDescriptor,
             val bindings: CallBindings? = null,
+            val element: KtExpression? = null,
         ) : Incoming
 
         data class Entry(val body: Pseudocode, val variable: CallableDescriptor) : Incoming
@@ -42,15 +50,53 @@ internal class LocalReachingWrites(
     private val earlierEscapes = mutableMapOf<Instruction, Set<Instruction>>()
 
     fun before(instructions: List<Instruction>, variable: CallableDescriptor): Set<KtExpression> = buildSet {
-        val entries = instructions.flatMap { instruction ->
+        val correlated = instructions.filter { instruction ->
+            val invocations = sites.entries[instruction.owner].orEmpty()
+            invocations.isNotEmpty() && invocations.all { it.element != null } &&
+                sites.escapeSites[instruction.owner].orEmpty().isEmpty()
+        }
+        correlated.forEach { addAll(elementWrites(it, variable)) }
+        val ordinary = instructions - correlated.toSet()
+        val entries = ordinary.flatMap { instruction ->
             listOf(Incoming.Entry(instruction.owner, variable)) +
                 instruction.predecessors().map { Incoming.After(it, variable) }
         }
         val facts = entries.zip(definitions.resolve(entries)).toMap()
-        instructions.forEach { instruction ->
+        ordinary.forEach { instruction ->
             val relative = before(Incoming.After(instruction, variable)) { facts.getValue(it) }
             addAll(facts.getValue(Incoming.Entry(instruction.owner, variable)).followedBy(relative).writes)
         }
+    }
+
+    private fun elementWrites(instruction: Instruction, variable: CallableDescriptor): Set<KtExpression> =
+        sites.entries[instruction.owner].orEmpty().flatMap { invocation ->
+            val access = Incoming.After(instruction, variable, element = invocation.element)
+            val call = Incoming.After(invocation.site, variable)
+            val before = definitions.resolve(predecessors(access)).fold(UNREACHABLE, WriteEffect::plus)
+            val at = definitions.resolve(listOf(Incoming.Entry(call.instruction.owner, variable)) + predecessors(call))
+            val available = at.firstOrNull()?.followedBy(at.drop(1).fold(UNREACHABLE, WriteEffect::plus)) ?: UNREACHABLE
+            val prior = scheduleWrites(invocation.before, call)
+            available.followedBy(prior).followedBy(before).writes
+        }.toSet()
+
+    private fun scheduleWrites(schedule: CallbackSchedule<Pseudocode>, call: Incoming.After): WriteEffect {
+        val inputs = sites.inputsFor(schedule)
+        val initial = inputs.associateWith { binding ->
+            val access = call.copy(variable = binding)
+            val prior = definitions.resolve(predecessors(access)).fold(UNREACHABLE, WriteEffect::plus)
+            val entry = definitions.resolve(listOf(Incoming.Entry(call.instruction.owner, binding))).singleOrNull()
+            entry?.run { followedBy(prior).writes }.orEmpty()
+        }
+        val reducer = CallEffects(sites) { invocation, variable, bindings ->
+            val exit = Incoming.After(
+                instruction = invocation.body.exitInstruction,
+                variable = variable,
+                bindings = bindings,
+                element = invocation.element,
+            )
+            definitions.resolve(listOf(exit)).singleOrNull() ?: UNREACHABLE
+        }
+        return reducer.apply(schedule, call.variable, initial)
     }
 
     private fun incoming(node: Incoming, fact: FlowFacts<Incoming, WriteEffect>): WriteEffect = when (node) {
@@ -98,17 +144,20 @@ internal class LocalReachingWrites(
         val inputs = schedule?.let(sites::inputsFor).orEmpty()
         return if (schedule == null || inputs.isEmpty()) {
             schedule.effect(
-                invoke = { fact[Incoming.After(it.exitInstruction, node.variable, emptyMap())] },
+                invoke = { invocation -> fact[invocation.exit(node.variable, emptyMap())] },
                 then = WriteEffect::followedBy,
             )
         } else {
             val initial = inputs.associateWith { actualWrites(node.copy(variable = it), fact) }
-            val reducer = CallEffects(sites) { callee, variable, bindings ->
-                fact[Incoming.After(callee.exitInstruction, variable, bindings)]
+            val reducer = CallEffects(sites) { invocation, variable, bindings ->
+                fact[invocation.exit(variable, bindings)]
             }
             reducer.apply(schedule, node.variable, initial)
         }
     }
+
+    private fun CallbackSchedule.Invoke<Pseudocode>.exit(variable: CallableDescriptor, bindings: CallBindings) =
+        Incoming.After(instruction = body.exitInstruction, variable = variable, bindings = bindings, element = element)
 
     private fun actualWrites(node: Incoming.After, fact: FlowFacts<Incoming, WriteEffect>): Set<KtExpression> {
         val reaching = before(node, fact)
@@ -122,9 +171,11 @@ internal class LocalReachingWrites(
     }
 
     private fun before(node: Incoming.After, fact: FlowFacts<Incoming, WriteEffect>): WriteEffect =
-        node.instruction.predecessors().fold(UNREACHABLE) { result, previous ->
-            result + fact[node.copy(instruction = previous)]
-        }
+        predecessors(node).fold(UNREACHABLE) { result, previous -> result + fact[previous] }
+
+    private fun predecessors(node: Incoming.After): List<Incoming.After> = node.instruction.predecessors()
+        .filter { previous -> previous.allowsElement(node.instruction, node.element, context) }
+        .map { node.copy(instruction = it) }
 
     private fun entryWrites(node: Incoming.Entry, fact: FlowFacts<Incoming, WriteEffect>): WriteEffect {
         val (body, variable) = node
@@ -227,11 +278,48 @@ internal class LocalReachingWrites(
     private fun CallbackSchedule<Pseudocode>?.futureEffect(
         variable: CallableDescriptor,
         fact: FlowFacts<Subsequent, WriteEffect>,
-    ): WriteEffect = effect({ fact[Subsequent.Before(it.enterInstruction, variable)] }, WriteEffect::thenCollect)
+    ): WriteEffect = effect({ fact[Subsequent.Before(it.body.enterInstruction, variable)] }, WriteEffect::thenCollect)
 }
 
 private fun CallbackSchedule<Pseudocode>?.exits(): List<Pair<Instruction, Boolean>> =
     this?.invokedBodies().orEmpty().map { it.exitInstruction to true }
+
+// Only prune a branch when a modeled literal emission fixes its integer comparison.
+private fun Instruction.allowsElement(next: Instruction, element: KtExpression?, context: BindingContext): Boolean {
+    val jump = this as? ConditionalJumpInstruction ?: return true
+    val value = element?.integerValue(context)
+    val function = owner.correspondingElement as? KtFunction
+    val descriptor = function?.let { context[BindingContext.FUNCTION, it] }
+    val parameter = descriptor?.run { valueParameters.lastOrNull() }
+    val condition = when (val source = jump.element) {
+        is KtIfExpression -> source.condition
+        is KtExpression -> source
+        else -> null
+    }
+    val isTaken = if (value != null && parameter != null) {
+        condition?.compareElement(parameter, value, context)
+    } else {
+        null
+    }
+    return isTaken == null || next == if (isTaken) jump.nextOnTrue else jump.nextOnFalse
+}
+
+private fun KtExpression.compareElement(parameter: VariableDescriptor, value: Int, context: BindingContext): Boolean? {
+    val comparison = KtPsiUtil.deparenthesize(this) as? KtBinaryExpression
+    fun operand(expression: KtExpression?): Int? {
+        val read = KtPsiUtil.deparenthesize(expression)
+        val variable = (read as? KtNameReferenceExpression)?.referencedVariable(context)
+        return if (variable?.original == parameter.original) value else read?.integerValue(context)
+    }
+    val left = operand(comparison?.left)
+    val right = operand(comparison?.right)
+    return when {
+        left == null || right == null -> null
+        comparison?.operationToken == KtTokens.EQEQ -> left == right
+        comparison?.operationToken == KtTokens.EXCLEQ -> left != right
+        else -> null
+    }
+}
 
 private fun Instruction.predecessors(): List<Instruction> = previousInstructions.filter { it.owner == owner }
 private fun Instruction.successors(): List<Instruction> = nextInstructions.filter { it.owner == owner }
@@ -258,12 +346,12 @@ private fun WriteEffect.thenCollect(next: WriteEffect): WriteEffect =
     if (hasPass) WriteEffect(writes + next.writes, next.hasPass) else this
 
 private fun CallbackSchedule<Pseudocode>?.effect(
-    invoke: (Pseudocode) -> WriteEffect,
+    invoke: (CallbackSchedule.Invoke<Pseudocode>) -> WriteEffect,
     then: (WriteEffect, WriteEffect) -> WriteEffect,
 ): WriteEffect = this?.fold(
     skip = PASS,
     pending = UNREACHABLE,
-    invoke = { invoke(it.body) },
+    invoke = invoke,
     choice = { it.fold(UNREACHABLE, WriteEffect::plus) },
     chain = then,
     repeat = { PASS + it },
