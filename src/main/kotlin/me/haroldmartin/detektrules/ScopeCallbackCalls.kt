@@ -43,7 +43,7 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
                 blockTransfers(listOf(values.node(expression)), arguments.lastOrNull(), null)
             }
             name in COLLECTION_DESTINATIONS -> {
-                destinationTransfers(expression = expression, call = call, receiver = receiver, arguments = arguments)
+                destinationTransfers(expression, call, receiver)
             }
             name in SCOPE_FUNCTIONS -> {
                 scopeTransfers(expression = expression, name = name, receiver = receiver, arguments = arguments)
@@ -75,19 +75,37 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
         expression: KtExpression,
         call: ResolvedCall<*>,
         receiver: List<CallbackValue>,
-        arguments: List<KtExpression>,
     ): Sequence<Transfer> {
-        val target = arguments.firstOrNull()?.let(values::node) ?: return emptySequence()
-        val terminal = call.callbackName.substringAfterLast('.')
-        val newValues = when {
-            terminal.startsWith("map") -> arguments.getOrNull(1)?.let(sources::functions).orEmpty()
-                .filterIsInstance<KtDeclarationWithBody>()
-                .flatMap { it.resultExpressions(context) }
-                .map(values::node)
-            terminal == "toCollection" -> sources.collectedValues(call)?.expressions.orEmpty().map(values::node)
-            else -> receiver
+        val target = call.destination()?.let(values::node) ?: return emptySequence()
+        val output = sources.destinationValues(call, expression)
+        val name = call.callbackName.substringAfterLast('.')
+        val mapper = call.argumentAt(1).takeIf { name in DESTINATION_MAPPERS }
+        val available = call.expressionReceiver?.let { sources.collectionValues(it, expression) }
+        val input = available?.takeIf { it.hasUnknownElements || it.expressions.isNotEmpty() }
+        val bindings = if (mapper != null && input != null) {
+            mapperBindings(mapper = mapper, name = name, input = input, receiver = receiver)
+        } else {
+            emptySequence()
         }
-        return bind(target, values.node(expression)) + newValues.asSequence().flatMap { store(it, target, null) }
+        val candidates = (output.expressions + output.nestedExpressions).map(values::node)
+        val fallback = receiver.takeIf { output.hasUnknownElements }.orEmpty()
+        return bind(target, values.node(expression)) + bindings +
+            (candidates + fallback).asSequence().flatMap { store(it, target, null) }
+    }
+
+    private fun mapperBindings(
+        mapper: KtExpression,
+        name: String,
+        input: MaterializedSequenceValues,
+        receiver: List<CallbackValue>,
+    ): Sequence<Transfer> {
+        val position = if (name.startsWith("mapIndexed")) 1 else 0
+        val elements = input.expressions.map(values::node) + receiver.map(::Contents)
+        return sources.functions(mapper).asSequence().flatMap { function ->
+            val descriptor = context[BindingContext.FUNCTION, function]
+            val target = descriptor?.valueParameters?.getOrNull(position)?.let { Slot(it.original) }
+            bindInputs(elements, target)
+        }
     }
 
     private fun scopeTransfers(

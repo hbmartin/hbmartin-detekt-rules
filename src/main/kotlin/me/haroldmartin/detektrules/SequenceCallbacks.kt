@@ -2,6 +2,13 @@
 
 package me.haroldmartin.detektrules
 
+import me.haroldmartin.detektrules.SequenceCallbacks.Output
+import me.haroldmartin.detektrules.SequenceCallbacks.PredicateResult
+import me.haroldmartin.detektrules.SequenceCallbacks.Producer
+import me.haroldmartin.detektrules.SequenceCallbacks.Step
+import org.jetbrains.kotlin.builtins.KotlinBuiltIns
+import org.jetbrains.kotlin.descriptors.TypeParameterDescriptor
+import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtBlockExpression
@@ -22,6 +29,7 @@ import org.jetbrains.kotlin.types.KotlinType
 import org.jetbrains.kotlin.types.TypeUtils
 import org.jetbrains.kotlin.types.checker.KotlinTypeChecker
 import org.jetbrains.kotlin.types.typeUtil.makeNotNullable
+import org.jetbrains.kotlin.types.typeUtil.replaceArgumentsWithStarProjections
 
 // Push each consumer to the point where its input is emitted. A nested producer has its own iteration.
 @Suppress("AvoidMutableCollections", "TooManyFunctions")
@@ -51,6 +59,7 @@ internal class SequenceCallbacks(
         data class Preserve(val schedule: SequenceSchedule, val isFilter: Boolean) : Step
         data class Distinct(val selector: SequenceSchedule, val isIdentityKey: Boolean) : Step
         data class FilterType(val type: KotlinType?) : Step
+        data class Predicate(val results: Set<PredicateResult>, val isInverted: Boolean) : Step
         data class Minus(val isSingle: Boolean, val values: Set<SequenceKey>?) : Step
         data class Group(val size: Int?, val stride: Int?, val hasPartialWindows: Boolean) : Step
         data class Transform(
@@ -71,6 +80,9 @@ internal class SequenceCallbacks(
     }
 
     internal data class Transformation(val invoke: SequenceSchedule, val results: Set<Output>)
+
+    internal data class PredicateResult(val expression: KtExpression, val input: VariableDescriptor?)
+
     private data class Read(val expression: KtExpression, val isPublication: Boolean = false)
     private data class IterationSite(val source: KtExpression, val use: Read)
 
@@ -79,6 +91,8 @@ internal class SequenceCallbacks(
     private val producers = mutableMapOf<IterationSite, Producer>()
     private val materialized = mutableMapOf<Materialization, MaterializedSequenceValues>()
     private val collecting = mutableSetOf<Materialization>()
+    private val destinationOutputs = mutableMapOf<IterationSite, MaterializedSequenceValues>()
+    private val resolvingDestinations = mutableSetOf<IterationSite>()
     private val building = mutableSetOf<IterationSite>()
 
     @Suppress("AvoidVarsExceptWithDelegate")
@@ -111,6 +125,66 @@ internal class SequenceCallbacks(
     fun publishedValues(expression: KtExpression, use: KtExpression): MaterializedSequenceValues =
         collect(expression, null, Read(use, isPublication = true))
 
+    fun destinationValues(call: ResolvedCall<*>, use: KtExpression): MaterializedSequenceValues {
+        val expression = call.call.callElement as? KtExpression
+        val source = call.expressionReceiver
+        if (expression == null || source == null) {
+            return MaterializedSequenceValues(emptySet(), hasUnresolvedInput = true)
+        }
+        val site = IterationSite(expression, Read(use))
+        return destinationOutputs[site] ?: if (resolvingDestinations.add(site)) {
+            try {
+                val before = materializationCutoffs
+                val output = destinationOutput(call, source, site.use)
+                if (materializationCutoffs == before) destinationOutputs[site] = output
+                output
+            } finally {
+                resolvingDestinations.remove(site)
+            }
+        } else {
+            materializationCutoffs++
+            MaterializedSequenceValues(emptySet(), hasUnresolvedInput = false, hasUnknownOutput = true)
+        }
+    }
+
+    private fun destinationOutput(call: ResolvedCall<*>, source: KtExpression, read: Read): MaterializedSequenceValues {
+        val step = destinationStep(call)
+        return if (step == null) {
+            collect(source, null, read)
+        } else {
+            val upstream = producer(source, read)
+            val compiler = SequenceScheduleCompiler(context, schedules) { producer(it, read) }
+            val output = compiler.compile(Producer.Stage(upstream, step), Step.Collect, StreamIteration.EXHAUSTIVE)
+                .materialized
+            val ordered = upstream.exactElements()?.let { order -> destinationOrder(step, order, context) }
+            val empty = emptyList<KtExpression>().takeIf { output.expressions.isEmpty() && !output.hasUnknownElements }
+            output.copy(ordered = ordered ?: empty)
+        }
+    }
+
+    private fun destinationStep(call: ResolvedCall<*>): Step? {
+        val name = call.callbackName.substringAfterLast('.')
+        val targets = call.argumentAt(1)?.takeIf { name in DESTINATION_MAPPERS || name in DESTINATION_PREDICATES }
+            ?.let(functions)
+            ?: UNKNOWN_TARGET
+        return when {
+            name in DESTINATION_MAPPERS -> mapper(targets, "kotlin.sequences." + name.removeSuffix("To"))
+            name in DESTINATION_PREDICATES -> predicate(targets, name == "filterNotTo")
+            name == "filterIsInstanceTo" -> Step.FilterType(call.typeArguments.values.singleOrNull())
+            else -> null
+        }
+    }
+
+    private fun predicate(targets: CallbackTargets, inverted: Boolean): Step.Predicate {
+        val results = targets.functions.flatMap { function ->
+            val parameter = context[BindingContext.FUNCTION, function]?.run { valueParameters.singleOrNull() }
+            (function as? KtDeclarationWithBody)?.resultExpressions(context).orEmpty()
+                .flatMap(::outputExpressions)
+                .map { PredicateResult(it, parameter) }
+        }.toSet()
+        return Step.Predicate(results.takeUnless { targets.hasUnknown }.orEmpty(), inverted)
+    }
+
     private fun collect(expression: KtExpression, take: Int?, use: Read): MaterializedSequenceValues {
         val key = Materialization(IterationSite(expression.unwrapped(), use), take)
         return materialized[key] ?: if (collecting.add(key)) {
@@ -123,8 +197,8 @@ internal class SequenceCallbacks(
                     take = take,
                     use = use,
                 ).materialized
-                val ordered = producer(expression, use).exactElements()
-                val values = result.copy(ordered = if (take == null) ordered else ordered?.take(take.coerceAtLeast(0)))
+                val ordered = producer(expression, use).exactElements(take)
+                val values = result.copy(ordered = ordered)
                 if (materializationCutoffs == before) materialized[key] = values
                 values
             } finally {
@@ -160,14 +234,14 @@ internal class SequenceCallbacks(
             .copy(producerPlans = producerPlans - before)
     }
 
-    private data class Plan(val call: ResolvedCall<*>?, val sources: List<KtExpression>)
+    private data class Plan(val call: ResolvedCall<*>?, val sources: List<IterationSite>)
 
     private fun producer(expression: KtExpression, use: Read): Producer {
         val source = expression.unwrapped()
         val site = IterationSite(source, use)
         return producers[site] ?: if (building.add(site)) {
             try {
-                buildProducer(source, use)
+                buildProducer(site)
             } finally {
                 building.remove(site)
             }
@@ -177,32 +251,29 @@ internal class SequenceCallbacks(
         }
     }
 
-    private fun buildProducer(source: KtExpression, use: Read): Producer {
+    private fun buildProducer(root: IterationSite): Producer {
         val before = materializationCutoffs
-        val plans = mutableMapOf<KtExpression, Plan>()
-        val graph = ProducerDependencies(source) { expression ->
-            val site = IterationSite(expression, use)
-            if (site in producers || expression != source && site in building) {
+        val plans = mutableMapOf<IterationSite, Plan>()
+        val graph = ProducerDependencies(root) { site ->
+            if (site in producers || site != root && site in building) {
                 emptyList()
             } else {
                 producerPlans++
-                plan(expression).also { plans[expression] = it }.sources
+                plan(site).also { plans[site] = it }.sources
             }
         }
-        val results = mutableMapOf<KtExpression, Producer>()
+        val results = mutableMapOf<IterationSite, Producer>()
         graph.components.forEach { group ->
-            val lowered = group.map { resultAt(IterationSite(it, use), plans[it], results) }
+            val lowered = group.map { resultAt(it, plans[it], results) }
             val isCyclic = group.size > 1 || plans[group.singleOrNull()]?.sources.orEmpty().any { it in group }
             val summary = Producer.Cyclic(lowered.distinct()).takeIf { isCyclic }
             group.zip(lowered).forEach { (input, value) -> results[input] = summary ?: value }
         }
-        if (materializationCutoffs == before) {
-            results.forEach { (input, result) -> producers[IterationSite(input, use)] = result }
-        }
-        return results.getValue(source)
+        if (materializationCutoffs == before) producers.putAll(results)
+        return results.getValue(root)
     }
 
-    private fun resultAt(site: IterationSite, plan: Plan?, results: Map<KtExpression, Producer>): Producer {
+    private fun resultAt(site: IterationSite, plan: Plan?, results: Map<IterationSite, Producer>): Producer {
         return producers[site] ?: if (plan != null) {
             lower(plan, site.use, plan.sources.map { results[it] ?: Producer.Unknown })
         } else {
@@ -211,7 +282,8 @@ internal class SequenceCallbacks(
         }
     }
 
-    private fun plan(source: KtExpression): Plan {
+    private fun plan(site: IterationSite): Plan {
+        val (source, use) = site
         val call = when (source) {
             is KtCallExpression -> source.getResolvedCall(context)
             is KtBinaryExpression -> source.operationReference.getResolvedCall(context)
@@ -231,7 +303,7 @@ internal class SequenceCallbacks(
                 listOfNotNull(call.expressionReceiver, call.arguments().singleOrNull().takeIf { call.hasBulkOperand() })
             }
             call.callbackName in COLLECTION_DESTINATIONS -> {
-                listOfNotNull(call.arguments().firstOrNull())
+                listOfNotNull(call.destination())
             }
             call.callbackName in COLLECTION_RECEIVER_RESULTS -> {
                 listOfNotNull(call.expressionReceiver)
@@ -243,7 +315,8 @@ internal class SequenceCallbacks(
                 inputs(source)
             }
         }
-        return Plan(call, dependencies.map { it.unwrapped() })
+        val read = if (call?.callbackName in COLLECTION_CONCATENATIONS) Read(source) else use
+        return Plan(call, dependencies.map { IterationSite(it.unwrapped(), read) })
     }
 
     private fun lower(plan: Plan, use: Read, sources: List<Producer>): Producer {
@@ -269,18 +342,18 @@ internal class SequenceCallbacks(
 
     private fun concatenate(call: ResolvedCall<*>, sources: List<Producer>): Producer {
         val element = call.arguments().singleOrNull()
-        val parts = when {
-            call.eagerSequenceArguments().isNotEmpty() && sources.size == 2 -> {
-                sources.take(1) + sources.drop(1).map { Producer.Snapshot(it) }
-            }
-            call.hasBulkOperand() -> {
-                sources
-            }
-            else -> {
-                sources + Producer.Values(listOf(Element(element, isSpread = false)))
-            }
+        val parts = if (call.hasBulkOperand()) {
+            sources
+        } else {
+            sources + Producer.Values(listOf(Element(element, isSpread = false)))
         }
-        return Producer.Concatenated(parts)
+        val joined = Producer.Concatenated(parts)
+        val result = if (call.resultingDescriptor.returnType?.isOrExtendsAnyOf(SET_RESULT_TYPES) == true) {
+            Producer.Stage(joined, Step.Distinct(CallbackSchedule.Skip, isIdentityKey = true))
+        } else {
+            joined
+        }
+        return Producer.Snapshot(result)
     }
 
     private fun ResolvedCall<*>.hasBulkOperand(): Boolean =
@@ -448,9 +521,6 @@ internal class SequenceCallbacks(
             .mapNotNull { it.getArgumentExpression() }
     }
 
-    private fun ResolvedCall<*>.argumentAt(index: Int): KtExpression? =
-        valueArgumentsByIndex?.getOrNull(index)?.arguments?.singleOrNull()?.getArgumentExpression()
-
     private fun transform(body: KtFunction, name: String): Transformation {
         val inputPosition = if (name in INDEXED_TRANSFORM) 1 else 0
         val parameter = context[BindingContext.FUNCTION, body]?.run { valueParameters.getOrNull(inputPosition) }
@@ -491,6 +561,54 @@ internal class SequenceCallbacks(
     }
 }
 
+internal fun Step.Predicate.accepts(value: KtExpression?, context: BindingContext): Boolean? =
+    results.map { it.matches(value, context) }.distinct().singleOrNull()?.let { it != isInverted }
+
+private fun PredicateResult.matches(value: KtExpression?, context: BindingContext): Boolean? {
+    val isConstant = expression.sequenceKey(context)?.value as? Boolean
+    val parameter = input
+    if (isConstant != null || parameter == null) return isConstant
+    val read = (expression as? KtNameReferenceExpression)?.referencedVariable(context)
+    return if (read?.original == parameter.original) {
+        value?.sequenceKey(context)?.value as? Boolean
+    } else {
+        value?.integerValue(context)?.let { expression.compareElement(parameter, it, context) }
+    }
+}
+
+private fun destinationOrder(step: Step, order: List<KtExpression>, context: BindingContext): List<KtExpression>? {
+    val outcomes = order.map { value ->
+        when (step) {
+            is Step.Transform -> exactMappedValue(step, value, context)
+            is Step.FilterType -> selected(value.matchesType(step.type, context), value)
+            is Step.Predicate -> selected(step.accepts(value, context), value)
+            is Step.Action, Step.Collect, is Step.Distinct, Step.Flatten, is Step.Group, is Step.Minus,
+            is Step.Preserve, is Step.Take,
+            -> Output.Unknown
+        }
+    }
+    return outcomes.filterIsInstance<Output.Value>().map { it.expression }
+        .takeIf { outcomes.none { outcome -> outcome == Output.Unknown } }
+}
+
+private fun selected(accept: Boolean?, value: KtExpression): Output = when (accept) {
+    true -> Output.Value(value)
+    false -> Output.Dropped
+    null -> Output.Unknown
+}
+
+private fun exactMappedValue(step: Step.Transform, value: KtExpression, context: BindingContext): Output {
+    val output = step.alternatives.flatMap { it.results }.distinct().singleOrNull() ?: Output.Unknown
+    val mapped = if (output == Output.Input) Output.Value(value) else output
+    val result = (mapped as? Output.Value)?.expression
+    return when {
+        !step.isNullDropping || result == null -> mapped
+        result.isNullLiteral() -> Output.Dropped
+        result.mayBeNull(context) -> Output.Unknown
+        else -> mapped
+    }
+}
+
 private fun KtExpression.unwrapped(): KtExpression = KtPsiUtil.deparenthesize(this) ?: this
 
 internal fun KtExpression.isNullLiteral(): Boolean {
@@ -517,16 +635,53 @@ internal fun KtExpression?.mayBeNull(context: BindingContext): Boolean =
 
 internal fun KtExpression?.matchesType(target: KotlinType?, context: BindingContext): Boolean? {
     val actual = this?.getType(context)
+    val typeParameter = target?.run { constructor.declarationDescriptor } as? TypeParameterDescriptor
+    return when {
+        actual == null || target == null -> {
+            null
+        }
+        this.isNullLiteral() -> {
+            TypeUtils.isNullableType(target).takeIf { !it || typeParameter == null }
+        }
+        KotlinTypeChecker.DEFAULT.isSubtypeOf(actual, target) -> {
+            true
+        }
+        typeParameter != null -> {
+            false.takeIf { typeParameter.upperBounds.any { bound -> actual.runtimeMatch(bound) == false } }
+        }
+        else -> {
+            val isNullable = TypeUtils.isNullableType(actual)
+            val isNullAllowed = TypeUtils.isNullableType(target)
+            val isClassMatch = actual.runtimeMatch(target)
+            isClassMatch.takeIf { !isNullable || isClassMatch == isNullAllowed }
+        }
+    }
+}
+
+private fun KotlinType.runtimeMatch(target: KotlinType): Boolean? {
+    val actual = makeNotNullable()
+    val expected = target.makeNotNullable()
     val checker = KotlinTypeChecker.DEFAULT
     return when {
-        actual == null || target == null -> null
-        this.isNullLiteral() -> TypeUtils.isNullableType(target)
-        checker.isSubtypeOf(actual, target) -> true
-        checker.isSubtypeOf(actual.makeNotNullable(), target.makeNotNullable()) -> null
-        TypeUtils.isNullableType(actual) && TypeUtils.isNullableType(target) -> null
-        actual.constructor.isFinal || target.constructor.isFinal &&
-            !checker.isSubtypeOf(target.makeNotNullable(), actual.makeNotNullable()) -> false
-        else -> null
+        actual.constructor.declarationDescriptor is TypeParameterDescriptor ||
+            expected.constructor.declarationDescriptor is TypeParameterDescriptor -> {
+            null
+        }
+        KotlinBuiltIns.isArray(actual) && KotlinBuiltIns.isArray(expected) -> {
+            val actualElement = actual.arguments.singleOrNull()?.takeUnless { it.isStarProjection }?.type
+            val expectedElement = expected.arguments.singleOrNull()?.takeUnless { it.isStarProjection }?.type
+            if (expectedElement == null) true else actualElement?.runtimeMatch(expectedElement)
+        }
+        else -> {
+            val erased = actual.replaceArgumentsWithStarProjections()
+            val erasedTarget = expected.replaceArgumentsWithStarProjections()
+            when {
+                checker.isSubtypeOf(erased, erasedTarget) -> true
+                erased.constructor.isFinal || erasedTarget.constructor.isFinal &&
+                    !checker.isSubtypeOf(erasedTarget, erased) -> false
+                else -> null
+            }
+        }
     }
 }
 
@@ -552,26 +707,66 @@ internal data class MaterializedSequenceValues(
     val hasUnknownElements get() = hasUnresolvedInput || hasUnknownOutput
 }
 
-private fun SequenceCallbacks.Producer.exactElements(): List<KtExpression>? = when (this) {
-    is SequenceCallbacks.Producer.Values -> {
-        val known = elements.mapNotNull { element ->
-            element.expression.takeUnless { element.isSpread || element.isOptional }
+private data class PrefixRead(val producer: SequenceCallbacks.Producer, val limit: Int)
+private data class ExactPrefix(val elements: List<KtExpression>, val isComplete: Boolean)
+
+// Traverse only the positions that the caller can retain, even when operands share a producer.
+@Suppress("AvoidMutableCollections")
+private fun Producer.exactElements(take: Int? = null): List<KtExpression>? {
+    val requested = take?.coerceAtLeast(0)
+    val limit = requested?.coerceAtMost(MAX_TRACKED_POSITIONS) ?: MAX_TRACKED_POSITIONS
+    val cache = mutableMapOf<PrefixRead, ExactPrefix?>()
+    val read = DeepRecursiveFunction<PrefixRead, ExactPrefix?> { query ->
+        if (query in cache) cache[query] else readPrefix(query).also { cache[query] = it }
+    }
+    return if (limit == 0) {
+        emptyList()
+    } else {
+        read(PrefixRead(this, limit))
+            ?.takeIf { it.isComplete || requested == it.elements.size }
+            ?.elements
+    }
+}
+
+private suspend fun DeepRecursiveScope<PrefixRead, ExactPrefix?>.readPrefix(query: PrefixRead): ExactPrefix? {
+    val (producer, left) = query
+    return when (producer) {
+        is Producer.Values -> {
+            val known = producer.elements.take(left).mapNotNull { element ->
+                element.expression.takeUnless { element.isSpread || element.isOptional }
+            }
+            ExactPrefix(known, producer.elements.size <= left)
+                .takeIf { !producer.isMutable && known.size == minOf(left, producer.elements.size) }
         }
-        known.takeIf { !isMutable && it.size == elements.size }
+        is Producer.Concatenated -> {
+            val empty: ExactPrefix? = ExactPrefix(emptyList(), isComplete = true)
+            producer.inputs.fold(empty) { prefix, input ->
+                extendPrefix(prefix, input, left)
+            }
+        }
+        is Producer.Snapshot -> {
+            callRecursive(PrefixRead(producer.upstream, left))
+        }
+        is Producer.Alternatives, is Producer.Buffer, is Producer.Cyclic,
+        is Producer.Prefetch, is Producer.Stage, Producer.Unknown,
+        -> {
+            null
+        }
     }
-    is SequenceCallbacks.Producer.Concatenated -> {
-        val parts = inputs.map { it.exactElements() }
-        parts.filterNotNull().flatten().takeIf { parts.none { part -> part == null } }
-    }
-    is SequenceCallbacks.Producer.Alternatives,
-    is SequenceCallbacks.Producer.Cyclic,
-    is SequenceCallbacks.Producer.Stage,
-    is SequenceCallbacks.Producer.Buffer,
-    is SequenceCallbacks.Producer.Prefetch,
-    is SequenceCallbacks.Producer.Snapshot,
-    SequenceCallbacks.Producer.Unknown,
-    -> {
-        null
+}
+
+private suspend fun DeepRecursiveScope<PrefixRead, ExactPrefix?>.extendPrefix(
+    prefix: ExactPrefix?,
+    input: Producer,
+    limit: Int,
+): ExactPrefix? {
+    if (prefix == null || !prefix.isComplete) return prefix
+    val remaining = limit - prefix.elements.size
+    val part = callRecursive(PrefixRead(input, remaining))
+    return if (part == null) {
+        prefix.copy(isComplete = false).takeIf { remaining == 0 }
+    } else {
+        ExactPrefix(prefix.elements + part.elements, part.isComplete)
     }
 }
 
@@ -588,11 +783,14 @@ private fun CollectionContents.producer(): SequenceCallbacks.Producer.Values {
 
 internal typealias SequenceSchedule = CallbackSchedule<KtFunction>
 
+private val SET_RESULT_TYPES = setOf("kotlin.collections.Set")
 private const val COLLECTION_PLUS = "kotlin.collections.plus"
 private const val ARRAY_TYPE = "kotlin.Array"
 internal const val BUILD_LIST = "kotlin.collections.buildList"
 internal val COLLECTION_CONCATENATIONS = setOf(COLLECTION_PLUS, "kotlin.collections.plusElement")
 internal val COLLECTION_RECEIVER_RESULTS = setOf("kotlin.apply", "kotlin.also")
+internal val DESTINATION_MAPPERS = setOf("mapTo", "mapIndexedTo", "mapNotNullTo", "mapIndexedNotNullTo")
+private val DESTINATION_PREDICATES = setOf("filterTo", "filterNotTo")
 private val BASE_COLLECTION_DESTINATIONS = setOf(
     "kotlin.collections.mapTo",
     "kotlin.collections.mapIndexedTo",
@@ -685,9 +883,12 @@ internal val ResolvedCall<*>.isEagerSequenceConcatenation: Boolean
     get() = callbackName == COLLECTION_PLUS && eagerSequenceArguments().isNotEmpty()
 
 internal val ResolvedCall<*>.isExhaustiveSequenceConsumption: Boolean
-    get() = callbackName in COLLECTION_TRANSFORMS || eagerSequenceArguments().isNotEmpty()
+    get() = callbackName in COLLECTION_DESTINATIONS || callbackName in EXHAUSTIVE_TERMINALS ||
+        eagerSequenceArguments().isNotEmpty()
 
-internal val COLLECTION_TRANSFORMS = setOf("mapTo", "mapIndexedTo", "mapNotNullTo", "mapIndexedNotNullTo")
+private val EXHAUSTIVE_TERMINALS = sequenceNames("toList", "toMutableList", "toSet", "toMutableSet", "toHashSet")
+
+internal val COLLECTION_TRANSFORMS = DESTINATION_MAPPERS
     .map { "kotlin.sequences.$it" }
     .toSet()
 

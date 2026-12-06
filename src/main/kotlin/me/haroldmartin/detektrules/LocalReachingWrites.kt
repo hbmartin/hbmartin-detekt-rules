@@ -307,7 +307,7 @@ internal fun Instruction.allowsElement(next: Instruction, element: KtExpression?
     return isTaken == null || next == if (isTaken) jump.nextOnTrue else jump.nextOnFalse
 }
 
-private fun KtExpression.compareElement(parameter: VariableDescriptor, value: Int, context: BindingContext): Boolean? {
+internal fun KtExpression.compareElement(parameter: VariableDescriptor, value: Int, context: BindingContext): Boolean? {
     val comparison = KtPsiUtil.deparenthesize(this) as? KtBinaryExpression
     fun operand(expression: KtExpression?): Int? {
         val read = KtPsiUtil.deparenthesize(expression)
@@ -348,7 +348,7 @@ internal fun WriteEffect.followedBy(next: WriteEffect): WriteEffect = if (isReac
 private fun WriteEffect.thenCollect(next: WriteEffect): WriteEffect =
     if (hasPass) WriteEffect(writes + next.writes, next.hasPass) else this
 
-private fun CallbackSchedule<Pseudocode>?.effect(
+internal fun CallbackSchedule<Pseudocode>?.effect(
     invoke: (CallbackSchedule.Invoke<Pseudocode>) -> WriteEffect,
     then: (WriteEffect, WriteEffect) -> WriteEffect,
 ): WriteEffect = this?.fold(

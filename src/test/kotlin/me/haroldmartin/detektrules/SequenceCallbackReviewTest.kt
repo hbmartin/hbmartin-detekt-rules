@@ -431,6 +431,106 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         result.schedule.observations() shouldBe setOf(1)
     }
 
+    @Test
+    fun `bounds ordered materialization of shared concatenations`() {
+        val fixture = buildString {
+            appendLine("val item0 = listOf(1)")
+            (1..30).forEach { level ->
+                appendLine("val item$level = item${level - 1} + item${level - 1}")
+            }
+            appendLine("val stage = item30 + listOf(2)")
+        }
+        val prefix = compile(fixture, collect = true, limit = 1).materialized
+        prefix.ordered?.map { it.text } shouldBe listOf("1")
+        prefix.expressions.map { it.text }.toSet() shouldBe setOf("1")
+        val full = compile(fixture, collect = true).materialized
+        full.ordered shouldBe null
+        full.expressions.map { it.text }.toSet() shouldBe setOf("1", "2")
+    }
+
+    @Test
+    fun `bounds distinct demand states while preserving a small take`() {
+        val values = (1..30).joinToString()
+        val source = "sequenceOf($values).filter { opaque() }.distinct()"
+        val declarations = "fun opaque() = kotlin.random.Random.nextBoolean()\nfun observe(item: Int) = Unit"
+        val full = compile("$declarations\nval stage = $source", collect = true)
+        (full.requests < 10_000) shouldBe true
+        full.materialized.expressions.mapNotNull { it.text.toIntOrNull() }.toSet() shouldBe (1..30).toSet()
+        val capped = compile("$declarations\nval stage = $source.take(2).onEach(::observe)")
+        (capped.requests < 10_000) shouldBe true
+        capped.schedule.observations() shouldBe setOf(0, 1, 2)
+    }
+
+    @Test
+    fun `scopes the state of an iterator to one traversal`() {
+        val cases = mapOf(
+            "sequenceOf(inner, inner).flatten().take(2)" to 2,
+            "sequenceOf(inner, inner).flatten().distinct().take(2)" to 1,
+            "sequenceOf(removed, removed).flatten().take(3)" to 2,
+            "sequenceOf(1, 1).sorted().minus(1).take(1)" to 1,
+            "sequenceOf(1).sorted().minus(1).take(1)" to 0,
+        )
+        cases.forEach { (operation, expected) ->
+            val source = """
+                fun observe(item: Int) = Unit
+                val inner = sequenceOf(1).distinct()
+                val removed = sequenceOf(1, 1).minus(1)
+                val stage = $operation.onEach(::observe)
+            """
+            compile(source).schedule.observations() shouldBe setOf(expected)
+        }
+    }
+
+    @Test
+    fun `flattens only members of emitted windows`() {
+        val cases = mapOf(
+            "sequenceOf(1, 2, 3, 4, 5).windowed(2, step = 3).flatten()" to setOf("1", "2", "4", "5"),
+            "sequenceOf(1, 2, 3, 4).windowed(3).flatten().take(4)" to setOf("1", "2", "3"),
+            "sequenceOf(1, 2, 3, 4).chunked(2).flatten().take(2)" to setOf("1", "2"),
+            "(if (flag) sequenceOf(1) else sequenceOf(2)).chunked(2).flatten()" to setOf("1", "2"),
+        )
+        cases.forEach { (operation, expected) ->
+            val source = "val flag = kotlin.random.Random.nextBoolean()\nval stage = $operation"
+            compile(source, collect = true).materialized.expressions.map { it.text }.toSet() shouldBe expected
+        }
+    }
+
+    @Test
+    fun `counts unique elements only for a set concatenation`() {
+        val set = compile("val stage = (setOf(1) + listOf(1, 2)).asSequence().take(2)", collect = true)
+        val list = compile("val stage = (listOf(1) + listOf(1, 2)).asSequence().take(2)", collect = true)
+        set.materialized.expressions.map { it.text }.toSet() shouldBe setOf("1", "2")
+        list.materialized.expressions.map { it.text }.toSet() shouldBe setOf("1")
+    }
+
+    @Test
+    fun `uses runtime classifiers for type filtering`() {
+        val fixture = """
+            class Box<T>(val value: T)
+            class TypeRegistry<T>(var handler: T? = null)
+            inline fun <reified T> reified() = TypeRegistry<(MutableList<Int>) -> Unit>().apply {
+                sequenceOf(1).filterIsInstance<T>().onEach {
+                    handler = { reifiedType: MutableList<Int> -> reifiedType.clear() }
+                }.toList()
+            }
+            fun erased() = TypeRegistry<(MutableList<Int>) -> Unit>().apply {
+                sequenceOf(Box(1)).filterIsInstance<Box<String>>().onEach {
+                    handler = { erasedType: MutableList<Int> -> erasedType.clear() }
+                }.toList()
+                sequenceOf(1).filterIsInstance<String>().onEach {
+                    handler = { disjoint: MutableList<Int> -> disjoint.clear() }
+                }.toList()
+                sequenceOf(arrayOf(1)).filterIsInstance<Array<String>>().onEach {
+                    handler = { wrongArray: MutableList<Int> -> wrongArray.clear() }
+                }.toList()
+                sequenceOf(arrayOf(1)).filterIsInstance<Array<Number>>().onEach {
+                    handler = { arrayType: MutableList<Int> -> arrayType.clear() }
+                }.toList()
+            }
+        """
+        names(fixture) shouldBe listOf("reifiedType", "erasedType", "arrayType")
+    }
+
     private fun SequenceSchedule.observations(): Set<Int> = fold(
         skip = setOf(0),
         pending = setOf(0),
@@ -444,6 +544,7 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         source: String,
         reconnect: Boolean = false,
         collect: Boolean = false,
+        limit: Int? = null,
     ): SequenceCallbacks.Compilation {
         val file = compileContentForTest(source)
         val context = env.getContextForPaths(listOf(file))
@@ -470,7 +571,7 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
             },
         )
         val result = sequence.analyze(checkNotNull(expression))
-        return if (collect) result.copy(materialized = sequence.collectedValues(expression, null)) else result
+        return if (collect) result.copy(materialized = sequence.collectedValues(expression, limit)) else result
     }
 
     private fun names(code: String): List<String?> =

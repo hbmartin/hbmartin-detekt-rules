@@ -326,6 +326,100 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
         names(code) shouldBe listOf("original")
     }
 
+    @Test
+    fun `reads both eager concatenation operands at the copy site`() {
+        val code = """
+            class Registry<T>(var handlers: List<T> = emptyList())
+            fun example() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val left = mutableListOf(1)
+                val right = mutableListOf(2)
+                val out = left + right.asSequence()
+                left.clear()
+                right.clear()
+                right.add(3)
+                var first: ((MutableList<Int>) -> Unit)? = null
+                var second: ((MutableList<Int>) -> Unit)? = null
+                var late: ((MutableList<Int>) -> Unit)? = null
+                out.asSequence().take(2).onEach {
+                    if (it == 1) first = { keptLeft: MutableList<Int> -> keptLeft.clear() }
+                    if (it == 2) second = { keptRight: MutableList<Int> -> keptRight.clear() }
+                    if (it == 3) late = { lateWrite: MutableList<Int> -> lateWrite.clear() }
+                }.toList()
+                handlers = listOfNotNull(first, second, late)
+            }
+        """
+        names(code) shouldBe listOf("keptLeft", "keptRight")
+    }
+
+    @Test
+    fun `carries view identity through scope receivers and destination calls`() {
+        val code = """
+            class Registry<T>(var handler: T? = null)
+            fun withView() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val q = mutableListOf<() -> Unit>({}, { handler = { viaWith: MutableList<Int> -> viaWith.clear() } })
+                with(q.subList(0, 1)) { clear() }
+                q.forEach { it() }
+            }
+            fun alsoView() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val q = mutableListOf<() -> Unit>({}, { handler = { viaAlso: MutableList<Int> -> viaAlso.clear() } })
+                q.subList(0, 1).also { it.clear() }
+                q.forEach { it() }
+            }
+            fun directClear() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val q = mutableListOf<() -> Unit>({ handler = { cleared: MutableList<Int> -> cleared.clear() } })
+                q.also { it.clear() }
+                q.forEach { it() }
+            }
+            fun destinationView() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val q = mutableListOf<() -> Unit>({})
+                val add = { handler = { insertedView: MutableList<Int> -> insertedView.clear() } }
+                listOf(add).toCollection(q.subList(0, 0))
+                for (action in q.take(1)) action()
+            }
+            fun directAppend() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val q = mutableListOf<() -> Unit>({ handler = { first: MutableList<Int> -> first.clear() } })
+                val add = { handler = { appended: MutableList<Int> -> appended.clear() } }
+                listOf(add).toCollection(q)
+                for (action in q.take(1)) action()
+            }
+        """
+        names(code) shouldBe listOf("viaWith", "viaAlso", "insertedView", "first")
+    }
+
+    @Test
+    fun `shares filtered mapped and returned destination values`() {
+        val code = """
+            class Registry<T>(var handler: T? = null)
+            fun example() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val q = mutableListOf<() -> Unit>()
+                emptySequence<Int>().mapTo(q) {
+                    { handler = { emptyMap: MutableList<Int> -> emptyMap.clear() } }
+                }
+                val rejected = { handler = { rejectedFilter: MutableList<Int> -> rejectedFilter.clear() } }
+                sequenceOf(rejected).filterTo(q) { false }
+                listOf(rejected).filterNotTo(q) { true }
+                q.forEach { it() }
+                val accepted = { handler = { acceptedFilter: MutableList<Int> -> acceptedFilter.clear() } }
+                listOf(accepted).filterNotTo(q) { false }
+                q.forEach { it() }
+                listOf(1).mapTo(transform = {
+                    { handler = { namedMap: MutableList<Int> -> namedMap.clear() } }
+                }, destination = q).forEach { it() }
+            }
+            fun emptyResult() =
+                emptySequence<Int>().mapTo(mutableListOf()) { { neverReturned: MutableList<Int> -> neverReturned.clear() } }
+            fun forwarded() =
+                ({ identity: MutableList<Int> -> identity.clear() } to 1).let { (callback, _) ->
+                    listOf(callback).mapTo(mutableListOf()) { it }
+                }
+            fun replaced() =
+                ({ discarded: MutableList<Int> -> discarded.clear() } to 1).let { (callback, _) ->
+                    listOf(callback).mapTo(mutableListOf()) { { replacement: MutableList<Int> -> replacement.clear() } }
+                }
+        """
+        names(code) shouldBe listOf("acceptedFilter", "namedMap", "identity", "replacement")
+    }
+
     private fun names(code: String): List<String?> =
         AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true")).compileAndLintWithContext(env, code)
             .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }

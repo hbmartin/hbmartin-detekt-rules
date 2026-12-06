@@ -100,6 +100,39 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
         names(code) shouldBe listOf("reachable")
     }
 
+    @Test
+    fun `follows only the effective hook calls of an exposed object`() {
+        val code = """
+            abstract class Hook {
+                open fun runHook() { run { perform() } }
+                protected abstract fun perform()
+                fun forward(other: Hook) { other.run { perform() } }
+                fun discarded() {
+                    val unused = { perform() }
+                }
+            }
+            class Registry<T>(var handler: T? = null, var hook: Hook? = null)
+            fun inherited() = Registry<(MutableList<Int>) -> Unit>().apply {
+                hook = object : Hook() {
+                    override fun perform() { handler = { reached: MutableList<Int> -> reached.clear() } }
+                }
+            }
+            fun hidden() = Registry<(MutableList<Int>) -> Unit>().apply {
+                hook = object : Hook() {
+                    override fun runHook() {}
+                    override fun perform() { handler = { unreachable: MutableList<Int> -> unreachable.clear() } }
+                }
+            }
+            fun explicitSuper() = Registry<(MutableList<Int>) -> Unit>().apply {
+                hook = object : Hook() {
+                    override fun runHook() { super.runHook() }
+                    override fun perform() { handler = { throughSuper: MutableList<Int> -> throughSuper.clear() } }
+                }
+            }
+        """
+        names(code) shouldBe listOf("reached", "throughSuper")
+    }
+
     private fun names(code: String): List<String?> =
         AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true")).compileAndLintWithContext(env, code)
             .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }

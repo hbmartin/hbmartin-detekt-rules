@@ -1,10 +1,18 @@
 package me.haroldmartin.detektrules
 
+import io.github.detekt.test.utils.compileContentForTest
 import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
 import io.gitlab.arturbosch.detekt.test.TestConfig
 import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
+import io.gitlab.arturbosch.detekt.test.getContextForPaths
 import io.kotest.matchers.shouldBe
+import org.jetbrains.kotlin.cfg.pseudocode.Pseudocode
+import org.jetbrains.kotlin.cfg.pseudocode.PseudocodeUtil
+import org.jetbrains.kotlin.cfg.pseudocode.instructions.eval.WriteValueInstruction
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
+import org.jetbrains.kotlin.config.languageVersionSettings
+import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameter
 import org.junit.jupiter.api.Test
 
@@ -124,6 +132,73 @@ internal class CallbackPublicationReviewTest(private val env: KotlinCoreEnvironm
         }
         """
         names(code) shouldBe listOf("inList", "inPair", "savedLocally", "survived", "beforeClear", "afterReset")
+    }
+
+    @Test
+    fun `reads slot effects from synchronous helpers`() {
+        val code = """
+            class Registry<T>(var handler: T? = null, var writer: (() -> Unit)? = null,
+                var reader: (() -> Unit)? = null)
+            fun install() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = {}
+                fun register() { writer = { current = { installed: MutableList<Int> -> installed.clear() } } }
+                register()
+                writer?.invoke()
+                writer = null
+                reader = { handler = current }
+            }
+            fun clear(flag: Boolean) = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = {}
+                fun clearWriter() { writer = null }
+                writer = { current = { cleared: MutableList<Int> -> cleared.clear() } }
+                clearWriter()
+                writer?.invoke()
+                writer = { current = { maybeCleared: MutableList<Int> -> maybeCleared.clear() } }
+                if (flag) clearWriter()
+                writer?.invoke()
+                writer = null
+                reader = { handler = current }
+            }
+        """
+        names(code) shouldBe listOf("installed", "maybeCleared")
+    }
+
+    @Test
+    fun `records the writer slot as the source of braced and unbraced copies`() {
+        val file = compileContentForTest(
+            """
+            class Registry(var writer: (() -> Unit)? = null, var backup: (() -> Unit)? = null)
+            fun example(flag: Boolean) = Registry().apply {
+                writer = {}
+                backup = if (flag) { writer } else null
+                backup = when (flag) { true -> { writer }; false -> null }
+                backup = if (flag) writer else null
+            }
+            """,
+        )
+        val owner = file.declarations.filterIsInstance<KtNamedFunction>().single()
+        val context = env.getContextForPaths(listOf(file))
+        val root = PseudocodeUtil.generatePseudocode(owner, context, env.configuration.languageVersionSettings)
+        val bodies = buildSet {
+            val walk = DeepRecursiveFunction<Pseudocode, Unit> { body ->
+                if (add(body)) body.localDeclarations.forEach { callRecursive(it.body) }
+            }
+            walk(root)
+        }
+        val instructions = bodies.flatMap { it.instructions }
+        val registration = CallbackRegistrations(
+            instructions = instructions,
+            bindingContext = context,
+            entries = emptyMap(),
+            escapes = emptyMap(),
+            calls = emptyMap(),
+        )
+        val copies = instructions.filterIsInstance<WriteValueInstruction>().filter {
+            (it.element as? KtBinaryExpression)?.left?.text == "backup"
+        }.map { write ->
+            registration.copyAt(write)?.sources?.filterIsInstance<CallbackSlot>()?.map { it.property.name.asString() }
+        }
+        copies shouldBe List(3) { listOf("writer") }
     }
 
     private fun names(code: String): List<String?> =

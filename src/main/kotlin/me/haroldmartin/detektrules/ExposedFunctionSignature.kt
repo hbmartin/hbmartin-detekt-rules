@@ -146,9 +146,13 @@ private fun KtExpression.discardsUnreached(value: KtExpression, flow: MutableVal
     }
     is KtQualifiedExpression -> {
         val selector = selectorExpression as? KtCallExpression
-        receiverExpression.isAncestor(value, strict = false) &&
+        val isReceiverDiscarded = receiverExpression.isAncestor(value, strict = false) &&
             selector?.returnsOnlyLambdaResult(flow.bindingContext) == true &&
             (selector.ignoresScopeReceiver(flow.bindingContext) || discardsPairComponent(value, selector, flow))
+        isReceiverDiscarded || selector?.hasEmptyDestinationInput(value, flow) == true
+    }
+    is KtCallExpression -> {
+        hasEmptyDestinationInput(value, flow)
     }
     is KtBinaryExpression -> {
         val operation = operationReference.getResolvedCall(flow.bindingContext)?.resultingDescriptor
