@@ -22,6 +22,7 @@ internal class SequenceCallbacks(
     private val schedules: CallbackSchedules<KtFunction>,
     private val functions: (KtExpression) -> CallbackTargets,
     private val inputs: (KtExpression) -> Collection<KtExpression>,
+    private val collectionContents: (KtCallExpression, KtExpression) -> CollectionContents? = { _, _ -> null },
 ) {
     internal sealed interface Producer {
         data object Unknown : Producer
@@ -54,25 +55,38 @@ internal class SequenceCallbacks(
     }
 
     internal data class Transformation(val invoke: SequenceSchedule, val results: Set<Output>)
-    private val producers = mutableMapOf<KtExpression, Producer>()
-    private val materialized = mutableMapOf<Pair<KtExpression, Int?>, MaterializedSequenceValues>()
+    private data class IterationSite(val source: KtExpression, val use: KtExpression)
+
+    private val producers = mutableMapOf<IterationSite, Producer>()
+    private val materialized = mutableMapOf<Pair<IterationSite, Int?>, MaterializedSequenceValues>()
 
     fun consume(
         expression: KtExpression,
         action: SequenceSchedule,
-        isSingle: Boolean,
+        mode: StreamIteration = StreamIteration.MAY_STOP,
         take: Int? = null,
+        use: KtExpression = expression,
     ): SequenceSchedule = compile(
         expression = expression,
         step = Step.Action(action).takeUnless { action == CallbackSchedule.Skip },
-        isSingle = isSingle,
+        mode = mode,
         take = take,
+        use = use,
     ).schedule
 
-    fun collectedValues(expression: KtExpression, take: Int?): MaterializedSequenceValues =
-        materialized.getOrPut(expression to take) {
-            compile(expression = expression, step = Step.Collect, isSingle = false, take = take).materialized
-        }
+    fun collectedValues(
+        expression: KtExpression,
+        take: Int?,
+        use: KtExpression = expression,
+    ): MaterializedSequenceValues = materialized.getOrPut(IterationSite(expression, use) to take) {
+        compile(
+            expression = expression,
+            step = Step.Collect,
+            mode = StreamIteration.MAY_STOP,
+            take = take,
+            use = use,
+        ).materialized
+    }
 
     internal data class Compilation(
         val schedule: SequenceSchedule,
@@ -81,22 +95,29 @@ internal class SequenceCallbacks(
     )
 
     fun analyze(expression: KtExpression): Compilation =
-        compile(expression = expression, step = null, isSingle = false, take = null)
+        compile(expression = expression, step = null, mode = StreamIteration.MAY_STOP, take = null)
 
-    private fun compile(expression: KtExpression, step: Step?, isSingle: Boolean, take: Int?): Compilation {
-        val upstream = producer(expression)
+    private fun compile(
+        expression: KtExpression,
+        step: Step?,
+        mode: StreamIteration,
+        take: Int?,
+        use: KtExpression = expression,
+    ): Compilation {
+        val upstream = producer(expression, use)
         val capped = if (take != null) Producer.Stage(upstream, Step.Take(take.coerceAtLeast(0))) else upstream
-        return SequenceScheduleCompiler(schedules, ::producer).compile(capped, step, isSingle)
+        return SequenceScheduleCompiler(schedules) { producer(it, use) }.compile(capped, step, mode)
     }
 
-    private fun producer(expression: KtExpression): Producer {
+    private fun producer(expression: KtExpression, use: KtExpression): Producer {
         val active = mutableSetOf<KtExpression>()
 
         @Suppress("AvoidVarsExceptWithDelegate")
         var cutoffs = 0
         val walk = DeepRecursiveFunction<KtExpression, Producer> { source ->
             val value = KtPsiUtil.deparenthesize(source) ?: source
-            producers[value] ?: if (!active.add(value)) {
+            val site = IterationSite(value, use)
+            producers[site] ?: if (!active.add(value)) {
                 cutoffs++
                 Producer.Unknown
             } else {
@@ -105,10 +126,10 @@ internal class SequenceCallbacks(
                 val result = if (call == null) {
                     alternatives(inputs(value).map { callRecursive(it) })
                 } else {
-                    produce(call, inputs(value))
+                    produce(call, inputs(value), use)
                 }
                 active.remove(value)
-                if (cutoffs == before) producers[value] = result
+                if (cutoffs == before) producers[site] = result
                 result
             }
         }
@@ -118,15 +139,20 @@ internal class SequenceCallbacks(
     private suspend fun DeepRecursiveScope<KtExpression, Producer>.produce(
         call: ResolvedCall<*>,
         sources: Collection<KtExpression>,
+        use: KtExpression,
     ): Producer = when (call.callbackName) {
         in STREAM_FACTORIES -> {
             val arguments = call.valueArguments.values.flatMap { it.arguments }
             val elements = arguments.map { Element(it.getArgumentExpression(), it.getSpreadElement() != null) }
-            // Later mutations can add values at any position, including before the first original element.
-            if (call.callbackName in MUTABLE_FACTORIES) {
-                Producer.Values(elements + Element(null, isSpread = true), isMutable = true)
-            } else {
+            val factory = (call.call.callElement as? KtCallExpression)
+                ?.takeIf { call.callbackName in MUTABLE_FACTORIES }
+            val contents = factory?.let { collectionContents(it, use) }
+            if (contents == null) {
                 Producer.Values(elements)
+            } else {
+                val known = (contents.ordered ?: contents.elements.toList()).map { Element(it, isSpread = false) }
+                val unknown = listOfNotNull(Element(null, isSpread = true).takeIf { contents.hasUnknown })
+                Producer.Values(known + unknown, isMutable = contents.ordered == null)
             }
         }
         in STREAM_ADAPTERS -> {
@@ -231,6 +257,8 @@ internal fun ResolvedCall<*>.takeLimit(context: BindingContext): Int? =
         null
     }
 
+internal enum class StreamIteration { SINGLE, MAY_STOP, EXHAUSTIVE }
+
 internal data class MaterializedSequenceValues(val expressions: Set<KtExpression>, val hasUnresolvedInput: Boolean)
 
 internal typealias SequenceSchedule = CallbackSchedule<KtFunction>
@@ -256,8 +284,7 @@ private val FILTERS = sequenceNames("filter", "filterNot", "filterIndexed", "fil
 
 private fun sequenceNames(vararg names: String): Set<String> = names.map { "kotlin.sequences.$it" }.toSet()
 
-// The lazy sources a call iterates now: the Sequence or Iterable receiver of an eager stdlib call, and any Sequence
-// argument of a call that does not itself build a lazy pipeline.
+// Resolved eager overloads determine which inputs get iterated and in what order.
 internal fun ResolvedCall<*>.consumedStreams(context: BindingContext): List<KtExpression> {
     val name = callbackName
     val receiverType = resultingDescriptor.declaredReceiverType?.fqNameString
@@ -268,12 +295,34 @@ internal fun ResolvedCall<*>.consumedStreams(context: BindingContext): List<KtEx
         name.startsWith("kotlin.collections.") -> receiverType == ITERABLE && canConsumeIterable(context)
         else -> false
     }
-    val arguments = valueArguments.filterKeys { it.original.type.fqNameString == SEQUENCE }
-        .values
-        .flatMap { it.arguments }
-        .mapNotNull { it.getArgumentExpression() }
-    return listOfNotNull(expressionReceiver.takeIf { isReceiverConsumed }) + arguments.takeUnless { isLazy }.orEmpty()
+    val receiver = listOfNotNull(expressionReceiver.takeIf { isReceiverConsumed })
+    val arguments = eagerSequenceArguments()
+    return if (name == ITERABLE_MINUS) arguments + receiver else receiver + arguments
 }
+
+internal fun ResolvedCall<*>.eagerSequenceArguments(): List<KtExpression> =
+    if (callbackName in EAGER_SEQUENCE_ARGUMENTS) {
+        valueArguments.filterKeys { it.original.type.fqNameString == SEQUENCE }
+            .values
+            .flatMap { it.arguments }
+            .mapNotNull { it.getArgumentExpression() }
+    } else {
+        emptyList()
+    }
+
+internal val ResolvedCall<*>.isEagerSequenceConcatenation: Boolean
+    get() = callbackName == "kotlin.collections.plus" && eagerSequenceArguments().isNotEmpty()
+
+internal val ResolvedCall<*>.isExhaustiveSequenceConsumption: Boolean
+    get() = callbackName in COLLECTION_TRANSFORMS ||
+        callbackName == ITERABLE_MINUS && eagerSequenceArguments().isNotEmpty()
+
+internal val COLLECTION_TRANSFORMS = setOf("mapTo", "mapIndexedTo", "mapNotNullTo", "mapIndexedNotNullTo")
+    .map { "kotlin.sequences.$it" }
+    .toSet()
+
+private const val ITERABLE_MINUS = "kotlin.collections.minus"
+private val EAGER_SEQUENCE_ARGUMENTS = setOf("kotlin.collections.addAll", "kotlin.collections.plus", ITERABLE_MINUS)
 
 private fun ResolvedCall<*>.canConsumeIterable(context: BindingContext): Boolean {
     val count = takeLimit(context)

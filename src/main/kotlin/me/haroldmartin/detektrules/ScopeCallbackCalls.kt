@@ -144,20 +144,11 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
             }
         }
         val forwarded = returned.asSequence().filter { descriptor.returnType.canCarryCallback() }.map { it to result }
-        val retained = arguments.flatMap { argument ->
+        val retained = sources.retainedArguments(call).mapNotNull { argument ->
             val literal = (KtPsiUtil.deparenthesize(argument) as? KtLambdaExpression)?.functionLiteral
-            when {
-                name == GET_OR_PUT && literal != null -> {
-                    literal.resultExpressions(context).map(values::node)
-                }
-                // An extension block's type alone tells us neither that it is retained nor what it runs on.
-                literal != null && context[BindingContext.FUNCTION, literal]?.extensionReceiverParameter != null -> {
-                    emptyList()
-                }
-                else -> {
-                    listOf(values.node(argument))
-                }
-            }
+            // An extension block's type alone tells us neither that it is retained nor what it runs on.
+            val extension = literal?.let { context[BindingContext.FUNCTION, it]?.extensionReceiverParameter }
+            values.node(argument).takeIf { extension == null }
         }
         val dispatch = values.receiver(call.dispatchReceiver).filterNot { it in receiver }
         val stores = possibleStores(

@@ -1,0 +1,203 @@
+package me.haroldmartin.detektrules
+
+import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
+import io.gitlab.arturbosch.detekt.test.TestConfig
+import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
+import io.kotest.matchers.shouldBe
+import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
+import org.jetbrains.kotlin.psi.KtParameter
+import org.junit.jupiter.api.Test
+
+@KotlinCoreEnvironmentTest
+internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnvironment) {
+    @Test
+    fun `consumes real sequence inputs and installs callbacks in iteration order`() {
+        val code = """
+        class Registry<T>(var handler: T? = null, var actions: List<() -> Unit> = emptyList())
+        class Holder(val values: Sequence<Int>)
+        fun ignore(values: Sequence<Int>) = Unit
+        fun ignored() = Registry<(MutableList<Int>) -> Unit>().apply {
+            ignore(sequenceOf(1).onEach { handler = { ignored: MutableList<Int> -> ignored.clear() } })
+            val holder = Holder(sequenceOf(1).onEach { handler = { lazy: MutableList<Int> -> lazy.clear() } })
+        }
+        fun difference() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { staleMinus: MutableList<Int> -> staleMinus.clear() }
+            val left = sequenceOf(1).onEach { handler = cb }.asIterable()
+            val right = sequenceOf(2).onEach { cb = { realMinus: MutableList<Int> -> realMinus.clear() } }
+            val difference = left - right
+        }
+        fun mapped() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { staleMap: MutableList<Int> -> staleMap.clear() }
+            val next: (MutableList<Int>) -> Unit = { realMap: MutableList<Int> -> realMap.clear() }
+            sequenceOf(1, 2).map {
+                if (it == 2) handler = cb
+                it
+            }.mapTo(mutableListOf<Int>()) {
+                if (it == 1) cb = next
+                it
+            }
+        }
+        fun materialized() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { early: MutableList<Int> -> early.clear() }
+            actions = listOf<() -> Unit>() + sequenceOf(1).map {
+                handler = cb
+                val noop: () -> Unit = {}
+                noop
+            }
+            cb = { tooLate: MutableList<Int> -> tooLate.clear() }
+        }
+        fun element() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val discarded: () -> Unit = { handler = { discarded: MutableList<Int> -> discarded.clear() } }
+            val direct: () -> Unit = { handler = { direct: MutableList<Int> -> direct.clear() } }
+            sequenceOf(discarded).map { direct }.forEach { it() }
+            val snapshot: () -> Unit = { handler = { snapshot: MutableList<Int> -> snapshot.clear() } }
+            val materialized = sequenceOf(discarded).map { snapshot }.toList()
+            materialized.forEach { it() }
+            listOf<Any>(listOf(discarded), direct).forEach { (it as? Function0<*>)?.invoke() }
+        }
+        """
+        names(code) shouldBe listOf("realMinus", "realMap", "early", "direct", "snapshot")
+    }
+
+    @Test
+    fun `reads only collection elements that reach consumption`() {
+        val code = """
+        class Registry<T>(var handler: T? = null)
+        fun reads() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val queue = mutableListOf<() -> Unit>()
+            queue.forEach { it() }
+            val alias = queue
+            alias.add { handler = { live: MutableList<Int> -> live.clear() } }
+            queue.forEach { it() }
+            alias.clear()
+            queue.forEach { it() }
+            val pending = mutableListOf<() -> Unit>()
+            fun dormant() { pending.add { handler = { dormant: MutableList<Int> -> dormant.clear() } } }
+            pending.forEach { it() }
+            pending.add { handler = { late: MutableList<Int> -> late.clear() } }
+            var replaced = mutableListOf<() -> Unit>()
+            replaced.add { handler = { oldInstance: MutableList<Int> -> oldInstance.clear() } }
+            replaced = mutableListOf()
+            replaced.forEach { it() }
+            val batch = mutableListOf<() -> Unit>()
+            batch.addAll(listOf({ handler = { bulk: MutableList<Int> -> bulk.clear() } }))
+            batch.forEach { it() }
+        }
+        fun cardinality() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val source = mutableListOf<Int>()
+            val view = source.asSequence()
+            view.forEach { handler = { empty: MutableList<Int> -> empty.clear() } }
+            source.add(1)
+            view.forEach { handler = { populated: MutableList<Int> -> populated.clear() } }
+        }
+        """
+        names(code) shouldBe listOf("live", "bulk", "populated")
+    }
+
+    @Test
+    fun `uses exposed object methods delegate values and supplier results`() {
+        val code = """
+        import kotlin.reflect.KProperty
+        interface Ready { fun run() }
+        class Registry<T>(var handler: T? = null, var ready: Ready? = null) {
+            val queued = mutableMapOf<String, () -> Unit>()
+        }
+        class Fresh<T> {
+            operator fun getValue(owner: Any?, property: KProperty<*>): Registry<T> = Registry()
+        }
+        class FreshHolder<T> { val registry by Fresh<T>() }
+        class LazyHolder<T> { val registry by lazy { Registry<T>() } }
+        fun stored() = LazyHolder<(MutableList<Int>) -> Unit>().apply {
+            registry.handler = { backed: MutableList<Int> -> backed.clear() }
+        }
+        fun fresh() = FreshHolder<(MutableList<Int>) -> Unit>().apply {
+            registry.handler = { throwaway: MutableList<Int> -> throwaway.clear() }
+        }
+        fun objectMethods() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val visible: (MutableList<Int>) -> Unit = { visible: MutableList<Int> -> visible.clear() }
+            val hidden: (MutableList<Int>) -> Unit = { hidden: MutableList<Int> -> hidden.clear() }
+            ready = object : Ready {
+                override fun run() = helper()
+                private fun helper() { handler = visible }
+                private fun unused() { handler = hidden }
+            }
+        }
+        fun supplier() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { current: MutableList<Int> -> current.clear() }
+            queued.getOrPut("key") {
+                handler = cb
+                val next: () -> Unit = { handler = { retained: MutableList<Int> -> retained.clear() } }
+                next
+            }
+            cb = { future: MutableList<Int> -> future.clear() }
+        }
+        """
+        names(code) shouldBe listOf("backed", "visible", "current", "retained")
+    }
+
+    @Test
+    fun `joins earlier callback writes only when the registration can run`() {
+        val code = """
+        class Registry<T>(
+            var handler: T? = null,
+            var reader: (() -> Unit)? = null,
+            var writer: (() -> Unit)? = null,
+        )
+        fun contextual(flag: Boolean) = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { first: MutableList<Int> -> first.clear() }
+            var action: () -> Unit = {}
+            fun dispatch() { action() }
+            if (flag) {
+                action = { writer = { cb = { exclusive: MutableList<Int> -> exclusive.clear() } } }
+                dispatch()
+            } else {
+                action = {}
+                dispatch()
+                reader = { handler = cb }
+            }
+        }
+        fun cleared() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { atClear: MutableList<Int> -> atClear.clear() }
+            writer = { cb = { cleared: MutableList<Int> -> cleared.clear() } }
+            writer = null
+            reader = { handler = cb }
+        }
+        fun clearedAfter() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { atReader: MutableList<Int> -> atReader.clear() }
+            writer = { cb = { beforePublication: MutableList<Int> -> beforePublication.clear() } }
+            reader = { handler = cb }
+            writer = null
+        }
+        fun overwritten() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { atOverwrite: MutableList<Int> -> atOverwrite.clear() }
+            writer = { cb = { overwritten: MutableList<Int> -> overwritten.clear() } }
+            writer = { handler = cb }
+        }
+        fun survives() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { initial: MutableList<Int> -> initial.clear() }
+            writer = { cb = { escaped: MutableList<Int> -> escaped.clear() } }
+            reader = { handler = cb }
+        }
+        """
+        names(code) shouldBe listOf("first", "atClear", "atReader", "atOverwrite", "initial", "escaped")
+    }
+
+    @Test
+    fun `retains a live writer across many reader registrations`() {
+        val code = buildString {
+            appendLine("class Registry<T>(var handler: T? = null, var writer: (() -> Unit)? = null) {")
+            appendLine("    val readers = arrayOfNulls<() -> Unit>(128)")
+            appendLine("}")
+            appendLine("fun many() = Registry<(MutableList<Int>) -> Unit>().apply {")
+            appendLine("    var cb: (MutableList<Int>) -> Unit = { initial: MutableList<Int> -> initial.clear() }")
+            appendLine("    writer = { cb = { later: MutableList<Int> -> later.clear() } }")
+            repeat(128) { index -> appendLine("    readers[$index] = { handler = cb }") }
+            appendLine("}")
+        }
+        names(code) shouldBe listOf("initial", "later")
+    }
+
+    private fun names(code: String): List<String?> =
+        AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true")).compileAndLintWithContext(env, code)
+            .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }
+}

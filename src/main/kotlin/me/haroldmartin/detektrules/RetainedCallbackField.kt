@@ -1,3 +1,5 @@
+@file:Suppress("TooManyFunctions")
+
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
@@ -12,6 +14,7 @@ import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
@@ -98,7 +101,7 @@ private fun KtExpression.constructionClass(context: BindingContext): ClassDescri
     return (constructor as? ClassConstructorDescriptor)?.constructedClass
 }
 
-private fun DeclarationDescriptor.scopeReceiver(context: BindingContext): KtExpression? {
+internal fun DeclarationDescriptor.scopeReceiver(context: BindingContext): KtExpression? {
     val function = DescriptorToSourceUtils.descriptorToDeclaration(this) as? KtFunctionLiteral
     val (call, _) = (function?.parent as? KtLambdaExpression)?.argumentCall() ?: return null
     val resolved = call.getResolvedCall(context)
@@ -116,8 +119,19 @@ private fun PropertyDescriptor.mayReadStoredValue(context: BindingContext): Bool
     val hasField = property.backingField != null || context[BindingContext.BACKING_FIELD_REQUIRED, property] == true
     return when {
         extensionReceiverParameter != null -> false
-        isDelegated || modality == Modality.ABSTRACT || property is JavaPropertyDescriptor -> true
+        isDelegated -> !property.delegateReturnsFreshObject(context)
+        modality == Modality.ABSTRACT || property is JavaPropertyDescriptor -> true
         else -> hasField && (getter?.isDefault == true || property.getterReturnsField(context))
+    }
+}
+
+private fun PropertyDescriptor.delegateReturnsFreshObject(context: BindingContext): Boolean {
+    val operator = getter?.let { context[BindingContext.DELEGATED_PROPERTY_RESOLVED_CALL, it] }?.resultingDescriptor
+    val body = operator?.original?.takeIf { it.modality == Modality.FINAL }
+        ?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtNamedFunction
+    val results = body?.resultExpressions(context).orEmpty()
+    return results.isNotEmpty() && results.all { result ->
+        KtPsiUtil.deparenthesize(result)?.valueCall()?.resolvedDescriptor(context) is ClassConstructorDescriptor
     }
 }
 

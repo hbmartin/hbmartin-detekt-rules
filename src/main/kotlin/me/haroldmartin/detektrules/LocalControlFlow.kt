@@ -16,6 +16,7 @@ import org.jetbrains.kotlin.descriptors.CallableDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.psi.KtAnonymousInitializer
 import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
@@ -46,6 +47,9 @@ internal class LocalControlFlow(
         referenceWrites.getOrPut(reference) {
             bodyFor(reference)?.reachingWrites(reference, variable.original).orEmpty()
         }
+
+    fun collectionContents(factory: KtCallExpression, use: KtExpression): CollectionContents? =
+        bodyFor(use)?.collectionContents(factory, use)
 
     fun evaluatesBefore(check: KtElement, use: KtElement, elvis: KtBinaryExpression): Boolean =
         bodyFor(check)?.evaluatesBefore(check, use, elvis) == true
@@ -87,6 +91,7 @@ internal class LocalControlFlow(
                 sourceSchedules = sourceSchedules,
                 schedules = schedules,
                 definitions = current::definitionsAt,
+                collectionContents = current::collectionContents,
             )
             val previous = current.sites
             return if (previous?.calls == sites.calls && previous.escapes == sites.escapes) {
@@ -99,13 +104,29 @@ internal class LocalControlFlow(
         fun reachingWrites(reference: KtNameReferenceExpression, variable: CallableDescriptor): Set<KtExpression> =
             analysis.reachingWrites(reference, variable)
 
+        fun collectionContents(factory: KtCallExpression, use: KtExpression): CollectionContents? =
+            analysis.collectionContents(factory, use)
+
         private inner class Analysis(val sites: LocalCallbackSites?) {
+            private val collections by lazy(LazyThreadSafetyMode.NONE) {
+                LocalCollectionContents(
+                    root = root,
+                    sites = sites,
+                    context = context,
+                    byElement = byElement,
+                    definitions = ::definitionsAt,
+                )
+            }
+
             private val summary by lazy(LazyThreadSafetyMode.NONE) {
                 sites?.let { LocalReachingWrites(root, it, context) }
             }
 
             @Suppress("AvoidMutableCollections")
             private val definitions = IdentityHashMap<KtNameReferenceExpression, Collection<KtExpression>?>()
+
+            fun collectionContents(factory: KtCallExpression, use: KtExpression): CollectionContents? =
+                collections.contentsAt(factory, use)
 
             fun reachingWrites(reference: KtNameReferenceExpression, variable: CallableDescriptor): Set<KtExpression> =
                 summary?.before(byElement[reference].orEmpty(), variable).orEmpty()

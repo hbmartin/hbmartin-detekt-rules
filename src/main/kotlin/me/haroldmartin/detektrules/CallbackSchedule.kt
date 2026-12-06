@@ -1,11 +1,17 @@
 package me.haroldmartin.detektrules
 
+import org.jetbrains.kotlin.psi.KtExpression
+
 // Interned nodes compare by identity. Child references in the table's keys never trigger recursive hashing.
 @Suppress("UseDataClass")
 internal sealed interface CallbackSchedule<out T> {
     data object Skip : CallbackSchedule<Nothing>
     data object Pending : CallbackSchedule<Nothing>
-    class Invoke<T>(val body: T, val isConsumedResult: Boolean) : CallbackSchedule<T>
+    class Invoke<T>(
+        val body: T,
+        val isConsumedResult: Boolean,
+        val element: KtExpression?,
+    ) : CallbackSchedule<T>
     class Choice<T>(val options: List<CallbackSchedule<T>>) : CallbackSchedule<T>
     class Chain<T>(val before: CallbackSchedule<T>, val after: CallbackSchedule<T>) : CallbackSchedule<T>
     class Repeat<T>(val iteration: CallbackSchedule<T>) : CallbackSchedule<T>
@@ -13,13 +19,15 @@ internal sealed interface CallbackSchedule<out T> {
 
 @Suppress("AvoidMutableCollections")
 internal class CallbackSchedules<T : Any> {
-    private val calls = mutableMapOf<Pair<T, Boolean>, CallbackSchedule.Invoke<T>>()
+    private val calls = mutableMapOf<Triple<T, Boolean, KtExpression?>, CallbackSchedule.Invoke<T>>()
     private val choices = mutableMapOf<Set<CallbackSchedule<T>>, CallbackSchedule.Choice<T>>()
     private val chains = mutableMapOf<Pair<CallbackSchedule<T>, CallbackSchedule<T>>, CallbackSchedule.Chain<T>>()
     private val repeats = mutableMapOf<CallbackSchedule<T>, CallbackSchedule.Repeat<T>>()
 
-    fun invoke(body: T, isConsumedResult: Boolean = false): CallbackSchedule<T> =
-        calls.getOrPut(body to isConsumedResult) { CallbackSchedule.Invoke(body, isConsumedResult) }
+    fun invoke(body: T, isConsumedResult: Boolean = false, element: KtExpression? = null): CallbackSchedule<T> =
+        calls.getOrPut(Triple(body, isConsumedResult, element)) {
+            CallbackSchedule.Invoke(body, isConsumedResult, element)
+        }
 
     fun choice(options: Collection<CallbackSchedule<T>>): CallbackSchedule<T> {
         val paths = options.filterNot { it == CallbackSchedule.Pending }.toSet()

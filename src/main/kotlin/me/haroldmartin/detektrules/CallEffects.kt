@@ -10,7 +10,7 @@ private typealias Bindings = Map<VariableDescriptor, Set<KtExpression>>
 // Only invocations whose bodies read function bindings need contextual evaluation.
 internal class CallEffects(
     private val sites: LocalCallbackSites,
-    private val exit: (Pseudocode, CallableDescriptor, Bindings) -> WriteEffect,
+    private val exit: (CallbackSchedule.Invoke<Pseudocode>, CallableDescriptor, Bindings) -> WriteEffect,
 ) {
     private data class Flow(val effect: WriteEffect, val bindings: Bindings)
 
@@ -29,7 +29,7 @@ internal class CallEffects(
                     BOTTOM
                 }
                 is CallbackSchedule.Invoke -> {
-                    invoke(node.body, variable, input)
+                    invoke(node, variable, input)
                 }
                 is CallbackSchedule.Choice -> {
                     node.options.fold(BOTTOM) { state, option -> state.join(callRecursive(Step(option, input))) }
@@ -52,13 +52,13 @@ internal class CallEffects(
         return walk(Step(schedule, Flow(PASS, bindings))).effect
     }
 
-    private fun invoke(body: Pseudocode, variable: CallableDescriptor, input: Flow): Flow {
-        val required = sites.inputsFor(body)
+    private fun invoke(call: CallbackSchedule.Invoke<Pseudocode>, variable: CallableDescriptor, input: Flow): Flow {
+        val required = sites.inputsFor(call.body)
         val bindings = input.bindings.filterKeys { it in required }
-        val effects = input.effect.followedBy(exit(body, variable, bindings))
+        val effects = input.effect.followedBy(exit(call, variable, bindings))
         return if (effects.isReachable) {
             val outgoing = input.bindings.mapValues { (binding, incoming) ->
-                val write = exit(body, binding, bindings)
+                val write = exit(call, binding, bindings)
                 write.writes + incoming.takeIf { write.hasPass }.orEmpty()
             }
             Flow(effects, outgoing)
