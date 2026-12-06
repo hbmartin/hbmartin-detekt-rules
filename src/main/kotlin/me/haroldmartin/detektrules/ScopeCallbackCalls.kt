@@ -3,14 +3,19 @@ package me.haroldmartin.detektrules
 import org.jetbrains.kotlin.builtins.KotlinBuiltIns
 import org.jetbrains.kotlin.descriptors.CallableDescriptor
 import org.jetbrains.kotlin.descriptors.ConstructorDescriptor
+import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtArrayAccessExpression
+import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
+import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.resolve.BindingContext
+import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getType
@@ -92,10 +97,17 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
         val receiver = values.receiver(call.extensionReceiver ?: call.dispatchReceiver)
         val descriptor = call.resultingDescriptor
         val name = descriptor.original.fqNameSafe.asString()
+        val hasReceiverResult = receiver.isNotEmpty() && descriptor.matchesOrOverrides(REFERENCE_GETTERS)
         val forwarding = when {
-            descriptor.isRemovingOperation -> receiver
-            name in REFERENCE_FACTORIES || !name.startsWith(KOTLIN_PACKAGE) -> input + receiver
-            else -> emptyList()
+            descriptor.isRemovingOperation || hasReceiverResult -> {
+                receiver
+            }
+            name in REFERENCE_FACTORIES || !name.startsWith(KOTLIN_PACKAGE) -> {
+                input + receiver
+            }
+            else -> {
+                emptyList()
+            }
         }
         val stores = possibleStores(descriptor = descriptor, name = name, receivers = receiver, arguments = input)
         return stores + if (result != null && descriptor.returnType.canCarryCallback()) {
@@ -235,7 +247,28 @@ private const val KOTLIN_PACKAGE = "kotlin."
 private val SCOPE_FUNCTIONS = RECEIVER_RESULTS + setOf("kotlin.let", "kotlin.run", "kotlin.with")
 private val ITERATION_FUNCTIONS = setOf("kotlin.collections.forEach", "kotlin.sequences.forEach")
 private val REFERENCE_FACTORIES = ELEMENT_CONTAINER_FACTORIES + MAP_FACTORIES + TUPLE_CONSTRUCTORS +
-    setOf("kotlin.lazyOf", "kotlin.to")
+    setOf("kotlin.lazyOf", "kotlin.to", "kotlin.requireNotNull", "kotlin.collections.plus")
+private val REFERENCE_GETTERS = setOf("kotlin.collections.List.get", "kotlin.collections.Map.get")
+private const val PLUS_ASSIGN = "kotlin.collections.plusAssign"
+
+internal fun KtBinaryExpression.retainsCompoundOperand(context: BindingContext): Boolean {
+    val call = operationReference.getResolvedCall(context)
+    return operationToken == KtTokens.PLUSEQ && when (call?.callbackName) {
+        PLUS_ASSIGN -> true
+        "kotlin.collections.plus" -> context[BindingContext.VARIABLE_REASSIGNMENT, this] == true
+        else -> false
+    }
+}
+
+internal fun KtBinaryExpression.escapingAssignmentOperand(context: BindingContext): KtExpression? {
+    val reference = KtPsiUtil.deparenthesize(left) as? KtNameReferenceExpression
+    val variable = reference?.referencedVariable(context)
+    val property = variable?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtProperty
+    return right.takeIf {
+        localBinding(context) == null && property?.isLocal != true &&
+            (operationToken == KtTokens.EQ || retainsCompoundOperand(context))
+    }
+}
 internal val CallableDescriptor.isRemovingOperation: Boolean
     get() = original.fqNameSafe.asString() in REMOVING_OPERATIONS
 
@@ -273,7 +306,7 @@ private val RETAINING_OPERATIONS = setOf(
     "kotlin.collections.addAll",
     "kotlin.collections.fill",
     "kotlin.collections.getOrPut",
-    "kotlin.collections.plusAssign",
+    PLUS_ASSIGN,
     "kotlin.collections.putAll",
     "kotlin.collections.set",
     "kotlin.fill",

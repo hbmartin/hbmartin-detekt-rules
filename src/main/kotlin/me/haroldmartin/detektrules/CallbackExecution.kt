@@ -2,6 +2,7 @@ package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtForExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtObjectLiteralExpression
@@ -23,7 +24,19 @@ internal class CallbackExecution(
             .groupBy { it.parents.filterIsInstance<KtFunction>().firstOrNull() ?: root }
     }.orEmpty()
     private val calls = bodies.mapValues { (_, expressions) ->
-        expressions.filterIsInstance<KtCallExpression>().flatMap { it.invokedBodies() }
+        expressions.flatMap { expression ->
+            when (expression) {
+                is KtCallExpression -> {
+                    expression.getResolvedCall(bindingContext)?.let { sources.schedule(it, expression) }
+                }
+                is KtForExpression -> {
+                    expression.loopRange?.let(sources::iteration)
+                }
+                else -> {
+                    null
+                }
+            }?.invokedBodies().orEmpty().filter { it in bodies }
+        }
     }
     private val edges = bodies.mapValues { (_, expressions) ->
         lazy(LazyThreadSafetyMode.NONE) { transfers(expressions).toList() }
@@ -48,10 +61,23 @@ internal class CallbackExecution(
         }
         seeds.forEach { activate(it) }
     }
+}
 
-    private fun KtCallExpression.invokedBodies(): List<KtFunction> {
-        val call = getResolvedCall(bindingContext) ?: return emptyList()
-        return (sources.directInvocations(call) + sources.argumentInvocations(call)).filter { it in bodies }
+private fun CallbackSchedule<KtFunction>.invokedBodies(): Set<KtFunction> = buildSet {
+    val found = this
+    buildSet<CallbackSchedule<KtFunction>> {
+        val walk = DeepRecursiveFunction<CallbackSchedule<KtFunction>, Unit> { schedule ->
+            if (add(schedule)) {
+                when (schedule) {
+                    is CallbackSchedule.Invoke -> found.add(schedule.body)
+                    is CallbackSchedule.Choice -> schedule.options.forEach { callRecursive(it) }
+                    is CallbackSchedule.Chain -> schedule.steps.forEach { callRecursive(it) }
+                    is CallbackSchedule.Repeat -> callRecursive(schedule.iteration)
+                    CallbackSchedule.Skip, CallbackSchedule.Pending -> Unit
+                }
+            }
+        }
+        walk(this@invokedBodies)
     }
 }
 

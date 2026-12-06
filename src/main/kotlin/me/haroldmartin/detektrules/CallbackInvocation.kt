@@ -1,30 +1,22 @@
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.builtins.isBuiltinFunctionalType
-import org.jetbrains.kotlin.descriptors.CallableDescriptor
-import org.jetbrains.kotlin.lexer.KtTokens
-import org.jetbrains.kotlin.psi.KtBinaryExpression
-import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
-import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
-import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
+import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtForExpression
 import org.jetbrains.kotlin.psi.KtFunction
-import org.jetbrains.kotlin.psi.KtIfExpression
-import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtPsiUtil
-import org.jetbrains.kotlin.psi.KtQualifiedExpression
-import org.jetbrains.kotlin.psi.KtTryExpression
-import org.jetbrains.kotlin.psi.KtWhenExpression
+import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
 import org.jetbrains.kotlin.resolve.calls.model.VariableAsFunctionResolvedCall
-import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getType
 import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
+import org.jetbrains.kotlin.resolve.sam.SamConstructorDescriptor
 import org.jetbrains.kotlin.resolve.scopes.receivers.ExpressionReceiver
 import org.jetbrains.kotlin.util.OperatorNameConventions
 
@@ -34,8 +26,9 @@ internal fun ResolvedCall<*>.callbackTiming(context: BindingContext): CallbackTi
     val name = callbackName
     val count = if (name == REPEAT) repeatCount(context) else null
     val isEmptyRepeat = count != null && count <= 0
+    val isPackaging = name in PACKAGING_CALLS || resultingDescriptor.original is SamConstructorDescriptor
     return when {
-        name in PACKAGING_CALLS || name in DEFERRED_CALLS || isSequenceStage || isEmptyRepeat -> {
+        isPackaging || name in DEFERRED_CALLS || isSequenceStage || isEmptyRepeat -> {
             CallbackTiming.DORMANT
         }
         hasDeclaredCallbackParameters || name in SYNCHRONOUS_CALLS -> {
@@ -53,9 +46,6 @@ internal fun ResolvedCall<*>.calledFunction(): KtNamedFunction? =
 private fun ResolvedCall<*>.invokedFunctionValue(): KtExpression? = (dispatchReceiver as? ExpressionReceiver)
     ?.takeIf { resultingDescriptor.name == OperatorNameConventions.INVOKE && it.type.isBuiltinFunctionalType }
     ?.expression
-
-private val ResolvedCall<*>.consumedSequence: KtExpression?
-    get() = sequenceReceiver.takeIf { callbackName in SEQUENCE_TERMINALS }
 
 internal fun ResolvedCall<*>.canRepeatCallback(context: BindingContext): Boolean = when (val name = callbackName) {
     REPEAT -> repeatCount(context)?.let { it > 1 } != false
@@ -82,142 +72,142 @@ internal fun ResolvedCall<*>.callbackArguments(context: BindingContext): List<Kt
 private val ResolvedCall<*>.hasDeclaredCallbackParameters: Boolean
     get() = callbackName.startsWith("kotlin.collections.") || callbackName.startsWith("kotlin.sequences.")
 
-private val ResolvedCall<*>.callbackName: String
+internal val ResolvedCall<*>.callbackName: String
     get() = resultingDescriptor.original.fqNameSafe.asString()
 
-private val ResolvedCall<*>.isSequenceStage: Boolean
+internal val ResolvedCall<*>.isSequenceStage: Boolean
     get() = callbackName.startsWith("kotlin.sequences.") && resultingDescriptor.returnType?.fqNameString == SEQUENCE
 
-private val ResolvedCall<*>.sequenceReceiver: KtExpression?
-    get() = (extensionReceiver as? ExpressionReceiver)?.takeIf { it.type.fqNameString == SEQUENCE }?.expression
+internal val ResolvedCall<*>.expressionReceiver: KtExpression?
+    get() = ((extensionReceiver ?: dispatchReceiver) as? ExpressionReceiver)?.expression
 
-// Source walks use the caller's reaching definitions. The control-flow index uses ordinary pseudocode here, so its
-// construction cannot invoke the deferred analysis that will use the index.
+// A missing definition model means some target is unknown. An empty reaching set can still grow as calls resolve.
 internal class CallbackSources(
     private val bindingContext: BindingContext,
-    private val definitions: (KtNameReferenceExpression) -> Collection<KtExpression>,
+    private val definitions: (KtNameReferenceExpression) -> Collection<KtExpression>?,
 ) {
-    private enum class Search { VALUE, CONTAINED, SEQUENCE }
+    private enum class Search { VALUE, CONTAINED }
 
-    fun functions(expression: KtExpression?): Set<KtFunction> = expression?.let { find(it, Search.VALUE) }.orEmpty()
+    fun functions(expression: KtExpression?): Set<KtFunction> =
+        expression?.let { find(it, Search.VALUE).functions }.orEmpty()
 
     fun containedFunctions(expression: KtExpression?): Set<KtFunction> =
-        expression?.let { find(it, Search.CONTAINED) }.orEmpty()
+        expression?.let { find(it, Search.CONTAINED).functions }.orEmpty()
 
-    fun directInvocations(call: ResolvedCall<*>): List<KtFunction> {
-        val callee = (call.call.callElement as? KtCallExpression)?.calleeExpression
-            ?.takeIf { call is VariableAsFunctionResolvedCall }
-        return listOfNotNull(call.calledFunction()) + functions(callee ?: call.invokedFunctionValue())
-    }
-
-    fun argumentInvocations(call: ResolvedCall<*>): List<KtFunction> {
-        val arguments = if (call.callbackTiming(bindingContext) == CallbackTiming.DORMANT) {
+    fun schedule(call: ResolvedCall<*>, element: KtElement): CallbackSchedule<KtFunction> {
+        val range = call.loopConsumption(element, bindingContext)
+        val consumed = range ?: call.streamReceiver()
+        val callbacks = if (call.callbackTiming(bindingContext) == CallbackTiming.DORMANT) {
             emptyList()
         } else {
-            call.callbackArguments(bindingContext).flatMap(::functions)
+            call.callbackArguments(bindingContext).flatMap { functions(it) }.distinct()
         }
-        return arguments + call.consumedSequence?.let { find(it, Search.SEQUENCE) }.orEmpty()
+        val argumentSteps = chooseCallbacks(
+            listOf(CallbackSchedule.Skip) + callbacks.map { CallbackSchedule.Invoke(it) },
+        )
+        val arguments = if (callbacks.isNotEmpty() && call.canRepeatCallback(bindingContext)) {
+            CallbackSchedule.Repeat(argumentSteps)
+        } else {
+            argumentSteps
+        }
+        val stages = consumed?.let { pipeline(it).schedule } ?: CallbackSchedule.Skip
+        val consumption = when {
+            range != null -> {
+                stages
+            }
+            stages == CallbackSchedule.Skip -> {
+                arguments
+            }
+            call.callbackName in PER_ELEMENT_TERMINALS -> {
+                val perElement = callbacks.map { CallbackSchedule.Invoke(it) }
+                val action = perElement.takeIf { it.isNotEmpty() }?.let(::chooseCallbacks) ?: CallbackSchedule.Skip
+                CallbackSchedule.Repeat(chainCallbacks(listOf(stages, action)))
+            }
+            else -> {
+                chainCallbacks(listOf(CallbackSchedule.Repeat(stages), arguments))
+            }
+        }
+        return chainCallbacks(listOf(directSchedule(call), consumption))
     }
 
-    private fun find(expression: KtExpression, search: Search): Set<KtFunction> = buildSet {
-        val functions = this
-        buildSet<KtExpression> {
-            val walk = DeepRecursiveFunction<KtExpression, Unit> { source ->
-                val value = KtPsiUtil.deparenthesize(source) ?: source
-                if (add(value)) {
-                    val function = value.function()
-                    if (function != null) {
-                        functions.add(function)
-                    } else {
-                        value.inputs(search).forEach { callRecursive(it) }
+    fun iteration(range: KtExpression): CallbackSchedule<KtFunction> =
+        if (bindingContext[BindingContext.LOOP_RANGE_NEXT_RESOLVED_CALL, range] != null) {
+            pipeline(range).schedule
+        } else {
+            CallbackSchedule.Skip
+        }
+
+    private fun directSchedule(call: ResolvedCall<*>): CallbackSchedule<KtFunction> {
+        val callee = (call.call.callElement as? KtCallExpression)?.calleeExpression
+            ?.takeIf { call is VariableAsFunctionResolvedCall }
+            ?: call.invokedFunctionValue()
+        val named = call.calledFunction()?.let { CallbackSchedule.Invoke(it) } ?: CallbackSchedule.Skip
+        return if (callee == null) {
+            named
+        } else {
+            val targets = find(callee, Search.VALUE)
+            val alternatives = targets.functions.map { CallbackSchedule.Invoke(it) }
+            chooseCallbacks(alternatives + listOfNotNull(CallbackSchedule.Skip.takeIf { targets.hasUnknown }))
+        }
+    }
+
+    private data class Targets(val functions: Set<KtFunction>, val hasUnknown: Boolean)
+
+    private fun find(expression: KtExpression, search: Search): Targets {
+        val targets = buildSet<KtFunction?> {
+            val found = this
+            buildSet<KtExpression> {
+                val walk = DeepRecursiveFunction<KtExpression, Unit> { source ->
+                    val value = KtPsiUtil.deparenthesize(source) ?: source
+                    if (add(value)) {
+                        val function = value.callbackFunction(bindingContext)
+                        val inputs = value.sourceInputs(search)
+                        if (function != null || inputs == null) {
+                            found.add(function)
+                        } else {
+                            inputs.forEach { callRecursive(it) }
+                        }
                     }
                 }
+                walk(expression)
             }
-            walk(expression)
         }
+        return Targets(targets.filterNotNull().toSet(), null in targets)
     }
 
-    private fun KtExpression.function(): KtFunction? = when (this) {
-        is KtLambdaExpression -> functionLiteral
-        is KtNamedFunction -> this
-        is KtCallableReferenceExpression -> callableReference.getResolvedCall(bindingContext)?.calledFunction()
-        else -> null
-    }
-
-    private fun KtExpression.inputs(search: Search): Collection<KtExpression> = when (this) {
-        is KtCallExpression -> {
-            val call = getResolvedCall(bindingContext)
-            call?.inputs(search).orEmpty() + valueArguments.filter { returnsResultOf(it, bindingContext) }
-                .flatMap { it.lambdaLiteral()?.resultExpressions(bindingContext).orEmpty() }
-        }
-        is KtBinaryExpression -> {
-            binaryInputs(search)
-        }
-        is KtNameReferenceExpression -> {
+    private fun KtExpression.sourceInputs(search: Search): Collection<KtExpression>? =
+        if (this is KtNameReferenceExpression) {
             definitions(this)
+        } else {
+            callbackInputs(search == Search.CONTAINED, bindingContext).takeIf { it.isNotEmpty() }
         }
-        is KtQualifiedExpression -> {
-            listOfNotNull(selectorExpression)
-        }
-        is KtBinaryExpressionWithTypeRHS -> {
-            listOf(left)
-        }
-        is KtBlockExpression -> {
-            listOfNotNull(statements.lastOrNull())
-        }
-        is KtIfExpression -> {
-            listOfNotNull(then, `else`)
-        }
-        is KtWhenExpression -> {
-            entries.mapNotNull { it.expression }
-        }
-        is KtTryExpression -> {
-            listOf(tryBlock) + catchClauses.mapNotNull { it.catchBody }
-        }
-        else -> {
-            emptyList()
-        }
-    }
 
-    private fun KtBinaryExpression.binaryInputs(search: Search): List<KtExpression> = when {
-        operationToken == KtTokens.ELVIS -> listOfNotNull(left, right)
-        search == Search.CONTAINED -> pairOperands(bindingContext).orEmpty().filterNotNull()
-        else -> emptyList()
-    }
-
-    private fun ResolvedCall<out CallableDescriptor>.inputs(search: Search): List<KtExpression> = when {
-        search == Search.CONTAINED && callbackName in PACKAGING_CALLS -> {
-            arguments() + listOfNotNull((extensionReceiver as? ExpressionReceiver)?.expression)
-        }
-        search != Search.VALUE && isSequenceStage || search == Search.CONTAINED && callbackName in DEFERRED_CALLS -> {
-            sequenceInputs(this)
-        }
-        else -> {
-            emptyList()
-        }
-    }
-
-    private fun sequenceInputs(call: ResolvedCall<*>): List<KtExpression> {
-        val arguments = call.valueArguments.filterKeys { it.original.type.fqNameString == SEQUENCE }
-        val upstream = arguments.values.flatMap { it.arguments }.mapNotNull { it.getArgumentExpression() }
-        return listOfNotNull(call.sequenceReceiver) + call.callbackArguments(bindingContext) + upstream
-    }
+    private fun pipeline(expression: KtExpression): SequencePipeline =
+        SequenceCallbacks(bindingContext, ::functions) { it.sourceInputs(Search.VALUE).orEmpty() }
+            .pipeline(expression)
 }
 
-private fun ResolvedCall<*>.arguments(): List<KtExpression> =
+private fun ResolvedCall<*>.loopConsumption(element: KtElement, context: BindingContext): KtExpression? {
+    val loop = element.takeIf { resultingDescriptor.matchesOrOverrides(ITERATOR_NEXT) }
+        ?.run { parents.filterIsInstance<KtForExpression>().firstOrNull() }
+    return loop?.loopRange?.takeIf { context[BindingContext.LOOP_RANGE_NEXT_RESOLVED_CALL, it] == this }
+}
+
+internal fun ResolvedCall<*>.arguments(): List<KtExpression> =
     valueArguments.values.flatMap { it.arguments }.mapNotNull { it.getArgumentExpression() }
 
 internal fun MutableValueFlow.callbackSources(): CallbackSources = CallbackSources(bindingContext) { read ->
     val variable = read.referencedVariable(bindingContext)
     variable?.let { callbackReferences(read.containingKtFile).definitions(read, it) }.orEmpty()
         .mapNotNull { it.boundValue() }
+        .takeIf { it.isNotEmpty() }
 }
 
-private const val SEQUENCE = "kotlin.sequences.Sequence"
+internal const val SEQUENCE = "kotlin.sequences.Sequence"
 private const val REPEAT = "kotlin.repeat"
-private val PACKAGING_CALLS = ELEMENT_CONTAINER_FACTORIES + TUPLE_CONSTRUCTORS + MAP_FACTORIES +
+internal val PACKAGING_CALLS = ELEMENT_CONTAINER_FACTORIES + TUPLE_CONSTRUCTORS + MAP_FACTORIES +
     setOf("kotlin.lazyOf", "kotlin.to")
-private val DEFERRED_CALLS = setOf("kotlin.lazy", "kotlin.sequences.asIterable", "kotlin.sequences.iterator")
+internal val DEFERRED_CALLS = setOf("kotlin.lazy", "kotlin.sequences.asIterable", "kotlin.sequences.iterator")
 private val SYNCHRONOUS_CALLS = setOf(
     "kotlin.Array.<init>", "kotlin.also", "kotlin.apply", "kotlin.let", REPEAT, "kotlin.run",
     "kotlin.runCatching", "kotlin.synchronized", "kotlin.with",
@@ -232,12 +222,11 @@ private val SINGLE_INVOCATION_CALLS = setOf(
     "kotlin.collections.MutableMap.computeIfPresent",
     "kotlin.collections.MutableMap.merge",
 )
-private val SEQUENCE_TERMINALS = setOf(
-    "all", "any", "associate", "associateBy", "associateWith", "average", "contains", "count", "elementAt",
-    "elementAtOrElse", "elementAtOrNull", "find", "findLast", "first", "firstNotNullOf", "firstNotNullOfOrNull",
-    "firstOrNull", "fold", "foldIndexed", "forEach", "forEachIndexed", "groupBy", "indexOf", "indexOfFirst",
-    "indexOfLast", "joinTo", "joinToString", "last", "lastIndexOf", "lastOrNull", "max", "maxByOrNull", "maxOrNull",
-    "min", "minByOrNull", "minOrNull", "none", "partition", "reduce", "reduceIndexed", "reduceOrNull", "single",
-    "singleOrNull", "sum", "sumOf", "toCollection", "toHashSet", "toList", "toMap", "toMutableList", "toMutableSet",
-    "toSet", "unzip",
-).map { "kotlin.sequences.$it" }.toSet()
+private val PER_ELEMENT_TERMINALS = setOf(
+    "kotlin.collections.forEach",
+    "kotlin.collections.forEachIndexed",
+    "kotlin.sequences.forEach",
+    "kotlin.sequences.forEachIndexed",
+)
+
+private val ITERATOR_NEXT = setOf("kotlin.collections.Iterator.next")

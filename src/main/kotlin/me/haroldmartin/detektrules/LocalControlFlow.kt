@@ -5,7 +5,6 @@ import org.jetbrains.kotlin.cfg.pseudocode.PseudocodeUtil
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.Instruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.KtElementInstruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.eval.CallInstruction
-import org.jetbrains.kotlin.cfg.pseudocode.instructions.eval.WriteValueInstruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.jumps.ConditionalJumpInstruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.InlinedLocalFunctionDeclarationInstruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.LocalFunctionDeclarationInstruction
@@ -23,7 +22,6 @@ import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
-import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtSafeQualifiedExpression
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
@@ -61,7 +59,7 @@ internal class LocalControlFlow(
             }
         }
 
-    private class Body(root: Pseudocode, private val context: BindingContext) {
+    private class Body(private val root: Pseudocode, private val context: BindingContext) {
         private val bodies = root.bodies()
         private val instructions = bodies.flatMap { it.instructions }.filterIsInstance<KtElementInstruction>()
         private val byElement = instructions.groupBy { it.element }
@@ -69,132 +67,60 @@ internal class LocalControlFlow(
             .groupBy { it.body }
         private val inlineEntries = instructions.filterIsInstance<InlinedLocalFunctionDeclarationInstruction>()
             .groupBy { it.body }
-        private val namedBodies = bodies.filter { it.correspondingElement is KtNamedFunction && it != root }
-            .associateBy { it.correspondingElement }
         private val namedCalls = instructions.filterIsInstance<CallInstruction>().mapNotNull { instruction ->
-            val called = instruction.resolvedCall.calledFunction()
-            called?.takeIf { it in namedBodies }?.let { it to instruction }
+            instruction.resolvedCall.calledFunction()?.let { it to instruction }
         }.groupBy({ it.first }, { it.second })
 
-        @Suppress("AvoidMutableCollections")
-        private val rawDefinitions = IdentityHashMap<KtNameReferenceExpression, Collection<KtExpression>>()
+        private val analysis by lazy(LazyThreadSafetyMode.NONE) { resolveCalls() }
 
-        private val callbackSites by lazy(LazyThreadSafetyMode.NONE) {
-            LocalCallbackSites(
+        // Start with only resolved declarations and literals. Unknown runtime targets permit a bypass, while a
+        // local read with pending definitions contributes no path until a write can actually reach it.
+        private tailrec fun resolveCalls(current: Analysis = Analysis(null)): Analysis {
+            val sites = LocalCallbackSites(
                 root = root,
                 bodies = bodies,
-                inlineEntries = inlineEntries,
                 instructions = instructions,
                 context = context,
-            ) { read ->
-                rawDefinitions.getOrPut(read) { ordinaryDefinitions(read) }
-            }
-        }
-
-        private fun ordinaryDefinitions(read: KtNameReferenceExpression): Collection<KtExpression> {
-            val variable = read.referencedVariable(context) ?: return emptyList()
-            val property = DescriptorToSourceUtils.descriptorToDeclaration(variable.original) as? KtProperty
-            return if (property?.isLocal == true && variable.isVar) {
-                reachingWrites(read, variable.original, null).mapNotNull { it.boundValue() }
+                definitions = current::definitionsAt,
+            )
+            val previous = current.sites
+            return if (previous?.calls == sites.calls && previous.escapes == sites.escapes) {
+                current
             } else {
-                listOfNotNull(property?.takeIf { it.isLocal }?.initializer)
+                resolveCalls(Analysis(sites))
             }
         }
 
         fun reachingWrites(reference: KtNameReferenceExpression, variable: CallableDescriptor): Set<KtExpression> =
-            reachingWrites(reference, variable, callbackSites)
+            analysis.reachingWrites(reference, variable)
 
-        private fun reachingWrites(
-            reference: KtNameReferenceExpression,
-            variable: CallableDescriptor,
-            sites: LocalCallbackSites?,
-        ): Set<KtExpression> = buildSet {
-            val writes = this
-            buildSet<Position> {
-                val walk = DeepRecursiveFunction<Position, Unit> { position ->
-                    if (add(position)) {
-                        val instruction = position.instruction
-                        val write = instruction.writeOf(variable, context)
-                        if (write != null) {
-                            writes.add(write)
-                        } else {
-                            escapingEntries(position, sites).forEach { site ->
-                                val subsequentWrites = callbackSites.writesAfterEscape(site)
-                                    .mapNotNull { it.writeOf(variable, context) }
-                                writes.addAll(subsequentWrites)
-                                site.previousInstructions.forEach { callRecursive(Position(it)) }
-                            }
-                            writePredecessors(position, sites).forEach { callRecursive(it) }
-                        }
+        private inner class Analysis(val sites: LocalCallbackSites?) {
+            @Suppress("AvoidMutableCollections")
+            private val summaries = mutableMapOf<CallableDescriptor, LocalReachingWrites>()
+
+            @Suppress("AvoidMutableCollections")
+            private val definitions = IdentityHashMap<KtNameReferenceExpression, Collection<KtExpression>?>()
+
+            fun reachingWrites(reference: KtNameReferenceExpression, variable: CallableDescriptor): Set<KtExpression> =
+                sites?.let {
+                    summaries.getOrPut(variable) {
+                        LocalReachingWrites(root = root, sites = it, variable = variable, context = context)
                     }
-                }
-                val incoming = byElement[reference].orEmpty().flatMap { writePredecessors(Position(it), sites) }
-                incoming.forEach { walk(it) }
-            }
-        }
+                        .before(byElement[reference].orEmpty())
+                }.orEmpty()
 
-        private fun escapingEntries(position: Position, sites: LocalCallbackSites?): List<KtElementInstruction> {
-            val entry = position.instruction as? SubroutineEnterInstruction
-            return sites?.run { escapeSites[entry?.owner] }?.takeIf { position.calls.isEmpty() }.orEmpty()
-        }
-
-        private fun writePredecessors(position: Position, sites: LocalCallbackSites?): List<Position> =
-            when (val instruction = position.instruction) {
-                is SubroutineEnterInstruction -> {
-                    entryPredecessors(position, instruction.owner, sites)
-                }
-                is CallInstruction -> {
-                    val calls = if (sites == null) {
-                        val called = instruction.resolvedCall.calledFunction()?.let(namedBodies::get)
-                        val invocation = called?.let {
-                            LocalInvocation(call = instruction, body = it, isOptional = false, isRepeatable = false)
-                        }
-                        listOfNotNull(invocation)
-                    } else {
-                        sites.calls[instruction].orEmpty()
-                    }
-                    callPredecessors(position, calls)
-                }
-                else -> {
-                    instruction.localPredecessors().map { position.copy(instruction = it) }
+            fun definitionsAt(read: KtNameReferenceExpression): Collection<KtExpression>? = definitions.getOrPut(read) {
+                val variable = read.referencedVariable(context)
+                val declaration = variable?.run { DescriptorToSourceUtils.descriptorToDeclaration(original) }
+                val property = declaration as? KtProperty
+                when {
+                    variable == null || property?.isLocal != true -> null
+                    variable.isVar && property !in byElement -> null
+                    variable.isVar -> reachingWrites(read, variable.original).mapNotNull { it.boundValue() }
+                    else -> listOfNotNull(property.initializer)
                 }
             }
-
-        private fun entryPredecessors(
-            position: Position,
-            body: Pseudocode,
-            sites: LocalCallbackSites?,
-        ): List<Position> {
-            val current = position.calls.lastOrNull()?.takeIf { it.body == body }
-            val native = inlineEntries[body].orEmpty().flatMap { it.previousInstructions }
-            val ordinary = if (sites == null) ordinaryEntry(body) else native
-            val calls = current?.let(::listOf) ?: sites?.run { entries[body] }.orEmpty()
-            return ordinary.map { position.copy(instruction = it) } + calls.flatMap { invocation ->
-                val caller = position.calls.dropLast(if (current != null) 1 else 0)
-                val before = invocation.call.previousInstructions.map { Position(it, caller) }
-                val repeated = if (invocation.isRepeatable) {
-                    invocation.body.exitInstruction.previousInstructions.toList()
-                } else {
-                    emptyList()
-                }
-                before + repeated.map { Position(it, caller + invocation) }
-            }
         }
-
-        private fun callPredecessors(position: Position, calls: List<LocalInvocation>): List<Position> {
-            val entered = calls.filterNot { it in position.calls }
-            val completed = entered.flatMap { invocation ->
-                invocation.body.exitInstruction.previousInstructions.map { Position(it, position.calls + invocation) }
-            }
-            val isOptional = entered.isEmpty() || entered.size != calls.size || calls.all { it.isOptional }
-            return completed + position.instruction.previousInstructions
-                .toList()
-                .takeIf { isOptional }
-                .orEmpty()
-                .map { position.copy(instruction = it) }
-        }
-
-        private data class Position(val instruction: Instruction, val calls: List<LocalInvocation> = emptyList())
 
         fun evaluatesBefore(check: KtElement, use: KtElement, elvis: KtBinaryExpression): Boolean {
             val guards = byElement[check].orEmpty().filterNot { it is MarkInstruction }.toSet()
@@ -238,8 +164,8 @@ internal class LocalControlFlow(
         private fun guardPredecessors(instruction: Instruction): Collection<Instruction> =
             if (instruction is SubroutineEnterInstruction) {
                 val body = instruction.owner
-                val calls = callbackSites.entries[body].orEmpty()
-                if (calls.isEmpty()) ordinaryEntry(body) else calls.flatMap { it.call.previousInstructions }
+                val calls = analysis.sites?.run { entries[body] }.orEmpty()
+                if (calls.isEmpty()) ordinaryEntry(body) else calls.flatMap { it.site.previousInstructions }
             } else {
                 instruction.localPredecessors()
             }
@@ -264,11 +190,6 @@ private fun KtDeclaration.hasPseudocodeFor(element: KtElement): Boolean = when (
     is KtProperty -> !isLocal && accessors.none { it.isAncestor(element, strict = false) }
     else -> false
 }
-
-private fun Instruction.writeOf(variable: CallableDescriptor, context: BindingContext): KtExpression? =
-    (this as? WriteValueInstruction)?.takeIf {
-        PseudocodeUtil.extractVariableDescriptorIfAny(it, context)?.original == variable
-    }?.element as? KtExpression
 
 private fun Pseudocode.bodies(): Set<Pseudocode> {
     val root = this
