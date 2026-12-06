@@ -81,6 +81,25 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
         )
     }
 
+    @Test
+    fun `follows a protected hook called by an inherited public method`() {
+        val code = """
+        abstract class Hook {
+            fun run() { perform() }
+            protected abstract fun perform()
+            protected abstract fun unused()
+        }
+        class Registry<T>(var handler: T? = null, var hook: Hook? = null)
+        fun example() = Registry<(MutableList<Int>) -> Unit>().apply {
+            hook = object : Hook() {
+                override fun perform() { handler = { reachable: MutableList<Int> -> reachable.clear() } }
+                override fun unused() { handler = { unreachable: MutableList<Int> -> unreachable.clear() } }
+            }
+        }
+        """
+        names(code) shouldBe listOf("reachable")
+    }
+
     private fun names(code: String): List<String?> =
         AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true")).compileAndLintWithContext(env, code)
             .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }

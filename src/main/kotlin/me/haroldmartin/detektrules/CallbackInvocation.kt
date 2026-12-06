@@ -1,8 +1,13 @@
+@file:Suppress("TooManyFunctions")
+
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.builtins.isBuiltinFunctionalType
 import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtBlockExpression
+import org.jetbrains.kotlin.psi.KtBreakExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtContinueExpression
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
@@ -12,6 +17,7 @@ import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
@@ -117,6 +123,12 @@ internal class CallbackSources(
         val receiver = call.expressionReceiver ?: return null
         val use = call.call.callElement as? KtExpression ?: receiver
         return when {
+            call.callbackName.endsWith(".toCollection") && call.callbackName in COLLECTION_DESTINATIONS -> {
+                val target = call.arguments().firstOrNull()
+                val before = target?.let { collectionValues(it, use) }
+                val added = sequences.collectedValues(receiver, null, use)
+                if (before == null) added else before.followedBy(added)
+            }
             call.callbackName in MATERIALIZING_TERMINALS -> {
                 sequences.collectedValues(receiver, call.takeLimit(bindingContext), use)
             }
@@ -124,8 +136,10 @@ internal class CallbackSources(
                 val inputs = listOf(receiver) + call.eagerSequenceArguments()
                 val emitted = inputs.map { sequences.collectedValues(it, null, use) }
                 MaterializedSequenceValues(
-                    emitted.flatMap { it.expressions }.toSet(),
-                    emitted.any { it.hasUnresolvedInput },
+                    expressions = emitted.flatMap { it.expressions }.toSet(),
+                    hasUnresolvedInput = emitted.any { it.hasUnresolvedInput },
+                    hasUnknownOutput = emitted.any { it.hasUnknownOutput },
+                    nestedExpressions = emitted.flatMap { it.nestedExpressions }.toSet(),
                 )
             }
             else -> {
@@ -138,16 +152,18 @@ internal class CallbackSources(
     fun collectionValues(expression: KtExpression, use: KtExpression = expression): MaterializedSequenceValues {
         val values = collectionRoots(expression).map { leaf ->
             val call = leaf.getResolvedCall(bindingContext)
-            if (call?.callbackName in MUTABLE_COLLECTION_COPIES) {
+            if (call?.callbackName in MUTABLE_COLLECTION_COPIES || call?.callbackName in COLLECTION_DESTINATIONS) {
                 sequences.collectedValues(leaf, null, use)
             } else {
                 call?.let(::collectedValues) ?: sequences.collectedValues(leaf, null, use)
             }
         }
         return MaterializedSequenceValues(
-            values.flatMap { it.expressions }.toSet(),
-            values.any { it.hasUnresolvedInput },
-            values.firstOrNull()?.ordered?.takeIf { order -> values.all { it.ordered == order } },
+            expressions = values.flatMap { it.expressions }.toSet(),
+            hasUnresolvedInput = values.any { it.hasUnresolvedInput },
+            ordered = values.firstOrNull()?.ordered?.takeIf { order -> values.all { it.ordered == order } },
+            hasUnknownOutput = values.any { it.hasUnknownOutput },
+            nestedExpressions = values.flatMap { it.nestedExpressions }.toSet(),
         )
     }
 
@@ -182,9 +198,12 @@ internal class CallbackSources(
 
     fun retainedArguments(call: ResolvedCall<*>): List<KtExpression> = call.arguments().flatMap { argument ->
         when {
-            argument in call.eagerSequenceArguments() -> {
+            argument in call.eagerSequenceArguments() && call.retainsSequenceOperand() -> {
                 val use = call.call.callElement as? KtExpression ?: argument
                 collectionValues(argument, use).expressions.toList()
+            }
+            argument in call.eagerSequenceArguments() -> {
+                emptyList()
             }
             call.callbackName == "kotlin.collections.getOrPut" &&
                 argument in call.callbackArguments(bindingContext) -> {
@@ -209,7 +228,7 @@ internal class CallbackSources(
         val arguments = if (call.canRepeatCallback(bindingContext)) schedules.repeat(optional) else optional
         val stages = when {
             range != null -> {
-                sequences.consume(range, CallbackSchedule.Skip, StreamIteration.SINGLE)
+                sequences.consume(range, CallbackSchedule.Skip, range.loopIteration())
             }
             perElement != null -> {
                 sequences.consume(
@@ -238,7 +257,7 @@ internal class CallbackSources(
 
     fun iteration(range: KtExpression): CallbackSchedule<KtFunction> =
         if (bindingContext[BindingContext.LOOP_RANGE_NEXT_RESOLVED_CALL, range] != null) {
-            sequences.consume(range, CallbackSchedule.Skip, StreamIteration.SINGLE)
+            sequences.consume(range, CallbackSchedule.Skip, range.loopIteration())
         } else {
             CallbackSchedule.Skip
         }
@@ -309,39 +328,79 @@ internal class CallbackSources(
             val values = collectionValues(collection)
             val functions = values.expressions.map { find(it, Search.VALUE, expanding + collection) }
             val known = functions.flatMap { it.functions }.toSet()
-            if (values.hasUnresolvedInput || functions.any { it.hasUnknown }) known + null else known
+            if (values.hasUnknownElements || functions.any { it.hasUnknown }) known + null else known
         }
 
     private fun KtExpression.sourceInputs(search: Search): Collection<KtExpression>? =
         if (this is KtNameReferenceExpression) {
             val sources = definitions(this)
-            val isMutable = getType(bindingContext)?.isOrExtendsAnyOf(MUTABLE_COLLECTION_TYPES) == true
+            val type = getType(bindingContext)
+            val isMutable = type?.isOrExtendsAnyOf(MUTABLE_COLLECTION_TYPES) == true
             if (search == Search.CONTAINED && isMutable) {
                 val values = collectionValues(this)
-                values.expressions.takeIf { it.isNotEmpty() || !values.hasUnresolvedInput } ?: sources
+                val hasKnownValues = values.expressions.isNotEmpty() || values.hasUnknownOutput
+                values.expressions.takeIf { hasKnownValues || !values.hasUnresolvedInput } ?: sources
             } else {
                 sources
             }
         } else {
             val isContained = search == Search.CONTAINED
-            val call = takeIf { isContained && (it is KtCallExpression || it is KtBinaryExpression) }
-                ?.getResolvedCall(bindingContext)
-            val output = call?.let { resolved ->
-                val emitted = collectedValues(resolved)
-                if (emitted == null) {
-                    resolved.calledFunction()?.takeIf { it.isLocal }?.resultExpressions(bindingContext)
-                } else if (emitted.hasUnresolvedInput) {
-                    emitted.expressions + listOfNotNull(resolved.expressionReceiver)
-                } else {
-                    emitted.expressions
-                }
-            }
-            output ?: callbackInputs(isContained, bindingContext).takeIf { it.isNotEmpty() }
+            val call = takeIf { it is KtCallExpression || it is KtBinaryExpression }?.getResolvedCall(bindingContext)
+            call?.let { callOutputs(it, isContained) }
+                ?: callbackInputs(isContained, bindingContext).takeIf { it.isNotEmpty() }
         }
+
+    private fun callOutputs(call: ResolvedCall<*>, isContained: Boolean): Collection<KtExpression>? {
+        val emitted = if (isContained) collectedValues(call) else null
+        return when {
+            emitted == null -> {
+                val hasModeledReturn = isContained ||
+                    call.resultingDescriptor.returnType?.isOrExtendsAnyOf(COLLECTION_RESULT_TYPES) == true
+                call.calledFunction()?.takeIf { it.isLocal && hasModeledReturn }?.resultExpressions(bindingContext)
+            }
+            emitted.hasUnresolvedInput -> {
+                emitted.expressions + emitted.nestedExpressions + listOfNotNull(call.expressionReceiver)
+            }
+            else -> {
+                emitted.expressions + emitted.nestedExpressions
+            }
+        }
+    }
 }
+
+private fun MaterializedSequenceValues.followedBy(next: MaterializedSequenceValues): MaterializedSequenceValues {
+    val first = ordered
+    val second = next.ordered
+    return MaterializedSequenceValues(
+        expressions = expressions + next.expressions,
+        hasUnresolvedInput = hasUnresolvedInput || next.hasUnresolvedInput,
+        ordered = if (first != null && second != null) first + second else null,
+        hasUnknownOutput = hasUnknownOutput || next.hasUnknownOutput,
+        nestedExpressions = nestedExpressions + next.nestedExpressions,
+    )
+}
+
+private fun ResolvedCall<*>.retainsSequenceOperand(): Boolean = callbackName in SEQUENCE_STORING_CALLS
+
+private val SEQUENCE_STORING_CALLS = setOf(
+    "kotlin.collections.addAll",
+    "kotlin.collections.plus",
+    "kotlin.collections.plusAssign",
+    "kotlin.collections.putAll",
+)
 
 internal fun ResolvedCall<*>.consumesStream(element: KtElement, context: BindingContext): Boolean =
     loopConsumption(element, context) != null || consumedStreams(context).isNotEmpty()
+
+private fun KtExpression.loopIteration(): StreamIteration {
+    val loop = parents.filterIsInstance<KtForExpression>().firstOrNull { it.loopRange == this }
+    val body = loop?.body
+    val last = (body as? KtBlockExpression)?.run { statements.lastOrNull() } ?: body
+    val finalBreak = last as? KtBreakExpression
+    val hasBackEdge = finalBreak == null || finalBreak.getTargetLabel() != null ||
+        body?.collectDescendantsOfType<KtContinueExpression>().orEmpty().isNotEmpty()
+    return if (hasBackEdge) StreamIteration.LOOP else StreamIteration.SINGLE
+}
 
 private fun ResolvedCall<*>.loopConsumption(element: KtElement, context: BindingContext): KtExpression? {
     val loop = element.takeIf { resultingDescriptor.matchesOrOverrides(ITERATOR_NEXT) }
@@ -391,9 +450,14 @@ private val PER_ELEMENT_TERMINALS = setOf("forEach", "forEachIndexed", "fold", "
     "kotlin.collections.filter",
 ) + COLLECTION_TRANSFORMS
 
-private val MUTABLE_COLLECTION_TYPES = setOf("MutableCollection", "MutableList", "MutableSet")
-    .map { "kotlin.collections.$it" }
-    .toSet()
+private val MUTABLE_COLLECTION_TYPES = setOf(
+    "kotlin.collections.MutableCollection",
+    "kotlin.collections.MutableList",
+    "kotlin.collections.MutableSet",
+    "kotlin.Array",
+)
+
+private val COLLECTION_RESULT_TYPES = setOf("kotlin.collections.Iterable", "kotlin.Array", SEQUENCE)
 
 private val MATERIALIZING_TERMINALS = MUTABLE_COLLECTION_COPIES + setOf(
     "kotlin.collections.take",
@@ -402,7 +466,6 @@ private val MATERIALIZING_TERMINALS = MUTABLE_COLLECTION_COPIES + setOf(
     "kotlin.sequences.toSet",
     "kotlin.sequences.toMutableSet",
     "kotlin.sequences.toHashSet",
-    "kotlin.sequences.toCollection",
 )
 
 private val COMPARATORS = setOf("kotlin.Comparator", "java.util.Comparator")

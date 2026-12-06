@@ -66,6 +66,66 @@ internal class CallbackPublicationReviewTest(private val env: KotlinCoreEnvironm
         )
     }
 
+    @Test
+    fun `carries registrations through snapshots packaging and detached overwrites`() {
+        val code = """
+        class Registry<T>(var handler: T? = null, var writer: (() -> Unit)? = null, var backup: (() -> Unit)? = null,
+            var reader: (() -> Unit)? = null, var outer: (() -> Unit)? = null, var actions: List<() -> Unit> = emptyList(),
+            var pair: Pair<(() -> Unit)?, Int>? = null) {
+            val benign by lazy { 0 }
+        }
+        fun packed() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var current: (MutableList<Int>) -> Unit = {}
+            writer = { current = { inList: MutableList<Int> -> inList.clear() } }
+            actions = listOfNotNull(writer)
+            writer = null
+            writer = { current = { inPair: MutableList<Int> -> inPair.clear() } }
+            pair = writer to 1
+            writer = null
+            reader = { handler = current }
+        }
+        fun copied(flag: Boolean) = Registry<(MutableList<Int>) -> Unit>().apply {
+            var current: (MutableList<Int>) -> Unit = {}
+            writer = { current = { savedLocally: MutableList<Int> -> savedLocally.clear() } }
+            val saved = writer
+            writer = null
+            backup = if (flag) saved ?: {} else null
+            reader = { handler = current }
+        }
+        fun detached() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var current: (MutableList<Int>) -> Unit = {}
+            outer = {
+                writer = { current = { replaced: MutableList<Int> -> replaced.clear() } }
+                writer = { current = { survived: MutableList<Int> -> survived.clear() } }
+            }
+            reader = { handler = current }
+        }
+        fun unused() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var current: (MutableList<Int>) -> Unit = {}
+            writer = { current = { unusedCopy: MutableList<Int> -> unusedCopy.clear() } }
+            val unused = writer
+            writer = null
+            reader = { handler = current }
+        }
+        fun invoked() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var current: (MutableList<Int>) -> Unit = {}
+            writer = { current = { beforeClear: MutableList<Int> -> beforeClear.clear() } }
+            writer?.invoke()
+            writer = null
+            reader = { handler = current }
+        }
+        fun invokesThenOverwritesLocal() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var current: (MutableList<Int>) -> Unit = {}
+            writer = { current = { ranBeforeReset: MutableList<Int> -> ranBeforeReset.clear() } }
+            writer?.invoke()
+            writer = null
+            current = { afterReset: MutableList<Int> -> afterReset.clear() }
+            reader = { handler = current }
+        }
+        """
+        names(code) shouldBe listOf("inList", "inPair", "savedLocally", "survived", "beforeClear", "afterReset")
+    }
+
     private fun names(code: String): List<String?> =
         AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true")).compileAndLintWithContext(env, code)
             .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }

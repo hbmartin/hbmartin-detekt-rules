@@ -132,7 +132,7 @@ internal class LocalControlFlow(
                 val declaration = variable?.run { DescriptorToSourceUtils.descriptorToDeclaration(original) }
                 val property = declaration as? KtProperty
                 when {
-                    variable == null || property?.isLocal != true -> null
+                    variable == null || property?.isLocal != true -> sites?.run { registrations.targetValuesAt(read) }
                     variable.isVar && property !in byElement -> null
                     variable.isVar -> reachingWrites(read, variable.original).mapNotNull { it.boundValue() }
                     else -> listOfNotNull(property.initializer)

@@ -3,7 +3,6 @@ package me.haroldmartin.detektrules
 import org.jetbrains.kotlin.cfg.pseudocode.Pseudocode
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.Instruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.SubroutineEnterInstruction
-import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.SubroutineExitInstruction
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.psi.KtExpression
 
@@ -22,7 +21,7 @@ internal class EarlierCallbackWrites(
 ) {
     private data class Reaching(
         val detached: Set<KtExpression> = emptySet(),
-        val pending: Map<CallbackSlot, Set<KtExpression>> = emptyMap(),
+        val pending: Map<RegistrationStorage, Set<KtExpression>> = emptyMap(),
         val isReachable: Boolean = true,
     )
 
@@ -73,7 +72,7 @@ internal class EarlierCallbackWrites(
             } else {
                 val schedule = select(point)
                 val after = apply(schedule = schedule, value = incoming, caller = point, fact = fact)
-                transfer(instruction, after)
+                transfer(point, after)
             }
         }
     }
@@ -121,22 +120,24 @@ internal class EarlierCallbackWrites(
         }
     }
 
-    private fun transfer(instruction: Instruction, incoming: Reaching): Reaching {
+    private fun transfer(point: Point.After, incoming: Reaching): Reaching {
         if (!incoming.isReachable) return incoming
-        val slot = registrations.slotAt(instruction)
-        val stored = writes[instruction].orEmpty() + incoming.pending[registrations.copiedFrom(instruction)].orEmpty()
+        val instruction = point.instruction
+        val copy = registrations.copyAt(instruction)
+        val stored = writes[instruction].orEmpty() + copy?.sources.orEmpty().flatMap { incoming.pending[it].orEmpty() }
         val exposed = registrations.publishedAt(instruction).flatMap { incoming.pending[it].orEmpty() }
         val detached = incoming.detached + exposed
-        val state = if (slot == null) {
+        val state = if (copy == null) {
             incoming.copy(detached = detached + stored)
         } else {
-            val replaced = incoming.pending - slot
-            val pending = if (stored.isEmpty()) replaced else replaced + (slot to stored)
+            val target = copy.destination
+            val previous = incoming.pending[target].orEmpty().takeUnless { copy.isOverwrite }.orEmpty()
+            val kept = stored + previous
+            val pending = if (kept.isEmpty()) incoming.pending - target else incoming.pending + (target to kept)
             Reaching(detached = detached, pending = pending)
         }
-        val exit = instruction as? SubroutineExitInstruction
         val published = state.pending.filterKeys {
-            exit != null && !exit.isError && it.owner == exit.owner.correspondingElement
+            registrations.publishesOnExit(instruction, it, hasDetachedEntry = point.seed == null)
         }
         return if (published.isEmpty()) {
             state
