@@ -265,7 +265,8 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         val sizes = listOf(4, 8, 16)
         val counts = sizes.map { depth ->
             val source = buildString {
-                appendLine("val flag = System.currentTimeMillis() > 0")
+                appendLine("fun opaqueFlag() = kotlin.random.Random.nextBoolean()")
+                appendLine("val flag = opaqueFlag()")
                 appendLine("fun observe(item: Int) = Unit")
                 appendLine("fun other(item: Int) = Unit")
                 appendLine("val stage0 = sequenceOf(1)")
@@ -334,7 +335,81 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         }
     }
 
-    private fun compile(source: String, reconnect: Boolean = false): SequenceCallbacks.Compilation {
+    @Test
+    fun `charges take only for values that reach it`() {
+        val cases = mapOf(
+            "sequenceOf(1, 2).onEach(::observe).chunked(2).take(1)" to setOf(2),
+            "sequenceOf(1, 2).onEach(::observe).windowed(2).take(1)" to setOf(2),
+            "sequenceOf(1, 2).onEach(::observe).zipWithNext().take(1)" to setOf(2),
+            "sequenceOf(1, 2).onEach(::observe).minus(1).take(1)" to setOf(2),
+            "sequenceOf(1, 1, 2).onEach(::observe).distinct().take(2)" to setOf(3),
+            "sequenceOf(1, 1, 2).onEach(::observe).distinctBy { it }.take(2)" to setOf(3),
+            """sequenceOf(1, "two").onEach(::observe).filterIsInstance<String>().take(1)""" to setOf(2),
+            "sequenceOf(1, 2).onEach(::observe).mapNotNull { lookup(it) }.take(1)" to setOf(1, 2),
+            "sequenceOf(1, 2).onEach(::observe).mapIndexedNotNull { _, n -> lookup(n) }.take(1)" to setOf(1, 2),
+            "sequenceOf(1, 2).onEach(::observe).shuffled().take(0)" to setOf(0),
+            "sequenceOf(1, 2).onEach(::observe).shuffled().take(1)" to setOf(2),
+        )
+        cases.forEach { (expression, expected) ->
+            val result = compile(
+                """
+                fun observe(item: Any) = Unit
+                fun lookup(item: Int): Int? = if (item == 1) null else item
+                val stage = $expression
+                """,
+            )
+            result.schedule.observations() shouldBe expected
+        }
+    }
+
+    @Test
+    fun `flushes a partial chunk at an upstream take and distinguishes opaque outputs`() {
+        val chunk = compile(
+            """
+            fun observe(item: List<Int>) = Unit
+            val stage = sequenceOf(1, 2).take(1).chunked(2).onEach(::observe).take(1)
+            """,
+        )
+        chunk.schedule.observations() shouldBe setOf(1)
+        val output = compile(
+            """
+            fun mapper(): (Int) -> () -> Unit = { {} }
+            val stage = sequenceOf(1).map(mapper())
+            """,
+            collect = true,
+        ).materialized
+        output.expressions shouldBe emptySet()
+        output.hasUnknownOutput shouldBe true
+        output.hasUnresolvedInput shouldBe false
+    }
+
+    @Test
+    fun `only pulls one output before a loop breaks`() {
+        names(
+            """
+            fun example() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = { firstVisit: MutableList<Int> -> firstVisit.clear() }
+                val later = { secondVisit: MutableList<Int> -> secondVisit.clear() }
+                for (i in sequenceOf(1, 2).onEach { handler = current; current = later }.take(2)) break
+            }
+            """,
+        ) shouldBe listOf("firstVisit")
+    }
+
+    private fun SequenceSchedule.observations(): Set<Int> = fold(
+        skip = setOf(0),
+        pending = setOf(0),
+        invoke = { setOf(if (it.body.name == "observe") 1 else 0) },
+        choice = { it.flatten().toSet() },
+        chain = { before, after -> before.flatMap { prefix -> after.map { prefix + it } }.toSet() },
+        repeat = { values -> values + values.map { it * 2 } + 0 },
+    )
+
+    private fun compile(
+        source: String,
+        reconnect: Boolean = false,
+        collect: Boolean = false,
+    ): SequenceCallbacks.Compilation {
         val file = compileContentForTest(source)
         val context = env.getContextForPaths(listOf(file))
         val expression = (file.declarations.last() as KtProperty).initializer
@@ -359,7 +434,8 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
                 }
             },
         )
-        return sequence.analyze(checkNotNull(expression))
+        val result = sequence.analyze(checkNotNull(expression))
+        return if (collect) result.copy(materialized = sequence.collectedValues(expression, null)) else result
     }
 
     private fun names(code: String): List<String?> =

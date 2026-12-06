@@ -62,7 +62,7 @@ private fun CollectionContents.insert(
     } else {
         (existing.take(position) + inserted + existing.drop(position)).takeIf { it.size <= MAX_TRACKED_POSITIONS }
     }
-    return CollectionContents(elements + values.expressions, exact, hasUnknown || values.hasUnresolvedInput)
+    return CollectionContents(elements + values.expressions, exact, hasUnknown || values.hasUnknownElements)
 }
 
 private fun CollectionContents.replace(index: Int?, value: KtExpression): CollectionContents {

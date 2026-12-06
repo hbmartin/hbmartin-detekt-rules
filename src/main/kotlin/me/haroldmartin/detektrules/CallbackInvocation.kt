@@ -1,3 +1,5 @@
+@file:Suppress("TooManyFunctions")
+
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.builtins.isBuiltinFunctionalType
@@ -126,6 +128,7 @@ internal class CallbackSources(
                 MaterializedSequenceValues(
                     emitted.flatMap { it.expressions }.toSet(),
                     emitted.any { it.hasUnresolvedInput },
+                    hasUnknownOutput = emitted.any { it.hasUnknownOutput },
                 )
             }
             else -> {
@@ -145,9 +148,10 @@ internal class CallbackSources(
             }
         }
         return MaterializedSequenceValues(
-            values.flatMap { it.expressions }.toSet(),
-            values.any { it.hasUnresolvedInput },
-            values.firstOrNull()?.ordered?.takeIf { order -> values.all { it.ordered == order } },
+            expressions = values.flatMap { it.expressions }.toSet(),
+            hasUnresolvedInput = values.any { it.hasUnresolvedInput },
+            ordered = values.firstOrNull()?.ordered?.takeIf { order -> values.all { it.ordered == order } },
+            hasUnknownOutput = values.any { it.hasUnknownOutput },
         )
     }
 
@@ -182,9 +186,12 @@ internal class CallbackSources(
 
     fun retainedArguments(call: ResolvedCall<*>): List<KtExpression> = call.arguments().flatMap { argument ->
         when {
-            argument in call.eagerSequenceArguments() -> {
+            argument in call.eagerSequenceArguments() && call.retainsSequenceOperand() -> {
                 val use = call.call.callElement as? KtExpression ?: argument
                 collectionValues(argument, use).expressions.toList()
+            }
+            argument in call.eagerSequenceArguments() -> {
+                emptyList()
             }
             call.callbackName == "kotlin.collections.getOrPut" &&
                 argument in call.callbackArguments(bindingContext) -> {
@@ -309,7 +316,7 @@ internal class CallbackSources(
             val values = collectionValues(collection)
             val functions = values.expressions.map { find(it, Search.VALUE, expanding + collection) }
             val known = functions.flatMap { it.functions }.toSet()
-            if (values.hasUnresolvedInput || functions.any { it.hasUnknown }) known + null else known
+            if (values.hasUnknownElements || functions.any { it.hasUnknown }) known + null else known
         }
 
     private fun KtExpression.sourceInputs(search: Search): Collection<KtExpression>? =
@@ -318,7 +325,8 @@ internal class CallbackSources(
             val isMutable = getType(bindingContext)?.isOrExtendsAnyOf(MUTABLE_COLLECTION_TYPES) == true
             if (search == Search.CONTAINED && isMutable) {
                 val values = collectionValues(this)
-                values.expressions.takeIf { it.isNotEmpty() || !values.hasUnresolvedInput } ?: sources
+                val hasKnownValues = values.expressions.isNotEmpty() || values.hasUnknownOutput
+                values.expressions.takeIf { hasKnownValues || !values.hasUnresolvedInput } ?: sources
             } else {
                 sources
             }
@@ -326,19 +334,34 @@ internal class CallbackSources(
             val isContained = search == Search.CONTAINED
             val call = takeIf { isContained && (it is KtCallExpression || it is KtBinaryExpression) }
                 ?.getResolvedCall(bindingContext)
-            val output = call?.let { resolved ->
-                val emitted = collectedValues(resolved)
-                if (emitted == null) {
-                    resolved.calledFunction()?.takeIf { it.isLocal }?.resultExpressions(bindingContext)
-                } else if (emitted.hasUnresolvedInput) {
-                    emitted.expressions + listOfNotNull(resolved.expressionReceiver)
-                } else {
-                    emitted.expressions
-                }
-            }
-            output ?: callbackInputs(isContained, bindingContext).takeIf { it.isNotEmpty() }
+            call?.let { callOutputs(it, isContained) }
+                ?: callbackInputs(isContained, bindingContext).takeIf { it.isNotEmpty() }
         }
+
+    private fun callOutputs(call: ResolvedCall<*>, isContained: Boolean): Collection<KtExpression>? {
+        val emitted = if (isContained) collectedValues(call) else null
+        return when {
+            emitted == null -> {
+                call.calledFunction()?.takeIf { it.isLocal }?.resultExpressions(bindingContext)
+            }
+            emitted.hasUnresolvedInput -> {
+                emitted.expressions + listOfNotNull(call.expressionReceiver)
+            }
+            else -> {
+                emitted.expressions
+            }
+        }
+    }
 }
+
+private fun ResolvedCall<*>.retainsSequenceOperand(): Boolean = callbackName in SEQUENCE_STORING_CALLS
+
+private val SEQUENCE_STORING_CALLS = setOf(
+    "kotlin.collections.addAll",
+    "kotlin.collections.plus",
+    "kotlin.collections.plusAssign",
+    "kotlin.collections.putAll",
+)
 
 internal fun ResolvedCall<*>.consumesStream(element: KtElement, context: BindingContext): Boolean =
     loopConsumption(element, context) != null || consumedStreams(context).isNotEmpty()
