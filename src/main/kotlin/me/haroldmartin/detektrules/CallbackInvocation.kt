@@ -94,7 +94,7 @@ internal val ResolvedCall<*>.expressionReceiver: KtExpression?
 internal class CallbackSources(
     private val bindingContext: BindingContext,
     private val schedules: CallbackSchedules<KtFunction>,
-    collectionContents: (KtCallExpression, KtExpression) -> CollectionContents? = { _, _ -> null },
+    collectionContents: CollectionRead = { null },
     private val definitions: (KtNameReferenceExpression) -> Collection<KtExpression>?,
 ) {
     private enum class Search { VALUE, CONTAINED }
@@ -136,6 +136,30 @@ internal class CallbackSources(
 
     // A materializing call has already consumed its input. Aliases read its outputs without replaying its stages.
     fun collectionValues(expression: KtExpression, use: KtExpression = expression): MaterializedSequenceValues {
+        val values = collectionRoots(expression).map { leaf ->
+            val call = leaf.getResolvedCall(bindingContext)
+            if (call?.callbackName in MUTABLE_COLLECTION_COPIES) {
+                sequences.collectedValues(leaf, null, use)
+            } else {
+                call?.let(::collectedValues) ?: sequences.collectedValues(leaf, null, use)
+            }
+        }
+        return MaterializedSequenceValues(
+            values.flatMap { it.expressions }.toSet(),
+            values.any { it.hasUnresolvedInput },
+            values.firstOrNull()?.ordered?.takeIf { order -> values.all { it.ordered == order } },
+        )
+    }
+
+    fun retainedCopyElements(expression: KtExpression): Set<KtExpression>? {
+        val roots = collectionRoots(expression)
+        if (roots.any { it.getResolvedCall(bindingContext)?.callbackName !in MUTABLE_COLLECTION_COPIES }) return null
+        val values = roots.map { sequences.publishedValues(it, expression) }
+        return values.takeIf { it.none(MaterializedSequenceValues::hasUnresolvedInput) }
+            ?.run { flatMap { it.expressions }.toSet() }
+    }
+
+    private fun collectionRoots(expression: KtExpression): List<KtExpression> {
         val visited = buildSet<KtExpression> {
             val found = this
             val walk = DeepRecursiveFunction<KtExpression, Unit> { input ->
@@ -147,15 +171,7 @@ internal class CallbackSources(
             }
             walk(expression)
         }
-        val leaves = visited.filter { it.collectionAliases().isEmpty() }
-        val values = leaves.ifEmpty { listOf(expression) }.map { leaf ->
-            val call = leaf.getResolvedCall(bindingContext)
-            call?.let(::collectedValues) ?: sequences.collectedValues(leaf, null, use)
-        }
-        return MaterializedSequenceValues(
-            values.flatMap { it.expressions }.toSet(),
-            values.any { it.hasUnresolvedInput },
-        )
+        return visited.filter { it.collectionAliases().isEmpty() }.ifEmpty { listOf(expression) }
     }
 
     private fun KtExpression.collectionAliases(): Collection<KtExpression> = when (this) {
@@ -302,7 +318,7 @@ internal class CallbackSources(
             val isMutable = getType(bindingContext)?.isOrExtendsAnyOf(MUTABLE_COLLECTION_TYPES) == true
             if (search == Search.CONTAINED && isMutable) {
                 val values = collectionValues(this)
-                values.expressions.takeUnless { values.hasUnresolvedInput } ?: sources
+                values.expressions.takeIf { it.isNotEmpty() || !values.hasUnresolvedInput } ?: sources
             } else {
                 sources
             }
@@ -336,13 +352,16 @@ private fun ResolvedCall<*>.loopConsumption(element: KtElement, context: Binding
 internal fun ResolvedCall<*>.arguments(): List<KtExpression> =
     valueArguments.values.flatMap { it.arguments }.mapNotNull { it.getArgumentExpression() }
 
-internal fun MutableValueFlow.callbackSources(): CallbackSources =
-    CallbackSources(bindingContext, CallbackSchedules(), controlFlow::collectionContents) { read ->
-        val variable = read.referencedVariable(bindingContext)
-        variable?.let { callbackReferences(read.containingKtFile).definitions(read, it) }.orEmpty()
-            .mapNotNull { it.boundValue() }
-            .takeIf { it.isNotEmpty() }
-    }
+internal fun MutableValueFlow.callbackSources(): CallbackSources = CallbackSources(
+    bindingContext = bindingContext,
+    schedules = CallbackSchedules(),
+    collectionContents = controlFlow::collectionContents,
+) { read ->
+    val variable = read.referencedVariable(bindingContext)
+    variable?.let { callbackReferences(read.containingKtFile).definitions(read, it) }.orEmpty()
+        .mapNotNull { it.boundValue() }
+        .takeIf { it.isNotEmpty() }
+}
 
 internal const val SEQUENCE = "kotlin.sequences.Sequence"
 private const val REPEAT = "kotlin.repeat"
@@ -376,7 +395,7 @@ private val MUTABLE_COLLECTION_TYPES = setOf("MutableCollection", "MutableList",
     .map { "kotlin.collections.$it" }
     .toSet()
 
-private val MATERIALIZING_TERMINALS = setOf(
+private val MATERIALIZING_TERMINALS = MUTABLE_COLLECTION_COPIES + setOf(
     "kotlin.collections.take",
     "kotlin.sequences.toList",
     "kotlin.sequences.toMutableList",
