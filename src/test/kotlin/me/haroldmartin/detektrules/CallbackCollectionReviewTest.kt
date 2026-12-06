@@ -183,6 +183,128 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
         names(code) shouldBe listOf("copied", "afterPublication")
     }
 
+    @Test
+    fun `follows collection results aliases views and destination arguments`() {
+        val code = """
+        class Registry<T>(var handler: T? = null, var actions: List<() -> Unit> = emptyList())
+        fun combined() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val a = { handler = { combinedA: MutableList<Int> -> combinedA.clear() } }
+            val b = { handler = { combinedB: MutableList<Int> -> combinedB.clear() } }
+            val c = { handler = { combinedC: MutableList<Int> -> combinedC.clear() } }
+            fun make() = (listOf(a) + listOf(b)).plus(listOf(c))
+            make().forEach { it() }
+        }
+        fun mutateThroughViews() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val ids = mutableListOf<Int>()
+            ids.apply { add(1) }
+            ids.forEach { handler = { throughApply: MutableList<Int> -> throughApply.clear() } }
+            ids.clear()
+            ids.also { it.add(1) }
+            ids.forEach { handler = { throughAlso: MutableList<Int> -> throughAlso.clear() } }
+            ids.clear()
+            with(ids) { add(1) }
+            ids.forEach { handler = { throughWith: MutableList<Int> -> throughWith.clear() } }
+            ids.clear()
+            ids.listIterator().add(1)
+            ids.forEach { handler = { throughIterator: MutableList<Int> -> throughIterator.clear() } }
+            ids.clear()
+            ids.subList(0, 0).add(1)
+            ids.forEach { handler = { throughSubList: MutableList<Int> -> throughSubList.clear() } }
+            ids.clear()
+            sequenceOf(1).toCollection(ids)
+            ids.forEach { handler = { throughToCollection: MutableList<Int> -> throughToCollection.clear() } }
+            ids.clear()
+            listOf(1).mapTo(ids) { it }
+            ids.forEach { handler = { throughMapTo: MutableList<Int> -> throughMapTo.clear() } }
+        }
+        fun materializeIntoDestination() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val previous = { handler = { destinationInitial: MutableList<Int> -> destinationInitial.clear() } }
+            val added = { handler = { destinationNew: MutableList<Int> -> destinationNew.clear() } }
+            actions = sequenceOf(added).toCollection(mutableListOf(previous))
+        }
+        fun builder(unknown: () -> Unit) = Registry<(MutableList<Int>) -> Unit>().apply {
+            actions = buildList {
+                add { handler = { built: MutableList<Int> -> built.clear() } }
+                add(unknown)
+            }
+        }
+        """
+        names(code) shouldBe listOf(
+            "combinedA", "combinedB", "combinedC", "throughApply", "throughAlso", "throughWith", "throughIterator",
+            "throughSubList", "throughToCollection", "throughMapTo", "destinationInitial", "destinationNew", "built",
+        )
+    }
+
+    @Test
+    fun `preserves independent copy mutations and follows the caller after publication`() {
+        val code = """
+        class Registry<T>(var handler: T? = null, var actions: List<() -> Unit> = emptyList())
+        fun example() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val before = { handler = { copiedSeed: MutableList<Int> -> copiedSeed.clear() } }
+            val original = mutableListOf(before)
+            val copy = original.toMutableList()
+            original.add { handler = { sourceOnly: MutableList<Int> -> sourceOnly.clear() } }
+            copy.apply { add { handler = { afterApply: MutableList<Int> -> afterApply.clear() } } }
+            copy.also { it.add { handler = { afterAlso: MutableList<Int> -> afterAlso.clear() } } }
+            with(copy) { add { handler = { afterWith: MutableList<Int> -> afterWith.clear() } } }
+            run { actions = copy }
+            copy.add { handler = { afterRun: MutableList<Int> -> afterRun.clear() } }
+        }
+        fun helper() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val source = listOf<() -> Unit>({ handler = { cleared: MutableList<Int> -> cleared.clear() } })
+            val copy = source.toMutableList()
+            copy.clear()
+            fun publish() { actions = copy }
+            publish()
+            copy.add { handler = { afterPublish: MutableList<Int> -> afterPublish.clear() } }
+        }
+        """
+        names(code) shouldBe listOf("copiedSeed", "afterApply", "afterAlso", "afterWith", "afterRun", "afterPublish")
+    }
+
+    @Test
+    fun `uses array writes reversals and set uniqueness before take`() {
+        val code = """
+        class Registry<T>(var handler: T? = null)
+        fun arrays() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val q = arrayOf<() -> Unit>({})
+            q[0] = { handler = { arrayWrite: MutableList<Int> -> arrayWrite.clear() } }
+            for (action in q.take(1)) action()
+        }
+        fun reversed() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val q = mutableListOf<() -> Unit>(
+                { handler = { oldFirst: MutableList<Int> -> oldFirst.clear() } },
+                { handler = { newFirst: MutableList<Int> -> newFirst.clear() } },
+            )
+            q.reverse()
+            for (action in q.take(1)) action()
+        }
+        fun unique() = Registry<(MutableList<Int>) -> Unit>().apply {
+            mutableSetOf(1, 1, 2).asSequence().take(2).mapTo(mutableListOf<Int>()) {
+                if (it == 2) handler = { uniqueSecond: MutableList<Int> -> uniqueSecond.clear() }
+                it
+            }
+        }
+        """
+        names(code) shouldBe listOf("arrayWrite", "newFirst", "uniqueSecond")
+    }
+
+    @Test
+    fun `runs eager sequence removals retention and map insertion`() {
+        val code = """
+        class Registry<T>(var handler: T? = null)
+        fun example() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val list = mutableListOf(1)
+            list -= sequenceOf(1).onEach { handler = { minusAssign: MutableList<Int> -> minusAssign.clear() } }
+            list.removeAll(sequenceOf(1).onEach { handler = { removeAll: MutableList<Int> -> removeAll.clear() } })
+            list.retainAll(sequenceOf(1).onEach { handler = { retainAll: MutableList<Int> -> retainAll.clear() } })
+            val map = mutableMapOf<Int, Int>()
+            map.putAll(sequenceOf(1 to 2).onEach { handler = { putAll: MutableList<Int> -> putAll.clear() } })
+        }
+        """
+        names(code) shouldBe listOf("minusAssign", "removeAll", "retainAll", "putAll")
+    }
+
     private fun names(code: String): List<String?> =
         AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true")).compileAndLintWithContext(env, code)
             .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }

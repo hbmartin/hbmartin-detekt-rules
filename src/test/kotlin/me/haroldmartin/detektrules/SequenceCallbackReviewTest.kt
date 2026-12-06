@@ -396,6 +396,41 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         ) shouldBe listOf("firstVisit")
     }
 
+    @Test
+    fun `finds effects from later outputs when a loop can continue`() {
+        names(
+            """
+            fun example() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val first = sequenceOf(1).onEach { }
+                val second = sequenceOf(2).onEach {
+                    handler = { secondOutput: MutableList<Int> -> secondOutput.clear() }
+                }
+                for (i in sequenceOf(first, second).flatten().take(2)) Unit
+            }
+            """,
+        ) shouldBe listOf("secondOutput")
+    }
+
+    @Test
+    fun `retains grouped members and exposes them to flatten`() {
+        val grouped = compile("val stage = sequenceOf(1, 2, 3).chunked(2).take(1)", collect = true).materialized
+        grouped.expressions shouldBe emptySet()
+        grouped.nestedExpressions.map { it.text }.toSet() shouldBe setOf("1", "2")
+        val flattened = compile("val stage = sequenceOf(1, 2, 3).chunked(2).take(1).flatten()", collect = true)
+        flattened.materialized.expressions.map { it.text }.toSet() shouldBe setOf("1", "2")
+    }
+
+    @Test
+    fun `does not count duplicate hash set entries as pulls`() {
+        val result = compile(
+            """
+            fun observe(item: Int) = Unit
+            val stage = hashSetOf(1, 1).asSequence().onEach(::observe).take(2)
+            """,
+        )
+        result.schedule.observations() shouldBe setOf(1)
+    }
+
     private fun SequenceSchedule.observations(): Set<Int> = fold(
         skip = setOf(0),
         pending = setOf(0),

@@ -48,6 +48,7 @@ private sealed interface Request {
         val iteration: Iteration,
         val demand: Demand,
         val isUnresolvedInput: Boolean = true,
+        val members: List<KtExpression?>? = null,
     ) : Request
 
     data class Finish(
@@ -81,6 +82,8 @@ internal class SequenceScheduleCompiler(
     private val compiled = mutableMapOf<Request, Paths>()
     private val active = mutableSetOf<KtExpression>()
     private val values = mutableSetOf<KtExpression?>()
+    private val nestedValues = mutableSetOf<KtExpression>()
+    private val windowMembers = mutableMapOf<Consumer, MutableSet<KtExpression?>>()
 
     @Suppress("AvoidVarsExceptWithDelegate")
     private var hasUnknownOutput = false
@@ -111,11 +114,23 @@ internal class SequenceScheduleCompiler(
             }
         }
         val action = step?.let { consumer(it, null, iteration.hasEffects) }
-        val single = consumer(Step.Take(1), action, iteration.hasEffects).takeIf { mode == StreamIteration.SINGLE }
-        val demand = Demand(remaining = single?.let { mapOf(it to 1) }.orEmpty())
+        val cap = when (mode) {
+            StreamIteration.SINGLE -> {
+                Step.Take(1)
+            }
+            StreamIteration.LOOP -> {
+                Step.Take(UNKNOWN_REMAINING, isStoppingPrefix = true)
+            }
+            StreamIteration.MAY_STOP, StreamIteration.EXHAUSTIVE -> {
+                null
+            }
+        }
+        val terminal = cap?.let { consumer(it, action, iteration.hasEffects) }
+        val activeLimit = terminal?.let { mapOf(it to cap.count) }.orEmpty()
+        val demand = Demand(remaining = activeLimit)
         val request = Request.Consume(
             producer = producer,
-            consumer = single ?: action,
+            consumer = terminal ?: action,
             iteration = iteration,
             demand = demand,
         )
@@ -124,6 +139,7 @@ internal class SequenceScheduleCompiler(
             expressions = values.filterNotNull().toSet(),
             hasUnresolvedInput = null in values,
             hasUnknownOutput = hasUnknownOutput,
+            nestedExpressions = nestedValues.toSet(),
         )
         return Compilation(schedules.choice(result.values), materialized, requests)
     }
@@ -146,6 +162,9 @@ internal class SequenceScheduleCompiler(
             }
             is Producer.Alternatives -> {
                 merge(producer.paths.map { callRecursive(request.copy(producer = it)) })
+            }
+            is Producer.Concatenated -> {
+                concatenate(producer, request)
             }
             is Producer.Cyclic -> {
                 consumeCycle(producer, request)
@@ -172,6 +191,21 @@ internal class SequenceScheduleCompiler(
                 buffer(producer, request)
             }
         }
+    }
+
+    private suspend fun DeepRecursiveScope<Request, Paths>.concatenate(
+        producer: Producer.Concatenated,
+        request: Request.Consume,
+    ): Paths {
+        val paths = producer.inputs.fold(pass(request.demand)) { accumulated, input ->
+            merge(
+                accumulated.map { (demand, prior) ->
+                    val nested = request.copy(producer = input, demand = demand, boundary = request.consumer)
+                    callRecursive(nested).prepend(prior)
+                },
+            )
+        }
+        return complete(paths, request)
     }
 
     private suspend fun DeepRecursiveScope<Request, Paths>.prefetch(
@@ -317,7 +351,7 @@ internal class SequenceScheduleCompiler(
             }
             is Step.Take -> {
                 val downstream = callRecursive(next)
-                merge(downstream.map { (left, schedule) -> mapOf(afterEmission(left, consumer) to schedule) })
+                chargeTake(step, consumer, downstream)
             }
             is Step.Preserve -> {
                 val downstream = callRecursive(next)
@@ -338,18 +372,31 @@ internal class SequenceScheduleCompiler(
                 minus(step, consumer, next)
             }
             is Step.Group -> {
-                group(step, consumer, next)
+                group(step = step, consumer = consumer, next = next, value = value)
             }
             is Step.Transform -> {
                 transform(step, request, next)
             }
             Step.Flatten -> {
-                flatten(value, consumer, next)
+                flatten(value = value, consumer = consumer, next = next)
             }
         }
     }
 
+    private fun chargeTake(step: Step.Take, consumer: Consumer, downstream: Paths): Paths = merge(
+        downstream.flatMap { (left, schedule) ->
+            val continued = mapOf(afterEmission(left, consumer) to schedule)
+            if (step.isStoppingPrefix) {
+                val stopped = left.copy(remaining = left.remaining + (consumer to 0))
+                listOf(continued, mapOf(stopped to schedule))
+            } else {
+                listOf(continued)
+            }
+        },
+    )
+
     private fun collect(request: Request.Emit) {
+        nestedValues.addAll(request.members.orEmpty().filterNotNull())
         if (request.value != null || request.isUnresolvedInput) {
             values.add(request.value)
         } else {
@@ -424,10 +471,10 @@ internal class SequenceScheduleCompiler(
             nullableEmission(next, isNullDropping)
         }
         Output.Unknown -> {
-            nullableEmission(next.copy(value = null, isUnresolvedInput = false), isNullDropping)
+            nullableEmission(next.copy(value = null, isUnresolvedInput = false, members = null), isNullDropping)
         }
         is Output.Value -> {
-            nullableEmission(next.copy(value = output.expression), isNullDropping)
+            nullableEmission(next.copy(value = output.expression, members = null), isNullDropping)
         }
     }
 
@@ -474,11 +521,15 @@ internal class SequenceScheduleCompiler(
         step: Step.Group,
         consumer: Consumer,
         next: Request.Emit,
+        value: KtExpression?,
     ): Paths {
         val demand = next.demand
         val size = step.size
         val stride = step.stride
-        val emitted = next.copy(value = null, isUnresolvedInput = false)
+        // An unknown emission can reach several positions. Store possible group members outside the cursor key.
+        val members = windowMembers.getOrPut(consumer) { mutableSetOf() }
+        members.add(value)
+        val emitted = next.copy(value = null, isUnresolvedInput = false, members = members.toList())
         val boundedSize = size?.takeIf { it <= MAX_EXACT_UNKNOWN_COUNT }
         return if (next.iteration.isUnordered || boundedSize == null || stride == null) {
             merge(listOf(pass(demand), callRecursive(emitted)))
@@ -513,14 +564,15 @@ internal class SequenceScheduleCompiler(
         val demand = request.demand
         if (consumer == null || consumer == request.boundary) return pass(demand)
         val hasPartialWindows = (consumer.step as? Step.Group)?.hasPartialWindows == true
-        val count = demand.windows[consumer]?.widths.orEmpty().size.takeIf { hasPartialWindows } ?: 0
+        val groups = if (hasPartialWindows) demand.windows[consumer]?.widths.orEmpty() else emptyList()
+        val members = windowMembers[consumer].orEmpty().toList()
         val remaining = demand.copy(
             remaining = demand.remaining - consumer,
             windows = demand.windows - consumer,
             seen = demand.seen - consumer,
             removed = demand.removed - consumer,
         )
-        val flushed = (0 until count).fold(pass(remaining)) { paths, _ ->
+        val flushed = groups.fold(pass(remaining)) { paths, _ ->
             val options = paths.map { (left, earlier) ->
                 val next = Request.Emit(
                     value = null,
@@ -528,6 +580,7 @@ internal class SequenceScheduleCompiler(
                     iteration = request.iteration,
                     demand = left,
                     isUnresolvedInput = false,
+                    members = members,
                 )
                 val schedule = if (left.isSatisfied) pass(left) else callRecursive(next)
                 schedule.prepend(earlier)
@@ -545,22 +598,30 @@ internal class SequenceScheduleCompiler(
         consumer: Consumer,
         next: Request.Emit,
     ): Paths {
-        val source = KtPsiUtil.deparenthesize(value)
-        if (source == null || !active.add(source)) {
-            if (source != null) cutoffs++
-            return callRecursive(next.copy(value = null))
+        val members = next.members
+        if (members != null) {
+            val grouped = Producer.Values(elements = members.map { Element(it, isSpread = false) }, isMutable = true)
+            return callRecursive(nestedRequest(grouped, consumer, next))
         }
-        val nested = Request.Consume(
-            producer = producer(source),
+        val source = KtPsiUtil.deparenthesize(value)
+        return if (source == null || !active.add(source)) {
+            if (source != null) cutoffs++
+            callRecursive(next.copy(value = null))
+        } else {
+            val consumed = callRecursive(nestedRequest(producer(source), consumer, next))
+            active.remove(source)
+            consumed
+        }
+    }
+
+    private fun nestedRequest(producer: Producer, consumer: Consumer, next: Request.Emit): Request.Consume =
+        Request.Consume(
+            producer = producer,
             consumer = next.consumer,
             iteration = next.iteration.copy(hasEffects = consumer.hasEffects),
             demand = next.demand,
             boundary = next.consumer,
         )
-        val consumed = callRecursive(nested)
-        active.remove(source)
-        return consumed
-    }
 
     private fun SequenceSchedule.forElement(value: KtExpression?): SequenceSchedule =
         if (value is KtConstantExpression && value.text.toIntOrNull() != null) {

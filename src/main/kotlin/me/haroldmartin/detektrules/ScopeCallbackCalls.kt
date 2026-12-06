@@ -39,6 +39,12 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
             selected != null -> {
                 selected.asSequence().map { values.node(it) to values.node(expression) }
             }
+            name == BUILD_LIST -> {
+                blockTransfers(listOf(values.node(expression)), arguments.lastOrNull(), null)
+            }
+            name in COLLECTION_DESTINATIONS -> {
+                destinationTransfers(expression = expression, call = call, receiver = receiver, arguments = arguments)
+            }
             name in SCOPE_FUNCTIONS -> {
                 scopeTransfers(expression = expression, name = name, receiver = receiver, arguments = arguments)
             }
@@ -63,6 +69,25 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
                 )
             }
         }
+    }
+
+    private fun destinationTransfers(
+        expression: KtExpression,
+        call: ResolvedCall<*>,
+        receiver: List<CallbackValue>,
+        arguments: List<KtExpression>,
+    ): Sequence<Transfer> {
+        val target = arguments.firstOrNull()?.let(values::node) ?: return emptySequence()
+        val terminal = call.callbackName.substringAfterLast('.')
+        val newValues = when {
+            terminal.startsWith("map") -> arguments.getOrNull(1)?.let(sources::functions).orEmpty()
+                .filterIsInstance<KtDeclarationWithBody>()
+                .flatMap { it.resultExpressions(context) }
+                .map(values::node)
+            terminal == "toCollection" -> sources.collectedValues(call)?.expressions.orEmpty().map(values::node)
+            else -> receiver
+        }
+        return bind(target, values.node(expression)) + newValues.asSequence().flatMap { store(it, target, null) }
     }
 
     private fun scopeTransfers(
@@ -134,7 +159,9 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
         val hasLocalReturn = call.calledFunction()?.isLocal == true && descriptor.returnType.canCarryCallback()
         val returned = when {
             emitted != null -> {
-                emitted.expressions.map(values::node) + receiver.takeIf { emitted.hasUnresolvedInput }.orEmpty()
+                val hasForwardedReceiver = emitted.hasUnresolvedInput && name !in MUTABLE_COLLECTION_COPIES
+                (emitted.expressions + emitted.nestedExpressions).map(values::node) +
+                    receiver.takeIf { hasForwardedReceiver }.orEmpty()
             }
             hasLocalReturn -> {
                 inputs + sources.containedFunctions(expression).map { values.node(it.valueExpression) }
@@ -144,7 +171,8 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
             }
         }
         val forwarded = returned.asSequence().filter { descriptor.returnType.canCarryCallback() }.map { it to result }
-        val retained = sources.retainedArguments(call).mapNotNull { argument ->
+        val retainedInputs = sources.retainedArguments(call)
+        val retained = retainedInputs.mapNotNull { argument ->
             val literal = (KtPsiUtil.deparenthesize(argument) as? KtLambdaExpression)?.functionLiteral
             // An extension block's type alone tells us neither that it is retained nor what it runs on.
             val extension = literal?.let { context[BindingContext.FUNCTION, it]?.extensionReceiverParameter }
@@ -171,7 +199,11 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
             values = values,
             receiver = receiver,
             result = result,
-            arguments = arguments,
+            arguments = if (name == "kotlin.collections.putAll" && call.eagerSequenceArguments().isNotEmpty()) {
+                retainedInputs
+            } else {
+                arguments
+            },
         )
         return forwarded + stores + runCatching + mapValues + valueStores
     }
