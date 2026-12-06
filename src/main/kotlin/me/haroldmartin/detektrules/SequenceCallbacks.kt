@@ -89,7 +89,7 @@ internal class SequenceCallbacks(
     private data class Materialization(val site: IterationSite, val take: Int?)
 
     private val producers = mutableMapOf<IterationSite, Producer>()
-    private val materialized = mutableMapOf<Materialization, MaterializedSequenceValues>()
+    private val materialized = mutableMapOf<Materialization, Compilation>()
     private val collecting = mutableSetOf<Materialization>()
     private val destinationOutputs = mutableMapOf<IterationSite, MaterializedSequenceValues>()
     private val resolvingDestinations = mutableSetOf<IterationSite>()
@@ -120,10 +120,13 @@ internal class SequenceCallbacks(
         expression: KtExpression,
         take: Int?,
         use: KtExpression = expression,
-    ): MaterializedSequenceValues = collect(expression, take, Read(use))
+    ): MaterializedSequenceValues = collect(expression, take, Read(use)).materialized
+
+    fun analyzeCollection(expression: KtExpression, take: Int?): Compilation =
+        collect(expression, take, Read(expression))
 
     fun publishedValues(expression: KtExpression, use: KtExpression): MaterializedSequenceValues =
-        collect(expression, null, Read(use, isPublication = true))
+        collect(expression, null, Read(use, isPublication = true)).materialized
 
     fun destinationValues(call: ResolvedCall<*>, use: KtExpression): MaterializedSequenceValues {
         val expression = call.call.callElement as? KtExpression
@@ -150,7 +153,7 @@ internal class SequenceCallbacks(
     private fun destinationOutput(call: ResolvedCall<*>, source: KtExpression, read: Read): MaterializedSequenceValues {
         val step = destinationStep(call)
         return if (step == null) {
-            collect(source, null, read)
+            collect(source, null, read).materialized
         } else {
             val upstream = producer(source, read)
             val compiler = SequenceScheduleCompiler(context, schedules) { producer(it, read) }
@@ -185,7 +188,7 @@ internal class SequenceCallbacks(
         return Step.Predicate(results.takeUnless { targets.hasUnknown }.orEmpty(), inverted)
     }
 
-    private fun collect(expression: KtExpression, take: Int?, use: Read): MaterializedSequenceValues {
+    private fun collect(expression: KtExpression, take: Int?, use: Read): Compilation {
         val key = Materialization(IterationSite(expression.unwrapped(), use), take)
         return materialized[key] ?: if (collecting.add(key)) {
             try {
@@ -196,17 +199,21 @@ internal class SequenceCallbacks(
                     mode = StreamIteration.EXHAUSTIVE,
                     take = take,
                     use = use,
-                ).materialized
+                )
                 val ordered = producer(expression, use).exactElements(take)
-                val values = result.copy(ordered = ordered)
-                if (materializationCutoffs == before) materialized[key] = values
-                values
+                val collected = result.copy(materialized = result.materialized.copy(ordered = ordered))
+                if (materializationCutoffs == before) materialized[key] = collected
+                collected
             } finally {
                 collecting.remove(key)
             }
         } else {
             materializationCutoffs++
-            MaterializedSequenceValues(emptySet(), hasUnresolvedInput = false, hasUnknownOutput = true)
+            Compilation(
+                schedule = CallbackSchedule.Pending,
+                materialized = MaterializedSequenceValues(emptySet(), hasUnresolvedInput = false, hasUnknownOutput = true),
+                requests = 0,
+            )
         }
     }
 
@@ -712,7 +719,7 @@ private data class ExactPrefix(val elements: List<KtExpression>, val isComplete:
 
 // Traverse only the positions that the caller can retain, even when operands share a producer.
 @Suppress("AvoidMutableCollections")
-private fun Producer.exactElements(take: Int? = null): List<KtExpression>? {
+internal fun SequenceCallbacks.Producer.exactElements(take: Int? = null): List<KtExpression>? {
     val requested = take?.coerceAtLeast(0)
     val limit = requested?.coerceAtMost(MAX_TRACKED_POSITIONS) ?: MAX_TRACKED_POSITIONS
     val cache = mutableMapOf<PrefixRead, ExactPrefix?>()

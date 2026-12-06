@@ -462,6 +462,37 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
     }
 
     @Test
+    fun `bounds unordered window states during exhaustive collection`() {
+        val inputs = (1..30).joinToString()
+        val result = compile("val stage = sequenceOf($inputs).sorted().chunked(2)", collect = true)
+        (result.requests < 10_000) shouldBe true
+        result.materialized.nestedExpressions.mapNotNull { it.text.toIntOrNull() }.toSet() shouldBe (1..30).toSet()
+    }
+
+    @Test
+    fun `keeps continued prefixes within each take limit`() {
+        val inputs = (1..65).joinToString()
+        val source = """
+        fun opaque() = kotlin.random.Random.nextBoolean()
+        fun observe(item: Int) = Unit
+        val stage = sequenceOf($inputs).filter { opaque() }.take(64)
+        """.trimIndent()
+        compile("$source.onEach(::observe)").schedule.observations() shouldBe (0..64).toSet()
+        compile("$source.take(2).onEach(::observe)").schedule.observations() shouldBe setOf(0, 1, 2)
+    }
+
+    @Test
+    fun `keeps all candidate positions when a buffer reorders concatenated operands`() {
+        val cases = mapOf(
+            "(listOf(2) + listOf(1)).asSequence().sorted().take(1)" to setOf("1", "2"),
+            "(listOf(1) + listOf(1)).asSequence().sorted().take(1)" to setOf("1"),
+        )
+        cases.forEach { (source, expected) ->
+            compile("val stage = $source", collect = true).materialized.expressions.map { it.text }.toSet() shouldBe expected
+        }
+    }
+
+    @Test
     fun `scopes the state of an iterator to one traversal`() {
         val cases = mapOf(
             "sequenceOf(inner, inner).flatten().take(2)" to 2,
@@ -570,8 +601,8 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
                 }
             },
         )
-        val result = sequence.analyze(checkNotNull(expression))
-        return if (collect) result.copy(materialized = sequence.collectedValues(expression, limit)) else result
+        val value = checkNotNull(expression)
+        return if (collect) sequence.analyzeCollection(value, limit) else sequence.analyze(value)
     }
 
     private fun names(code: String): List<String?> =
