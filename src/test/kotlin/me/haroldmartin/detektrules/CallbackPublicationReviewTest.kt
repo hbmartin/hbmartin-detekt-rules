@@ -135,6 +135,33 @@ internal class CallbackPublicationReviewTest(private val env: KotlinCoreEnvironm
     }
 
     @Test
+    fun `specializes registration effects for each emitted element`() {
+        listOf("onEach" to "", "map" to "it").forEach { (stage, result) ->
+            val cases = mapOf(1 to "impossibleWriter", 2 to "possibleWriter")
+            val functions = cases.entries.joinToString("\n") { (element, parameter) ->
+                """
+                fun example$element() = Registry<(MutableList<Int>) -> Unit>().apply {
+                    var current: (MutableList<Int>) -> Unit = {}
+                    writer = {}
+                    sequenceOf($element).$stage {
+                        if (it == 2) writer = { current = { $parameter: MutableList<Int> -> $parameter.clear() } }
+                        $result
+                    }.toList()
+                    writer?.invoke()
+                    writer = null
+                    reader = { handler = current }
+                }
+                """.trimIndent()
+            }
+            val declaration = """
+                class Registry<T>(var handler: T? = null, var writer: (() -> Unit)? = null,
+                    var reader: (() -> Unit)? = null)
+            """.trimIndent()
+            names("$declaration\n$functions") shouldBe listOf("possibleWriter")
+        }
+    }
+
+    @Test
     fun `reads slot effects from synchronous helpers`() {
         val code = """
             class Registry<T>(var handler: T? = null, var writer: (() -> Unit)? = null,

@@ -562,6 +562,8 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
             "sequenceOf(removed, removed).flatten().take(3)" to 2,
             "sequenceOf(1, 1).sorted().minus(1).take(1)" to 1,
             "sequenceOf(1).sorted().minus(1).take(1)" to 0,
+            "sequenceOf(1).onEach {}.sorted().minus(1).take(1)" to 0,
+            "sequenceOf(1, 1).onEach {}.sorted().minus(1).take(1)" to 1,
         )
         cases.forEach { (operation, expected) ->
             val source = """

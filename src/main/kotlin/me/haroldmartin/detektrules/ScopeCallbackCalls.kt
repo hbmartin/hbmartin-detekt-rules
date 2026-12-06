@@ -81,8 +81,8 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
         val name = call.callbackName.substringAfterLast('.')
         val mapper = call.argumentAt(1).takeIf { name in DESTINATION_MAPPERS }
         val input = call.destinationInput(context)?.let { sources.collectionValues(it, expression) }
-        val mayHaveElements = input == null || input.hasUnknownElements || input.expressions.isNotEmpty()
-        val bindings = if (mapper != null && mayHaveElements) {
+        val hasPossibleElements = input == null || input.hasUnknownElements || input.expressions.isNotEmpty()
+        val bindings = if (mapper != null && hasPossibleElements) {
             mapperBindings(mapper = mapper, name = name, input = input, receiver = receiver)
         } else {
             emptySequence()

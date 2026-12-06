@@ -103,8 +103,7 @@ internal fun ResolvedCall<*>.destinationInput(context: BindingContext): KtExpres
     val implicit = (extensionReceiver ?: dispatchReceiver) as? ImplicitReceiver
     val enclosing = generateSequence(implicit?.declarationDescriptor) { descriptor ->
         val literal = DescriptorToSourceUtils.descriptorToDeclaration(descriptor) as? KtFunctionLiteral
-        val scope = (literal?.parent as? KtLambdaExpression)?.argumentCall()?.first
-            ?.getResolvedCall(context)
+        val scope = (literal?.parent as? KtLambdaExpression)?.argumentCall()?.run { first.getResolvedCall(context) }
         val receiver = scope?.extensionReceiver as? ImplicitReceiver
         receiver?.declarationDescriptor.takeIf { scope?.callbackName in IMPLICIT_RECEIVER_SCOPES }
     }

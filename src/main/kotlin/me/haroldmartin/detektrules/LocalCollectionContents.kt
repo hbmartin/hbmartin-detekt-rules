@@ -77,12 +77,15 @@ private fun CollectionContents.insert(
     return CollectionContents(elements + values.expressions, exact, hasUnknown || values.hasUnknownElements)
 }
 
-private fun CollectionContents.insertSet(values: MaterializedSequenceValues, context: BindingContext): CollectionContents {
+private fun CollectionContents.insertSet(
+    values: MaterializedSequenceValues,
+    context: BindingContext,
+): CollectionContents {
     val existing = ordered
     val inserted = values.ordered
     val candidates = if (existing == null || inserted == null) null else existing + inserted
-    val canDeduplicate = !hasUnknown && !values.hasUnknownElements && candidates?.all { it.sequenceKey(context) != null } == true
-    return if (canDeduplicate) {
+    val hasKnownKeys = candidates?.all { it.sequenceKey(context) != null } == true
+    return if (!hasUnknown && !values.hasUnknownElements && hasKnownKeys) {
         CollectionContents.ordered(candidates.orEmpty().distinctBy { it.sequenceKey(context) })
     } else {
         CollectionContents(elements + values.expressions, ordered = null, hasUnknown || values.hasUnknownElements)
@@ -341,7 +344,7 @@ internal class LocalCollectionContents(
             val use = site.element as? KtExpression
             val output = use?.let { callbackSources?.destinationValues(call, it) }
                 ?: MaterializedSequenceValues(emptySet(), hasUnresolvedInput = true)
-            return insertValues(incoming, output, index = null, isIndexed = false)
+            return insertValues(incoming = incoming, output = output, index = null, isIndexed = false)
         }
 
         private fun insertValues(
@@ -450,7 +453,7 @@ internal class LocalCollectionContents(
             val parameter = call.valueArgumentsByIndex?.firstOrNull()
             val first = parameter?.run { arguments.singleOrNull() }
             val index = first?.run { getArgumentExpression()?.integerValue(context) }
-            return insertValues(incoming, emitted, index, isIndexed)
+            return insertValues(incoming = incoming, output = emitted, index = index, isIndexed = isIndexed)
         }
 
         private fun collectionOrigins(expression: KtExpression, bindings: CollectionBindings): Set<CollectionOrigin> =

@@ -259,12 +259,10 @@ internal class SequenceScheduleCompiler(
         producer: Producer.Buffer,
         request: Request.Consume,
     ): Paths {
-        val positions = producer.upstream.exactElements()
-        val key = positions?.firstOrNull()?.sequenceKey(context)
-        val canReorder = key == null || positions?.any { it.sequenceKey(context) != key } == true
+        val isUniform = producer.upstream.hasEquivalentPositions(context)
         val iteration = request.iteration.copy(
             hasEffects = false,
-            isUnordered = request.iteration.isUnordered || canReorder,
+            isUnordered = request.iteration.isUnordered || !isUniform,
         )
         val downstream = callRecursive(request.copy(producer = producer.upstream, iteration = iteration))
         val before = if (request.iteration.hasEffects) {
@@ -679,7 +677,11 @@ internal class SequenceScheduleCompiler(
     private fun merge(paths: List<Paths>, joinUnorderedWindows: Boolean = false): Paths {
         val entries = paths.flatMap { it.entries }
         val grouped = entries.groupBy { if (joinUnorderedWindows) it.key.withoutWindowCandidates() else it.key }
-        val widened = if (grouped.size <= MAX_DEMAND_STATES) grouped.values else entries.groupBy { it.key.remaining }.values
+        val widened = if (grouped.size <= MAX_DEMAND_STATES) {
+            grouped.values
+        } else {
+            entries.groupBy { it.key.remaining }.values
+        }
         return widened.associate { alternatives ->
             val demands = alternatives.map { it.key }.distinct()
             val demand = demands.singleOrNull() ?: joinDemands(demands)
@@ -737,13 +739,18 @@ private fun afterEmission(demand: Demand, at: Consumer): Demand {
 
 private fun pass(demand: Demand): Paths = mapOf(demand to CallbackSchedule.Skip)
 
-private fun Demand.stop(consumer: Consumer): Demand =
-    copy(remaining = remaining + (consumer to 0))
+private fun Demand.stop(consumer: Consumer): Demand = copy(remaining = remaining + (consumer to 0))
 
 // Repeated unordered inputs share their possible members before exploring another emission.
-private fun Demand.withoutWindowCandidates(): Demand = copy(windows = windows.mapValues { (_, window) ->
-    if (window.candidates != null) Window(candidates = emptySet()) else window
-})
+private fun Demand.withoutWindowCandidates(): Demand = if (windows.isEmpty()) {
+    this
+} else {
+    copy(
+        windows = windows.mapValues { (_, window) ->
+            if (window.candidates != null) Window(candidates = emptySet()) else window
+        },
+    )
+}
 
 private fun Demand.recordRemoval(consumer: Consumer): Demand =
     copy(removed = removed + consumer, mayHaveRemoved = mayHaveRemoved - consumer)

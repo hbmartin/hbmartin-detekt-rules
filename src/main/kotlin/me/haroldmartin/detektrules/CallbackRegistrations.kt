@@ -82,7 +82,12 @@ internal class CallbackRegistrations(
         .keys
 
     private data class Survival(val instruction: Instruction, val storage: RegistrationStorage)
-    private data class TargetRead(val instruction: Instruction, val slot: CallbackSlot, val isRelative: Boolean = false)
+    private data class TargetRead(
+        val instruction: Instruction,
+        val slot: CallbackSlot,
+        val isRelative: Boolean = false,
+        val element: KtExpression? = null,
+    )
     private val visibility = LocalFlowWorklist<Survival, Boolean>(false, ::survives)
     private val reaching = LocalFlowWorklist<TargetRead, WriteEffect>(UNREACHABLE, ::reachingValues)
     private val reads = instructions.filterIsInstance<KtElementInstruction>().groupBy { it.element }
@@ -255,7 +260,7 @@ internal class CallbackRegistrations(
                 PASS
             } else {
                 callers.fold(UNREACHABLE) { result, caller ->
-                    val before = before(point.copy(instruction = caller.site), fact)
+                    val before = before(point.copy(instruction = caller.site, element = null), fact)
                     result + before.followedBy(callEffect(caller.before, slot, fact))
                 }
             }
@@ -272,15 +277,24 @@ internal class CallbackRegistrations(
     }
 
     private fun before(point: TargetRead, fact: FlowFacts<TargetRead, WriteEffect>): WriteEffect =
-        point.instruction.previousInstructions.filter { it.owner == point.instruction.owner }
-            .fold(UNREACHABLE) { found, previous -> found + fact[point.copy(instruction = previous)] }
+        point.instruction.previousInstructions.filter {
+            it.owner == point.instruction.owner && it.allowsElement(point.instruction, point.element, bindingContext)
+        }.fold(UNREACHABLE) { found, previous -> found + fact[point.copy(instruction = previous)] }
 
     private fun callEffect(
         schedule: CallbackSchedule<Pseudocode>?,
         slot: CallbackSlot,
         fact: FlowFacts<TargetRead, WriteEffect>,
     ): WriteEffect = schedule.effect(
-        invoke = { fact[TargetRead(it.body.exitInstruction, slot, isRelative = true)] },
+        invoke = { invocation ->
+            val target = TargetRead(
+                instruction = invocation.body.exitInstruction,
+                slot = slot,
+                isRelative = true,
+                element = invocation.element,
+            )
+            fact[target]
+        },
         then = WriteEffect::followedBy,
     )
 
