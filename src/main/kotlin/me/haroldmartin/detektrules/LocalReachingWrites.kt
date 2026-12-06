@@ -40,18 +40,16 @@ internal class LocalReachingWrites(
     }
 
     private sealed interface Subsequent {
-        data class Before(val instruction: Instruction, val variable: CallableDescriptor) : Subsequent
+        data class Before(
+            val instruction: Instruction,
+            val variable: CallableDescriptor,
+            val element: KtExpression? = null,
+        ) : Subsequent
         data class Continuation(val body: Pseudocode, val variable: CallableDescriptor) : Subsequent
     }
 
     private val definitions = LocalFlowWorklist<Incoming, WriteEffect>(UNREACHABLE, ::incoming)
-    private val future = LocalFlowWorklist<Subsequent, WriteEffect>(UNREACHABLE) { node, fact ->
-        subsequent(node, fact, followEscapes = true)
-    }
-
-    private val ordinaryFuture = LocalFlowWorklist<Subsequent, WriteEffect>(UNREACHABLE) { node, fact ->
-        subsequent(node, fact, followEscapes = false)
-    }
+    private val future = LocalFlowWorklist<Subsequent, WriteEffect>(UNREACHABLE, ::subsequent)
     private val synchronous by lazy(LazyThreadSafetyMode.NONE) {
         LocalReachingWrites(root = root, sites = sites, context = context, hasEscapeEffects = false)
     }
@@ -232,7 +230,7 @@ internal class LocalReachingWrites(
         val resumed = remainder.thenCollect(facts.getValue(continuation))
         val previous = earlier.getOrPut(variable) {
             val writers: Map<Instruction, Set<KtExpression>> = sites.escapes.mapValues { (_, bodies) ->
-                ordinaryFuture.resolve(bodies.map { Subsequent.Before(it.enterInstruction, variable) })
+                future.resolve(bodies.map { Subsequent.Before(it.enterInstruction, variable) })
                     .flatMap { it.writes }
                     .toSet()
             }.filterValues { it.isNotEmpty() }
@@ -247,17 +245,13 @@ internal class LocalReachingWrites(
         return detached.fold(resumed.writes + previous) { writes, node -> writes + facts.getValue(node).writes }
     }
 
-    private fun subsequent(
-        node: Subsequent,
-        fact: FlowFacts<Subsequent, WriteEffect>,
-        followEscapes: Boolean,
-    ): WriteEffect = when (node) {
+    private fun subsequent(node: Subsequent, fact: FlowFacts<Subsequent, WriteEffect>): WriteEffect = when (node) {
         is Subsequent.Before -> {
             val instruction = node.instruction
             if (instruction is SubroutineExitInstruction) {
                 if (instruction.isError) UNREACHABLE else PASS
             } else {
-                futureTransfer(node, fact, followEscapes)
+                futureTransfer(node, fact)
             }
         }
         is Subsequent.Continuation -> {
@@ -269,32 +263,32 @@ internal class LocalReachingWrites(
         }
     }
 
-    private fun futureTransfer(
-        node: Subsequent.Before,
-        fact: FlowFacts<Subsequent, WriteEffect>,
-        followEscapes: Boolean,
-    ): WriteEffect {
+    private fun futureTransfer(node: Subsequent.Before, fact: FlowFacts<Subsequent, WriteEffect>): WriteEffect {
         val (instruction, variable) = node
         val call = sites.calls[instruction].futureEffect(variable, fact)
         val next = call.thenCollect(afterSite(node, fact))
         val detached = sites.escapes[instruction].orEmpty()
-            .takeIf { followEscapes && sites.registrations.canPublish(instruction) }
+            .takeIf { sites.registrations.canPublish(instruction) }
             .orEmpty()
             .flatMap { fact[Subsequent.Before(it.enterInstruction, variable)].writes }
         return WriteEffect(next.writes + listOfNotNull(instruction.writeOf(variable, context)) + detached, next.hasPass)
     }
 
     private fun afterSite(node: Subsequent.Before, fact: FlowFacts<Subsequent, WriteEffect>): WriteEffect =
-        node.instruction.successors().fold(UNREACHABLE) { result, next -> result + fact[node.copy(instruction = next)] }
+        node.instruction.successors()
+            .filter { node.instruction.allowsElement(it, node.element, context) }
+            .fold(UNREACHABLE) { result, next -> result + fact[node.copy(instruction = next)] }
 
     private fun CallbackSchedule<Pseudocode>?.futureEffect(
         variable: CallableDescriptor,
         fact: FlowFacts<Subsequent, WriteEffect>,
-    ): WriteEffect = effect({ fact[Subsequent.Before(it.body.enterInstruction, variable)] }, WriteEffect::thenCollect)
+    ): WriteEffect = effect({
+        fact[Subsequent.Before(it.body.enterInstruction, variable, it.element)]
+    }, WriteEffect::thenCollect)
 }
 
 // Only prune a branch when a modeled literal emission fixes its integer comparison.
-private fun Instruction.allowsElement(next: Instruction, element: KtExpression?, context: BindingContext): Boolean {
+internal fun Instruction.allowsElement(next: Instruction, element: KtExpression?, context: BindingContext): Boolean {
     val jump = this as? ConditionalJumpInstruction ?: return true
     val value = element?.integerValue(context)
     val function = owner.correspondingElement as? KtFunction
