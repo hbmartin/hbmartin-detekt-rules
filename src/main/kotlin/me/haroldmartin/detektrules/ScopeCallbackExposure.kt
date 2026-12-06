@@ -61,6 +61,7 @@ internal class ScopeCallbackFlow(private val literal: KtFunctionLiteral, private
     private val bindingContext = flow.bindingContext
     private val values = CallbackValues(flow)
     private val calls = ScopeCallbackCalls(flow, values)
+    private val publications = flow.callbackSources()
     private val receiver = (literal.parent as? KtLambdaExpression)?.argumentCall()?.first
         ?.getResolvedCall(bindingContext)
         ?.extensionReceiver
@@ -162,7 +163,13 @@ internal class ScopeCallbackFlow(private val literal: KtFunctionLiteral, private
                 emptySequence()
             }
             else -> {
-                assign(target, right?.let(values::node))
+                val source = right
+                val retained = source?.let(publications::retainedCopyElements)
+                if (retained == null) {
+                    assign(target, source?.let(values::node))
+                } else {
+                    retained.asSequence().flatMap { assign(target, values.node(it)) }
+                }
             }
         }
     }

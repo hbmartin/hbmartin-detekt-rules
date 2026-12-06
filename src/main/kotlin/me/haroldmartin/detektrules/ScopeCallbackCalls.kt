@@ -148,7 +148,7 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
             val literal = (KtPsiUtil.deparenthesize(argument) as? KtLambdaExpression)?.functionLiteral
             // An extension block's type alone tells us neither that it is retained nor what it runs on.
             val extension = literal?.let { context[BindingContext.FUNCTION, it]?.extensionReceiverParameter }
-            values.node(argument).takeIf { extension == null }
+            values.node(argument).takeIf { extension == null || name == GET_OR_PUT }
         }
         val dispatch = values.receiver(call.dispatchReceiver).filterNot { it in receiver }
         val stores = possibleStores(

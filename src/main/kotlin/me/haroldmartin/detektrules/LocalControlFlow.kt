@@ -16,7 +16,6 @@ import org.jetbrains.kotlin.descriptors.CallableDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.psi.KtAnonymousInitializer
 import org.jetbrains.kotlin.psi.KtBinaryExpression
-import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
@@ -48,8 +47,7 @@ internal class LocalControlFlow(
             bodyFor(reference)?.reachingWrites(reference, variable.original).orEmpty()
         }
 
-    fun collectionContents(factory: KtCallExpression, use: KtExpression): CollectionContents? =
-        bodyFor(use)?.collectionContents(factory, use)
+    fun collectionContents(query: CollectionQuery): CollectionContents? = bodyFor(query.use)?.collectionContents(query)
 
     fun evaluatesBefore(check: KtElement, use: KtElement, elvis: KtBinaryExpression): Boolean =
         bodyFor(check)?.evaluatesBefore(check, use, elvis) == true
@@ -104,8 +102,7 @@ internal class LocalControlFlow(
         fun reachingWrites(reference: KtNameReferenceExpression, variable: CallableDescriptor): Set<KtExpression> =
             analysis.reachingWrites(reference, variable)
 
-        fun collectionContents(factory: KtCallExpression, use: KtExpression): CollectionContents? =
-            analysis.collectionContents(factory, use)
+        fun collectionContents(query: CollectionQuery): CollectionContents? = analysis.collectionContents(query)
 
         private inner class Analysis(val sites: LocalCallbackSites?) {
             private val collections by lazy(LazyThreadSafetyMode.NONE) {
@@ -125,8 +122,7 @@ internal class LocalControlFlow(
             @Suppress("AvoidMutableCollections")
             private val definitions = IdentityHashMap<KtNameReferenceExpression, Collection<KtExpression>?>()
 
-            fun collectionContents(factory: KtCallExpression, use: KtExpression): CollectionContents? =
-                collections.contentsAt(factory, use)
+            fun collectionContents(query: CollectionQuery): CollectionContents? = collections.contentsAt(query)
 
             fun reachingWrites(reference: KtNameReferenceExpression, variable: CallableDescriptor): Set<KtExpression> =
                 summary?.before(byElement[reference].orEmpty(), variable).orEmpty()

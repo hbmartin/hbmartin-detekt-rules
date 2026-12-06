@@ -11,7 +11,6 @@ import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.InlinedLocalFunc
 import org.jetbrains.kotlin.contracts.description.EventOccurrencesRange
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.psi.KtBinaryExpression
-import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
@@ -39,7 +38,7 @@ internal class LocalCallbackSites(
     private val sourceSchedules: CallbackSchedules<KtFunction>,
     private val schedules: CallbackSchedules<Pseudocode>,
     private val definitions: (KtNameReferenceExpression) -> Collection<KtExpression>?,
-    private val collectionContents: (KtCallExpression, KtExpression) -> CollectionContents?,
+    private val collectionContents: CollectionRead,
 ) {
     private val sources = CallbackSources(
         bindingContext = context,

@@ -55,16 +55,17 @@ internal class CallbackExecution(
             val graph = CallbackGraph(active.asSequence().flatMap { edges[it]?.value.orEmpty() })
             val retained = graph.sourcesOf(targets)
             val deferred = bodies.keys.filter {
-                it !in active && it.isExposed() && values.node(it.retainedValue()) in retained
+                it !in active && it.hasRetainedEntry(retained)
             }
             if (deferred.isEmpty()) graph else callRecursive(active + deferred)
         }
         return expand(setOf(root))
     }
 
-    private fun KtFunction.isExposed(): Boolean {
+    private fun KtFunction.hasRetainedEntry(retained: Set<CallbackValue>): Boolean {
+        if (values.node(valueExpression) in retained) return true
         val owner = retainedValue() as? KtObjectLiteralExpression
-        return owner == null || this in owner.exposedMethods(bindingContext)
+        return owner != null && values.node(owner) in retained && this in owner.exposedMethods(bindingContext)
     }
 
     private fun activeBodies(seeds: Set<KtFunction>): Set<KtFunction> = buildSet {

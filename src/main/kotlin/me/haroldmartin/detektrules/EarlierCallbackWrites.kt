@@ -32,6 +32,7 @@ internal class EarlierCallbackWrites(
             val instruction: Instruction,
             val seed: Reaching? = null,
             val bindings: CallBindings? = null,
+            val element: KtExpression? = null,
         ) : Point
     }
 
@@ -57,12 +58,7 @@ internal class EarlierCallbackWrites(
             if (point.body == root) {
                 Reaching()
             } else {
-                sites.entries[point.body].orEmpty().fold(BOTTOM) { joined, invocation ->
-                    val call = Point.After(invocation.site)
-                    joined.join(
-                        apply(schedule = invocation.before, value = before(call, fact), caller = call, fact = fact),
-                    )
-                }
+                entered(point.body, fact).join(detachedEntry(point.body, fact))
             }
         }
         is Point.After -> {
@@ -82,9 +78,31 @@ internal class EarlierCallbackWrites(
         }
     }
 
-    private fun predecessors(point: Point.After): List<Point.After> =
-        point.instruction.previousInstructions.filter { it.owner == point.instruction.owner }
-            .map { point.copy(instruction = it) }
+    private fun entered(body: Pseudocode, fact: FlowFacts<Point, Reaching>): Reaching =
+        sites.entries[body].orEmpty().fold(BOTTOM) { joined, invocation ->
+            val call = Point.After(invocation.site)
+            joined.join(apply(schedule = invocation.before, value = before(call, fact), caller = call, fact = fact))
+        }
+
+    // The callback can run after its owner is published. Preserve sibling writers from the path that retained it.
+    private fun detachedEntry(body: Pseudocode, fact: FlowFacts<Point, Reaching>): Reaching =
+        sites.escapeSites[body].orEmpty().fold(BOTTOM) { joined, site ->
+            val state = before(Point.After(site), fact)
+            if (!state.isReachable || !registrations.canPublish(site)) {
+                joined
+            } else {
+                val replaced = registrations.slotAt(site)
+                val live = state.pending.filterKeys { it != replaced && registrations.canPublishAfter(site, it) }
+                joined.join(Reaching(detached = state.detached + live.values.flatten()))
+            }
+        }
+
+    private fun predecessors(point: Point.After): List<Point.After> = point.instruction.previousInstructions
+        .asSequence()
+        .filter { it.owner == point.instruction.owner }
+        .filter { it.allowsElement(point.instruction, point.element, sites.bindingContext) }
+        .map { point.copy(instruction = it) }
+        .toList()
 
     private fun before(point: Point.After, fact: FlowFacts<Point, Reaching>): Reaching =
         predecessors(point).fold(BOTTOM) { joined, entry -> joined.join(fact[entry]) }
@@ -106,12 +124,15 @@ internal class EarlierCallbackWrites(
     private fun transfer(instruction: Instruction, incoming: Reaching): Reaching {
         if (!incoming.isReachable) return incoming
         val slot = registrations.slotAt(instruction)
-        val stored = writes[instruction].orEmpty()
+        val stored = writes[instruction].orEmpty() + incoming.pending[registrations.copiedFrom(instruction)].orEmpty()
+        val exposed = registrations.publishedAt(instruction).flatMap { incoming.pending[it].orEmpty() }
+        val detached = incoming.detached + exposed
         val state = if (slot == null) {
-            incoming.copy(detached = incoming.detached + stored)
+            incoming.copy(detached = detached + stored)
         } else {
             val replaced = incoming.pending - slot
-            incoming.copy(pending = if (stored.isEmpty()) replaced else replaced + (slot to stored))
+            val pending = if (stored.isEmpty()) replaced else replaced + (slot to stored)
+            Reaching(detached = detached, pending = pending)
         }
         val exit = instruction as? SubroutineExitInstruction
         val published = state.pending.filterKeys {
@@ -141,7 +162,13 @@ internal class EarlierCallbackWrites(
                 }
                 is CallbackSchedule.Invoke -> {
                     val bindings = callBindings(call.instruction, sites.inputsFor(node.body), call.bindings)
-                    fact[Point.After(node.body.exitInstruction, state, bindings)]
+                    val exit = Point.After(
+                        instruction = node.body.exitInstruction,
+                        seed = state,
+                        bindings = bindings,
+                        element = node.element,
+                    )
+                    fact[exit]
                 }
                 is CallbackSchedule.Choice -> {
                     node.options.fold(BOTTOM) { joined, option ->
