@@ -94,6 +94,47 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
         names(code) shouldBe listOf("live", "bulk", "populated")
     }
 
+    @Test
+    fun `uses exposed object methods delegate values and supplier results`() {
+        val code = """
+        import kotlin.reflect.KProperty
+        interface Ready { fun run() }
+        class Registry<T>(var handler: T? = null, var ready: Ready? = null) {
+            val queued = mutableMapOf<String, () -> Unit>()
+        }
+        class Fresh<T> {
+            operator fun getValue(owner: Any?, property: KProperty<*>): Registry<T> = Registry()
+        }
+        class FreshHolder<T> { val registry by Fresh<T>() }
+        class LazyHolder<T> { val registry by lazy { Registry<T>() } }
+        fun stored() = LazyHolder<(MutableList<Int>) -> Unit>().apply {
+            registry.handler = { backed: MutableList<Int> -> backed.clear() }
+        }
+        fun fresh() = FreshHolder<(MutableList<Int>) -> Unit>().apply {
+            registry.handler = { throwaway: MutableList<Int> -> throwaway.clear() }
+        }
+        fun objectMethods() = Registry<(MutableList<Int>) -> Unit>().apply {
+            val visible: (MutableList<Int>) -> Unit = { visible: MutableList<Int> -> visible.clear() }
+            val hidden: (MutableList<Int>) -> Unit = { hidden: MutableList<Int> -> hidden.clear() }
+            ready = object : Ready {
+                override fun run() = helper()
+                private fun helper() { handler = visible }
+                private fun unused() { handler = hidden }
+            }
+        }
+        fun supplier() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { current: MutableList<Int> -> current.clear() }
+            queued.getOrPut("key") {
+                handler = cb
+                val next: () -> Unit = { handler = { retained: MutableList<Int> -> retained.clear() } }
+                next
+            }
+            cb = { future: MutableList<Int> -> future.clear() }
+        }
+        """
+        names(code) shouldBe listOf("backed", "visible", "current", "retained")
+    }
+
     private fun names(code: String): List<String?> =
         AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true")).compileAndLintWithContext(env, code)
             .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }

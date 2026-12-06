@@ -1,5 +1,7 @@
 package me.haroldmartin.detektrules
 
+import org.jetbrains.kotlin.builtins.KotlinBuiltIns
+import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
@@ -18,8 +20,10 @@ import org.jetbrains.kotlin.psi.KtWhenExpression
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
+import org.jetbrains.kotlin.resolve.descriptorUtil.overriddenTreeAsSequence
 import org.jetbrains.kotlin.resolve.sam.SamConstructorDescriptor
 import org.jetbrains.kotlin.resolve.scopes.receivers.ExpressionReceiver
+import org.jetbrains.kotlin.types.typeUtil.supertypes
 
 internal fun KtExpression.callbackFunction(context: BindingContext): KtFunction? = when (this) {
     is KtLambdaExpression -> functionLiteral
@@ -58,12 +62,30 @@ internal fun KtExpression.callbackInputs(isContained: Boolean, context: BindingC
         }
         // An object keeps its methods. Calling the object itself resolves to the method it overrides.
         is KtObjectLiteralExpression -> {
-            objectDeclaration.declarations.filterIsInstance<KtNamedFunction>().takeIf { isContained }.orEmpty()
+            if (isContained) exposedMethods(context) else emptyList()
         }
         else -> {
             emptyList()
         }
     }
+
+// An escaping anonymous object can be called through its named types. Unexposed helpers need a normal call edge.
+internal fun KtObjectLiteralExpression.exposedMethods(context: BindingContext): List<KtNamedFunction> {
+    val expected = context[BindingContext.EXPECTED_EXPRESSION_TYPE, this]
+    val exposed = expected?.takeUnless { KotlinBuiltIns.isAnyOrNullableAny(it) }
+        ?.let { type ->
+            (type.supertypes() + type).mapNotNull { it.constructor.declarationDescriptor?.original }.toSet()
+        }
+    return objectDeclaration.declarations.filterIsInstance<KtNamedFunction>().filter { function ->
+        val declaration = context[BindingContext.FUNCTION, function]
+        declaration?.overriddenTreeAsSequence(false).orEmpty().any { method ->
+            val isVisible = method.visibility in EXPOSED_VISIBILITIES
+            isVisible && (exposed == null || method.containingDeclaration.original in exposed)
+        }
+    }
+}
+
+private val EXPOSED_VISIBILITIES = setOf(DescriptorVisibilities.PUBLIC, DescriptorVisibilities.INTERNAL)
 
 private fun ResolvedCall<*>.inputs(isContained: Boolean, context: BindingContext): List<KtExpression> = when {
     isContained && (callbackName in PACKAGING_CALLS || callbackName in CONCATENATIONS) -> {
