@@ -5,6 +5,7 @@ package me.haroldmartin.detektrules
 import me.haroldmartin.detektrules.SequenceCallbacks.Producer
 import org.jetbrains.kotlin.builtins.KotlinBuiltIns
 import org.jetbrains.kotlin.descriptors.TypeParameterDescriptor
+import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtBlockExpression
@@ -55,6 +56,10 @@ internal class SequenceCallbacks(
         data class Preserve(val schedule: SequenceSchedule, val isFilter: Boolean) : Step
         data class Distinct(val selector: SequenceSchedule, val isIdentityKey: Boolean) : Step
         data class FilterType(val type: KotlinType?) : Step
+        data class Predicate(val results: Set<PredicateResult>, val isInverted: Boolean) : Step {
+            fun accepts(value: KtExpression?, context: BindingContext): Boolean? =
+                results.map { it.matches(value, context) }.distinct().singleOrNull()?.let { it != isInverted }
+        }
         data class Minus(val isSingle: Boolean, val values: Set<SequenceKey>?) : Step
         data class Group(val size: Int?, val stride: Int?, val hasPartialWindows: Boolean) : Step
         data class Transform(
@@ -75,6 +80,20 @@ internal class SequenceCallbacks(
     }
 
     internal data class Transformation(val invoke: SequenceSchedule, val results: Set<Output>)
+
+    internal data class PredicateResult(val expression: KtExpression, val input: VariableDescriptor?) {
+        fun matches(value: KtExpression?, context: BindingContext): Boolean? {
+            val constant = expression.sequenceKey(context)?.value as? Boolean
+            return constant ?: input?.let { parameter ->
+                val read = (expression as? KtNameReferenceExpression)?.referencedVariable(context)
+                if (read?.original == parameter.original) {
+                    value?.sequenceKey(context)?.value as? Boolean
+                } else {
+                    value?.integerValue(context)?.let { expression.compareElement(parameter, it, context) }
+                }
+            }
+        }
+    }
     private data class Read(val expression: KtExpression, val isPublication: Boolean = false)
     private data class IterationSite(val source: KtExpression, val use: Read)
 
@@ -114,6 +133,70 @@ internal class SequenceCallbacks(
 
     fun publishedValues(expression: KtExpression, use: KtExpression): MaterializedSequenceValues =
         collect(expression, null, Read(use, isPublication = true))
+
+    fun destinationValues(call: ResolvedCall<*>, use: KtExpression): MaterializedSequenceValues {
+        val source = call.expressionReceiver ?: return MaterializedSequenceValues(emptySet(), hasUnresolvedInput = true)
+        val name = call.callbackName.substringAfterLast('.')
+        val transformName = "kotlin.sequences." + name.removeSuffix("To")
+        val targets = call.argumentAt(1)?.takeIf { name in DESTINATION_MAPPERS || name in DESTINATION_PREDICATES }
+            ?.let(functions)
+        val step = when {
+            name in DESTINATION_MAPPERS -> mapper(targets ?: UNKNOWN_TARGET, transformName)
+            name in DESTINATION_PREDICATES -> predicate(targets ?: UNKNOWN_TARGET, name == "filterNotTo")
+            name == "filterIsInstanceTo" -> Step.FilterType(call.typeArguments.values.singleOrNull())
+            else -> null
+        }
+        if (step == null) return collectedValues(source, null, use)
+        val read = Read(use)
+        val upstream = producer(source, read)
+        val compiler = SequenceScheduleCompiler(context, schedules) { producer(it, read) }
+        val output = compiler.compile(Producer.Stage(upstream, step), Step.Collect, StreamIteration.EXHAUSTIVE).materialized
+        val ordered = upstream.exactElements()?.let { order -> destinationOrder(step, order) }
+        return output.copy(ordered = ordered ?: emptyList<KtExpression>().takeIf {
+            output.expressions.isEmpty() && !output.hasUnknownElements
+        })
+    }
+
+    private fun predicate(targets: CallbackTargets, inverted: Boolean): Step.Predicate {
+        val results = targets.functions.flatMap { function ->
+            val parameter = context[BindingContext.FUNCTION, function]?.valueParameters?.singleOrNull()
+            (function as? KtDeclarationWithBody)?.resultExpressions(context).orEmpty()
+                .flatMap(::outputExpressions)
+                .map { PredicateResult(it, parameter) }
+        }.toSet()
+        return Step.Predicate(results.takeUnless { targets.hasUnknown }.orEmpty(), inverted)
+    }
+
+    private fun destinationOrder(step: Step, order: List<KtExpression>): List<KtExpression>? {
+        val outcomes = order.map { value ->
+            when (step) {
+                is Step.Transform -> exactMappedValue(step, value)
+                is Step.FilterType -> selected(value.matchesType(step.type, context), value)
+                is Step.Predicate -> selected(step.accepts(value, context), value)
+                else -> Output.Unknown
+            }
+        }
+        return outcomes.filterIsInstance<Output.Value>().map { it.expression }
+            .takeIf { outcomes.none { outcome -> outcome == Output.Unknown } }
+    }
+
+    private fun selected(accept: Boolean?, value: KtExpression): Output = when (accept) {
+        true -> Output.Value(value)
+        false -> Output.Dropped
+        null -> Output.Unknown
+    }
+
+    private fun exactMappedValue(step: Step.Transform, value: KtExpression): Output {
+        val output = step.alternatives.flatMap { it.results }.distinct().singleOrNull() ?: Output.Unknown
+        val mapped = if (output == Output.Input) Output.Value(value) else output
+        val result = (mapped as? Output.Value)?.expression
+        return when {
+            !step.isNullDropping || result == null -> mapped
+            result.isNullLiteral() -> Output.Dropped
+            result.mayBeNull(context) -> Output.Unknown
+            else -> mapped
+        }
+    }
 
     private fun collect(expression: KtExpression, take: Int?, use: Read): MaterializedSequenceValues {
         val key = Materialization(IterationSite(expression.unwrapped(), use), take)
@@ -233,7 +316,7 @@ internal class SequenceCallbacks(
                 listOfNotNull(call.expressionReceiver, call.arguments().singleOrNull().takeIf { call.hasBulkOperand() })
             }
             call.callbackName in COLLECTION_DESTINATIONS -> {
-                listOfNotNull(call.arguments().firstOrNull())
+                listOfNotNull(call.destination())
             }
             call.callbackName in COLLECTION_RECEIVER_RESULTS -> {
                 listOfNotNull(call.expressionReceiver)
@@ -450,9 +533,6 @@ internal class SequenceCallbacks(
             .flatMap { it.arguments }
             .mapNotNull { it.getArgumentExpression() }
     }
-
-    private fun ResolvedCall<*>.argumentAt(index: Int): KtExpression? =
-        valueArgumentsByIndex?.getOrNull(index)?.arguments?.singleOrNull()?.getArgumentExpression()
 
     private fun transform(body: KtFunction, name: String): Transformation {
         val inputPosition = if (name in INDEXED_TRANSFORM) 1 else 0
@@ -671,6 +751,8 @@ private const val ARRAY_TYPE = "kotlin.Array"
 internal const val BUILD_LIST = "kotlin.collections.buildList"
 internal val COLLECTION_CONCATENATIONS = setOf(COLLECTION_PLUS, "kotlin.collections.plusElement")
 internal val COLLECTION_RECEIVER_RESULTS = setOf("kotlin.apply", "kotlin.also")
+internal val DESTINATION_MAPPERS = setOf("mapTo", "mapIndexedTo", "mapNotNullTo", "mapIndexedNotNullTo")
+private val DESTINATION_PREDICATES = setOf("filterTo", "filterNotTo")
 private val BASE_COLLECTION_DESTINATIONS = setOf(
     "kotlin.collections.mapTo",
     "kotlin.collections.mapIndexedTo",
@@ -763,12 +845,12 @@ internal val ResolvedCall<*>.isEagerSequenceConcatenation: Boolean
     get() = callbackName == COLLECTION_PLUS && eagerSequenceArguments().isNotEmpty()
 
 internal val ResolvedCall<*>.isExhaustiveSequenceConsumption: Boolean
-    get() = callbackName in COLLECTION_TRANSFORMS || callbackName in EXHAUSTIVE_TERMINALS ||
+    get() = callbackName in COLLECTION_DESTINATIONS || callbackName in EXHAUSTIVE_TERMINALS ||
         eagerSequenceArguments().isNotEmpty()
 
 private val EXHAUSTIVE_TERMINALS = sequenceNames("toList", "toMutableList", "toSet", "toMutableSet", "toHashSet")
 
-internal val COLLECTION_TRANSFORMS = setOf("mapTo", "mapIndexedTo", "mapNotNullTo", "mapIndexedNotNullTo")
+internal val COLLECTION_TRANSFORMS = DESTINATION_MAPPERS
     .map { "kotlin.sequences.$it" }
     .toSet()
 

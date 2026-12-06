@@ -14,7 +14,6 @@ import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
-import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
@@ -35,7 +34,8 @@ internal data class CollectionQuery(
 )
 
 internal typealias CollectionRead = (CollectionQuery) -> CollectionContents?
-private typealias CollectionBindings = Map<DeclarationDescriptor, Set<KtExpression>>
+private data class CollectionOrigin(val allocation: KtExpression, val isView: Boolean = false)
+private typealias CollectionBindings = Map<DeclarationDescriptor, Set<CollectionOrigin>>
 
 // Keep positions while they agree on every path. Widen to a set when iteration or a join can change the order.
 internal data class CollectionContents(
@@ -132,7 +132,7 @@ internal class LocalCollectionContents(
 
     private inner class ContentsFlow(private val factory: KtCallExpression, private val seed: CollectionContents) {
         private val facts = LocalFlowWorklist<Point, Fact>(Fact(null), ::evaluate)
-        private val origins = mutableMapOf<Pair<KtExpression, CollectionBindings>, Set<KtExpression>>()
+        private val origins = mutableMapOf<Pair<KtExpression, CollectionBindings>, Set<CollectionOrigin>>()
 
         fun before(points: List<KtElementInstruction>): CollectionContents? {
             val incoming = points.flatMap { point -> point.localPredecessors().map { Point.After(it) } }
@@ -207,16 +207,18 @@ internal class LocalCollectionContents(
             if (site.element == factory) return seed
             val call = site.resolvedCall
             val receiver = receiverOrigins(site, bindings)
-            val target = call.destination()?.let { allocationOrigins(it, bindings) }.orEmpty()
+            val target = call.destination()?.let { collectionOrigins(it, bindings) }.orEmpty()
+            val touchesReceiver = receiver.any { it.allocation == factory }
             return when {
-                factory in target -> {
+                target.any { it.allocation == factory } -> {
                     val changed = insertDestination(site, incoming)
-                    if (target.size == 1) changed else incoming.join(changed)
+                    if (changed == incoming || target.size == 1 && target.none { it.isView }) changed
+                    else incoming.join(changed).copy(ordered = null)
                 }
-                factory in receiver && call.modelsMutation() -> {
-                    mutateReceiver(site = site, incoming = incoming, origins = receiver, bindings = bindings)
+                touchesReceiver && call.modelsMutation() -> {
+                    mutateReceiver(site, incoming, receiver)
                 }
-                call.isOpaque() && (factory in receiver || call.receivesAllocation(bindings)) -> {
+                call.isOpaque() && (touchesReceiver || call.receivesAllocation(bindings)) -> {
                     incoming.uncertain()
                 }
                 else -> {
@@ -225,10 +227,10 @@ internal class LocalCollectionContents(
             }
         }
 
-        private fun receiverOrigins(site: CallInstruction, bindings: CollectionBindings): Set<KtExpression> =
+        private fun receiverOrigins(site: CallInstruction, bindings: CollectionBindings): Set<CollectionOrigin> =
             when (val receiver = site.resolvedCall.extensionReceiver ?: site.resolvedCall.dispatchReceiver) {
                 is ExpressionReceiver -> {
-                    allocationOrigins(receiver.expression, bindings)
+                    collectionOrigins(receiver.expression, bindings)
                 }
                 is ImplicitReceiver -> {
                     val descriptor = receiver.declarationDescriptor.original
@@ -244,28 +246,16 @@ internal class LocalCollectionContents(
         private fun mutateReceiver(
             site: CallInstruction,
             incoming: CollectionContents,
-            origins: Set<KtExpression>,
-            bindings: CollectionBindings,
+            origins: Set<CollectionOrigin>,
         ): CollectionContents {
             val changed = mutate(site, incoming)
-            val isView = site.resolvedCall.expressionReceiver?.let { isView(it, bindings) } == true
+            val isView = origins.any { it.allocation == factory && it.isView }
             val joined = incoming.join(changed)
             return when {
                 isView -> joined.copy(ordered = null)
                 origins.size == 1 -> changed
                 else -> joined
             }
-        }
-
-        private fun isView(receiver: KtExpression, bindings: CollectionBindings): Boolean {
-            val visited = mutableSetOf<KtExpression>()
-            val visit = DeepRecursiveFunction<KtExpression, Boolean> { source ->
-                val value = KtPsiUtil.deparenthesize(source) ?: source
-                val call = (value as? KtCallExpression)?.getResolvedCall(context)
-                val isView = call?.isCollectionView() == true
-                visited.add(value) && (isView || value.origins(bindings).any { callRecursive(it) })
-            }
-            return visit(receiver)
         }
 
         private fun ResolvedCall<*>.isCollectionView(): Boolean =
@@ -279,14 +269,14 @@ internal class LocalCollectionContents(
             !callbackName.startsWith("kotlin.") && calledFunction()?.isLocal != true
 
         private fun ResolvedCall<*>.receivesAllocation(bindings: CollectionBindings): Boolean =
-            arguments().any { factory in allocationOrigins(it, bindings) }
+            arguments().any { collectionOrigins(it, bindings).any { origin -> origin.allocation == factory } }
 
         private fun bindingsAt(caller: Point.After, body: Pseudocode): CollectionBindings {
             val call = caller.instruction.collectionCall() ?: return caller.bindings
             val bindings = if (call.calledFunction() == body.correspondingElement) {
                 val parameters = call.valueArguments.mapNotNull { (parameter, argument) ->
                     val value = argument.arguments.singleOrNull()?.getArgumentExpression()
-                    value?.let { parameter.original to allocationOrigins(it, caller.bindings) }
+                    value?.let { parameter.original to collectionOrigins(it, caller.bindings) }
                 }.toMap()
                 parameters
             } else {
@@ -315,42 +305,26 @@ internal class LocalCollectionContents(
             body: Pseudocode,
             bindings: CollectionBindings,
         ): CollectionBindings {
-            val source = when (call.callbackName) {
-                "kotlin.with" -> call.arguments().firstOrNull()
-                BUILD_LIST -> call.call.callElement as? KtExpression
-                in SCOPED_COLLECTION_CALLS -> call.expressionReceiver
-                else -> null
-            }
+            val source = call.scopeSource()
             val function = (body.correspondingElement as? KtFunction)?.let { context[BindingContext.FUNCTION, it] }
-            return if (source == null || function == null) {
-                emptyMap()
+            val scoped = source?.let { collectionOrigins(it, bindings) } ?: if (call.callbackName in SCOPED_COLLECTION_CALLS) {
+                val receiver = (call.extensionReceiver ?: call.dispatchReceiver) as? ImplicitReceiver
+                receiver?.let { bindings[it.declarationDescriptor.original] }.orEmpty()
             } else {
-                val origins = allocationOrigins(source, bindings)
-                (listOf(function.original) + function.valueParameters.map { it.original }).associateWith { origins }
+                emptySet()
+            }
+            return if (function == null || scoped.isEmpty()) emptyMap() else {
+                (listOf(function.original) + function.valueParameters.map { it.original }).associateWith { scoped }
             }
         }
 
         private fun insertDestination(site: CallInstruction, incoming: CollectionContents): CollectionContents {
             val call = site.resolvedCall
             val use = site.element as? KtExpression
-            val source = call.expressionReceiver
-            val output = when {
-                use == null || source == null -> {
-                    null
-                }
-                call.callbackName.substringAfterLast('.').startsWith("map") -> {
-                    val bodies = call.callbackArguments(context).mapNotNull {
-                        KtPsiUtil.deparenthesize(it) as? KtLambdaExpression
-                    }
-                    val results = bodies.flatMap { it.functionLiteral.resultExpressions(context) }.toSet()
-                    MaterializedSequenceValues(results, hasUnresolvedInput = true)
-                }
-                else -> {
-                    sites?.collectionValues(source, use)
-                }
-            } ?: MaterializedSequenceValues(emptySet(), hasUnresolvedInput = true)
-            val selected = if (call.callbackName.endsWith(".toCollection")) output else output.copy(ordered = null)
-            return incoming.insert(selected, index = null, isIndexed = false)
+            val output = use?.let { sites?.destinationValues(call, it) }
+                ?: MaterializedSequenceValues(emptySet(), hasUnresolvedInput = true)
+            return if (output.ordered?.isEmpty() == true) incoming
+            else incoming.insert(output, index = null, isIndexed = false)
         }
 
         private fun mutate(site: CallInstruction, incoming: CollectionContents): CollectionContents {
@@ -450,38 +424,45 @@ internal class LocalCollectionContents(
             return incoming.insert(values = emitted, index = index, isIndexed = isIndexed)
         }
 
-        private fun allocationOrigins(expression: KtExpression, bindings: CollectionBindings): Set<KtExpression> =
+        private fun collectionOrigins(expression: KtExpression, bindings: CollectionBindings): Set<CollectionOrigin> =
             origins.getOrPut(expression to bindings) {
                 buildSet {
                     val found = this
-                    val visited = mutableSetOf<KtExpression>()
-                    val visit = DeepRecursiveFunction<KtExpression, Unit> { source ->
+                    val visited = mutableSetOf<CollectionOrigin>()
+                    val visit = DeepRecursiveFunction<CollectionOrigin, Unit> { (source, throughView) ->
                         val value = KtPsiUtil.deparenthesize(source) ?: source
-                        if (visited.add(value)) {
-                            val inputs = value.origins(bindings)
-                            if (inputs.isEmpty()) {
-                                found.add(value)
+                        val call = (value as? KtCallExpression)?.getResolvedCall(context)
+                        val view = throughView || call?.isCollectionView() == true
+                        if (visited.add(CollectionOrigin(value, view))) {
+                            val bound = value.boundOrigins(bindings)
+                            val inputs = value.origins()
+                            if (bound != null) {
+                                bound.forEach { found.add(it.copy(isView = view || it.isView)) }
+                            } else if (inputs.isEmpty()) {
+                                found.add(CollectionOrigin(value, view))
                             } else {
-                                inputs.forEach { callRecursive(it) }
+                                inputs.forEach { callRecursive(CollectionOrigin(it, view)) }
                             }
                         }
                     }
-                    visit(expression)
+                    visit(CollectionOrigin(expression))
                 }
             }
 
-        private fun KtExpression.origins(bindings: CollectionBindings): Collection<KtExpression> = when (this) {
+        private fun KtExpression.boundOrigins(bindings: CollectionBindings): Set<CollectionOrigin>? = when (this) {
+            is KtNameReferenceExpression -> referencedVariable(this@LocalCollectionContents.context)?.original?.let(bindings::get)
+            is KtThisExpression -> this@LocalCollectionContents.context[BindingContext.THIS_REFERENCE_TARGET, instanceReference]
+                ?.containingDeclaration?.original?.let(bindings::get)
+            else -> null
+        }
+
+        private fun KtExpression.origins(): Collection<KtExpression> = when (this) {
             is KtNameReferenceExpression -> {
                 val variable = referencedVariable(this@LocalCollectionContents.context)?.original as? VariableDescriptor
-                variable?.let(bindings::get) ?: definitions(this).orEmpty().ifEmpty { argumentsFor(variable) }
+                definitions(this).orEmpty().ifEmpty { argumentsFor(variable) }
             }
             is KtQualifiedExpression -> {
                 listOfNotNull(selectorExpression)
-            }
-            is KtThisExpression -> {
-                val bindingContext = this@LocalCollectionContents.context
-                val descriptor = bindingContext[BindingContext.THIS_REFERENCE_TARGET, instanceReference]
-                descriptor?.run { bindings[containingDeclaration.original] }.orEmpty()
             }
             is KtCallExpression -> {
                 val call = getResolvedCall(this@LocalCollectionContents.context)
@@ -509,14 +490,14 @@ internal class LocalCollectionContents(
             val parameter = variable as? ValueParameterDescriptor ?: return emptyList()
             val function = DescriptorToSourceUtils.descriptorToDeclaration(parameter.containingDeclaration)
             val matching = sites?.entries.orEmpty().filterKeys { it.correspondingElement == function }
-            return matching.flatMap { (body, invocations) ->
+            return matching.flatMap { (_, invocations) ->
                 invocations.flatMap { invocation ->
                     val call = invocation.site.collectionCall()
                     val actual = call?.valueArguments.orEmpty().filterKeys { it.original == parameter.original }
                     val explicit = actual.values.flatMap { argument ->
                         argument.arguments.mapNotNull { it.getArgumentExpression() }
                     }
-                    explicit + call?.let { scopeBindings(it, body, emptyMap())[parameter].orEmpty() }.orEmpty()
+                    explicit + listOfNotNull(call?.scopeSource())
                 }
             }
         }
@@ -612,8 +593,13 @@ private val COLLECTION_VIEWS = setOf(
 )
 private val SCOPED_COLLECTION_CALLS = COLLECTION_RECEIVER_RESULTS + setOf("kotlin.let", "kotlin.run")
 
-private fun ResolvedCall<*>.destination(): KtExpression? =
-    arguments().firstOrNull().takeIf { callbackName in COLLECTION_DESTINATIONS }
+private fun ResolvedCall<*>.scopeSource(): KtExpression? = when (callbackName) {
+    "kotlin.with" -> argumentAt(0)
+    BUILD_LIST -> call.callElement as? KtExpression
+    in SCOPED_COLLECTION_CALLS -> expressionReceiver
+    else -> null
+}
+
 private val REMOVE_AT_OPERATIONS = setOf("kotlin.collections.MutableList.removeAt")
 private fun ResolvedCall<*>.hasInsertionIndex(): Boolean {
     val parameters = resultingDescriptor.original.valueParameters

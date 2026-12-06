@@ -123,10 +123,9 @@ internal class CallbackSources(
         val receiver = call.expressionReceiver ?: return null
         val use = call.call.callElement as? KtExpression ?: receiver
         return when {
-            call.callbackName.endsWith(".toCollection") && call.callbackName in COLLECTION_DESTINATIONS -> {
-                val target = call.arguments().firstOrNull()
-                val before = target?.let { collectionValues(it, use) }
-                val added = sequences.collectedValues(receiver, null, use)
+            call.callbackName in COLLECTION_DESTINATIONS -> {
+                val before = call.destination()?.let { collectionValues(it, use) }
+                val added = destinationValues(call, use)
                 if (before == null) added else before.followedBy(added)
             }
             call.callbackName in MATERIALIZING_TERMINALS -> {
@@ -140,6 +139,9 @@ internal class CallbackSources(
             }
         }
     }
+
+    fun destinationValues(call: ResolvedCall<*>, use: KtExpression): MaterializedSequenceValues =
+        sequences.destinationValues(call, use)
 
     // A materializing call has already consumed its input. Aliases read its outputs without replaying its stages.
     fun collectionValues(expression: KtExpression, use: KtExpression = expression): MaterializedSequenceValues {
@@ -401,6 +403,12 @@ private fun ResolvedCall<*>.loopConsumption(element: KtElement, context: Binding
     return loop?.loopRange?.takeIf { context[BindingContext.LOOP_RANGE_NEXT_RESOLVED_CALL, it] == this }
 }
 
+internal fun ResolvedCall<*>.argumentAt(index: Int): KtExpression? =
+    valueArgumentsByIndex?.getOrNull(index)?.arguments?.singleOrNull()?.getArgumentExpression()
+
+internal fun ResolvedCall<*>.destination(): KtExpression? =
+    argumentAt(0).takeIf { callbackName in COLLECTION_DESTINATIONS }
+
 internal fun ResolvedCall<*>.arguments(): List<KtExpression> =
     valueArguments.values.flatMap { it.arguments }.mapNotNull { it.getArgumentExpression() }
 
@@ -441,7 +449,7 @@ private val PER_ELEMENT_TERMINALS = setOf("forEach", "forEachIndexed", "fold", "
     "kotlin.collections.mapNotNull",
     "kotlin.collections.mapIndexed",
     "kotlin.collections.filter",
-) + COLLECTION_TRANSFORMS
+) + COLLECTION_DESTINATIONS
 
 private val MUTABLE_COLLECTION_TYPES = setOf(
     "kotlin.collections.MutableCollection",

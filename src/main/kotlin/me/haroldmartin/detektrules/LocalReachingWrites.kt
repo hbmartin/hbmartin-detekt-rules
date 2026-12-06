@@ -307,7 +307,7 @@ internal fun Instruction.allowsElement(next: Instruction, element: KtExpression?
     return isTaken == null || next == if (isTaken) jump.nextOnTrue else jump.nextOnFalse
 }
 
-private fun KtExpression.compareElement(parameter: VariableDescriptor, value: Int, context: BindingContext): Boolean? {
+internal fun KtExpression.compareElement(parameter: VariableDescriptor, value: Int, context: BindingContext): Boolean? {
     val comparison = KtPsiUtil.deparenthesize(this) as? KtBinaryExpression
     fun operand(expression: KtExpression?): Int? {
         val read = KtPsiUtil.deparenthesize(expression)

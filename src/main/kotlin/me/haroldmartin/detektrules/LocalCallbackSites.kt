@@ -121,6 +121,9 @@ internal class LocalCallbackSites(
     fun collectionValues(source: KtExpression, use: KtExpression): MaterializedSequenceValues =
         sources.collectionValues(source, use)
 
+    fun destinationValues(call: ResolvedCall<*>, use: KtExpression): MaterializedSequenceValues =
+        sources.destinationValues(call, use)
+
     fun readInstructions(reference: KtNameReferenceExpression): List<Instruction> =
         writesByReference[reference].orEmpty()
 

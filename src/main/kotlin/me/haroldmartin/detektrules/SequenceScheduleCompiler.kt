@@ -419,7 +419,10 @@ internal class SequenceScheduleCompiler(
                 distinct(step, consumer, next)
             }
             is Step.FilterType -> {
-                filterType(step, next)
+                filter(next.value.matchesType(step.type, context), next)
+            }
+            is Step.Predicate -> {
+                filter(step.accepts(next.value, context), next)
             }
             is Step.Minus -> {
                 minus(step, consumer, next)
@@ -483,11 +486,11 @@ internal class SequenceScheduleCompiler(
         return selected.prepend(step.selector.takeIf { consumer.hasEffects } ?: CallbackSchedule.Skip)
     }
 
-    private suspend fun DeepRecursiveScope<Request, Paths>.filterType(
-        step: Step.FilterType,
+    private suspend fun DeepRecursiveScope<Request, Paths>.filter(
+        accepts: Boolean?,
         next: Request.Emit,
     ): Paths {
-        return when (next.value.matchesType(step.type, context)) {
+        return when (accepts) {
             true -> callRecursive(next)
             false -> pass(next.demand)
             null -> merge(listOf(pass(next.demand), callRecursive(next)))
