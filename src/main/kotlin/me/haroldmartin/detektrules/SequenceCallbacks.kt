@@ -2,6 +2,7 @@
 
 package me.haroldmartin.detektrules
 
+import me.haroldmartin.detektrules.SequenceCallbacks.Producer
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtBlockExpression
@@ -123,8 +124,8 @@ internal class SequenceCallbacks(
                     take = take,
                     use = use,
                 ).materialized
-                val ordered = producer(expression, use).exactElements()
-                val values = result.copy(ordered = if (take == null) ordered else ordered?.take(take.coerceAtLeast(0)))
+                val ordered = producer(expression, use).exactElements(take)
+                val values = result.copy(ordered = ordered)
                 if (materializationCutoffs == before) materialized[key] = values
                 values
             } finally {
@@ -552,26 +553,64 @@ internal data class MaterializedSequenceValues(
     val hasUnknownElements get() = hasUnresolvedInput || hasUnknownOutput
 }
 
-private fun SequenceCallbacks.Producer.exactElements(): List<KtExpression>? = when (this) {
-    is SequenceCallbacks.Producer.Values -> {
-        val known = elements.mapNotNull { element ->
-            element.expression.takeUnless { element.isSpread || element.isOptional }
+private data class PrefixRead(val producer: SequenceCallbacks.Producer, val limit: Int)
+private data class ExactPrefix(val elements: List<KtExpression>, val isComplete: Boolean)
+
+// Traverse only the positions that the caller can retain, even when operands share a producer.
+@Suppress("AvoidMutableCollections")
+private fun Producer.exactElements(take: Int? = null): List<KtExpression>? {
+    val requested = take?.coerceAtLeast(0)
+    val limit = requested?.coerceAtMost(MAX_TRACKED_POSITIONS) ?: MAX_TRACKED_POSITIONS
+    val cache = mutableMapOf<PrefixRead, ExactPrefix?>()
+    val read = DeepRecursiveFunction<PrefixRead, ExactPrefix?> { query ->
+        if (query in cache) cache[query] else readPrefix(query).also { cache[query] = it }
+    }
+    return if (limit == 0) {
+        emptyList()
+    } else {
+        read(PrefixRead(this, limit))
+            ?.takeIf { it.isComplete || requested == it.elements.size }
+            ?.elements
+    }
+}
+
+private suspend fun DeepRecursiveScope<PrefixRead, ExactPrefix?>.readPrefix(
+    query: PrefixRead,
+): ExactPrefix? {
+    val (producer, left) = query
+    return when (producer) {
+        is Producer.Values -> {
+            val known = producer.elements.take(left).mapNotNull { element ->
+                element.expression.takeUnless { element.isSpread || element.isOptional }
+            }
+            ExactPrefix(known, producer.elements.size <= left)
+                .takeIf { !producer.isMutable && known.size == minOf(left, producer.elements.size) }
         }
-        known.takeIf { !isMutable && it.size == elements.size }
+        is Producer.Concatenated -> {
+            val empty: ExactPrefix? = ExactPrefix(emptyList(), isComplete = true)
+            producer.inputs.fold(empty) { prefix, input ->
+                extendPrefix(prefix, input, left)
+            }
+        }
+        is Producer.Alternatives, is Producer.Buffer, is Producer.Cyclic,
+        is Producer.Prefetch, is Producer.Stage, Producer.Unknown, is Producer.Snapshot, -> {
+            null
+        }
     }
-    is SequenceCallbacks.Producer.Concatenated -> {
-        val parts = inputs.map { it.exactElements() }
-        parts.filterNotNull().flatten().takeIf { parts.none { part -> part == null } }
-    }
-    is SequenceCallbacks.Producer.Alternatives,
-    is SequenceCallbacks.Producer.Cyclic,
-    is SequenceCallbacks.Producer.Stage,
-    is SequenceCallbacks.Producer.Buffer,
-    is SequenceCallbacks.Producer.Prefetch,
-    is SequenceCallbacks.Producer.Snapshot,
-    SequenceCallbacks.Producer.Unknown,
-    -> {
-        null
+}
+
+private suspend fun DeepRecursiveScope<PrefixRead, ExactPrefix?>.extendPrefix(
+    prefix: ExactPrefix?,
+    input: Producer,
+    limit: Int,
+): ExactPrefix? {
+    if (prefix == null || !prefix.isComplete) return prefix
+    val remaining = limit - prefix.elements.size
+    val part = callRecursive(PrefixRead(input, remaining))
+    return if (part == null) {
+        prefix.copy(isComplete = false).takeIf { remaining == 0 }
+    } else {
+        ExactPrefix(prefix.elements + part.elements, part.isComplete)
     }
 }
 

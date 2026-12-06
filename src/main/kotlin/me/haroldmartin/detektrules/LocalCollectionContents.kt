@@ -93,7 +93,7 @@ private fun CollectionContents.removeAt(index: Int?): CollectionContents {
     } ?: copy(ordered = null)
 }
 
-private const val MAX_TRACKED_POSITIONS = 64
+internal const val MAX_TRACKED_POSITIONS = 64
 
 // Summaries are relative to the contents on entry, so a local helper only affects the paths that call it.
 @Suppress("AvoidMutableCollections", "LongParameterList", "TooManyFunctions")

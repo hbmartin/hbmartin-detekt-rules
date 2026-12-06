@@ -431,6 +431,36 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         result.schedule.observations() shouldBe setOf(1)
     }
 
+    @Test
+    fun `bounds ordered materialization of shared concatenations`() {
+        val fixture = buildString {
+            appendLine("val item0 = listOf(1)")
+            (1..30).forEach { level ->
+                appendLine("val item$level = item${level - 1} + item${level - 1}")
+            }
+            appendLine("val stage = item30 + listOf(2)")
+        }
+        val prefix = compile(fixture, collect = true, limit = 1).materialized
+        prefix.ordered?.map { it.text } shouldBe listOf("1")
+        prefix.expressions.map { it.text }.toSet() shouldBe setOf("1")
+        val full = compile(fixture, collect = true).materialized
+        full.ordered shouldBe null
+        full.expressions.map { it.text }.toSet() shouldBe setOf("1", "2")
+    }
+
+    @Test
+    fun `bounds distinct demand states while preserving a small take`() {
+        val values = (1..30).joinToString()
+        val source = "sequenceOf($values).filter { opaque() }.distinct()"
+        val declarations = "fun opaque() = kotlin.random.Random.nextBoolean()\nfun observe(item: Int) = Unit"
+        val full = compile("$declarations\nval stage = $source", collect = true)
+        (full.requests < 10_000) shouldBe true
+        full.materialized.expressions.mapNotNull { it.text.toIntOrNull() }.toSet() shouldBe (1..30).toSet()
+        val capped = compile("$declarations\nval stage = $source.take(2).onEach(::observe)")
+        (capped.requests < 10_000) shouldBe true
+        capped.schedule.observations() shouldBe setOf(0, 1, 2)
+    }
+
     private fun SequenceSchedule.observations(): Set<Int> = fold(
         skip = setOf(0),
         pending = setOf(0),
@@ -444,6 +474,7 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         source: String,
         reconnect: Boolean = false,
         collect: Boolean = false,
+        limit: Int? = null,
     ): SequenceCallbacks.Compilation {
         val file = compileContentForTest(source)
         val context = env.getContextForPaths(listOf(file))
@@ -470,7 +501,7 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
             },
         )
         val result = sequence.analyze(checkNotNull(expression))
-        return if (collect) result.copy(materialized = sequence.collectedValues(expression, null)) else result
+        return if (collect) result.copy(materialized = sequence.collectedValues(expression, limit)) else result
     }
 
     private fun names(code: String): List<String?> =
