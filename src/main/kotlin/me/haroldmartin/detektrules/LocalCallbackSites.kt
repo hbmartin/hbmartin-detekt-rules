@@ -40,7 +40,7 @@ internal class LocalCallbackSites(
     private val definitions: (KtNameReferenceExpression) -> Collection<KtExpression>?,
     private val collectionContents: CollectionRead,
 ) {
-    private val sources = CallbackSources(
+    val sources = CallbackSources(
         bindingContext = context,
         schedules = sourceSchedules,
         collectionContents = collectionContents,
@@ -82,6 +82,7 @@ internal class LocalCallbackSites(
         bindingContext = context,
         entries = entries,
         escapes = escapeSites,
+        calls = calls,
     )
 
     private val writesByReference = instructions.groupBy { it.element }
@@ -117,12 +118,6 @@ internal class LocalCallbackSites(
             }
         }
     }
-
-    fun collectionValues(source: KtExpression, use: KtExpression): MaterializedSequenceValues =
-        sources.collectionValues(source, use)
-
-    fun destinationValues(call: ResolvedCall<*>, use: KtExpression): MaterializedSequenceValues =
-        sources.destinationValues(call, use)
 
     fun readInstructions(reference: KtNameReferenceExpression): List<Instruction> =
         writesByReference[reference].orEmpty()

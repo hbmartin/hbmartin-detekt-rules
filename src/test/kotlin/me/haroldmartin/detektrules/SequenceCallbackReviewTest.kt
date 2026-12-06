@@ -507,13 +507,13 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
     fun `uses runtime classifiers for type filtering`() {
         val fixture = """
             class Box<T>(val value: T)
-            class Registry<T>(var handler: T? = null)
-            inline fun <reified T> reified() = Registry<(MutableList<Int>) -> Unit>().apply {
+            class TypeRegistry<T>(var handler: T? = null)
+            inline fun <reified T> reified() = TypeRegistry<(MutableList<Int>) -> Unit>().apply {
                 sequenceOf(1).filterIsInstance<T>().onEach {
                     handler = { reifiedType: MutableList<Int> -> reifiedType.clear() }
                 }.toList()
             }
-            fun erased() = Registry<(MutableList<Int>) -> Unit>().apply {
+            fun erased() = TypeRegistry<(MutableList<Int>) -> Unit>().apply {
                 sequenceOf(Box(1)).filterIsInstance<Box<String>>().onEach {
                     handler = { erasedType: MutableList<Int> -> erasedType.clear() }
                 }.toList()

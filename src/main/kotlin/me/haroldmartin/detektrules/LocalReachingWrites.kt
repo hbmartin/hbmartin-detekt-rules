@@ -348,7 +348,7 @@ internal fun WriteEffect.followedBy(next: WriteEffect): WriteEffect = if (isReac
 private fun WriteEffect.thenCollect(next: WriteEffect): WriteEffect =
     if (hasPass) WriteEffect(writes + next.writes, next.hasPass) else this
 
-private fun CallbackSchedule<Pseudocode>?.effect(
+internal fun CallbackSchedule<Pseudocode>?.effect(
     invoke: (CallbackSchedule.Invoke<Pseudocode>) -> WriteEffect,
     then: (WriteEffect, WriteEffect) -> WriteEffect,
 ): WriteEffect = this?.fold(

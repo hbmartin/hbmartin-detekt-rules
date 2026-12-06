@@ -18,6 +18,7 @@ import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
+import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
@@ -145,13 +146,13 @@ internal class CallbackSources(
 
     // A materializing call has already consumed its input. Aliases read its outputs without replaying its stages.
     fun collectionValues(expression: KtExpression, use: KtExpression = expression): MaterializedSequenceValues {
+        val point = KtPsiUtil.deparenthesize(use)
         val values = collectionRoots(expression).map { leaf ->
             val call = leaf.getResolvedCall(bindingContext)
-            if (call?.callbackName in MUTABLE_COLLECTION_COPIES || call?.callbackName in COLLECTION_DESTINATIONS) {
-                sequences.collectedValues(leaf, null, use)
-            } else {
-                call?.let(::collectedValues) ?: sequences.collectedValues(leaf, null, use)
-            }
+            val isResultRead = leaf == point || leaf == (point as? KtQualifiedExpression)?.selectorExpression
+            val isAliasRead = call?.callbackName in MUTABLE_COLLECTION_COPIES ||
+                call?.callbackName in COLLECTION_DESTINATIONS && !isResultRead
+            call?.takeUnless { isAliasRead }?.let(::collectedValues) ?: sequences.collectedValues(leaf, null, use)
         }
         return MaterializedSequenceValues(
             expressions = values.flatMap { it.expressions }.toSet(),
@@ -401,6 +402,13 @@ private fun ResolvedCall<*>.loopConsumption(element: KtElement, context: Binding
     val loop = element.takeIf { resultingDescriptor.matchesOrOverrides(ITERATOR_NEXT) }
         ?.run { parents.filterIsInstance<KtForExpression>().firstOrNull() }
     return loop?.loopRange?.takeIf { context[BindingContext.LOOP_RANGE_NEXT_RESOLVED_CALL, it] == this }
+}
+
+internal fun KtCallExpression.hasEmptyDestinationInput(value: KtExpression, flow: MutableValueFlow): Boolean {
+    val call = getResolvedCall(flow.bindingContext)
+    val target = call?.destination()
+    return target != null && !target.isAncestor(value, strict = false) &&
+        flow.callbackSources().destinationValues(call, this).ordered?.isEmpty() == true
 }
 
 internal fun ResolvedCall<*>.argumentAt(index: Int): KtExpression? =
