@@ -25,7 +25,7 @@ internal fun mapValueTransfers(
         name in ELEMENT_CONTAINER_FACTORIES -> {
             inputs.map { PairValues(it) to PairValues(result) }
         }
-        name == "kotlin.collections.toMap" -> {
+        name in MAP_COPIES -> {
             (receiver.asSequence() + inputs).flatMap { mapCopy(it, result) }
         }
         descriptor.matchesOrOverrides(MAP_PUT_ALL) -> {
@@ -44,5 +44,6 @@ internal fun mapValueTransfers(
 private fun mapCopy(source: CallbackValue, destination: CallbackValue): Sequence<Transfer> =
     sequenceOf(MapValues(source) to MapValues(destination), PairValues(source) to MapValues(destination))
 
+private val MAP_COPIES = setOf("kotlin.collections.toMap", "kotlin.collections.toMutableMap")
 private val MAP_SET = setOf("kotlin.collections.MutableMap.put", "kotlin.collections.set")
 private val MAP_PUT_ALL = setOf("kotlin.collections.MutableMap.putAll", "kotlin.collections.putAll")

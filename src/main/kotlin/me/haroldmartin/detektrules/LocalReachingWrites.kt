@@ -113,7 +113,7 @@ internal class LocalReachingWrites(
     private fun actualWrites(node: Incoming.After, fact: FlowFacts<Incoming, WriteEffect>): Set<KtExpression> {
         val reaching = before(node, fact)
         return if (reaching.hasPass) {
-            val entry = node.bindings?.run { get(node.variable as? VariableDescriptor).orEmpty() }
+            val entry = node.bindings?.get(node.variable as? VariableDescriptor)
                 ?: fact[Incoming.Entry(node.instruction.owner, node.variable)].writes
             reaching.writes + entry
         } else {

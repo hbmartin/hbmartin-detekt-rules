@@ -95,7 +95,9 @@ internal class LocalCallbackSites(
         calls.forEach { instruction ->
             val call = instruction.resolvedCall
             if (call.calledFunction() == null) call.functionValue()?.let(reader::targets)
-            if (call.callbackTiming(context) != CallbackTiming.DORMANT) {
+            if (call.consumesStream(instruction.element, context)) {
+                reader.schedule(call, instruction.element)
+            } else if (call.callbackTiming(context) != CallbackTiming.DORMANT) {
                 call.callbackArguments(context).forEach { reader.targets(it) }
             }
         }
@@ -109,10 +111,13 @@ internal class LocalCallbackSites(
         instruction: Instruction,
         override: (KtNameReferenceExpression) -> Collection<KtExpression>?,
     ): CallbackSchedule<Pseudocode>? {
-        val call = (instruction as? CallInstruction)?.resolvedCall
-        return if (call?.functionValue() != null || call?.callbackArguments(context).orEmpty().isNotEmpty()) {
+        val site = instruction as? CallInstruction ?: return calls[instruction]
+        val call = site.resolvedCall
+        val hasContextualTargets = call.functionValue() != null || call.callbackArguments(context).isNotEmpty() ||
+            call.consumesStream(site.element, context)
+        return if (hasContextualTargets) {
             val contextual = CallbackSources(context, sourceSchedules) { read -> override(read) ?: definitions(read) }
-            (instruction as? CallInstruction)?.scheduleWith(contextual)
+            site.scheduleWith(contextual)
         } else {
             calls[instruction]
         }
