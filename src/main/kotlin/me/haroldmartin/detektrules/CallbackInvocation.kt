@@ -133,14 +133,7 @@ internal class CallbackSources(
                 sequences.collectedValues(receiver, call.takeLimit(bindingContext), use)
             }
             call.isEagerSequenceConcatenation -> {
-                val inputs = listOf(receiver) + call.eagerSequenceArguments()
-                val emitted = inputs.map { sequences.collectedValues(it, null, use) }
-                MaterializedSequenceValues(
-                    expressions = emitted.flatMap { it.expressions }.toSet(),
-                    hasUnresolvedInput = emitted.any { it.hasUnresolvedInput },
-                    hasUnknownOutput = emitted.any { it.hasUnknownOutput },
-                    nestedExpressions = emitted.flatMap { it.nestedExpressions }.toSet(),
-                )
+                sequences.collectedValues(use, null, use)
             }
             else -> {
                 null

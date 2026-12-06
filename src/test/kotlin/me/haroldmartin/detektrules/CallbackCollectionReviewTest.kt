@@ -326,6 +326,31 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
         names(code) shouldBe listOf("original")
     }
 
+    @Test
+    fun `reads both eager concatenation operands at the copy site`() {
+        val code = """
+            class Registry<T>(var handlers: List<T> = emptyList())
+            fun example() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val left = mutableListOf(1)
+                val right = mutableListOf(2)
+                val out = left + right.asSequence()
+                left.clear()
+                right.clear()
+                right.add(3)
+                var first: ((MutableList<Int>) -> Unit)? = null
+                var second: ((MutableList<Int>) -> Unit)? = null
+                var late: ((MutableList<Int>) -> Unit)? = null
+                out.asSequence().take(2).onEach {
+                    if (it == 1) first = { keptLeft: MutableList<Int> -> keptLeft.clear() }
+                    if (it == 2) second = { keptRight: MutableList<Int> -> keptRight.clear() }
+                    if (it == 3) late = { lateWrite: MutableList<Int> -> lateWrite.clear() }
+                }.toList()
+                handlers = listOfNotNull(first, second, late)
+            }
+        """
+        names(code) shouldBe listOf("keptLeft", "keptRight")
+    }
+
     private fun names(code: String): List<String?> =
         AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true")).compileAndLintWithContext(env, code)
             .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }
