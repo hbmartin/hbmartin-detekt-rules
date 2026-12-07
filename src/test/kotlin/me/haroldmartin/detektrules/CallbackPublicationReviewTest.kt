@@ -297,6 +297,42 @@ internal class CallbackPublicationReviewTest(private val env: KotlinCoreEnvironm
         file.declarations.filterIsInstance<KtNamedFunction>().flatMap { writerParameters(it, context) } shouldBe expected
     }
 
+    @Test
+    fun `binds accumulator stages to the incoming element`() {
+        val code = """
+            class Registry<T>(var handler: T? = null, var writer: (() -> Unit)? = null,
+                var reader: (() -> Unit)? = null)
+
+            fun withReference() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = {}
+                writer = {}
+                fun step(acc: Int, item: Int): Int {
+                    if (acc == 0) writer = { current = { fold: MutableList<Int> -> fold.clear() } }
+                    if (item == 8) writer = { current = { deadFold: MutableList<Int> -> deadFold.clear() } }
+                    return acc + item
+                }
+                sequenceOf(7).runningFold(0, ::step).toList()
+                writer?.invoke()
+                writer = null
+                reader = { handler = current }
+            }
+
+            fun withLambda() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = {}
+                writer = {}
+                sequenceOf(1, 7).runningReduceIndexed { index, acc, item ->
+                    if (index == 1) writer = { current = { reduce: MutableList<Int> -> reduce.clear() } }
+                    if (item == 8) writer = { current = { deadReduce: MutableList<Int> -> deadReduce.clear() } }
+                    acc + item
+                }.toList()
+                writer?.invoke()
+                writer = null
+                reader = { handler = current }
+            }
+        """.trimIndent()
+        names(code) shouldBe listOf("fold", "reduce")
+    }
+
     private fun writerParameters(owner: KtNamedFunction, context: BindingContext): List<String> {
         val root = PseudocodeUtil.generatePseudocode(owner, context, env.configuration.languageVersionSettings)
         val bodies = root.allBodies()

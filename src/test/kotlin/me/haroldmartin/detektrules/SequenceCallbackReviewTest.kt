@@ -7,12 +7,15 @@ import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
 import io.gitlab.arturbosch.detekt.test.getContextForPaths
 import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
+import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtFile
+import org.jetbrains.kotlin.psi.KtForExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
@@ -459,6 +462,7 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         val declarations = "fun opaque() = kotlin.random.Random.nextBoolean()\nfun observe(item: Int) = Unit"
         val full = compile("$declarations\nval stage = $source", collect = true)
         (full.requests < 10_000) shouldBe true
+        (compile("$declarations\nval stage = $source").requests < 10_000) shouldBe true
         full.materialized.expressions.mapNotNull { it.text.toIntOrNull() }.toSet() shouldBe (1..30).toSet()
         val capped = compile("$declarations\nval stage = $source.take(2).onEach(::observe)")
         (capped.requests < 10_000) shouldBe true
@@ -497,12 +501,91 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
     }
 
     @Test
+    fun `uses implicit receivers for collection plus sequence minus and destination results`() {
+        val cases = mapOf(
+            "listOf(1).run { plus(listOf(2)) }.asSequence()" to setOf("1", "2"),
+            "with(sequenceOf(1, 2)) { minus(listOf(1)) }" to setOf("2"),
+            "with(sequenceOf(1)) { plus(sequenceOf(2)) }" to setOf("1", "2"),
+        )
+        cases.forEach { (source, values) ->
+            val emitted = compile("val stage = $source", collect = true).materialized.expressions
+            emitted.map { it.text }.toSet() shouldBe values
+        }
+
+        val code = "val stage = with(listOf(1, 2)) { mapTo(mutableListOf()) { it } }"
+        withSequence(code) { file, context, _ ->
+            val map = file.collectDescendantsOfType<KtCallExpression>().single { it.calleeExpression?.text == "mapTo" }
+            val call = checkNotNull(map.getResolvedCall(context))
+            val sources = CallbackSources(context, CallbackSchedules(), collectionContents = { it.seed }) { null }
+            sources.collectedValues(call)?.ordered?.map { it.text } shouldBe listOf("1", "2")
+        }
+    }
+
+    @Test
+    fun `keeps an unknown left operand of an implicit bulk sequence operation`() {
+        val source = "fun Sequence<Int>.example() = plus(sequenceOf(2))"
+        withSequence(source) { file, _, sequence ->
+            val function = file.declarations.single() as KtNamedFunction
+            val output = sequence.collectedValues(checkNotNull(function.bodyExpression), null)
+            output.hasUnresolvedInput shouldBe true
+            output.expressions.map { it.text }.toSet() shouldBe setOf("2")
+        }
+    }
+
+    @Test
+    fun `consumes an Iterable operand eagerly and a Sequence plus lazily`() {
+        names(
+            """
+            fun eager() = Registry<(MutableList<Int>) -> Unit>().apply {
+                listOf(0) + sequenceOf(1).onEach {
+                    handler = { eagerIterable: MutableList<Int> -> eagerIterable.clear() }
+                }.asIterable()
+            }
+            fun lazy() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val left = sequenceOf(1).onEach {
+                    handler = { lazyLeft: MutableList<Int> -> lazyLeft.clear() }
+                }
+                val right = sequenceOf(2).onEach {
+                    handler = { lazyRight: MutableList<Int> -> lazyRight.clear() }
+                }
+                (left + right).take(1).toList()
+            }
+            """,
+        ) shouldBe listOf("eagerIterable", "lazyLeft")
+        compile("val stage = (emptySequence<Int>() + 2).take(1)", collect = true)
+            .materialized.expressions.map { it.text }.toSet() shouldBe setOf("2")
+    }
+
+    @Test
+    fun `keeps the order of nested positions unless a downstream buffer reorders them`() {
+        val source = """
+            fun observe(value: Int) = Unit
+            val stage = sequenceOf(2, 1).sorted().take(1)
+                .flatMap { sequenceOf(1, 1) }.minus(1).take(2).onEach(::observe)
+        """.trimIndent()
+        compile(source).schedule.observations() shouldBe setOf(0, 1)
+        val sort = "val stage = sequenceOf(sequenceOf(1, 2)).flatten().sorted().take(1)"
+        compile(sort, collect = true).materialized.expressions.map { it.text }.toSet() shouldBe setOf("1", "2")
+    }
+
+    @Test
+    fun `withIndex keeps the item as a member of its indexed result`() {
+        val result = compile("val stage = sequenceOf(1, 2).withIndex().take(1)", collect = true).materialized
+        result.expressions shouldBe emptySet()
+        result.nestedExpressions.map { it.text }.toSet() shouldBe setOf("1")
+    }
+
+    @Test
     fun `uses reified and JVM class filters for destinations`() {
         val cases = mapOf(
             "filterIsInstanceTo<Int, MutableList<Any?>>(mutableListOf<Any?>())" to listOf("2"),
             "filterIsInstanceTo<String?, MutableList<Any?>>(mutableListOf<Any?>())" to listOf("\"skip\"", "null"),
             "filterIsInstanceTo(mutableListOf<Any?>(), Int::class.javaObjectType)" to listOf("2"),
             "filterIsInstanceTo(mutableListOf<Any?>(), Int::class.java)" to emptyList(),
+            "filterIsInstanceTo(mutableListOf<Any?>(), java.lang.Integer::class.java)" to listOf("2"),
+            "filterIsInstanceTo(mutableListOf<Any?>(), java.lang.Number::class.java)" to listOf("2"),
+            "filterIsInstanceTo(mutableListOf<Any?>(), java.lang.String::class.java)" to listOf("\"skip\""),
+            "filterIsInstanceTo(mutableListOf<Any?>(), java.lang.CharSequence::class.java)" to listOf("\"skip\""),
         )
         cases.forEach { (terminal, expected) ->
             val source = "val stage = sequenceOf(\"skip\", 2, null).$terminal"
@@ -627,6 +710,24 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
     }
 
     @Test
+    fun `keeps the last finite limit when a loop widens demand states`() {
+        val inputs = (1..25).joinToString()
+        val fixture = """
+            fun observe(value: Int) = Unit
+            fun opaque(value: Int) = value.hashCode() % 3 == 0
+            fun example() {
+                val stream = sequenceOf($inputs).filter(::opaque).take(23).filter(::opaque).take(21)
+                for (value in stream.onEach(::observe)) Unit
+            }
+        """.trimIndent()
+        withSequence(fixture) { file, context, _ ->
+            val loop = file.collectDescendantsOfType<KtForExpression>().single()
+            val sources = CallbackSources(context, CallbackSchedules()) { it.stableInitializer(context)?.let(::listOf) }
+            sources.iteration(checkNotNull(loop.loopRange)).observations() shouldBe (0..21).toSet()
+        }
+    }
+
+    @Test
     fun `bounds demand with several active filter and take pairs`() {
         val inputs = (1..16).joinToString()
         val setup = """
@@ -689,6 +790,49 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
             sources.collectionValues(checkNotNull(declaration.initializer)).expressions.map { it.text }.toSet()
         } shouldBe List(2) { setOf("7") }
         names(code) shouldBe cases.keys.toList()
+    }
+
+    @Test
+    fun `zips a bounded prefix as pairs without yielding their raw operands`() {
+        val fixture = "val stage = sequenceOf(1, 2).zip(sequenceOf(3, 4, 5))"
+        val all = compile(fixture, collect = true).materialized
+        all.expressions shouldBe emptySet()
+        all.nestedExpressions.map { it.text }.toSet() shouldBe setOf("1", "2", "3", "4")
+        val prefix = compile(fixture + ".take(1)", collect = true).materialized
+        prefix.nestedExpressions.map { it.text }.toSet() shouldBe setOf("1", "3")
+        val empty = compile("val stage = sequenceOf(1, 2).zip(emptySequence<Int>())", collect = true).materialized
+        empty.expressions shouldBe emptySet()
+        empty.nestedExpressions shouldBe emptySet()
+        empty.hasUnknownElements shouldBe false
+    }
+
+    @Test
+    fun `invokes zip transforms only for possible pairs and resolves returned arguments`() {
+        val right = """
+            val stage = sequenceOf(1, 2).zip(sequenceOf(7)) { left, right -> right }
+        """.trimIndent()
+        val result = compile(right, collect = true)
+        result.materialized.expressions.map { it.text }.toSet() shouldBe setOf("7")
+        val binding = checkNotNull(result.schedule.invocations().single().input)
+        binding.parameter.name.asString() shouldBe "left"
+        binding.expression?.text shouldBe "1"
+        binding.additionalExpressions.mapKeys { it.key.name.asString() }.mapValues { it.value.text } shouldBe
+            mapOf("right" to "7")
+        val empty = compile(right.replace("sequenceOf(7)", "emptySequence<Int>()"), collect = true)
+        empty.schedule shouldBe CallbackSchedule.Skip
+        empty.materialized.hasUnknownElements shouldBe false
+    }
+
+    @Test
+    fun `zip transformations keep possible values from the returned operand only`() {
+        val result = compile(
+            """
+            fun opaque() = kotlin.random.Random.nextBoolean()
+            val stage = sequenceOf(1, 2).filter { opaque() }.zip(sequenceOf(7, 8)) { left, _ -> left }
+            """,
+            collect = true,
+        )
+        result.materialized.expressions.map { it.text }.toSet() shouldBe setOf("1", "2")
     }
 
     private fun SequenceSchedule.observations(): Set<Int> = fold(

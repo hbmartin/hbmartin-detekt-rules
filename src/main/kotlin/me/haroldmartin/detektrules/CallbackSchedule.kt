@@ -3,7 +3,11 @@ package me.haroldmartin.detektrules
 import org.jetbrains.kotlin.descriptors.ValueParameterDescriptor
 import org.jetbrains.kotlin.psi.KtExpression
 
-internal data class CallbackInput(val parameter: ValueParameterDescriptor, val expression: KtExpression? = null)
+internal data class CallbackInput(
+    val parameter: ValueParameterDescriptor,
+    val expression: KtExpression? = null,
+    val additionalExpressions: Map<ValueParameterDescriptor, KtExpression> = emptyMap(),
+)
 
 // Interned nodes compare by identity. Child references in the table's keys never trigger recursive hashing.
 @Suppress("UseDataClass")
