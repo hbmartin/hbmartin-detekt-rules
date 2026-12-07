@@ -182,6 +182,48 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
         names(code) shouldBe listOf("invoked", "nonempty")
     }
 
+    @Test
+    fun `follows scheduled receivers and skips callbacks a known callee discards`() {
+        val cases = linkedMapOf(
+            "bound" to "listOf(Unit).forEach(this::forward)",
+            "foreignReference" to "val other: CLASS = object : CLASS() { override fun perform() {} }; " +
+                "listOf(Unit).forEach(other::forward)",
+            "self" to "listOf(this).asSequence().forEachIndexed { _, item -> item.perform() }",
+            "possiblySelf" to "input.forEach { it.perform() }",
+            "foreignElement" to "val other: CLASS = object : CLASS() { override fun perform() {} }; " +
+                "listOf(other).forEach { it.perform() }",
+            "empty" to "emptyList<CLASS>().forEach { it.perform() }",
+            "discarded" to "discard { perform() }",
+            "executed" to "execute { perform() }",
+            "forwarded" to "relay { perform() }",
+            "opaqueCall" to "opaque.run { perform() }",
+        )
+        val setup = """
+            abstract class Hook { protected abstract fun perform() }
+            abstract class Opaque { abstract fun run(action: () -> Unit) }
+            fun discard(action: () -> Unit) {}
+            fun execute(action: () -> Unit) { action() }
+            fun relay(action: () -> Unit) { execute(action) }
+            class Registry<T, H>(var handler: T? = null, var hook: H? = null)
+        """.trimIndent()
+        val fixtures = cases.entries.joinToString("\n") { (callback, expression) ->
+            val type = "Hook" + callback.replaceFirstChar { it.uppercase() }
+            val body = expression.replace("CLASS", type)
+            """
+            abstract class $type : Hook() {
+                fun enter(input: List<$type>, opaque: Opaque) { $body }
+                private fun forward(item: Unit) { perform() }
+            }
+            fun example$callback() = Registry<(MutableList<Int>) -> Unit, $type>().apply {
+                hook = object : $type() {
+                    override fun perform() { handler = { $callback: MutableList<Int> -> $callback.clear() } }
+                }
+            }
+            """.trimIndent()
+        }
+        names("$setup\n$fixtures") shouldBe listOf("bound", "self", "possiblySelf", "executed", "forwarded", "opaqueCall")
+    }
+
     private fun names(code: String): List<String?> =
         AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true")).compileAndLintWithContext(env, code)
             .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }

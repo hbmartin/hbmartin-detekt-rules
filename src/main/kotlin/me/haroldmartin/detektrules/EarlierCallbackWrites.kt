@@ -31,7 +31,7 @@ internal class EarlierCallbackWrites(
             val instruction: Instruction,
             val seed: Reaching? = null,
             val bindings: CallBindings? = null,
-            val element: KtExpression? = null,
+            val input: CallbackInput? = null,
         ) : Point
     }
 
@@ -99,7 +99,7 @@ internal class EarlierCallbackWrites(
     private fun predecessors(point: Point.After): List<Point.After> = point.instruction.previousInstructions
         .asSequence()
         .filter { it.owner == point.instruction.owner }
-        .filter { it.allowsElement(point.instruction, point.element, sites.bindingContext) }
+        .filter { it.allowsElement(point.instruction, point.input, sites.bindingContext) }
         .map { point.copy(instruction = it) }
         .toList()
 
@@ -167,7 +167,7 @@ internal class EarlierCallbackWrites(
                         instruction = node.body.exitInstruction,
                         seed = state,
                         bindings = bindings,
-                        element = node.element,
+                        input = node.input,
                     )
                     fact[exit]
                 }

@@ -33,7 +33,7 @@ internal class LocalReachingWrites(
             val instruction: Instruction,
             val variable: CallableDescriptor,
             val bindings: CallBindings? = null,
-            val element: KtExpression? = null,
+            val input: CallbackInput? = null,
         ) : Incoming
 
         data class Entry(val body: Pseudocode, val variable: CallableDescriptor) : Incoming
@@ -43,7 +43,7 @@ internal class LocalReachingWrites(
         data class Before(
             val instruction: Instruction,
             val variable: CallableDescriptor,
-            val element: KtExpression? = null,
+            val input: CallbackInput? = null,
         ) : Subsequent
         data class Continuation(val body: Pseudocode, val variable: CallableDescriptor) : Subsequent
     }
@@ -74,7 +74,7 @@ internal class LocalReachingWrites(
     fun before(instructions: List<Instruction>, variable: CallableDescriptor): Set<KtExpression> = buildSet {
         val correlated = instructions.filter { instruction ->
             val invocations = sites.entries[instruction.owner].orEmpty()
-            invocations.isNotEmpty() && invocations.all { it.element != null } &&
+            invocations.isNotEmpty() && invocations.all { it.input?.expression != null } &&
                 sites.escapeSites[instruction.owner].orEmpty().isEmpty()
         }
         correlated.forEach { addAll(elementWrites(it, variable)) }
@@ -92,7 +92,7 @@ internal class LocalReachingWrites(
 
     private fun elementWrites(instruction: Instruction, variable: CallableDescriptor): Set<KtExpression> =
         sites.entries[instruction.owner].orEmpty().flatMap { invocation ->
-            val access = Incoming.After(instruction, variable, element = invocation.element)
+            val access = Incoming.After(instruction, variable, input = invocation.input)
             val call = Incoming.After(invocation.site, variable)
             val before = definitions.resolve(predecessors(access)).fold(UNREACHABLE, WriteEffect::plus)
             val at = definitions.resolve(listOf(Incoming.Entry(call.instruction.owner, variable)) + predecessors(call))
@@ -114,7 +114,7 @@ internal class LocalReachingWrites(
                 instruction = invocation.body.exitInstruction,
                 variable = variable,
                 bindings = bindings,
-                element = invocation.element,
+                input = invocation.input,
             )
             definitions.resolve(listOf(exit)).singleOrNull() ?: UNREACHABLE
         }
@@ -179,7 +179,7 @@ internal class LocalReachingWrites(
     }
 
     private fun CallbackSchedule.Invoke<Pseudocode>.exit(variable: CallableDescriptor, bindings: CallBindings) =
-        Incoming.After(instruction = body.exitInstruction, variable = variable, bindings = bindings, element = element)
+        Incoming.After(instruction = body.exitInstruction, variable = variable, bindings = bindings, input = input)
 
     private fun actualWrites(node: Incoming.After, fact: FlowFacts<Incoming, WriteEffect>): Set<KtExpression> {
         val reaching = before(node, fact)
@@ -196,7 +196,7 @@ internal class LocalReachingWrites(
         predecessors(node).fold(UNREACHABLE) { result, previous -> result + fact[previous] }
 
     private fun predecessors(node: Incoming.After): List<Incoming.After> = node.instruction.predecessors()
-        .filter { previous -> previous.allowsElement(node.instruction, node.element, context) }
+        .filter { previous -> previous.allowsElement(node.instruction, node.input, context) }
         .map { node.copy(instruction = it) }
 
     private fun entryWrites(node: Incoming.Entry, fact: FlowFacts<Incoming, WriteEffect>): WriteEffect {
@@ -276,35 +276,43 @@ internal class LocalReachingWrites(
 
     private fun afterSite(node: Subsequent.Before, fact: FlowFacts<Subsequent, WriteEffect>): WriteEffect =
         node.instruction.successors()
-            .filter { node.instruction.allowsElement(it, node.element, context) }
+            .filter { node.instruction.allowsElement(it, node.input, context) }
             .fold(UNREACHABLE) { result, next -> result + fact[node.copy(instruction = next)] }
 
     private fun CallbackSchedule<Pseudocode>?.futureEffect(
         variable: CallableDescriptor,
         fact: FlowFacts<Subsequent, WriteEffect>,
     ): WriteEffect = effect({
-        fact[Subsequent.Before(it.body.enterInstruction, variable, it.element)]
+        fact[Subsequent.Before(it.body.enterInstruction, variable, it.input)]
     }, WriteEffect::thenCollect)
 }
 
 // Only prune a branch when a modeled literal emission fixes its integer comparison.
-internal fun Instruction.allowsElement(next: Instruction, element: KtExpression?, context: BindingContext): Boolean {
+internal fun Instruction.allowsElement(next: Instruction, input: CallbackInput?, context: BindingContext): Boolean {
     val jump = this as? ConditionalJumpInstruction ?: return true
-    val value = element?.integerValue(context)
+    val value = input?.expression?.integerValue(context)
     val function = owner.correspondingElement as? KtFunction
     val descriptor = function?.let { context[BindingContext.FUNCTION, it] }
-    val parameter = descriptor?.run { valueParameters.lastOrNull() }
+    val parameter = input?.run { parameter.takeIf { it.containingDeclaration.original == descriptor?.original } }
     val condition = when (val source = jump.element) {
         is KtIfExpression -> source.condition
         is KtExpression -> source
         else -> null
     }
     val isTaken = if (value != null && parameter != null) {
-        condition?.compareElement(parameter, value, context)
+        condition?.takeIf { it.compares(parameter, context) }?.compareElement(parameter, value, context)
     } else {
         null
     }
     return isTaken == null || next == if (isTaken) jump.nextOnTrue else jump.nextOnFalse
+}
+
+private fun KtExpression.compares(parameter: VariableDescriptor, context: BindingContext): Boolean {
+    val comparison = KtPsiUtil.deparenthesize(this) as? KtBinaryExpression
+    return listOf(comparison?.left, comparison?.right).any { operand ->
+        val reference = KtPsiUtil.deparenthesize(operand) as? KtNameReferenceExpression
+        reference?.referencedVariable(context)?.original == parameter.original
+    }
 }
 
 internal fun KtExpression.compareElement(parameter: VariableDescriptor, value: Int, context: BindingContext): Boolean? {

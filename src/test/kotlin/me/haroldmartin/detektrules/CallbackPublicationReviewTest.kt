@@ -8,12 +8,17 @@ import io.gitlab.arturbosch.detekt.test.getContextForPaths
 import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.cfg.pseudocode.Pseudocode
 import org.jetbrains.kotlin.cfg.pseudocode.PseudocodeUtil
+import org.jetbrains.kotlin.cfg.pseudocode.instructions.KtElementInstruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.eval.WriteValueInstruction
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.jetbrains.kotlin.config.languageVersionSettings
 import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameter
+import org.jetbrains.kotlin.psi.KtSafeQualifiedExpression
+import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
+import org.jetbrains.kotlin.resolve.BindingContext
 import org.junit.jupiter.api.Test
 
 @KotlinCoreEnvironmentTest
@@ -206,13 +211,7 @@ internal class CallbackPublicationReviewTest(private val env: KotlinCoreEnvironm
         val owner = file.declarations.filterIsInstance<KtNamedFunction>().single()
         val context = env.getContextForPaths(listOf(file))
         val root = PseudocodeUtil.generatePseudocode(owner, context, env.configuration.languageVersionSettings)
-        val bodies = buildSet {
-            val walk = DeepRecursiveFunction<Pseudocode, Unit> { body ->
-                if (add(body)) body.localDeclarations.forEach { callRecursive(it.body) }
-            }
-            walk(root)
-        }
-        val instructions = bodies.flatMap { it.instructions }
+        val instructions = root.allBodies().flatMap { it.instructions }
         val registration = CallbackRegistrations(
             instructions = instructions,
             bindingContext = context,
@@ -226,6 +225,71 @@ internal class CallbackPublicationReviewTest(private val env: KotlinCoreEnvironm
             registration.copyAt(write)?.sources?.filterIsInstance<CallbackSlot>()?.map { it.property.name.asString() }
         }
         copies shouldBe List(3) { listOf("writer") }
+    }
+
+    @Test
+    fun `uses callable adaptation and indexed element slots for reaching registrations`() {
+        val reference = "sequenceOf(1).onEach(::register)"
+        val cases = listOf(
+            Triple("flag == 2", reference, "defaultFlag"),
+            Triple("value == 2", reference, "unreachableValue"),
+            Triple("value == 1", reference, "emittedValue"),
+            Triple("value == 2", "sequenceOf(1).mapIndexed(::register)", "wrongIndexedValue"),
+            Triple("value == 1", "sequenceOf(1).mapIndexed(::register)", "viaIndexed"),
+        )
+        val declaration = """
+            class Registry<T>(var handler: T? = null, var writer: (() -> Unit)? = null,
+                var reader: (() -> Unit)? = null)
+        """.trimIndent()
+        val functions = cases.joinToString("\n") { (condition, pipeline, callback) ->
+            val index = if ("mapIndexed" in pipeline) "index: Int, " else ""
+            """
+            fun example$callback() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = {}
+                writer = {}
+                fun register(${index}value: Int, flag: Int = 2) {
+                    if ($condition) writer = { current = { $callback: MutableList<Int> -> $callback.clear() } }
+                }
+                $pipeline.toList()
+                writer?.invoke()
+                writer = null
+                reader = { handler = current }
+            }
+            """.trimIndent()
+        }
+        val code = "$declaration\n$functions"
+        val expected = listOf("defaultFlag", "emittedValue", "viaIndexed")
+        names(code) shouldBe expected
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        file.declarations.filterIsInstance<KtNamedFunction>().flatMap { writerParameters(it, context) } shouldBe expected
+    }
+
+    private fun writerParameters(owner: KtNamedFunction, context: BindingContext): List<String> {
+        val root = PseudocodeUtil.generatePseudocode(owner, context, env.configuration.languageVersionSettings)
+        val bodies = root.allBodies()
+        val sites = LocalCallbackSites(
+            root = root,
+            bodies = bodies,
+            instructions = bodies.flatMap { it.instructions }.filterIsInstance<KtElementInstruction>(),
+            context = context,
+            sourceSchedules = CallbackSchedules(),
+            schedules = CallbackSchedules(),
+            definitions = { null },
+            collectionContents = { null },
+        )
+        val receiver = owner.collectDescendantsOfType<KtSafeQualifiedExpression>().single().receiverExpression
+        val read = checkNotNull(receiver as? KtNameReferenceExpression)
+        return sites.registrations.targetValuesAt(read).orEmpty().flatMap { write ->
+            write.collectDescendantsOfType<KtParameter>().mapNotNull { it.name }
+        }
+    }
+
+    private fun Pseudocode.allBodies(): Set<Pseudocode> = buildSet {
+        val visit = DeepRecursiveFunction<Pseudocode, Unit> { body ->
+            if (add(body)) body.localDeclarations.forEach { callRecursive(it.body) }
+        }
+        visit(this@allBodies)
     }
 
     private fun names(code: String): List<String?> =

@@ -460,6 +460,28 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
         names(code) shouldBe listOf("implicitInput", "explicitInput")
     }
 
+    @Test
+    fun `deduplicates destination constants with runtime equality`() {
+        val code = listOf(
+            Triple("1", "1u", "unsignedSurvivor"),
+            Triple("1u", "1", "signedSurvivor"),
+            Triple("1", "1", "signedDuplicate"),
+            Triple("1u", "1u", "unsignedDuplicate"),
+        ).joinToString("\n", prefix = "class Registry<T>(var handler: T? = null)\n") { (seed, added, callback) ->
+            """
+            fun example$callback() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val target = mutableSetOf<Any>($seed)
+                listOf($added).toCollection(target)
+                target.remove($seed)
+                target.asSequence().take(1).forEach {
+                    handler = { $callback: MutableList<Int> -> $callback.clear() }
+                }
+            }
+            """.trimIndent()
+        }
+        names(code) shouldBe listOf("unsignedSurvivor", "signedSurvivor")
+    }
+
     private fun names(code: String): List<String?> =
         AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true")).compileAndLintWithContext(env, code)
             .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }

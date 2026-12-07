@@ -626,6 +626,30 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         names(fixture) shouldBe listOf("reifiedType", "erasedType", "arrayType")
     }
 
+    @Test
+    fun `bounds demand with several active filter and take pairs`() {
+        val inputs = (1..16).joinToString()
+        val setup = """
+            fun opaque(value: Int) = value.hashCode() % 3 != 0
+            fun observe(value: Int) = Unit
+        """.trimIndent()
+        listOf(4, 5).forEach { stages ->
+            val filters = (1..stages).joinToString("") { ".filter(::opaque).take(" + (16 - it) + ")" }
+            val stream = "sequenceOf(" + inputs + ")" + filters
+            val result = compile(setup + "\nval stage = " + stream + ".onEach(::observe)", collect = true)
+            (result.requests < 25_000) shouldBe true
+            result.schedule.observations() shouldBe (0..(16 - stages)).toSet()
+            result.materialized.expressions.mapNotNull { it.text.toIntOrNull() }.toSet() shouldBe (1..16).toSet()
+            val windows = compile(setup + "\nval stage = " + stream + ".chunked(2)", collect = true).materialized
+            windows.nestedExpressions.mapNotNull { it.text.toIntOrNull() }.toSet() shouldBe (1..16).toSet()
+
+            val opaque = "generateSequence { 1 }" + filters
+            val repeated = compile(setup + "\nval stage = " + opaque + ".onEach(::observe)", collect = true)
+            (repeated.requests < 25_000) shouldBe true
+            repeated.schedule.observations() shouldBe (0..(16 - stages)).toSet()
+        }
+    }
+
     private fun SequenceSchedule.observations(): Set<Int> = fold(
         skip = setOf(0),
         pending = setOf(0),
@@ -658,7 +682,7 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
             context,
             CallbackSchedules(),
             functions = { callback ->
-                callback.callbackFunction(context)?.let { CallbackTargets(setOf(it), false) } ?: UNKNOWN_TARGET
+                callback.callbackFunction(context)?.let { CallbackTargets(setOf(CallbackTarget(it)), false) } ?: UNKNOWN_TARGET
             },
             inputs = { value ->
                 if (value is KtNameReferenceExpression) {

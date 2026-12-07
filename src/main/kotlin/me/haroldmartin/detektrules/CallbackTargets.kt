@@ -1,18 +1,70 @@
 package me.haroldmartin.detektrules
 
+import org.jetbrains.kotlin.descriptors.FunctionDescriptor
+import org.jetbrains.kotlin.descriptors.ValueParameterDescriptor
+import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtFunction
+import org.jetbrains.kotlin.resolve.BindingContext
+import org.jetbrains.kotlin.resolve.calls.model.FakeKotlinCallArgumentForCallableReference
+import org.jetbrains.kotlin.resolve.calls.model.ResolvedCallableReferenceArgumentAtom
+import org.jetbrains.kotlin.resolve.calls.tower.NewCallableReferenceResolvedCall
+import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
+import org.jetbrains.kotlin.types.expressions.DoubleColonLHS
 
-internal data class CallbackTargets(val functions: Set<KtFunction>, val hasUnknown: Boolean)
+internal data class CallbackTarget(val body: KtFunction, val reference: KtCallableReferenceExpression? = null)
+
+internal fun CallbackTarget.parameter(slot: Int, context: BindingContext): ValueParameterDescriptor? {
+    val source = reference
+    return if (source == null) {
+        context[BindingContext.FUNCTION, body]?.run { valueParameters.getOrNull(slot)?.original }
+    } else {
+        source.boundParameter(slot, context)
+    }
+}
+
+private fun KtCallableReferenceExpression.boundParameter(
+    slot: Int,
+    context: BindingContext,
+): ValueParameterDescriptor? {
+    val lhs = receiverExpression?.let { context[BindingContext.DOUBLE_COLON_LHS, it] }
+    if (lhs is DoubleColonLHS.Type) return null
+    val resolved = callableReference.getResolvedCall(context) as? NewCallableReferenceResolvedCall<*>
+    val atom = resolved?.resolvedAtom as? ResolvedCallableReferenceArgumentAtom
+    val adaptation = atom?.candidate?.callableReferenceAdaptation
+    val descriptor = resolved?.resultingDescriptor as? FunctionDescriptor
+    val parameter = if (adaptation != null) {
+        adaptation.mappedArguments.entries.singleOrNull { (_, argument) ->
+            val value = argument.arguments.singleOrNull() as? FakeKotlinCallArgumentForCallableReference
+            value?.index == slot
+        }?.key
+    } else {
+        descriptor?.valueParameters?.singleOrNull()?.takeIf {
+            slot == 0 && descriptor.extensionReceiverParameter == null
+        }
+    }
+    return parameter?.takeIf { it.varargElementType == null }?.original
+}
+
+internal data class CallbackTargets(val targets: Set<CallbackTarget>, val hasUnknown: Boolean) {
+    val functions: Set<KtFunction> get() = targets.map { it.body }.toSet()
+}
 
 internal val UNKNOWN_TARGET = CallbackTargets(emptySet(), true)
 
 internal fun List<CallbackTargets>.combined(): CallbackTargets = if (isEmpty()) {
     UNKNOWN_TARGET
 } else {
-    CallbackTargets(flatMap { it.functions }.toSet(), any { it.hasUnknown })
+    CallbackTargets(flatMap { it.targets }.toSet(), any { it.hasUnknown })
 }
 
-internal fun CallbackTargets.schedule(schedules: CallbackSchedules<KtFunction>): CallbackSchedule<KtFunction> {
-    val known = functions.map { schedules.invoke(it) }
+internal fun CallbackTargets.schedule(
+    schedules: CallbackSchedules<KtFunction>,
+    context: BindingContext,
+    slot: Int? = null,
+): CallbackSchedule<KtFunction> {
+    val known = targets.map { target ->
+        val input = slot?.let { target.parameter(it, context) }?.let { CallbackInput(it) }
+        schedules.invoke(target.body, input = input, reference = target.reference)
+    }
     return schedules.choice(known + listOfNotNull(CallbackSchedule.Skip.takeIf { hasUnknown }))
 }
