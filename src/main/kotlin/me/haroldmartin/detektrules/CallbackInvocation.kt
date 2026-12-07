@@ -113,6 +113,8 @@ internal fun ResolvedCall<*>.destinationInput(context: BindingContext): KtExpres
     return expressionReceiver ?: enclosing.firstNotNullOfOrNull { it.scopeReceiver(context) }
 }
 
+private const val MAX_HOOK_ORIGIN_LOOKUPS = 256
+
 private val IMPLICIT_RECEIVER_SCOPES = setOf("kotlin.apply", "kotlin.run")
 
 // A missing definition model means some target is unknown. An empty reaching set can still grow as calls resolve.
@@ -128,7 +130,16 @@ internal class CallbackSources(
 
     private data class Lookup(
         val expression: KtExpression,
+        val search: Search,
         val propertyReads: List<KtNameReferenceExpression> = emptyList(),
+        val collections: Set<KtExpression> = emptySet(),
+        val hasUnknownReceiver: Boolean = false,
+    )
+
+    private data class LookupStep(
+        val next: List<Lookup> = emptyList(),
+        val target: CallbackTarget? = null,
+        val hasUnknown: Boolean = false,
     )
 
     private val sequences = SequenceCallbacks(
@@ -139,6 +150,9 @@ internal class CallbackSources(
         collectionContents = collectionContents,
         hasElementOrigins = hasHookOrigins,
     )
+
+    @Suppress("AvoidMutableCollections")
+    private val readingDestinations = mutableSetOf<KtExpression>()
 
     fun functions(expression: KtExpression?): Set<KtFunction> =
         expression?.let { find(it, Search.VALUE).functions }.orEmpty()
@@ -151,9 +165,7 @@ internal class CallbackSources(
         val use = call.call.callElement as? KtExpression ?: receiver
         return when {
             call.callbackName in COLLECTION_DESTINATIONS -> {
-                val before = call.destination()?.let { collectionValues(it, use) }
-                val added = destinationValues(call, use)
-                if (before == null) added else before.followedBy(added)
+                destinationResult(call, use)
             }
             call.callbackName in MATERIALIZING_TERMINALS -> {
                 sequences.collectedValues(receiver, call.takeLimit(bindingContext), use)
@@ -164,6 +176,17 @@ internal class CallbackSources(
             else -> {
                 null
             }
+        }
+    }
+
+    private fun destinationResult(call: ResolvedCall<*>, use: KtExpression): MaterializedSequenceValues {
+        if (!readingDestinations.add(use)) return sequences.cutOffMaterialization()
+        return try {
+            val before = call.destination()?.let { collectionValues(it, use) }
+            val added = destinationValues(call, use)
+            if (before == null) added else before.followedBy(added)
+        } finally {
+            readingDestinations.remove(use)
         }
     }
 
@@ -308,52 +331,59 @@ internal class CallbackSources(
 
     internal fun targets(expression: KtExpression): CallbackTargets = find(expression, Search.VALUE)
 
-    // An element read from a collection is whatever the collection contains.
-    private fun find(
-        expression: KtExpression,
-        search: Search,
-        expanding: Set<KtExpression> = emptySet(),
-    ): CallbackTargets {
-        val targets = buildSet<CallbackTarget?> {
-            val found = this
-            buildSet<Lookup> {
-                val walk = DeepRecursiveFunction<Lookup, Unit> { lookup ->
-                    if (add(lookup)) {
-                        val reads = lookup.followedPropertyReads()
-                        if (reads == null) {
-                            found.add(null)
-                        } else {
-                            val (functions, inputs) = step(lookup.expression, search, expanding)
-                            found.addAll(functions.fromProperties(lookup.propertyReads))
-                            inputs.forEach { callRecursive(it.lookup(reads)) }
-                        }
-                    }
-                }
-                walk(expression.lookup())
-            }
-        }
+    private fun find(expression: KtExpression, search: Search): CallbackTargets {
+        val start = Lookup(KtPsiUtil.deparenthesize(expression) ?: expression, search)
+        val targets = walk(start, widened = false) ?: walk(start, widened = true).orEmpty()
         return CallbackTargets(targets.filterNotNull().toSet(), null in targets)
     }
 
-    private fun KtExpression.lookup(reads: List<KtNameReferenceExpression> = emptyList()): Lookup =
-        Lookup(KtPsiUtil.deparenthesize(this) ?: this, reads)
+    private fun walk(start: Lookup, widened: Boolean): Set<CallbackTarget?>? {
+        val budget = LookupBudget(hasBound = hasHookOrigins && !widened, isWidened = widened)
+        val targets = buildSet {
+            val found = this
+            val visit = DeepRecursiveFunction<Lookup, Unit> { lookup ->
+                if (budget.visit(lookup)) {
+                    val step = lookup.followProperty(widened)?.advance()
+                    step?.target?.let(found::add)
+                    if (step == null || step.hasUnknown) found.add(null)
+                    step?.next.orEmpty().forEach { callRecursive(it) }
+                }
+            }
+            visit(start)
+        }
+        return targets.takeUnless { budget.hasExceededBudget }
+    }
 
-    // Reads of the same initializer can capture different instances. Keep each path and stop at repeated reads.
-    private fun Lookup.followedPropertyReads(): List<KtNameReferenceExpression>? {
+    @Suppress("AvoidMutableCollections")
+    private class LookupBudget(private val hasBound: Boolean, private val isWidened: Boolean) {
+        private val visited = mutableSetOf<Lookup>()
+        val hasExceededBudget get() = hasBound && visited.size > MAX_HOOK_ORIGIN_LOOKUPS
+
+        fun visit(lookup: Lookup): Boolean {
+            if (hasExceededBudget) return false
+            val key = if (isWidened) lookup.copy(collections = emptySet()) else lookup
+            return visited.add(key) && !hasExceededBudget
+        }
+    }
+
+    private fun Lookup.followProperty(widened: Boolean): Lookup? {
         val read = expression.takeIf { hasHookOrigins } as? KtNameReferenceExpression
         val property = read?.referencedVariable(bindingContext) as? PropertyDescriptor
         return when {
             read == null || property?.dispatchReceiverParameter == null -> {
-                propertyReads
+                this
+            }
+            widened -> {
+                copy(hasUnknownReceiver = true)
             }
             read in propertyReads -> {
                 null
             }
             read.usesCapturedReceiver(propertyReads.lastOrNull()) -> {
-                propertyReads
+                this
             }
             else -> {
-                propertyReads + read
+                copy(propertyReads = propertyReads + read)
             }
         }
     }
@@ -378,48 +408,40 @@ internal class CallbackSources(
         return lexicalOwner?.original == owner && memberInitializerOwner(bindingContext)?.original == owner
     }
 
-    private fun Set<CallbackTarget?>.fromProperties(
-        reads: List<KtNameReferenceExpression>,
-    ): Collection<CallbackTarget?> = if (reads.isEmpty()) {
-        this
-    } else {
-        map { target ->
-            val origin = target?.origin
-            val bound = CallbackOrigin(
-                reference = origin?.reference,
-                propertyReads = reads + origin?.propertyReads.orEmpty(),
-            )
-            target?.copy(origin = bound)
-        }
-    }
-
-    // A value is a function, the elements of an iterated collection, the inputs it comes from, or unknown (null).
-    private fun step(
-        value: KtExpression,
-        search: Search,
-        expanding: Set<KtExpression>,
-    ): Pair<Set<CallbackTarget?>, Collection<KtExpression>> {
-        val collection = (value as? KtNameReferenceExpression)?.iteratedCollection(bindingContext)
-        val origin = (value as? KtCallableReferenceExpression)?.let { CallbackOrigin(reference = it) }
-        val function = value.callbackFunction(bindingContext)?.let { CallbackTarget(it, origin) }
-        val inputs = if (collection == null && function == null) value.sourceInputs(search) else emptyList()
+    private fun Lookup.advance(): LookupStep {
+        val collection = (expression as? KtNameReferenceExpression)?.iteratedCollection(bindingContext)
         return when {
-            collection != null -> elements(collection, expanding) to emptyList()
-            function != null || inputs == null -> setOf(function) to emptyList()
-            else -> emptySet<CallbackTarget?>() to inputs
+            collection == null -> {
+                val function = expression.callbackFunction(bindingContext)
+                val inputs = expression.takeIf { function == null }?.sourceInputs(search)
+                LookupStep(
+                    next = inputs.orEmpty().map { withExpression(it) },
+                    target = function?.let { CallbackTarget(it, origin()) },
+                    hasUnknown = function == null && inputs == null,
+                )
+            }
+            collection in collections -> {
+                LookupStep(hasUnknown = true)
+            }
+            else -> {
+                val values = collectionValues(collection)
+                val nested = copy(search = Search.VALUE, collections = collections + collection)
+                LookupStep(
+                    next = values.expressions.map { nested.withExpression(it) },
+                    hasUnknown = values.hasUnknownElements,
+                )
+            }
         }
     }
 
-    // A collection that is already being expanded can hold anything, so it contributes an unknown element.
-    private fun elements(collection: KtExpression, expanding: Set<KtExpression>): Set<CallbackTarget?> =
-        if (collection in expanding) {
-            setOf(null)
-        } else {
-            val values = collectionValues(collection)
-            val functions = values.expressions.map { find(it, Search.VALUE, expanding + collection) }
-            val known = functions.flatMap { it.targets }.toSet()
-            if (values.hasUnknownElements || functions.any { it.hasUnknown }) known + null else known
-        }
+    private fun Lookup.origin(): CallbackOrigin? {
+        val reference = expression as? KtCallableReferenceExpression
+        return CallbackOrigin(reference, propertyReads, hasUnknownReceiver)
+            .takeIf { reference != null || propertyReads.isNotEmpty() || hasUnknownReceiver }
+    }
+
+    private fun Lookup.withExpression(value: KtExpression): Lookup =
+        copy(expression = KtPsiUtil.deparenthesize(value) ?: value)
 
     private fun KtExpression.sourceInputs(search: Search): Collection<KtExpression>? =
         if (this is KtNameReferenceExpression) {

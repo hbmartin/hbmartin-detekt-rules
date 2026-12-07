@@ -151,9 +151,13 @@ internal class SequenceCallbacks(
                 resolvingDestinations.remove(site)
             }
         } else {
-            materializationCutoffs++
-            MaterializedSequenceValues(emptySet(), hasUnresolvedInput = false, hasUnknownOutput = true)
+            cutOffMaterialization()
         }
+    }
+
+    fun cutOffMaterialization(): MaterializedSequenceValues {
+        materializationCutoffs++
+        return MaterializedSequenceValues(emptySet(), hasUnresolvedInput = false, hasUnknownOutput = true)
     }
 
     private fun destinationOutput(call: ResolvedCall<*>, source: KtExpression, read: Read): MaterializedSequenceValues {
@@ -234,14 +238,9 @@ internal class SequenceCallbacks(
                 collecting.remove(key)
             }
         } else {
-            materializationCutoffs++
             Compilation(
                 schedule = CallbackSchedule.Pending,
-                materialized = MaterializedSequenceValues(
-                    expressions = emptySet(),
-                    hasUnresolvedInput = false,
-                    hasUnknownOutput = true,
-                ),
+                materialized = cutOffMaterialization(),
                 requests = 0,
             )
         }

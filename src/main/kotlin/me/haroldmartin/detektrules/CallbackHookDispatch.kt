@@ -34,6 +34,7 @@ import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
 import org.jetbrains.kotlin.resolve.scopes.receivers.ReceiverValue
 import org.jetbrains.kotlin.types.KotlinType
 import org.jetbrains.kotlin.types.checker.KotlinTypeChecker
+import org.jetbrains.kotlin.types.typeUtil.replaceArgumentsWithStarProjections
 
 internal fun protectedHooks(
     overrides: List<KtNamedFunction>,
@@ -56,6 +57,7 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
         val owner: ClassDescriptor,
         val aliases: Set<ValueParameterDescriptor>,
         val propertyReceivers: Map<DeclarationDescriptor, Boolean> = emptyMap(),
+        val hasUnknownPropertyReceiver: Boolean = false,
     )
 
     fun reachedFrom(callable: List<FunctionDescriptor>): Set<KtFunction> {
@@ -101,10 +103,21 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
         val function = invocation.body
         val input = invocation.input?.takeIf { it.canAlias(this) }?.parameter
         val arguments = setOfNotNull(input)
-        val captured = invocation.origin?.propertyReads.orEmpty().fold(this) { scope, read -> scope.atProperty(read) }
+        val origin = invocation.origin
+        val captures = origin?.propertyReads.orEmpty().fold(this) { scope, read -> scope.atProperty(read) }
+        val captured = if (origin?.hasUnknownPropertyReceiver == true) {
+            captures.copy(hasUnknownPropertyReceiver = true, propertyReceivers = emptyMap())
+        } else {
+            captures
+        }
         val isLocal = (function as? KtNamedFunction)?.isLocal == true
         return if (isLocal || function is KtFunctionLiteral) {
-            listOf(nestedInvocation(function, call, arguments).copy(propertyReceivers = captured.propertyReceivers))
+            listOf(
+                nestedInvocation(function, call, arguments).copy(
+                    propertyReceivers = captured.propertyReceivers,
+                    hasUnknownPropertyReceiver = captured.hasUnknownPropertyReceiver,
+                ),
+            )
         } else {
             val source = invocation.origin?.reference
             val reference = source?.run { callableReference.getResolvedCall(this@HookDispatch.context) }
@@ -279,6 +292,12 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
         return when {
             isCapturedAlias != null -> {
                 isCapturedAlias
+            }
+            caller.hasUnknownPropertyReceiver && this is ClassDescriptor -> {
+                KotlinTypeChecker.DEFAULT.isSubtypeOf(
+                    receiver.defaultType,
+                    defaultType.replaceArgumentsWithStarProjections(),
+                )
             }
             original == caller.owner.original -> {
                 true
