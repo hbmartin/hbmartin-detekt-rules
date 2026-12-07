@@ -573,8 +573,10 @@ internal fun MutableValueFlow.callbackSources(): CallbackSources = CallbackSourc
 ) { read ->
     val registration = controlFlow.registrationRead(read)
     val variable = read.referencedVariable(bindingContext)
-    registration?.values ?: variable?.let {
-        callbackReferences(read.containingKtFile).definitions(read, it).mapNotNull(KtExpression::boundValue)
+    registration?.values ?: variable?.let { descriptor ->
+        callbackReferences(read.containingKtFile)
+            .definitions(read, descriptor)
+            .mapNotNull(KtExpression::boundValue)
             .takeIf { values -> values.isNotEmpty() }
     }
 }
