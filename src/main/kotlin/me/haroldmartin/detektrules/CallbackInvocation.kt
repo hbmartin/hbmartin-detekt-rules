@@ -3,6 +3,7 @@
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.builtins.isBuiltinFunctionalType
+import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtBreakExpression
@@ -20,6 +21,7 @@ import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.parents
@@ -119,10 +121,15 @@ internal class CallbackSources(
     private val bindingContext: BindingContext,
     private val schedules: CallbackSchedules<KtFunction>,
     collectionContents: CollectionRead = { null },
-    hasElementOrigins: Boolean = false,
+    private val hasHookOrigins: Boolean = false,
     private val definitions: (KtNameReferenceExpression) -> Collection<KtExpression>?,
 ) {
     private enum class Search { VALUE, CONTAINED }
+
+    private data class Lookup(
+        val expression: KtExpression,
+        val propertyReads: List<KtNameReferenceExpression> = emptyList(),
+    )
 
     private val sequences = SequenceCallbacks(
         context = bindingContext,
@@ -130,7 +137,7 @@ internal class CallbackSources(
         functions = { targets(it) },
         inputs = { it.sourceInputs(Search.VALUE).orEmpty() },
         collectionContents = collectionContents,
-        hasElementOrigins = hasElementOrigins,
+        hasElementOrigins = hasHookOrigins,
     )
 
     fun functions(expression: KtExpression?): Set<KtFunction> =
@@ -309,19 +316,81 @@ internal class CallbackSources(
     ): CallbackTargets {
         val targets = buildSet<CallbackTarget?> {
             val found = this
-            buildSet<KtExpression> {
-                val walk = DeepRecursiveFunction<KtExpression, Unit> { source ->
-                    val value = KtPsiUtil.deparenthesize(source) ?: source
-                    if (add(value)) {
-                        val (functions, inputs) = step(value, search, expanding)
-                        found.addAll(functions)
-                        inputs.forEach { callRecursive(it) }
+            buildSet<Lookup> {
+                val walk = DeepRecursiveFunction<Lookup, Unit> { lookup ->
+                    if (add(lookup)) {
+                        val reads = lookup.followedPropertyReads()
+                        if (reads == null) {
+                            found.add(null)
+                        } else {
+                            val (functions, inputs) = step(lookup.expression, search, expanding)
+                            found.addAll(functions.fromProperties(lookup.propertyReads))
+                            inputs.forEach { callRecursive(it.lookup(reads)) }
+                        }
                     }
                 }
-                walk(expression)
+                walk(expression.lookup())
             }
         }
         return CallbackTargets(targets.filterNotNull().toSet(), null in targets)
+    }
+
+    private fun KtExpression.lookup(reads: List<KtNameReferenceExpression> = emptyList()): Lookup =
+        Lookup(KtPsiUtil.deparenthesize(this) ?: this, reads)
+
+    // Reads of the same initializer can capture different instances. Keep each path and stop at repeated reads.
+    private fun Lookup.followedPropertyReads(): List<KtNameReferenceExpression>? {
+        val read = expression.takeIf { hasHookOrigins } as? KtNameReferenceExpression
+        val property = read?.referencedVariable(bindingContext) as? PropertyDescriptor
+        return when {
+            read == null || property?.dispatchReceiverParameter == null -> {
+                propertyReads
+            }
+            read in propertyReads -> {
+                null
+            }
+            read.usesCapturedReceiver(propertyReads.lastOrNull()) -> {
+                propertyReads
+            }
+            else -> {
+                propertyReads + read
+            }
+        }
+    }
+
+    // Reading another property on the same lexical this keeps the capture already recorded for that class.
+    private fun KtNameReferenceExpression.usesCapturedReceiver(previous: KtNameReferenceExpression?): Boolean {
+        val owner = previous?.memberInitializerOwner(bindingContext)?.original ?: return false
+        val dispatch = propertyAccess(bindingContext)?.dispatchReceiver
+        val lexicalOwner = when (dispatch) {
+            is ImplicitReceiver -> {
+                dispatch.declarationDescriptor
+            }
+            is ExpressionReceiver -> {
+                val self = KtPsiUtil.deparenthesize(dispatch.expression) as? KtThisExpression
+                self?.let { bindingContext[BindingContext.THIS_REFERENCE_TARGET, it.instanceReference] }
+                    ?.containingDeclaration
+            }
+            else -> {
+                null
+            }
+        }
+        return lexicalOwner?.original == owner && memberInitializerOwner(bindingContext)?.original == owner
+    }
+
+    private fun Set<CallbackTarget?>.fromProperties(
+        reads: List<KtNameReferenceExpression>,
+    ): Collection<CallbackTarget?> = if (reads.isEmpty()) {
+        this
+    } else {
+        map { target ->
+            val origin = target?.origin
+            val bound = CallbackOrigin(
+                reference = origin?.reference,
+                propertyReads = reads + origin?.propertyReads.orEmpty(),
+            )
+            target?.copy(origin = bound)
+        }
     }
 
     // A value is a function, the elements of an iterated collection, the inputs it comes from, or unknown (null).
@@ -331,9 +400,8 @@ internal class CallbackSources(
         expanding: Set<KtExpression>,
     ): Pair<Set<CallbackTarget?>, Collection<KtExpression>> {
         val collection = (value as? KtNameReferenceExpression)?.iteratedCollection(bindingContext)
-        val function = value.callbackFunction(bindingContext)?.let {
-            CallbackTarget(it, value as? KtCallableReferenceExpression)
-        }
+        val origin = (value as? KtCallableReferenceExpression)?.let { CallbackOrigin(reference = it) }
+        val function = value.callbackFunction(bindingContext)?.let { CallbackTarget(it, origin) }
         val inputs = if (collection == null && function == null) value.sourceInputs(search) else emptyList()
         return when {
             collection != null -> elements(collection, expanding) to emptyList()
@@ -479,7 +547,7 @@ private val SINGLE_INVOCATION_CALLS = setOf(
 internal fun String.elementSlot(): Int = when (this) {
     "foldIndexed" -> 2
     "fold", "forEachIndexed", "mapIndexed", "mapIndexedNotNull", "flatMapIndexed",
-    "mapIndexedTo", "mapIndexedNotNullTo",
+    "mapIndexedTo", "mapIndexedNotNullTo", "filterIndexed", "onEachIndexed",
     -> 1
     else -> 0
 }

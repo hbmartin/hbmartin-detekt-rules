@@ -1,7 +1,6 @@
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.descriptors.ValueParameterDescriptor
-import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtExpression
 
 internal data class CallbackInput(val parameter: ValueParameterDescriptor, val expression: KtExpression? = null)
@@ -15,7 +14,7 @@ internal sealed interface CallbackSchedule<out T> {
         val body: T,
         val isConsumedResult: Boolean,
         val input: CallbackInput?,
-        val reference: KtCallableReferenceExpression?,
+        val origin: CallbackOrigin?,
     ) : CallbackSchedule<T>
     class Choice<T>(val options: List<CallbackSchedule<T>>) : CallbackSchedule<T>
     class Chain<T>(val before: CallbackSchedule<T>, val after: CallbackSchedule<T>) : CallbackSchedule<T>
@@ -28,7 +27,7 @@ internal class CallbackSchedules<T : Any> {
         val body: T,
         val isConsumedResult: Boolean,
         val input: CallbackInput?,
-        val reference: KtCallableReferenceExpression?,
+        val origin: CallbackOrigin?,
     )
 
     private val calls = mutableMapOf<CallKey<T>, CallbackSchedule.Invoke<T>>()
@@ -40,15 +39,15 @@ internal class CallbackSchedules<T : Any> {
         body: T,
         isConsumedResult: Boolean = false,
         input: CallbackInput? = null,
-        reference: KtCallableReferenceExpression? = null,
+        origin: CallbackOrigin? = null,
     ): CallbackSchedule<T> {
-        val key = CallKey(body = body, isConsumedResult = isConsumedResult, input = input, reference = reference)
+        val key = CallKey(body = body, isConsumedResult = isConsumedResult, input = input, origin = origin)
         return calls.getOrPut(key) {
             CallbackSchedule.Invoke(
                 body = body,
                 isConsumedResult = isConsumedResult,
                 input = input,
-                reference = reference,
+                origin = origin,
             )
         }
     }
