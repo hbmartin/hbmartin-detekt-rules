@@ -154,7 +154,7 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
     }
 
     @Test
-    fun `consumes sequence plusAssign and allows hash set iteration orders`() {
+    fun `consumes sequence plusAssign and allows both orders from an opaque sort`() {
         val code = """
         class Registry<T>(var handler: T? = null)
         fun plusAssignSequence() = Registry<(MutableList<Int>) -> Unit>().apply {
@@ -162,15 +162,16 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
             val retained: (MutableList<Int>) -> Unit = { installedViaPlus: MutableList<Int> -> installedViaPlus.clear() }
             out += sequenceOf(1).onEach { handler = retained }
         }
-        fun unordered() = Registry<(MutableList<Int>) -> Unit>().apply {
-            var cb: (MutableList<Int>) -> Unit = { hashInitial: MutableList<Int> -> hashInitial.clear() }
-            val next: (MutableList<Int>) -> Unit = { hashNext: MutableList<Int> -> hashNext.clear() }
-            hashSetOf(2, 1).asSequence()
+        fun unordered(descending: Boolean) = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { unorderedInitial: MutableList<Int> -> unorderedInitial.clear() }
+            val next: (MutableList<Int>) -> Unit = { unorderedNext: MutableList<Int> -> unorderedNext.clear() }
+            sequenceOf(2, 1)
+                .sortedWith { a, b -> if (descending) b.compareTo(a) else a.compareTo(b) }
                 .map { if (it == 2) cb = next; it }
                 .mapTo(mutableListOf<Int>()) { if (it == 1) handler = cb; it }
         }
         """
-        names(code) shouldBe listOf("installedViaPlus", "hashInitial", "hashNext")
+        names(code) shouldBe listOf("installedViaPlus", "unorderedInitial", "unorderedNext")
     }
 
     @Test

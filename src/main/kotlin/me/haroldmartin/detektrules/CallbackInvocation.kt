@@ -553,7 +553,7 @@ internal fun KtCallExpression.hasEmptyDestinationInput(value: KtExpression, flow
     val call = getResolvedCall(flow.bindingContext)
     val target = call?.destination()
     return target != null && !target.isAncestor(value, strict = false) &&
-        flow.callbackSources().destinationValues(call, this).ordered?.isEmpty() == true
+        flow.callbackSources.destinationValues(call, this).ordered?.isEmpty() == true
 }
 
 internal fun ResolvedCall<*>.argumentAt(index: Int): KtExpression? =
@@ -564,22 +564,6 @@ internal fun ResolvedCall<*>.destination(): KtExpression? =
 
 internal fun ResolvedCall<*>.arguments(): List<KtExpression> =
     valueArguments.values.flatMap { it.arguments }.mapNotNull { it.getArgumentExpression() }
-
-internal fun MutableValueFlow.callbackSources(): CallbackSources = CallbackSources(
-    bindingContext = bindingContext,
-    schedules = CallbackSchedules(),
-    collectionContents = controlFlow::collectionContents,
-    hasUnknownDefinition = { controlFlow.registrationRead(it)?.hasUnknown == true },
-) { read ->
-    val registration = controlFlow.registrationRead(read)
-    val variable = read.referencedVariable(bindingContext)
-    registration?.values ?: variable?.let { descriptor ->
-        callbackReferences(read.containingKtFile)
-            .definitions(read, descriptor)
-            .mapNotNull(KtExpression::boundValue)
-            .takeIf { values -> values.isNotEmpty() }
-    }
-}
 
 internal const val SEQUENCE = "kotlin.sequences.Sequence"
 private const val REPEAT = "kotlin.repeat"

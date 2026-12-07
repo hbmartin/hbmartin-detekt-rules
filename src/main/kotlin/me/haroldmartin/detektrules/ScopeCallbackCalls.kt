@@ -25,7 +25,7 @@ import org.jetbrains.kotlin.types.typeUtil.makeNotNullable
 
 internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: CallbackValues) {
     private val context = flow.bindingContext
-    private val sources = flow.callbackSources()
+    private val sources = flow.callbackSources
 
     fun transfers(expression: KtExpression, call: ResolvedCall<out CallableDescriptor>): Sequence<Transfer> {
         val descriptor = call.resultingDescriptor
