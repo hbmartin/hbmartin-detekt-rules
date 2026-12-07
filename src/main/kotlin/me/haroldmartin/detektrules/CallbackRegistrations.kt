@@ -22,7 +22,9 @@ import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtIfExpression
+import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtPostfixExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
@@ -32,6 +34,7 @@ import org.jetbrains.kotlin.psi.KtWhenExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
+import org.jetbrains.kotlin.resolve.calls.model.DefaultValueArgument
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.scopes.receivers.ExpressionReceiver
@@ -41,6 +44,8 @@ import org.jetbrains.kotlin.resolve.scopes.receivers.ReceiverValue
 internal sealed interface RegistrationStorage
 internal data class CallbackSlot(val owner: KtFunctionLiteral, val property: PropertyDescriptor) : RegistrationStorage
 private data class LocalRegistration(val variable: VariableDescriptor) : RegistrationStorage
+
+internal data class RegistrationRead(val values: Set<KtExpression>, val hasUnknown: Boolean)
 
 internal data class RegistrationCopy(
     val destination: RegistrationStorage,
@@ -57,8 +62,10 @@ internal class CallbackRegistrations(
     private val escapes: Map<Pseudocode, List<Instruction>>,
     private val calls: Map<KtElementInstruction, CallbackSchedule<Pseudocode>>,
 ) {
+    private data class Scope(val constructor: ResolvedCall<*>?)
+
     @Suppress("AvoidMutableCollections")
-    private val fresh = mutableMapOf<KtFunctionLiteral, Boolean>()
+    private val scopes = mutableMapOf<KtFunctionLiteral, Scope>()
     private val writes = instructions.filterIsInstance<WriteValueInstruction>()
         .mapNotNull { site -> slot(site)?.let { site to it } }
         .toMap()
@@ -242,14 +249,57 @@ internal class CallbackRegistrations(
             .takeIf { declaration?.isLocal == true && type.canCarryCallback() }
     }
 
-    fun targetValuesAt(expression: KtNameReferenceExpression): Collection<KtExpression>? {
+    fun targetReadAt(expression: KtNameReferenceExpression): RegistrationRead? {
         val storage = slot(expression, isRead = true) ?: return null
-        val points = reads[expression].orEmpty().flatMap { instruction ->
+        val read = reads[expression].orEmpty()
+        val directCall = (expression.parent as? KtCallExpression)?.takeIf { it.calleeExpression == expression }
+        val sites = read.ifEmpty { directCall?.let(reads::get).orEmpty().filterIsInstance<CallInstruction>() }
+        val points = sites.flatMap { instruction ->
             instruction.previousInstructions.filter { it.owner == instruction.owner }
                 .map { TargetRead(it, storage) }
         }
-        return reaching.resolve(points).flatMap { it.writes }.mapNotNull { it.boundValue() }.toSet()
-            .takeIf { it.isNotEmpty() }
+        val effect = reaching.resolve(points).fold(UNREACHABLE, WriteEffect::plus)
+        val initial = if (effect.hasPass) storage.initialValue() else null
+        return if (effect.isReachable) {
+            RegistrationRead(
+                values = effect.writes.mapNotNull { it.boundValue() }.toSet() + listOfNotNull(initial),
+                hasUnknown = effect.hasPass && initial == null,
+            )
+        } else {
+            null
+        }
+    }
+
+    private fun CallbackSlot.initialValue(): KtExpression? {
+        val call = scopes[owner]?.constructor ?: return null
+        val declaration = DescriptorToSourceUtils.descriptorToDeclaration(property.original)
+        return when (declaration) {
+            is KtParameter -> {
+                call.constructorValue(declaration)
+            }
+            is KtProperty -> {
+                val initializer = declaration.initializer
+                val reference = KtPsiUtil.deparenthesize(initializer) as? KtNameReferenceExpression
+                val parameter = reference?.referencedVariable(bindingContext)
+                    ?.let { DescriptorToSourceUtils.descriptorToDeclaration(it.original) } as? KtParameter
+                if (parameter == null) initializer else call.constructorValue(parameter) ?: initializer
+            }
+            else -> {
+                null
+            }
+        }
+    }
+
+    private fun ResolvedCall<*>.constructorValue(declaration: KtParameter): KtExpression? {
+        val parameter = valueArguments.keys.firstOrNull {
+            DescriptorToSourceUtils.descriptorToDeclaration(it.original) == declaration
+        }
+        val argument = valueArguments[parameter]
+        return if (argument is DefaultValueArgument) {
+            declaration.defaultValue
+        } else {
+            argument?.arguments?.singleOrNull()?.getArgumentExpression()
+        }
     }
 
     private fun reachingValues(point: TargetRead, fact: FlowFacts<TargetRead, WriteEffect>): WriteEffect {
@@ -306,35 +356,50 @@ internal class CallbackRegistrations(
     private fun slot(expression: KtExpression?, isRead: Boolean): CallbackSlot? {
         val value = KtPsiUtil.deparenthesize(expression)
         val selector = if (value is KtQualifiedExpression) value.selectorExpression else value
-        val access = selector.getResolvedCall(bindingContext)
+        val access = (selector as? KtNameReferenceExpression)?.propertyAccess(bindingContext)
         val property = (access?.resultingDescriptor as? PropertyDescriptor)?.takeIf {
             it.isOrdinarySetter() && (!isRead || it.getter?.isDefault == true)
         }
-        val owner = access?.run { dispatchReceiver?.scopeLiteral(bindingContext) }
-        return if (owner != null && property != null && fresh.getOrPut(owner) { owner.isFreshScope() }) {
+        val owner = access?.dispatchReceiver?.scopeLiteral(bindingContext)?.registrationScope()
+        val scope = owner?.takeIf { property != null }?.let { scopes.getOrPut(it) { Scope(it.freshConstructor()) } }
+        return if (owner != null && property != null && scope?.constructor != null) {
             CallbackSlot(owner, property.original)
         } else {
             null
         }
     }
 
-    private fun KtFunctionLiteral.isFreshScope(): Boolean {
-        val descriptor = bindingContext[BindingContext.FUNCTION, this] ?: return false
+    private tailrec fun KtFunctionLiteral.registrationScope(): KtFunctionLiteral {
+        val argument = (parent as? KtLambdaExpression)?.argumentCall()
+        val call = argument?.run { first.getResolvedCall(bindingContext) }
+        val outer = call?.takeIf { it.callbackName in INLINE_RECEIVER_SCOPES }
+            ?.run { extensionReceiver?.scopeLiteral(bindingContext) }
+        return if (outer == null || outer == this) this else outer.registrationScope()
+    }
+
+    private fun KtFunctionLiteral.freshConstructor(): ResolvedCall<*>? {
+        val descriptor = bindingContext[BindingContext.FUNCTION, this] ?: return null
         val source = descriptor.scopeReceiver(bindingContext)
-        val constructor = source?.valueCall()?.resolvedDescriptor(bindingContext) as? ClassConstructorDescriptor
-        val isLeakedByCall = bodyExpression?.collectDescendantsOfType<KtCallExpression>().orEmpty().any { call ->
-            val resolved = call.getResolvedCall(bindingContext)
-            val dispatch = resolved?.dispatchReceiver?.scopeLiteral(bindingContext)
-            val extension = resolved?.extensionReceiver?.scopeLiteral(bindingContext)
-            dispatch == this || extension == this
+        val call = source?.valueCall()?.getResolvedCall(bindingContext)
+        val constructor = call?.resultingDescriptor as? ClassConstructorDescriptor
+        val isLeakedByCall = bodyExpression?.collectDescendantsOfType<KtCallExpression>().orEmpty().any { expression ->
+            val resolved = expression.getResolvedCall(bindingContext)
+            val dispatch = resolved?.dispatchReceiver?.scopeLiteral(bindingContext)?.registrationScope()
+            val extension = resolved?.extensionReceiver?.scopeLiteral(bindingContext)?.registrationScope()
+            dispatch == this || extension == this && resolved.callbackName !in INLINE_RECEIVER_SCOPES
         }
         val isLeakedByThis = bodyExpression?.collectDescendantsOfType<KtThisExpression>().orEmpty().any { value ->
             val target = bindingContext[BindingContext.THIS_REFERENCE_TARGET, value.instanceReference]
-            target?.run { containingDeclaration.original } == descriptor.original && !value.isQualifiedReceiver()
+            val owner = target?.run { DescriptorToSourceUtils.descriptorToDeclaration(containingDeclaration) }
+            (owner as? KtFunctionLiteral)?.registrationScope() == this && !value.isQualifiedReceiver()
         }
-        return constructor?.isLocalConstruction(bindingContext) == true && !isLeakedByCall && !isLeakedByThis
+        return call.takeIf {
+            constructor?.isLocalConstruction(bindingContext) == true && !isLeakedByCall && !isLeakedByThis
+        }
     }
 }
+
+private val INLINE_RECEIVER_SCOPES = setOf("kotlin.apply", "kotlin.run")
 
 private fun KtExpression.isQualifiedReceiver(): Boolean = (parent as? KtQualifiedExpression)?.receiverExpression == this
 
@@ -350,7 +415,8 @@ private fun ClassConstructorDescriptor.isLocalConstruction(bindingContext: Bindi
             val delegate = delegateExpression
             val hasOpaqueDelegate = delegate != null &&
                 (standardLazyDelegate(bindingContext) == null || delegate.usesReceiver(bindingContext))
-            hasOpaqueDelegate || initializer?.usesReceiver(bindingContext) == true
+            val value = KtPsiUtil.deparenthesize(initializer)
+            hasOpaqueDelegate || value != null && value !is KtLambdaExpression && value.usesReceiver(bindingContext)
         } == true
     }
     val isPlainClass = declaration.superTypeListEntries.isEmpty() && !hasCustomInitializer
@@ -365,7 +431,7 @@ private fun KtExpression.usesReceiver(bindingContext: BindingContext): Boolean {
     return hasThis || hasReceiverCall
 }
 
-private fun ReceiverValue.scopeLiteral(bindingContext: BindingContext): KtFunctionLiteral? = when (this) {
+internal fun ReceiverValue.scopeLiteral(bindingContext: BindingContext): KtFunctionLiteral? = when (this) {
     is ImplicitReceiver -> {
         DescriptorToSourceUtils.descriptorToDeclaration(declarationDescriptor) as? KtFunctionLiteral
     }

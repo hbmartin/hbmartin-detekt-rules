@@ -46,6 +46,23 @@ internal class MutableValueFlow(
     private val isReportedValue: (KtExpression) -> Boolean,
 ) {
     val controlFlow = LocalControlFlow(bindingContext, languageVersionSettings)
+    val callbackSources by lazy(LazyThreadSafetyMode.NONE) {
+        CallbackSources(
+            bindingContext = bindingContext,
+            schedules = CallbackSchedules(),
+            collectionContents = controlFlow::collectionContents,
+            hasUnknownDefinition = { controlFlow.registrationRead(it)?.hasUnknown == true },
+        ) { read ->
+            val registration = controlFlow.registrationRead(read)
+            val variable = read.referencedVariable(bindingContext)
+            registration?.values ?: variable?.let { descriptor ->
+                callbackReferences(read.containingKtFile)
+                    .definitions(read, descriptor)
+                    .mapNotNull(KtExpression::boundValue)
+                    .takeIf { values -> values.isNotEmpty() }
+            }
+        }
+    }
 
     // A private memo cache for one file visit, the one place rule code may hold a mutable collection.
     @Suppress("AvoidMutableCollections")

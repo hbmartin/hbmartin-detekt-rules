@@ -34,6 +34,7 @@ import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
 import org.jetbrains.kotlin.resolve.scopes.receivers.ReceiverValue
 import org.jetbrains.kotlin.types.KotlinType
 import org.jetbrains.kotlin.types.checker.KotlinTypeChecker
+import org.jetbrains.kotlin.types.expressions.DoubleColonLHS
 import org.jetbrains.kotlin.types.typeUtil.replaceArgumentsWithStarProjections
 
 internal fun protectedHooks(
@@ -58,6 +59,8 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
         val aliases: Set<ValueParameterDescriptor>,
         val propertyReceivers: Map<DeclarationDescriptor, Boolean> = emptyMap(),
         val hasUnknownPropertyReceiver: Boolean = false,
+        val defaults: Map<ValueParameterDescriptor, List<ValueParameterDescriptor>> = emptyMap(),
+        val defaultExpression: KtExpression? = null,
     )
 
     fun reachedFrom(callable: List<FunctionDescriptor>): Set<KtFunction> {
@@ -67,18 +70,25 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
                     invocation.targets().forEach { callRecursive(it) }
                 }
             }
-            callable.flatMap { it.implementations() }.forEach { method ->
-                val aliases = method.valueParameters.filter { parameter ->
-                    KotlinTypeChecker.DEFAULT.isSubtypeOf(receiver.defaultType, parameter.type)
-                }.map { it.original }.toSet()
-                method.invocation(aliases)?.let { visit(it) }
-            }
+            callable.flatMap { it.implementations() }.flatMap(::entryInvocations).forEach { visit(it) }
         }
-        return visited.map { it.body }.toSet()
+        return visited.filter { it.defaultExpression == null }.map { it.body }.toSet()
+    }
+
+    private fun entryInvocations(method: FunctionDescriptor): List<Invocation> {
+        val aliases = method.valueParameters.filter { receiver.isCompatibleWith(it.type) }.map { it.original }.toSet()
+        val defaults = method.valueParameters.mapNotNull { parameter ->
+            val choices = method.defaultSources(parameter.index)
+            (parameter.original to choices).takeIf { choices.isNotEmpty() }
+        }.toMap()
+        val entry = method.invocation(aliases)?.copy(defaults = defaults) ?: return emptyList()
+        return listOf(entry) + defaults.values.flatten().mapNotNull { parameter ->
+            entry.forDefault(parameter, entry.aliasesIn(parameter), entry.propertyReceivers)
+        }
     }
 
     private fun Invocation.targets(): List<Invocation> {
-        val expression = body.bodyExpression ?: return emptyList()
+        val expression = defaultExpression ?: body.bodyExpression ?: return emptyList()
         val calls = expression.collectDescendantsOfType<KtCallExpression>()
             .filter { call -> call.parents.filterIsInstance<KtFunction>().firstOrNull() == body } +
             listOfNotNull(expression as? KtCallExpression)
@@ -91,7 +101,8 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
                 val scheduled = sources.schedule(resolved, call, ignored).invocations().flatMap {
                     scheduledInvocations(it, resolved)
                 }
-                scheduled + virtualInvocations(call, resolved)
+                scheduled + virtualInvocations(call, resolved) +
+                    evaluatedDefaults(resolved) + invokedDefaults(resolved)
             }
         }
     }
@@ -102,7 +113,10 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
     ): List<Invocation> {
         val function = invocation.body
         val input = invocation.input?.takeIf { it.canAlias(this) }?.parameter
-        val arguments = setOfNotNull(input)
+        val additional = invocation.input?.additionalExpressions.orEmpty().filter { (parameter, expression) ->
+            expression.mayAlias(this, parameter.type)
+        }.keys
+        val arguments = setOfNotNull(input) + additional
         val origin = invocation.origin
         val captures = origin?.propertyReads.orEmpty().fold(this) { scope, read -> scope.atProperty(read) }
         val captured = if (origin?.hasUnknownPropertyReceiver == true) {
@@ -119,20 +133,49 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
                 ),
             )
         } else {
-            val source = invocation.origin?.reference
-            val reference = source?.run { callableReference.getResolvedCall(this@HookDispatch.context) }
-            val target = reference?.resultingDescriptor as? FunctionDescriptor
-            if (target == null || !reference.dispatchReceiver.canAlias(captured)) {
-                emptyList()
-            } else {
-                effectiveTargets(target).mapNotNull { method ->
-                    val aliases = method.valueParameters.filter {
-                        input?.index == it.index
-                    }.map { it.original }.toSet()
-                    method.invocation(aliases)
-                }
+            captured.referencedInvocations(invocation, call, arguments)
+        }
+    }
+
+    private fun Invocation.referencedInvocations(
+        invocation: CallbackSchedule.Invoke<KtFunction>,
+        call: ResolvedCall<*>,
+        inputs: Set<ValueParameterDescriptor>,
+    ): List<Invocation> {
+        val source = invocation.origin?.reference ?: return emptyList()
+        val reference = source.callableReference.getResolvedCall(context)
+        val target = reference?.resultingDescriptor as? FunctionDescriptor
+        val unbound = source.receiverExpression?.let {
+            context[BindingContext.DOUBLE_COLON_LHS, it] as? DoubleColonLHS.Type
+        }
+        val isAliased = if (unbound != null) {
+            unboundReceiverMayAlias(invocation.input, call, unbound.type)
+        } else {
+            reference?.dispatchReceiver.canAlias(this)
+        }
+        return if (target == null || !isAliased) {
+            emptyList()
+        } else {
+            effectiveTargets(target).mapNotNull { method ->
+                val aliases = method.valueParameters.filter { parameter ->
+                    inputs.any { it.index == parameter.index }
+                }.map { it.original }.toSet()
+                method.invocation(aliases)
             }
         }
+    }
+
+    private fun Invocation.unboundReceiverMayAlias(
+        input: CallbackInput?,
+        call: ResolvedCall<*>,
+        type: KotlinType,
+    ): Boolean {
+        val supplied = if (input != null) {
+            input.expression
+        } else {
+            call.argumentAt(0).takeIf { call.functionValue() != null }
+        }
+        return (input != null || supplied != null) && supplied.mayAlias(this, type)
     }
 
     private fun Invocation.nestedInvocation(
@@ -146,36 +189,68 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
         val captured = aliases.filter { it.containingDeclaration.original in enclosing }
         val target = context[BindingContext.FUNCTION, function].takeIf { function == call.calledFunction() }
         val forwarded = target?.let { call.forwardedAliases(it, this) }.orEmpty()
-        return copy(body = function, aliases = captured.toSet() + forwarded + arguments)
+        return copy(
+            body = function,
+            aliases = captured.toSet() + forwarded + arguments,
+            defaults = defaults + call.defaultBindings(target),
+            defaultExpression = null,
+        )
     }
 
     private fun Invocation.atProperty(read: KtNameReferenceExpression): Invocation {
         val owner = read.memberInitializerOwner(context) ?: return this
         val dispatch = read.propertyAccess(context)?.dispatchReceiver
-        val isAlias = when (dispatch) {
-            is ImplicitReceiver -> {
-                val source = dispatch.declarationDescriptor.scopeReceiver(context)
-                if (source == null) dispatch.canAlias(this) else source.mayAlias(this, dispatch.type)
-            }
-            is ExpressionReceiver -> {
-                dispatch.expression.mayAlias(this, dispatch.type)
-            }
-            else -> {
-                KotlinTypeChecker.DEFAULT.isSubtypeOf(receiver.defaultType, owner.defaultType)
-            }
-        }
+        val isAlias = dispatch.mayAlias(this, owner.defaultType)
         return copy(propertyReceivers = propertyReceivers + (owner.original to isAlias))
     }
 
-    private fun CallbackInput.canAlias(caller: Invocation): Boolean = expression.mayAlias(caller, parameter.type)
+    private fun CallbackInput.canAlias(caller: Invocation): Boolean =
+        parameter?.let { expression.mayAlias(caller, it.type) } == true
+
+    private fun ReceiverValue?.mayAlias(caller: Invocation, fallbackType: KotlinType): Boolean = when (this) {
+        is ImplicitReceiver -> declarationDescriptor.receiverMayAlias(caller, type)
+        is ExpressionReceiver -> expression.mayAlias(caller, type)
+        else -> receiver.isCompatibleWith(fallbackType)
+    }
 
     private fun KtExpression?.mayAlias(caller: Invocation, fallbackType: KotlinType): Boolean {
         val value = KtPsiUtil.deparenthesize(this)?.stableOrigin(context)
-        val isDistinct = value is KtObjectLiteralExpression || value is KtThisExpression ||
-            value?.valueCall()?.getResolvedCall(context)?.resultingDescriptor is ClassConstructorDescriptor
         val type = value?.getType(context) ?: fallbackType
-        val isCompatible = KotlinTypeChecker.DEFAULT.isSubtypeOf(receiver.defaultType, type)
-        return value.canAlias(caller) || !isDistinct && isCompatible
+        if (value is KtThisExpression) {
+            return value.receiverOwner()?.receiverMayAlias(caller, type) ?: receiver.isCompatibleWith(type)
+        }
+        val isDistinct = value is KtObjectLiteralExpression ||
+            value?.valueCall()?.getResolvedCall(context)?.resultingDescriptor is ClassConstructorDescriptor
+        return value.canAlias(caller) || !isDistinct && receiver.isCompatibleWith(type)
+    }
+
+    private fun KtThisExpression.receiverOwner(): DeclarationDescriptor? =
+        this@HookDispatch.context[BindingContext.THIS_REFERENCE_TARGET, instanceReference]?.containingDeclaration
+
+    private fun ClassDescriptor.isCompatibleWith(type: KotlinType): Boolean =
+        KotlinTypeChecker.DEFAULT.isSubtypeOf(defaultType, type)
+
+    private fun DeclarationDescriptor.receiverMayAlias(caller: Invocation, type: KotlinType): Boolean =
+        caller.propertyReceivers[original] ?: if (this is ClassDescriptor) {
+            canAlias(caller)
+        } else {
+            scopeMayAlias(caller, type)
+        }
+
+    private fun DeclarationDescriptor.scopeMayAlias(caller: Invocation, type: KotlinType): Boolean {
+        val explicit = scopeReceiver(context)
+        val scope = receiverScopeCall()
+        return when {
+            explicit != null -> {
+                explicit.mayAlias(caller, type)
+            }
+            scope?.callbackName in RECEIVER_SCOPE_CALLS -> {
+                scope?.extensionReceiver.mayAlias(caller, type)
+            }
+            else -> {
+                receiver.isCompatibleWith(type)
+            }
+        }
     }
 
     private fun Invocation.ignoredCallbackArguments(call: ResolvedCall<*>): Set<KtExpression> {
@@ -200,13 +275,99 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
     }
 
     private fun FunctionDescriptor.activeDefaults(call: ResolvedCall<*>): List<List<ValueParameterDescriptor>> =
-        call.valueArguments.filterValues { it is DefaultValueArgument }.keys.map { omitted ->
-            overriddenTreeAsSequence(true)
-                .mapNotNull { it.valueParameters.getOrNull(omitted.index)?.original }
-                .filter { it.declaresDefaultValue() }
-                .distinct()
-                .toList()
+        call.valueArguments.filterValues { it is DefaultValueArgument }.keys.map { defaultSources(it.index) }
+
+    private fun FunctionDescriptor.defaultSources(index: Int): List<ValueParameterDescriptor> =
+        overriddenTreeAsSequence(true)
+            .mapNotNull { it.valueParameters.getOrNull(index)?.original }
+            .filter { it.declaresDefaultValue() }
+            .distinct()
+            .toList()
+
+    private fun ResolvedCall<*>.defaultBindings(
+        implementation: FunctionDescriptor?,
+    ): Map<ValueParameterDescriptor, List<ValueParameterDescriptor>> {
+        val declaration = resultingDescriptor as? FunctionDescriptor
+        if (declaration == null || implementation == null) return emptyMap()
+        return declaration.activeDefaults(this).mapNotNull { candidates ->
+            val index = candidates.firstOrNull()?.index
+            index?.let { implementation.valueParameters.getOrNull(it)?.original }
+                ?.let { it to candidates }
+        }.toMap()
+    }
+
+    private fun Invocation.evaluatedDefaults(call: ResolvedCall<*>): List<Invocation> {
+        val target = call.resultingDescriptor as? FunctionDescriptor ?: return emptyList()
+        return target.activeDefaults(call).flatten().mapNotNull { parameter -> evaluateDefault(parameter, call) }
+    }
+
+    private fun Invocation.evaluateDefault(parameter: ValueParameterDescriptor, call: ResolvedCall<*>): Invocation? {
+        val declaration = parameter.containingDeclaration as? FunctionDescriptor ?: return null
+        val declarationOwner = declaration.containingDeclaration as? ClassDescriptor
+        val bindings = if (declarationOwner == null) {
+            propertyReceivers
+        } else {
+            propertyReceivers + (declarationOwner.original to call.dispatchReceiver.canAlias(this))
         }
+        return forDefault(parameter, call.forwardedAliases(declaration, this), bindings)?.copy(
+            defaults = defaults + call.defaultBindings(declaration),
+        )
+    }
+
+    private fun Invocation.forDefault(
+        parameter: ValueParameterDescriptor,
+        localAliases: Set<ValueParameterDescriptor>,
+        receivers: Map<DeclarationDescriptor, Boolean>,
+    ): Invocation? {
+        val source = DescriptorToSourceUtils.descriptorToDeclaration(parameter) as? KtParameter
+        val function = source?.run { parents.filterIsInstance<KtFunction>().firstOrNull() }
+        val expression = source?.defaultValue
+        val classOwner = parameter.containingDeclaration.containingDeclaration as? ClassDescriptor
+        return if (function == null || expression == null) {
+            null
+        } else {
+            copy(
+                body = function,
+                owner = classOwner ?: owner,
+                aliases = aliases + localAliases,
+                propertyReceivers = receivers,
+                defaultExpression = expression,
+            )
+        }
+    }
+
+    private fun Invocation.invokedDefaults(call: ResolvedCall<*>): List<Invocation> {
+        val callee = call.functionValue() as? KtNameReferenceExpression
+        val parameter = callee?.referencedVariable(context)?.original as? ValueParameterDescriptor ?: return emptyList()
+        return defaults[parameter].orEmpty().flatMap { default ->
+            val scope = forDefault(
+                default,
+                aliasesIn(default, parameter.containingDeclaration.original),
+                propertyReceivers,
+            )
+            scope?.defaultExpression?.let { expression ->
+                sources.targets(expression).targets.flatMap { target ->
+                    val invocation = CallbackSchedule.Invoke(
+                        body = target.body,
+                        isConsumedResult = false,
+                        input = null,
+                        origin = target.origin,
+                    )
+                    scope.scheduledInvocations(invocation, call)
+                }
+            }.orEmpty()
+        }
+    }
+
+    private fun Invocation.aliasesIn(
+        default: ValueParameterDescriptor,
+        declaration: DeclarationDescriptor? = context[BindingContext.FUNCTION, body]?.original,
+    ): Set<ValueParameterDescriptor> {
+        val indexes = aliases.filter { it.containingDeclaration.original == declaration }.map { it.index }.toSet()
+        return default.containingDeclaration.valueParameters.filter { it.index in indexes }
+            .map { it.original }
+            .toSet()
+    }
 
     private fun ValueParameterDescriptor.defaultMayRead(callbackIndex: Int): Boolean {
         val source = DescriptorToSourceUtils.descriptorToDeclaration(this) as? KtParameter
@@ -240,7 +401,10 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
             resolved.dispatchReceiver.canAlias(this) -> effectiveTargets(target)
             else -> emptyList()
         }
-        return methods.mapNotNull { method -> method.invocation(resolved.forwardedAliases(method, this)) }
+        return methods.mapNotNull { method ->
+            method.invocation(resolved.forwardedAliases(method, this))
+                ?.copy(defaults = resolved.defaultBindings(method))
+        }
     }
 
     private fun effectiveTargets(target: FunctionDescriptor): List<FunctionDescriptor> {
@@ -276,8 +440,7 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
     private fun KtExpression?.canAlias(caller: Invocation): Boolean =
         when (val value = KtPsiUtil.deparenthesize(this)?.stableOrigin(context)) {
             is KtThisExpression -> {
-                val target = context[BindingContext.THIS_REFERENCE_TARGET, value.instanceReference]
-                target?.run { containingDeclaration.canAlias(caller) } == true
+                value.receiverOwner()?.canAlias(caller) == true
             }
             is KtNameReferenceExpression -> {
                 value.referencedVariable(context)?.original in caller.aliases
@@ -310,18 +473,22 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
 
     private fun DeclarationDescriptor.isScopeAlias(caller: Invocation): Boolean {
         val source = scopeReceiver(context)
-        val function = DescriptorToSourceUtils.descriptorToDeclaration(this) as? KtFunctionLiteral
-        val scope = (function?.parent as? KtLambdaExpression)?.argumentCall()?.run { first.getResolvedCall(context) }
+        val scope = receiverScopeCall()
         val enclosing = scope?.extensionReceiver as? ImplicitReceiver
         val isImplicitScopeAlias = scope?.callbackName in RECEIVER_SCOPE_CALLS && enclosing?.canAlias(caller) == true
         return source.canAlias(caller) || isImplicitScopeAlias
     }
+
+    private fun DeclarationDescriptor.receiverScopeCall(): ResolvedCall<*>? {
+        val function = DescriptorToSourceUtils.descriptorToDeclaration(this) as? KtFunctionLiteral
+        return (function?.parent as? KtLambdaExpression)?.argumentCall()?.run { first.getResolvedCall(context) }
+    }
 }
 
 private fun FunctionDescriptor.implementations(): List<FunctionDescriptor> = if (kind.isReal) {
-    listOf(original).filter { modality != Modality.ABSTRACT }
+    listOf(this).filter { modality != Modality.ABSTRACT }
 } else {
     overriddenDescriptors.flatMap { it.implementations() }.distinct()
 }
 
-private val RECEIVER_SCOPE_CALLS = setOf("kotlin.apply", "kotlin.run")
+private val RECEIVER_SCOPE_CALLS = setOf("kotlin.apply", "kotlin.run", "kotlin.runCatching")

@@ -151,6 +151,7 @@ internal class LocalCollectionContents(
             ?.isOrExtendsAnyOf(SET_RESULT_TYPES) == true
         private val facts = LocalFlowWorklist<Point, Fact>(Fact(null), ::evaluate)
         private val origins = mutableMapOf<Pair<KtExpression, CollectionBindings>, Set<CollectionOrigin>>()
+        private val laterWrites = mutableMapOf<Instruction, List<Point.After>>()
 
         fun before(points: List<KtElementInstruction>): CollectionContents? {
             val incoming = points.flatMap { point -> point.localPredecessors().map { Point.After(it) } }
@@ -158,6 +159,12 @@ internal class LocalCollectionContents(
         }
 
         fun publishedContents(points: List<KtElementInstruction>): CollectionContents? {
+            val changes = points.map { Point.After(it) } + points.flatMap(::laterChanges)
+            val written = facts.resolve(changes).mapNotNull(Fact::value)
+            return join(listOfNotNull(before(points)) + written) ?: seed.uncertain()
+        }
+
+        private fun laterChanges(point: Instruction): List<Point.After> = laterWrites.getOrPut(point) {
             val later = buildSet {
                 val reached = this
                 val visit = DeepRecursiveFunction<Instruction, Unit> { instruction ->
@@ -165,11 +172,11 @@ internal class LocalCollectionContents(
                         continuations(instruction).forEach { callRecursive(it) }
                     }
                 }
-                points.forEach { visit(it) }
+                continuations(point).forEach { visit(it) }
             }
-            val changes = later.filterIsInstance<CallInstruction>().map { Point.After(it) }
-            val written = facts.resolve(changes).mapNotNull(Fact::value)
-            return join(listOfNotNull(before(points)) + written) ?: seed.uncertain()
+            later.filterIsInstance<KtElementInstruction>()
+                .filter { it is CallInstruction || sites?.run { it in calls } == true }
+                .map { Point.After(it) }
         }
 
         private fun continuations(instruction: Instruction): List<Instruction> =
@@ -196,7 +203,9 @@ internal class LocalCollectionContents(
                 }
             }
             val escaped = sites?.run { escapeSites[body] }.orEmpty().mapNotNull { site ->
-                before(Point.After(site), fact)?.uncertain()
+                val atEscape = before(Point.After(site), fact)
+                val later = laterChanges(site).mapNotNull { fact[it].value }
+                join(listOfNotNull(atEscape) + later)?.uncertain()
             }
             return join(synchronous + escaped)
         }

@@ -1,5 +1,6 @@
 package me.haroldmartin.detektrules;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
@@ -44,21 +45,65 @@ class PluginFunctionalTest {
 
     @Test
     void detektMainLoadsThePluginWithItsDefaultConfigAndReportsFindings() throws IOException {
-        // Copy into the per-run directory: detekt caches plugin class loaders by file path, so a reused TestKit
-        // daemon could otherwise serve classes from a previously built jar at the same path.
+        preparePlugin();
+        String report = runDetekt();
+        for (String rule : EXPECTED_RULES) {
+            assertTrue(report.contains("source=\"detekt." + rule + "\""), rule + " not reported in:\n" + report);
+        }
+    }
+
+    @Test
+    void detektMainTracksCallbacksThroughJvmHashSets() throws IOException {
+        preparePlugin();
+        write("callback-fixture.yml", """
+            HbmartinRuleSet:
+              AvoidMutableCollections:
+                active: true
+                allowPrivateAndLocal: true
+            """);
+        String fixture = """
+            class Registry<T>(var handler: T? = null)
+            fun unordered() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = { hashInitial: MutableList<Int> -> hashInitial.clear() }
+                val next: (MutableList<Int>) -> Unit = { hashNext: MutableList<Int> -> hashNext.clear() }
+                hashSetOf(2, 1).asSequence()
+                    .map { if (it == 2) cb = next; it }
+                    .mapTo(mutableListOf<Int>()) { if (it == 1) handler = cb; it }
+            }
+            fun duplicates() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = { duplicateFirst: MutableList<Int> -> duplicateFirst.clear() }
+                val next: (MutableList<Int>) -> Unit = { duplicateSecond: MutableList<Int> -> duplicateSecond.clear() }
+                hashSetOf(1, 1).asSequence()
+                    .mapTo(mutableListOf<Int>()) { handler = cb; cb = next; it }
+            }
+            """;
+        write("src/main/kotlin/Fixture.kt", fixture);
+        String report = runDetekt();
+        assertTrue(reportsParameter(report, fixture, "hashInitial"), report);
+        assertTrue(reportsParameter(report, fixture, "hashNext"), report);
+        assertTrue(reportsParameter(report, fixture, "duplicateFirst"), report);
+        assertFalse(reportsParameter(report, fixture, "duplicateSecond"), report);
+    }
+
+    private boolean reportsParameter(String report, String fixture, String parameter) {
+        long line = fixture.lines().takeWhile(source -> !source.contains("{ " + parameter + ":")).count() + 1;
+        return report.lines().anyMatch(error -> error.contains("line=\"" + line + "\"")
+            && error.contains("source=\"detekt.AvoidMutableCollections\""));
+    }
+
+    private void preparePlugin() throws IOException {
+        // Detekt caches plugin class loaders by file path across Gradle TestKit runs.
         Path pluginJar = projectDir.resolve("hbmartin-detekt-rules.jar");
         Files.copy(Path.of(System.getProperty("pluginJar")), pluginJar);
         writeConsumerProject(pluginJar);
+    }
 
+    private String runDetekt() throws IOException {
         GradleRunner.create()
             .withProjectDir(projectDir.toFile())
             .withArguments("detektMain", "--stacktrace")
             .build();
-
-        String report = Files.readString(projectDir.resolve("build/reports/detekt/main.xml"));
-        for (String rule : EXPECTED_RULES) {
-            assertTrue(report.contains("source=\"detekt." + rule + "\""), rule + " not reported in:\n" + report);
-        }
+        return Files.readString(projectDir.resolve("build/reports/detekt/main.xml"));
     }
 
     private void writeConsumerProject(Path pluginJar) throws IOException {
@@ -88,6 +133,8 @@ class PluginFunctionalTest {
                 buildUponDefaultConfig = true
                 disableDefaultRuleSets = true
                 ignoreFailures = true
+                val callbackFixture = file("callback-fixture.yml")
+                if (callbackFixture.isFile) config.setFrom(callbackFixture)
             }
             """.formatted(
                 System.getProperty("kotlinVersion"),

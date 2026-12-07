@@ -653,7 +653,8 @@ internal class SequenceCallbacks(
 
     private fun transform(target: CallbackTarget, name: String): Transformation {
         val slot = name.substringAfterLast('.').elementSlot()
-        val parameter = target.parameter(slot, context)
+        val input = target.input(slot, context)
+        val parameter = input?.parameter
         val results = (target.body as? KtDeclarationWithBody)?.resultExpressions(context).orEmpty()
         val outputs = results.flatMap { expression ->
             outputExpressions(expression).map { value ->
@@ -669,7 +670,7 @@ internal class SequenceCallbacks(
             schedules.invoke(
                 body = target.body,
                 isConsumedResult = true,
-                input = parameter?.let { CallbackInput(it) },
+                input = input,
                 origin = target.origin,
             ),
             outputs.ifEmpty { listOf(Output.Unknown) }.toSet(),
@@ -1008,7 +1009,6 @@ private val BASE_COLLECTION_DESTINATIONS = setOf(
     "kotlin.sequences.filterNotTo",
     "kotlin.sequences.filterIsInstanceTo",
 )
-internal val COLLECTION_DESTINATIONS by lazy { BASE_COLLECTION_DESTINATIONS + COLLECTION_TRANSFORMS }
 private val STREAM_FACTORIES = ELEMENT_CONTAINER_FACTORIES + setOf(
     BUILD_LIST,
     "kotlin.sequences.emptySequence",
@@ -1098,6 +1098,8 @@ private val EXHAUSTIVE_TERMINALS = sequenceNames("toList", "toMutableList", "toS
 internal val COLLECTION_TRANSFORMS = DESTINATION_MAPPERS
     .map { "kotlin.sequences.$it" }
     .toSet()
+
+internal val COLLECTION_DESTINATIONS = BASE_COLLECTION_DESTINATIONS + COLLECTION_TRANSFORMS
 
 private const val ITERABLE_MINUS = "kotlin.collections.minus"
 private val EAGER_SEQUENCE_ARGUMENTS = setOf(

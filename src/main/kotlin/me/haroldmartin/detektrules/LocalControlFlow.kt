@@ -13,6 +13,7 @@ import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.SubroutineEnterI
 import org.jetbrains.kotlin.config.LanguageVersionSettings
 import org.jetbrains.kotlin.contracts.description.EventOccurrencesRange
 import org.jetbrains.kotlin.descriptors.CallableDescriptor
+import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.psi.KtAnonymousInitializer
 import org.jetbrains.kotlin.psi.KtBinaryExpression
@@ -48,6 +49,13 @@ internal class LocalControlFlow(
         }
 
     fun collectionContents(query: CollectionQuery): CollectionContents? = bodyFor(query.use)?.collectionContents(query)
+
+    fun registrationRead(read: KtNameReferenceExpression): RegistrationRead? {
+        val access = read.propertyAccess(context)
+        val property = access?.resultingDescriptor as? PropertyDescriptor
+        val receiver = access?.dispatchReceiver?.scopeLiteral(context)
+        return if (property?.isVar == true && receiver != null) bodyFor(read)?.registrationRead(read) else null
+    }
 
     fun evaluatesBefore(check: KtElement, use: KtElement, elvis: KtBinaryExpression): Boolean =
         bodyFor(check)?.evaluatesBefore(check, use, elvis) == true
@@ -89,6 +97,7 @@ internal class LocalControlFlow(
                 sourceSchedules = sourceSchedules,
                 schedules = schedules,
                 definitions = current::definitionsAt,
+                hasUnknownDefinition = current::hasUnknownDefinition,
                 collectionContents = current::collectionContents,
             )
             val previous = current.sites
@@ -103,6 +112,8 @@ internal class LocalControlFlow(
             analysis.reachingWrites(reference, variable)
 
         fun collectionContents(query: CollectionQuery): CollectionContents? = analysis.collectionContents(query)
+
+        fun registrationRead(read: KtNameReferenceExpression): RegistrationRead? = analysis.registrationRead(read)
 
         private inner class Analysis(val sites: LocalCallbackSites?) {
             private val collections by lazy(LazyThreadSafetyMode.NONE) {
@@ -122,6 +133,15 @@ internal class LocalControlFlow(
             @Suppress("AvoidMutableCollections")
             private val definitions = IdentityHashMap<KtNameReferenceExpression, Collection<KtExpression>?>()
 
+            @Suppress("AvoidMutableCollections")
+            private val registrationReads = IdentityHashMap<KtNameReferenceExpression, RegistrationRead?>()
+
+            fun registrationRead(read: KtNameReferenceExpression): RegistrationRead? =
+                registrationReads.getOrPut(read) { sites?.run { registrations.targetReadAt(read) } }
+
+            fun hasUnknownDefinition(read: KtNameReferenceExpression): Boolean =
+                registrationRead(read)?.hasUnknown == true
+
             fun collectionContents(query: CollectionQuery): CollectionContents? = collections.contentsAt(query)
 
             fun reachingWrites(reference: KtNameReferenceExpression, variable: CallableDescriptor): Set<KtExpression> =
@@ -132,7 +152,7 @@ internal class LocalControlFlow(
                 val declaration = variable?.run { DescriptorToSourceUtils.descriptorToDeclaration(original) }
                 val property = declaration as? KtProperty
                 when {
-                    variable == null || property?.isLocal != true -> sites?.run { registrations.targetValuesAt(read) }
+                    variable == null || property?.isLocal != true -> registrationRead(read)?.values
                     variable.isVar && property !in byElement -> null
                     variable.isVar -> reachingWrites(read, variable.original).mapNotNull { it.boundValue() }
                     else -> listOfNotNull(property.initializer)

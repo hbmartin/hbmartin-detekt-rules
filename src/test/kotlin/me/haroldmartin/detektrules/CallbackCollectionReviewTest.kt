@@ -1,11 +1,17 @@
 package me.haroldmartin.detektrules
 
+import io.github.detekt.test.utils.compileContentForTest
 import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
 import io.gitlab.arturbosch.detekt.test.TestConfig
 import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
+import io.gitlab.arturbosch.detekt.test.getContextForPaths
 import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
+import org.jetbrains.kotlin.config.languageVersionSettings
+import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameter
+import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.junit.jupiter.api.Test
 
 @KotlinCoreEnvironmentTest
@@ -148,7 +154,7 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
     }
 
     @Test
-    fun `consumes sequence plusAssign and allows hash set iteration orders`() {
+    fun `consumes sequence plusAssign and allows both orders from an opaque sort`() {
         val code = """
         class Registry<T>(var handler: T? = null)
         fun plusAssignSequence() = Registry<(MutableList<Int>) -> Unit>().apply {
@@ -156,15 +162,16 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
             val retained: (MutableList<Int>) -> Unit = { installedViaPlus: MutableList<Int> -> installedViaPlus.clear() }
             out += sequenceOf(1).onEach { handler = retained }
         }
-        fun unordered() = Registry<(MutableList<Int>) -> Unit>().apply {
-            var cb: (MutableList<Int>) -> Unit = { hashInitial: MutableList<Int> -> hashInitial.clear() }
-            val next: (MutableList<Int>) -> Unit = { hashNext: MutableList<Int> -> hashNext.clear() }
-            hashSetOf(2, 1).asSequence()
+        fun unordered(descending: Boolean) = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { unorderedInitial: MutableList<Int> -> unorderedInitial.clear() }
+            val next: (MutableList<Int>) -> Unit = { unorderedNext: MutableList<Int> -> unorderedNext.clear() }
+            sequenceOf(2, 1)
+                .sortedWith { a, b -> if (descending) b.compareTo(a) else a.compareTo(b) }
                 .map { if (it == 2) cb = next; it }
                 .mapTo(mutableListOf<Int>()) { if (it == 1) handler = cb; it }
         }
         """
-        names(code) shouldBe listOf("installedViaPlus", "hashInitial", "hashNext")
+        names(code) shouldBe listOf("installedViaPlus", "unorderedInitial", "unorderedNext")
     }
 
     @Test
@@ -480,6 +487,40 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
             """.trimIndent()
         }
         names(code) shouldBe listOf("unsignedSurvivor", "signedSurvivor")
+    }
+
+    @Test
+    fun `includes later writes only when a collection read can run after them`() {
+        val code = """
+            class Registry(var reader: () -> Unit = {})
+            fun detached() = Registry().apply {
+                val before: () -> Unit = {}
+                val after: () -> Unit = {}
+                val items = mutableListOf(before)
+                val alias = items
+                reader = { alias.forEach { it() } }
+                run { items.add(after) }
+            }
+            fun synchronous() {
+                val before: () -> Unit = {}
+                val after: () -> Unit = {}
+                val items = mutableListOf(before)
+                val read = { items.forEach { it() } }
+                read()
+                items.add(after)
+            }
+        """.trimIndent()
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        val flow = LocalControlFlow(context, env.configuration.languageVersionSettings)
+        file.declarations.filterIsInstance<KtNamedFunction>().associate { function ->
+            val calls = function.collectDescendantsOfType<KtCallExpression>()
+            val factory = calls.single { it.calleeExpression?.text == "mutableListOf" }
+            val read = calls.single { it.calleeExpression?.text == "forEach" }
+            val seed = CollectionContents.ordered(factory.valueArguments.mapNotNull { it.getArgumentExpression() })
+            val contents = checkNotNull(flow.collectionContents(CollectionQuery(factory, read, seed, false)))
+            function.name to contents.elements.map { it.text }.toSet()
+        } shouldBe mapOf("detached" to setOf("before", "after"), "synchronous" to setOf("before"))
     }
 
     private fun names(code: String): List<String?> =

@@ -38,7 +38,7 @@ internal class CallbackAnalysisBoundsTest(private val env: KotlinCoreEnvironment
         val file = compileContentForTest(code)
         val context = env.getContextForPaths(listOf(file))
         val flow = MutableValueFlow(context, env.configuration.languageVersionSettings, { null }, { false })
-        val sources = flow.callbackSources()
+        val sources = flow.callbackSources
         val calls = file.collectDescendantsOfType<KtCallExpression>().filter { it.calleeExpression?.text == "filterTo" }
         calls.size shouldBe 2
         calls.forEach { expression ->

@@ -19,7 +19,11 @@ internal class CallbackExecution(
     transfers: (Collection<KtExpression>) -> Sequence<Transfer>,
 ) {
     private val bindingContext = flow.bindingContext
-    private val sources = flow.callbackSources()
+    private val sources = flow.callbackSources
+
+    @Suppress("AvoidMutableCollections")
+    private val exposedMethods = mutableMapOf<KtObjectLiteralExpression, Set<KtFunction>>()
+
     private val bodies = root.bodyExpression?.let { body ->
         (sequenceOf(body) + body.collectDescendantsOfType<KtExpression>().asSequence())
             .groupBy { it.parents.filterIsInstance<KtFunction>().firstOrNull() ?: root }
@@ -65,7 +69,8 @@ internal class CallbackExecution(
     private fun KtFunction.hasRetainedEntry(retained: Set<CallbackValue>): Boolean {
         if (values.node(valueExpression) in retained) return true
         val owner = retainedValue() as? KtObjectLiteralExpression
-        return owner != null && values.node(owner) in retained && this in owner.exposedMethods(bindingContext)
+        return owner != null && values.node(owner) in retained &&
+            this in exposedMethods.getOrPut(owner) { owner.exposedMethods(bindingContext).toSet() }
     }
 
     private fun activeBodies(seeds: Set<KtFunction>): Set<KtFunction> = buildSet {

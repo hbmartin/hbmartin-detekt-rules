@@ -67,6 +67,16 @@ private fun KtCallableReferenceExpression.boundParameter(
     return parameter?.takeIf { it.varargElementType == null }?.original
 }
 
+internal fun CallbackTarget.input(slot: Int, context: BindingContext): CallbackInput? {
+    val parameter = parameter(slot, context)
+    val reference = origin?.reference
+    val lhs = reference?.receiverExpression?.let { context[BindingContext.DOUBLE_COLON_LHS, it] }
+    val resolved = reference?.run { callableReference.getResolvedCall(context) }
+    val hasUnboundMemberReceiver = slot == 0 && lhs is DoubleColonLHS.Type &&
+        resolved?.run { resultingDescriptor.dispatchReceiverParameter } != null
+    return if (parameter != null || hasUnboundMemberReceiver) CallbackInput(parameter) else null
+}
+
 internal data class CallbackTargets(val targets: Set<CallbackTarget>, val hasUnknown: Boolean) {
     val functions: Set<KtFunction> get() = targets.map { it.body }.toSet()
 }
@@ -85,7 +95,7 @@ internal fun CallbackTargets.schedule(
     slot: Int? = null,
 ): CallbackSchedule<KtFunction> {
     val known = targets.map { target ->
-        val input = slot?.let { target.parameter(it, context) }?.let { CallbackInput(it) }
+        val input = slot?.let { target.input(it, context) }
         schedules.invoke(target.body, input = input, origin = target.origin)
     }
     return schedules.choice(known + listOfNotNull(CallbackSchedule.Skip.takeIf { hasUnknown }))

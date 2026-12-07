@@ -13,6 +13,7 @@ import org.jetbrains.kotlin.cfg.pseudocode.instructions.eval.WriteValueInstructi
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.jetbrains.kotlin.config.languageVersionSettings
 import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameter
@@ -333,7 +334,68 @@ internal class CallbackPublicationReviewTest(private val env: KotlinCoreEnvironm
         names(code) shouldBe listOf("fold", "reduce")
     }
 
-    private fun writerParameters(owner: KtNamedFunction, context: BindingContext): List<String> {
+    @Test
+    fun `keeps initial writers on paths that do not replace them`() {
+        val code = """
+            fun sink(callback: (MutableList<Int>) -> Unit) {}
+            class Parameter(
+                var writer: () -> Unit = { sink { fromDefault: MutableList<Int> -> fromDefault.clear() } },
+            )
+            class Initializer {
+                var writer: () -> Unit = { sink { fromInitializer: MutableList<Int> -> fromInitializer.clear() } }
+            }
+            class Forwarded(initial: () -> Unit) { var writer: () -> Unit = initial }
+            class Uninitialized { lateinit var writer: () -> Unit }
+
+            fun explicit(flag: Boolean) = Parameter(
+                writer = { sink { fromArgument: MutableList<Int> -> fromArgument.clear() } },
+            ).apply {
+                if (flag) writer = { sink { explicitBranch: MutableList<Int> -> explicitBranch.clear() } }
+                writer()
+            }
+            fun default(flag: Boolean) = Parameter().apply {
+                if (flag) writer = { sink { defaultBranch: MutableList<Int> -> defaultBranch.clear() } }
+                writer()
+            }
+            fun initializer(flag: Boolean) = Initializer().apply {
+                if (flag) writer = { sink { initializerBranch: MutableList<Int> -> initializerBranch.clear() } }
+                writer()
+            }
+            fun forwarded() = Forwarded({ sink { fromParameter: MutableList<Int> -> fromParameter.clear() } }).apply {
+                writer()
+            }
+            fun inline() = Parameter().apply {
+                run { writer = { sink { fromInline: MutableList<Int> -> fromInline.clear() } } }
+                writer()
+            }
+            fun unknown(flag: Boolean) = Uninitialized().apply {
+                if (flag) writer = { sink { unknownBranch: MutableList<Int> -> unknownBranch.clear() } }
+                writer()
+            }
+        """.trimIndent()
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        file.declarations.filterIsInstance<KtNamedFunction>().filter { it.name != "sink" }.associate { owner ->
+            val target = checkNotNull(writerRead(owner, context))
+            owner.name to (target.parameterNames().toSet() to target.hasUnknown)
+        } shouldBe mapOf(
+            "explicit" to (setOf("fromArgument", "explicitBranch") to false),
+            "default" to (setOf("fromDefault", "defaultBranch") to false),
+            "initializer" to (setOf("fromInitializer", "initializerBranch") to false),
+            "forwarded" to (setOf("fromParameter") to false),
+            "inline" to (setOf("fromInline") to false),
+            "unknown" to (setOf("unknownBranch") to true),
+        )
+    }
+
+    private fun RegistrationRead.parameterNames(): List<String> = values.flatMap { expression ->
+        expression.collectDescendantsOfType<KtParameter>().mapNotNull { it.name }
+    }
+
+    private fun writerParameters(owner: KtNamedFunction, context: BindingContext): List<String> =
+        writerRead(owner, context)?.parameterNames().orEmpty()
+
+    private fun writerRead(owner: KtNamedFunction, context: BindingContext): RegistrationRead? {
         val root = PseudocodeUtil.generatePseudocode(owner, context, env.configuration.languageVersionSettings)
         val bodies = root.allBodies()
         val sites = LocalCallbackSites(
@@ -346,11 +408,12 @@ internal class CallbackPublicationReviewTest(private val env: KotlinCoreEnvironm
             definitions = { null },
             collectionContents = { null },
         )
-        val receiver = owner.collectDescendantsOfType<KtSafeQualifiedExpression>().single().receiverExpression
-        val read = checkNotNull(receiver as? KtNameReferenceExpression)
-        return sites.registrations.targetValuesAt(read).orEmpty().flatMap { write ->
-            write.collectDescendantsOfType<KtParameter>().mapNotNull { it.name }
-        }
+        val receiver = owner.collectDescendantsOfType<KtSafeQualifiedExpression>().singleOrNull()?.receiverExpression
+        val direct = owner.collectDescendantsOfType<KtCallExpression>().singleOrNull {
+            it.calleeExpression?.text == "writer"
+        }?.calleeExpression
+        val read = checkNotNull((receiver ?: direct) as? KtNameReferenceExpression)
+        return sites.registrations.targetReadAt(read)
     }
 
     private fun Pseudocode.allBodies(): Set<Pseudocode> = buildSet {

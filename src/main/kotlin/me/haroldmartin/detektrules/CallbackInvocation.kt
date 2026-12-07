@@ -126,15 +126,17 @@ internal class CallbackSources(
     private val schedules: CallbackSchedules<KtFunction>,
     collectionContents: CollectionRead = { null },
     private val hasHookOrigins: Boolean = false,
+    private val hasUnknownDefinition: (KtNameReferenceExpression) -> Boolean = { false },
     private val definitions: (KtNameReferenceExpression) -> Collection<KtExpression>?,
 ) {
-    private enum class Search { VALUE, CONTAINED }
+    private enum class Search { VALUE, CONTAINED, COLLECTION }
 
     private data class Lookup(
         val expression: KtExpression,
         val search: Search,
         val propertyReads: List<KtNameReferenceExpression> = emptyList(),
         val collections: Set<KtExpression> = emptySet(),
+        val collectionUse: KtExpression? = null,
         val hasUnknownReceiver: Boolean = false,
     )
 
@@ -347,7 +349,9 @@ internal class CallbackSources(
                 if (budget.visit(lookup)) {
                     val step = lookup.followProperty(widened)?.advance()
                     step?.target?.let(found::add)
-                    if (step == null || step.hasUnknown) found.add(null)
+                    val read = lookup.expression as? KtNameReferenceExpression
+                    val isUnresolved = read != null && hasUnknownDefinition(read)
+                    if (step == null || step.hasUnknown || isUnresolved) found.add(null)
                     step?.next.orEmpty().forEach { callRecursive(it) }
                 }
             }
@@ -411,6 +415,7 @@ internal class CallbackSources(
     }
 
     private fun Lookup.advance(): LookupStep {
+        if (search == Search.COLLECTION) return collectionMembers()
         val collection = (expression as? KtNameReferenceExpression)?.iteratedCollection(bindingContext)
         return when {
             collection == null -> {
@@ -426,14 +431,36 @@ internal class CallbackSources(
                 LookupStep(hasUnknown = true)
             }
             else -> {
-                val values = collectionValues(collection)
-                val nested = copy(search = Search.VALUE, collections = collections + collection)
-                LookupStep(
-                    next = values.expressions.map { nested.withExpression(it) },
-                    hasUnknown = values.hasUnknownElements,
-                )
+                val nested = copy(collections = collections + collection)
+                if (hasHookOrigins) {
+                    val member = nested.copy(search = Search.COLLECTION, collectionUse = collection)
+                    LookupStep(next = listOf(member.withExpression(collection)))
+                } else {
+                    nested.expandElements(collectionValues(collection))
+                }
             }
         }
+    }
+
+    private fun Lookup.collectionMembers(): LookupStep {
+        val aliases = expression.collectionAliases().ifEmpty {
+            expression.takeUnless { it is KtCallExpression }
+                ?.callbackInputs(isContained = false, bindingContext)
+                .orEmpty()
+        }
+        return if (aliases.isEmpty()) {
+            expandElements(collectionValues(expression, collectionUse ?: expression))
+        } else {
+            LookupStep(next = aliases.map { withExpression(it) })
+        }
+    }
+
+    private fun Lookup.expandElements(values: MaterializedSequenceValues): LookupStep {
+        val nested = copy(search = Search.VALUE, collectionUse = null)
+        return LookupStep(
+            next = values.expressions.map { nested.withExpression(it) },
+            hasUnknown = values.hasUnknownElements,
+        )
     }
 
     private fun Lookup.origin(): CallbackOrigin? {
@@ -526,7 +553,7 @@ internal fun KtCallExpression.hasEmptyDestinationInput(value: KtExpression, flow
     val call = getResolvedCall(flow.bindingContext)
     val target = call?.destination()
     return target != null && !target.isAncestor(value, strict = false) &&
-        flow.callbackSources().destinationValues(call, this).ordered?.isEmpty() == true
+        flow.callbackSources.destinationValues(call, this).ordered?.isEmpty() == true
 }
 
 internal fun ResolvedCall<*>.argumentAt(index: Int): KtExpression? =
@@ -537,17 +564,6 @@ internal fun ResolvedCall<*>.destination(): KtExpression? =
 
 internal fun ResolvedCall<*>.arguments(): List<KtExpression> =
     valueArguments.values.flatMap { it.arguments }.mapNotNull { it.getArgumentExpression() }
-
-internal fun MutableValueFlow.callbackSources(): CallbackSources = CallbackSources(
-    bindingContext = bindingContext,
-    schedules = CallbackSchedules(),
-    collectionContents = controlFlow::collectionContents,
-) { read ->
-    val variable = read.referencedVariable(bindingContext)
-    variable?.let { callbackReferences(read.containingKtFile).definitions(read, it) }.orEmpty()
-        .mapNotNull { it.boundValue() }
-        .takeIf { it.isNotEmpty() }
-}
 
 internal const val SEQUENCE = "kotlin.sequences.Sequence"
 private const val REPEAT = "kotlin.repeat"
