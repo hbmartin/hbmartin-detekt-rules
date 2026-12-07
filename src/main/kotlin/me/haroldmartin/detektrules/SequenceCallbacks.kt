@@ -358,7 +358,11 @@ internal class SequenceCallbacks(
         val dependencies = call?.let { upstreamInputs(it, receiver, source) } ?: inputs(source)
         val read = if (call?.callbackName in COLLECTION_CONCATENATIONS) Read(source) else use
         val hasReceiverInput = call?.run { isSequenceStage || callbackName in COLLECTION_CONCATENATIONS } == true
-        return Plan(call, dependencies.map { IterationSite(it.unwrapped(), read) }, receiver == null && hasReceiverInput)
+        return Plan(
+            call = call,
+            sources = dependencies.map { IterationSite(it.unwrapped(), read) },
+            hasUnknownReceiver = receiver == null && hasReceiverInput,
+        )
     }
 
     private fun upstreamInputs(
