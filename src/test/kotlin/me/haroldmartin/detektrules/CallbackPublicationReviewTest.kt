@@ -335,6 +335,44 @@ internal class CallbackPublicationReviewTest(private val env: KotlinCoreEnvironm
     }
 
     @Test
+    fun `uses known zip operands when pruning registration branches`() {
+        val cases = listOf(
+            Triple("1", "left == right", "equal"),
+            Triple("2", "right == left", "deadUnequal"),
+            Triple("2", "right != left", "unequal"),
+            Triple("1", "left != right", "deadEqual"),
+            Triple("unknown", "left == right", "unknownEqual"),
+            Triple("unknown", "left != right", "unknownUnequal"),
+            Triple("2", "right == 2", "literalRight"),
+            Triple("2", "2 == left", "deadLiteralLeft"),
+        )
+        val declaration = """
+            class Registry<T>(var handler: T? = null, var writer: (() -> Unit)? = null,
+                var reader: (() -> Unit)? = null)
+        """.trimIndent()
+        val functions = cases.joinToString("\n") { (other, condition, callback) ->
+            """
+            fun example$callback(unknown: Int) = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = {}
+                writer = {}
+                sequenceOf(1).zip(sequenceOf($other)) { left, right ->
+                    if ($condition) writer = { current = { $callback: MutableList<Int> -> $callback.clear() } }
+                }.toList()
+                writer?.invoke()
+                writer = null
+                reader = { handler = current }
+            }
+            """.trimIndent()
+        }
+        val code = "$declaration\n$functions"
+        val expected = listOf("equal", "unequal", "unknownEqual", "unknownUnequal", "literalRight")
+        names(code) shouldBe expected
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        file.declarations.filterIsInstance<KtNamedFunction>().flatMap { writerParameters(it, context) } shouldBe expected
+    }
+
+    @Test
     fun `keeps initial writers on paths that do not replace them`() {
         val code = """
             fun sink(callback: (MutableList<Int>) -> Unit) {}

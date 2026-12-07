@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.SubroutineEnterI
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.SubroutineExitInstruction
 import org.jetbrains.kotlin.descriptors.CallableDescriptor
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
+import org.jetbrains.kotlin.descriptors.ValueParameterDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
@@ -290,7 +291,7 @@ internal class LocalReachingWrites(
     }, WriteEffect::thenCollect)
 }
 
-// Only prune a branch when a modeled literal emission fixes its integer comparison.
+// Only prune a branch when modeled inputs fix its integer comparison.
 internal fun Instruction.allowsElement(next: Instruction, input: CallbackInput?, context: BindingContext): Boolean {
     val jump = this as? ConditionalJumpInstruction ?: return true
     val function = owner.correspondingElement as? KtFunction
@@ -309,40 +310,41 @@ private fun KtExpression.compareInputs(
     descriptor: DeclarationDescriptor?,
     context: BindingContext,
 ): Boolean? {
-    val primary = input?.parameter?.let { it to input.expression }
-    val expressions = listOfNotNull(primary) + input?.additionalExpressions.orEmpty().toList()
-    return expressions.firstNotNullOfOrNull { (parameter, expression) ->
-        val value = expression?.integerValue(context)
-        val isOwnedParameter = parameter.containingDeclaration.original == descriptor?.original
-        if (value == null || !isOwnedParameter || !compares(parameter, context)) {
-            null
-        } else {
-            compareElement(parameter, value, context)
+    if (input == null || descriptor == null) return null
+    return compareIntegerOperands(context, needsBinding = true) { variable ->
+        val parameter = variable.original as? ValueParameterDescriptor
+        val expression = when {
+            parameter == null || parameter.containingDeclaration.original != descriptor.original -> null
+            parameter == input.parameter?.original -> input.expression
+            else -> input.additionalExpressions[parameter]
         }
+        expression?.integerValue(context)
     }
 }
 
-private fun KtExpression.compares(parameter: VariableDescriptor, context: BindingContext): Boolean {
-    val comparison = KtPsiUtil.deparenthesize(this) as? KtBinaryExpression
-    return listOf(comparison?.left, comparison?.right).any { operand ->
-        val reference = KtPsiUtil.deparenthesize(operand) as? KtNameReferenceExpression
-        reference?.referencedVariable(context)?.original == parameter.original
-    }
-}
+internal fun KtExpression.compareElement(parameter: VariableDescriptor, value: Int, context: BindingContext): Boolean? =
+    compareIntegerOperands(context) { variable -> value.takeIf { variable.original == parameter.original } }
 
-internal fun KtExpression.compareElement(parameter: VariableDescriptor, value: Int, context: BindingContext): Boolean? {
-    val comparison = KtPsiUtil.deparenthesize(this) as? KtBinaryExpression
-    fun operand(expression: KtExpression?): Int? {
-        val read = KtPsiUtil.deparenthesize(expression)
-        val variable = (read as? KtNameReferenceExpression)?.referencedVariable(context)
-        return if (variable?.original == parameter.original) value else read?.integerValue(context)
-    }
-    val left = operand(comparison?.left)
-    val right = operand(comparison?.right)
+private fun KtExpression.compareIntegerOperands(
+    context: BindingContext,
+    needsBinding: Boolean = false,
+    boundValue: (VariableDescriptor) -> Int?,
+): Boolean? {
+    val comparison = KtPsiUtil.deparenthesize(this) as? KtBinaryExpression ?: return null
+    val left = KtPsiUtil.deparenthesize(comparison.left)
+    val right = KtPsiUtil.deparenthesize(comparison.right)
+    fun binding(operand: KtExpression?): Int? =
+        (operand as? KtNameReferenceExpression)?.referencedVariable(context)?.let(boundValue)
+
+    val boundLeft = binding(left)
+    val boundRight = binding(right)
+    val leftValue = boundLeft ?: left?.integerValue(context)
+    val rightValue = boundRight ?: right?.integerValue(context)
     return when {
-        left == null || right == null -> null
-        comparison?.operationToken == KtTokens.EQEQ -> left == right
-        comparison?.operationToken == KtTokens.EXCLEQ -> left != right
+        needsBinding && boundLeft == null && boundRight == null -> null
+        leftValue == null || rightValue == null -> null
+        comparison.operationToken == KtTokens.EQEQ -> leftValue == rightValue
+        comparison.operationToken == KtTokens.EXCLEQ -> leftValue != rightValue
         else -> null
     }
 }

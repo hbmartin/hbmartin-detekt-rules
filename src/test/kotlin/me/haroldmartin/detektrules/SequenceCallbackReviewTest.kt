@@ -837,6 +837,210 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         result.materialized.expressions.map { it.text }.toSet() shouldBe setOf("1", "2")
     }
 
+    @Test
+    fun `reads writes between each zip operand pull and transform`() {
+        names(
+            """
+            fun readsLeft() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = { _: List<Int> -> }
+                val first = { leftBeforeTransform: MutableList<Int> -> leftBeforeTransform.clear() }
+                val second = { laterLeft: MutableList<Int> -> laterLeft.clear() }
+                val left = sequenceOf(1, 2).onEach { if (it == 1) current = first else current = second }
+                left.zip(sequenceOf(3, 4)) { item, _ ->
+                    if (item == 1) handler = current
+                }.toList()
+            }
+            fun readsTransform() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = { _: List<Int> -> }
+                val update = { transformBeforeSecondLeft: MutableList<Int> -> transformBeforeSecondLeft.clear() }
+                val left = sequenceOf(1, 2).onEach { if (it == 2) handler = current }
+                left.zip(sequenceOf(3, 4)) { item, _ ->
+                    if (item == 1) current = update
+                }.toList()
+            }
+            """,
+        ) shouldBe listOf("leftBeforeTransform", "transformBeforeSecondLeft")
+    }
+
+    @Test
+    fun `short circuits failed zip probes before running next actions`() {
+        val cases = linkedMapOf(
+            "sequenceOf(1).onEach(::leftNext).zip(sequenceOf(2).onEach(::rightNext), ::project)" to
+                listOf("leftNext", "rightNext", "project"),
+            "sequenceOf(1).filter(::leftProbe).onEach(::leftNext).zip(emptySequence<Int>(), ::project)" to
+                listOf("leftProbe"),
+            "sequenceOf(1).onEach(::leftNext).zip(" +
+                "sequenceOf(2).filter(::rightProbe).filterIsInstance<String>().onEach(::rightNext), ::project)" to
+                listOf("rightProbe"),
+            "sequenceOf(1).filter(::leftProbe).filterIsInstance<String>().onEach(::leftNext).zip(" +
+                "sequenceOf(2).filter(::rightProbe).onEach(::rightNext), ::project)" to
+                listOf("leftProbe"),
+            "(sequenceOf(1).onEach(::leftNext) + sequenceOf(2).filter(::leftProbe).onEach(::leftNext))" +
+                ".zip(sequenceOf(7).onEach(::rightNext), ::project)" to
+                listOf("leftNext", "rightNext", "project", "leftProbe"),
+        )
+        val observed = cases.mapValues { (expression, _) -> zipTrace(expression) }
+        observed shouldBe cases.mapValues { (_, trace) -> setOf(trace) }
+    }
+
+    @Test
+    fun `runs mapping lookahead and prefetched operands in their iterator phases`() {
+        val empty = "emptySequence<Int>()"
+        zipTrace("sequenceOf(1).map(::receive).zip($empty, ::project)") shouldBe setOf(emptyList())
+        zipTrace("sequenceOf(1).mapNotNull(::reject).zip($empty, ::project)") shouldBe setOf(listOf("reject"))
+        val left = "(sequenceOf(1, 2).onEach(::leftNext) - sequenceOf(2).onEach(::rightNext))"
+        val traces = zipTrace("$left.zip(sequenceOf(7), ::project)")
+        (listOf("rightNext", "leftNext", "project", "leftNext") in traces) shouldBe true
+        traces.map { it.firstOrNull() }.toSet() shouldBe setOf("rightNext")
+    }
+
+    @Test
+    fun `preserves nested zip values and distinct operands across cursor transitions`() {
+        val result = compile(
+            """
+            fun choose() = kotlin.random.Random.nextBoolean()
+            val input = if (choose()) sequenceOf(1, 1, 2) else sequenceOf(3, 3, 4)
+            val stage = input.distinct().zip(sequenceOf(10, 20)) { left, _ -> left }
+                .withIndex().zip(sequenceOf(7, 8)) { indexed, _ -> indexed }
+            """,
+            collect = true,
+        ).materialized
+        result.expressions shouldBe emptySet()
+        result.nestedExpressions.map { it.text }.toSet() shouldBe setOf("1", "2", "3", "4")
+        result.hasUnresolvedInput shouldBe false
+    }
+
+    @Test
+    fun `initializes both zip iterators in order unless downstream stops before iteration`() {
+        val left = "sequenceOf(1, 1).onEach(::leftBuffer).sorted().onEach(::leftNext)"
+        val right = "sequenceOf(3, 3).onEach(::rightBuffer).sorted().onEach(::rightNext)"
+        zipTrace("$left.zip($right, ::project).take(1)") shouldBe setOf(
+            listOf("leftBuffer", "leftBuffer", "rightBuffer", "rightBuffer", "leftNext", "rightNext", "project"),
+        )
+        zipTrace("$left.take(0).zip($right, ::project)") shouldBe setOf(listOf("rightBuffer", "rightBuffer"))
+        zipTrace("$left.zip($right.take(0), ::project)") shouldBe setOf(listOf("leftBuffer", "leftBuffer"))
+        zipTrace("$left.zip($right, ::project).take(0)") shouldBe setOf(emptyList())
+    }
+
+    @Test
+    fun `pulls more zip pairs only when downstream rejects a pair`() {
+        val left = "sequenceOf(1, 2, 3).onEach(::leftNext)"
+        val right = """sequenceOf<Any>(10, "kept", "later").onEach(::rightNext)"""
+        val zipped = "$left.zip($right, ::project)"
+        val firstPair = listOf("leftNext", "rightNext", "project")
+        zipTrace("$zipped.onEach(::observe).take(1)") shouldBe setOf(firstPair + "observe")
+        zipTrace("$zipped.filterIsInstance<String>().onEach(::observe).take(1)") shouldBe
+            setOf(firstPair + firstPair + "observe")
+    }
+
+    @Test
+    fun `preserves only the requested zip projection when the other input is unresolved`() {
+        val cases = mapOf(
+            "unknown().zip(sequenceOf(7)) { _, right -> right }" to Pair(setOf("7"), false),
+            "sequenceOf(7).zip(unknown()) { left, _ -> left }" to Pair(setOf("7"), false),
+            "unknown().zip(sequenceOf(7)) { left, _ -> left }" to Pair(emptySet(), true),
+            "sequenceOf(7).zip(unknown()) { _, right -> right }" to Pair(emptySet(), true),
+            "unknown().zip(sequenceOf(7)) { _, _ -> 11 }" to Pair(setOf("11"), false),
+            "sequenceOf(7).zip(unknown()) { _, _ -> 11 }" to Pair(setOf("11"), false),
+        )
+        val declaration = """fun unknown(): Sequence<Int> = error("opaque sequence")"""
+        cases.forEach { (expression, expected) ->
+            val result = compile("$declaration\nval stage = $expression.take(1)", collect = true)
+            val output = result.materialized
+            result.schedule.invocations().size shouldBe 1
+            (output.expressions.map { it.text }.toSet() to output.hasUnresolvedInput) shouldBe expected
+            output.hasUnknownOutput shouldBe false
+        }
+    }
+
+    @Test
+    fun `does not use the number of summarized copy candidates as zip length`() {
+        val result = compile(
+            """
+            val copy = sequenceOf(1, 2).withIndex().toMutableList()
+            val stage = copy.asSequence().zip(sequenceOf(10, 20)) { _, right -> right }
+            """,
+            collect = true,
+        )
+        result.materialized.expressions.map { it.text }.toSet() shouldBe setOf("10", "20")
+    }
+
+    @Test
+    fun `bounds competing zip probes in both plain and collecting schedules`() {
+        val leftInputs = (1..20).joinToString()
+        val rightInputs = (101..120).joinToString()
+        val source = """
+            fun opaque() = kotlin.random.Random.nextBoolean()
+            fun observe(value: Int) = Unit
+            val left = sequenceOf($leftInputs).filter { opaque() }.take(12)
+            val right = sequenceOf($rightInputs).filter { opaque() }.take(12)
+            val stage = left.zip(right) { first, _ -> first }.onEach(::observe).take(2)
+        """.trimIndent()
+        val plain = compile(source)
+        val collected = compile(source, collect = true)
+        listOf(plain, collected).forEach { result ->
+            (result.requests in 1 until 25_000) shouldBe true
+            result.schedule.observations() shouldBe setOf(0, 1, 2)
+        }
+        collected.materialized.expressions.mapNotNull { it.text.toIntOrNull() }.toSet() shouldBe (1..20).toSet()
+    }
+
+    @Test
+    fun `keeps an exact first right operand when left lookahead widens`() {
+        val inputs = (1..80).joinToString()
+        val result = compile(
+            """
+            val left = sequenceOf($inputs).filter { kotlin.random.Random.nextBoolean() }
+            val stage = left.zip(sequenceOf(7, 8)) { _, right -> right }.onEach { }.take(1)
+            """,
+            collect = true,
+        )
+        result.materialized.expressions.map { it.text }.toSet() shouldBe setOf("7")
+    }
+
+    @Test
+    fun `does not enumerate a large take while probing an unresolved zip operand`() {
+        val result = compile(
+            """
+            fun unknown(): Sequence<Int> = error("opaque sequence")
+            fun observe(value: Int) = Unit
+            val left = unknown().take(100_000).filter { kotlin.random.Random.nextBoolean() }
+            val stage = left.zip(sequenceOf(7)) { _, right -> right }.onEach(::observe)
+            """,
+            collect = true,
+        )
+        (result.requests < 10_000) shouldBe true
+        result.schedule.observations() shouldBe setOf(0, 1)
+        result.materialized.expressions.map { it.text }.toSet() shouldBe setOf("7")
+    }
+
+    private fun zipTrace(expression: String): Set<List<String>> {
+        val result = compile(
+            """
+            fun leftProbe(value: Any) = true
+            fun rightProbe(value: Any) = true
+            fun leftBuffer(value: Any) = Unit
+            fun receive(value: Int) = value
+            fun reject(value: Int): Int? = null
+            fun rightBuffer(value: Any) = Unit
+            fun leftNext(value: Any) = Unit
+            fun rightNext(value: Any) = Unit
+            fun project(left: Any, right: Any) = right
+            fun observe(value: Any) = Unit
+            val stage = $expression
+            """,
+            collect = true,
+        )
+        return result.schedule.fold(
+            skip = setOf(emptyList()),
+            pending = emptySet(),
+            invoke = { setOf(listOf(checkNotNull(it.body.name))) },
+            choice = { it.flatten().toSet() },
+            chain = { before, after -> before.flatMap { prefix -> after.map { prefix + it } }.toSet() },
+            repeat = { traces -> traces + traces.map { it + it } + setOf(emptyList()) },
+        )
+    }
+
     private fun SequenceSchedule.observations(): Set<Int> = fold(
         skip = setOf(0),
         pending = setOf(0),

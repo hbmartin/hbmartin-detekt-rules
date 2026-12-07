@@ -38,10 +38,13 @@ private data class CollectionOrigin(val allocation: KtExpression, val isView: Bo
 private typealias CollectionBindings = Map<DeclarationDescriptor, Set<CollectionOrigin>>
 
 // Keep positions while they agree on every path. Widen to a set when iteration or a join can change the order.
+// Opaque outputs can carry known nested values without contributing an expression for the output itself.
 internal data class CollectionContents(
     val elements: Set<KtExpression>,
     val ordered: List<KtExpression>?,
     val hasUnknown: Boolean = false,
+    val hasOpaqueOutput: Boolean = false,
+    val nestedElements: Set<KtExpression> = emptySet(),
 ) {
     companion object {
         fun ordered(elements: List<KtExpression>): CollectionContents =
@@ -58,6 +61,8 @@ private fun CollectionContents.join(other: CollectionContents): CollectionConten
         elements = elements + other.elements,
         ordered = ordered.takeIf { it == other.ordered },
         hasUnknown = hasUnknown || other.hasUnknown,
+        hasOpaqueOutput = hasOpaqueOutput || other.hasOpaqueOutput,
+        nestedElements = nestedElements + other.nestedElements,
     )
 }
 
@@ -74,7 +79,13 @@ private fun CollectionContents.insert(
     } else {
         (existing.take(position) + inserted + existing.drop(position)).takeIf { it.size <= MAX_TRACKED_POSITIONS }
     }
-    return CollectionContents(elements + values.expressions, exact, hasUnknown || values.hasUnknownElements)
+    return CollectionContents(
+        elements = elements + values.expressions,
+        ordered = exact,
+        hasUnknown = hasUnknown || values.hasUnresolvedInput,
+        hasOpaqueOutput = hasOpaqueOutput || values.hasUnknownOutput,
+        nestedElements = nestedElements + values.nestedExpressions,
+    )
 }
 
 private fun CollectionContents.insertSet(
@@ -85,10 +96,11 @@ private fun CollectionContents.insertSet(
     val inserted = values.ordered
     val candidates = if (existing == null || inserted == null) null else existing + inserted
     val hasKnownKeys = candidates?.all { it.sequenceKey(context) != null } == true
-    return if (!hasUnknown && !values.hasUnknownElements && hasKnownKeys) {
+    val hasUnknownElements = hasUnknown || hasOpaqueOutput || values.hasUnknownElements
+    return if (!hasUnknownElements && hasKnownKeys) {
         CollectionContents.ordered(candidates.orEmpty().distinctBy { it.sequenceKey(context) })
     } else {
-        CollectionContents(elements + values.expressions, ordered = null, hasUnknown || values.hasUnknownElements)
+        insert(values.copy(ordered = null), index = null, isIndexed = false)
     }
 }
 

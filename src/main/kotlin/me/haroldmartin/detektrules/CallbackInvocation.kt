@@ -129,7 +129,7 @@ internal class CallbackSources(
     private val hasUnknownDefinition: (KtNameReferenceExpression) -> Boolean = { false },
     private val definitions: (KtNameReferenceExpression) -> Collection<KtExpression>?,
 ) {
-    private enum class Search { VALUE, CONTAINED, COLLECTION }
+    private enum class Search { VALUE, CONTAINED, COLLECTION, COLLECTION_CONTAINED }
 
     private data class Lookup(
         val expression: KtExpression,
@@ -221,7 +221,7 @@ internal class CallbackSources(
         if (roots.any { it.getResolvedCall(bindingContext)?.callbackName !in MUTABLE_COLLECTION_COPIES }) return null
         val values = roots.map { sequences.publishedValues(it, expression) }
         return values.takeIf { it.none(MaterializedSequenceValues::hasUnresolvedInput) }
-            ?.run { flatMap { it.expressions }.toSet() }
+            ?.run { flatMap { it.containedExpressions }.toSet() }
     }
 
     private fun collectionRoots(expression: KtExpression): List<KtExpression> {
@@ -249,7 +249,7 @@ internal class CallbackSources(
         when {
             argument in call.eagerSequenceArguments() && call.retainsSequenceOperand() -> {
                 val use = call.call.callElement as? KtExpression ?: argument
-                collectionValues(argument, use).expressions.toList()
+                collectionValues(argument, use).containedExpressions.toList()
             }
             argument in call.eagerSequenceArguments() -> {
                 emptyList()
@@ -415,7 +415,7 @@ internal class CallbackSources(
     }
 
     private fun Lookup.advance(): LookupStep {
-        if (search == Search.COLLECTION) return collectionMembers()
+        if (search == Search.COLLECTION || search == Search.COLLECTION_CONTAINED) return collectionMembers()
         val collection = (expression as? KtNameReferenceExpression)?.iteratedCollection(bindingContext)
         return when {
             collection == null -> {
@@ -433,7 +433,8 @@ internal class CallbackSources(
             else -> {
                 val nested = copy(collections = collections + collection)
                 if (hasHookOrigins) {
-                    val member = nested.copy(search = Search.COLLECTION, collectionUse = collection)
+                    val mode = if (search == Search.CONTAINED) Search.COLLECTION_CONTAINED else Search.COLLECTION
+                    val member = nested.copy(search = mode, collectionUse = collection)
                     LookupStep(next = listOf(member.withExpression(collection)))
                 } else {
                     nested.expandElements(collectionValues(collection))
@@ -456,9 +457,11 @@ internal class CallbackSources(
     }
 
     private fun Lookup.expandElements(values: MaterializedSequenceValues): LookupStep {
-        val nested = copy(search = Search.VALUE, collectionUse = null)
+        val isContained = search == Search.CONTAINED || search == Search.COLLECTION_CONTAINED
+        val nested = copy(search = if (isContained) Search.CONTAINED else Search.VALUE, collectionUse = null)
+        val elements = if (isContained) values.containedExpressions else values.expressions
         return LookupStep(
-            next = values.expressions.map { nested.withExpression(it) },
+            next = elements.map { nested.withExpression(it) },
             hasUnknown = values.hasUnknownElements,
         )
     }
@@ -475,12 +478,11 @@ internal class CallbackSources(
     private fun KtExpression.sourceInputs(search: Search): Collection<KtExpression>? =
         if (this is KtNameReferenceExpression) {
             val sources = definitions(this)
-            val type = getType(bindingContext)
-            val isMutable = type?.isOrExtendsAnyOf(MUTABLE_COLLECTION_TYPES) == true
-            if (search == Search.CONTAINED && isMutable) {
+            if (search == Search.CONTAINED && readsLiveCollection()) {
                 val values = collectionValues(this)
-                val hasKnownValues = values.expressions.isNotEmpty() || values.hasUnknownOutput
-                values.expressions.takeIf { hasKnownValues || !values.hasUnresolvedInput } ?: sources
+                val elements = values.containedExpressions
+                val hasKnownValues = elements.isNotEmpty() || values.hasUnknownOutput
+                elements.takeIf { hasKnownValues || !values.hasUnresolvedInput } ?: sources
             } else {
                 sources
             }
@@ -491,6 +493,14 @@ internal class CallbackSources(
                 ?: callbackInputs(isContained, bindingContext).takeIf { it.isNotEmpty() }
         }
 
+    private fun KtExpression.readsLiveCollection(): Boolean {
+        val type = getType(bindingContext)
+        return type?.isOrExtendsAnyOf(MUTABLE_COLLECTION_TYPES) == true ||
+            type?.isOrExtendsAnyOf(COLLECTION_RESULT_TYPES) == true && collectionRoots(this).all {
+                it.getResolvedCall(bindingContext)?.callbackName in MUTABLE_COLLECTION_COPIES
+            }
+    }
+
     private fun callOutputs(call: ResolvedCall<*>, isContained: Boolean): Collection<KtExpression>? {
         val emitted = if (isContained) collectedValues(call) else null
         return when {
@@ -500,10 +510,10 @@ internal class CallbackSources(
                 call.calledFunction()?.takeIf { it.isLocal && hasModeledReturn }?.resultExpressions(bindingContext)
             }
             emitted.hasUnresolvedInput -> {
-                emitted.expressions + emitted.nestedExpressions + listOfNotNull(call.expressionReceiver)
+                emitted.containedExpressions + listOfNotNull(call.expressionReceiver)
             }
             else -> {
-                emitted.expressions + emitted.nestedExpressions
+                emitted.containedExpressions
             }
         }
     }
