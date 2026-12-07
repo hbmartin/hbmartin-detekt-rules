@@ -1005,7 +1005,6 @@ private val BASE_COLLECTION_DESTINATIONS = setOf(
     "kotlin.sequences.filterNotTo",
     "kotlin.sequences.filterIsInstanceTo",
 )
-internal val COLLECTION_DESTINATIONS by lazy { BASE_COLLECTION_DESTINATIONS + COLLECTION_TRANSFORMS }
 private val STREAM_FACTORIES = ELEMENT_CONTAINER_FACTORIES + setOf(
     BUILD_LIST,
     "kotlin.sequences.emptySequence",
@@ -1095,6 +1094,8 @@ private val EXHAUSTIVE_TERMINALS = sequenceNames("toList", "toMutableList", "toS
 internal val COLLECTION_TRANSFORMS = DESTINATION_MAPPERS
     .map { "kotlin.sequences.$it" }
     .toSet()
+
+internal val COLLECTION_DESTINATIONS = BASE_COLLECTION_DESTINATIONS + COLLECTION_TRANSFORMS
 
 private const val ITERABLE_MINUS = "kotlin.collections.minus"
 private val EAGER_SEQUENCE_ARGUMENTS = setOf(

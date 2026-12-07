@@ -61,7 +61,7 @@ internal class ScopeCallbackFlow(private val literal: KtFunctionLiteral, private
     private val bindingContext = flow.bindingContext
     private val values = CallbackValues(flow)
     private val calls = ScopeCallbackCalls(flow, values)
-    private val publications = flow.callbackSources()
+    private val publications = flow.callbackSources
     private val receiver = (literal.parent as? KtLambdaExpression)?.argumentCall()?.first
         ?.getResolvedCall(bindingContext)
         ?.extensionReceiver

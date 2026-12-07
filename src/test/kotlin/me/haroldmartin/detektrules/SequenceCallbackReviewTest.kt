@@ -428,11 +428,11 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
     }
 
     @Test
-    fun `does not count duplicate hash set entries as pulls`() {
+    fun `does not count duplicate set entries as pulls`() {
         val result = compile(
             """
             fun observe(item: Int) = Unit
-            val stage = hashSetOf(1, 1).asSequence().onEach(::observe).take(2)
+            val stage = setOf(1, 1).asSequence().onEach(::observe).take(2)
             """,
         )
         result.schedule.observations() shouldBe setOf(1)
@@ -460,6 +460,8 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         val values = (1..30).joinToString()
         val source = "sequenceOf($values).filter { opaque() }.distinct()"
         val declarations = "fun opaque() = kotlin.random.Random.nextBoolean()\nfun observe(item: Int) = Unit"
+        val uncapped = compile("$declarations\nval stage = $source")
+        (uncapped.requests < 10_000) shouldBe true
         val full = compile("$declarations\nval stage = $source", collect = true)
         (full.requests < 10_000) shouldBe true
         (compile("$declarations\nval stage = $source").requests < 10_000) shouldBe true

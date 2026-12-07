@@ -134,6 +134,29 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
     }
 
     @Test
+    fun `an empty override hides its inherited protected hook`() {
+        val code = """
+            abstract class Hook {
+                open fun runHook() { perform() }
+                protected abstract fun perform()
+            }
+            class Registry<T>(var handler: T? = null, var hook: Hook? = null)
+            fun inherited() = Registry<(MutableList<Int>) -> Unit>().apply {
+                hook = object : Hook() {
+                    override fun perform() { handler = { reached: MutableList<Int> -> reached.clear() } }
+                }
+            }
+            fun hidden() = Registry<(MutableList<Int>) -> Unit>().apply {
+                hook = object : Hook() {
+                    override fun runHook() {}
+                    override fun perform() { handler = { hidden: MutableList<Int> -> hidden.clear() } }
+                }
+            }
+        """
+        names(code) shouldBe listOf("reached")
+    }
+
+    @Test
     fun `follows invoked hook helpers and skips empty traversals and distinct receivers`() {
         val code = """
             abstract class Hook {
