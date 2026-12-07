@@ -42,6 +42,7 @@ internal class SequenceCallbacks(
     private val functions: (KtExpression) -> CallbackTargets,
     private val inputs: (KtExpression) -> Collection<KtExpression>,
     private val collectionContents: CollectionRead = { null },
+    private val hasElementOrigins: Boolean = false,
 ) {
     internal sealed interface Producer {
         data object Unknown : Producer
@@ -161,7 +162,7 @@ internal class SequenceCallbacks(
             collect(source, null, read).materialized
         } else {
             val upstream = producer(source, read)
-            val compiler = SequenceScheduleCompiler(context, schedules) { producer(it, read) }
+            val compiler = SequenceScheduleCompiler(context, schedules, hasElementOrigins) { producer(it, read) }
             val output = compiler.compile(Producer.Stage(upstream, step), Step.Collect, StreamIteration.EXHAUSTIVE)
                 .materialized
             val ordered = upstream.exactElements()?.let { order -> destinationOrder(step, order, context) }
@@ -204,9 +205,9 @@ internal class SequenceCallbacks(
     }
 
     private fun predicate(targets: CallbackTargets, inverted: Boolean): Step.Predicate {
-        val results = targets.functions.flatMap { function ->
-            val parameter = context[BindingContext.FUNCTION, function]?.run { valueParameters.singleOrNull() }
-            (function as? KtDeclarationWithBody)?.resultExpressions(context).orEmpty()
+        val results = targets.targets.flatMap { target ->
+            val parameter = target.parameter(0, context)
+            (target.body as? KtDeclarationWithBody)?.resultExpressions(context).orEmpty()
                 .flatMap(::outputExpressions)
                 .map { PredicateResult(it, parameter) }
         }.toSet()
@@ -266,8 +267,8 @@ internal class SequenceCallbacks(
         val before = producerPlans
         val upstream = producer(expression, use)
         val capped = if (take != null) Producer.Stage(upstream, Step.Take(take.coerceAtLeast(0))) else upstream
-        return SequenceScheduleCompiler(context, schedules) { producer(it, use) }.compile(capped, step, mode)
-            .copy(producerPlans = producerPlans - before)
+        val compiler = SequenceScheduleCompiler(context, schedules, hasElementOrigins) { producer(it, use) }
+        return compiler.compile(capped, step, mode).copy(producerPlans = producerPlans - before)
     }
 
     private data class Plan(val call: ResolvedCall<*>?, val sources: List<IterationSite>)
@@ -464,7 +465,8 @@ internal class SequenceCallbacks(
         val targets = call.callbackArguments(context).map(functions).combined()
         val name = call.callbackName
         val count = call.takeLimit(context)
-        val action = targets.schedule(schedules)
+        val slot = name.substringAfterLast('.').elementSlot().takeUnless { name in BUFFERED }
+        val action = targets.schedule(schedules, context, slot)
         return when {
             count != null -> {
                 Producer.Stage(upstream, Step.Take(count.coerceAtLeast(0)))
@@ -509,12 +511,12 @@ internal class SequenceCallbacks(
     private fun distinct(upstream: Producer, name: String, targets: CallbackTargets): Producer {
         val isIdentity = name == "kotlin.sequences.distinct" ||
             targets.functions.isNotEmpty() && !targets.hasUnknown &&
-            targets.functions.all { transform(it, name).results == setOf(Output.Input) }
-        return Producer.Stage(upstream, Step.Distinct(targets.schedule(schedules), isIdentity))
+            targets.targets.all { transform(it, name).results == setOf(Output.Input) }
+        return Producer.Stage(upstream, Step.Distinct(targets.schedule(schedules, context, slot = 0), isIdentity))
     }
 
     private fun mapper(targets: CallbackTargets, name: String): Step.Transform {
-        val modeled = targets.functions.map { transform(it, name) }
+        val modeled = targets.targets.map { transform(it, name) }
         val unknown = Transformation(CallbackSchedule.Skip, setOf(Output.Unknown))
         val paths = modeled + listOfNotNull(unknown.takeIf { targets.hasUnknown || modeled.isEmpty() })
         return Step.Transform(paths.toSet(), name in FLAT_MAP, name in NULL_DROPPING)
@@ -557,10 +559,10 @@ internal class SequenceCallbacks(
             .mapNotNull { it.getArgumentExpression() }
     }
 
-    private fun transform(body: KtFunction, name: String): Transformation {
-        val inputPosition = if (name in INDEXED_TRANSFORM) 1 else 0
-        val parameter = context[BindingContext.FUNCTION, body]?.run { valueParameters.getOrNull(inputPosition) }
-        val results = (body as? KtDeclarationWithBody)?.resultExpressions(context).orEmpty()
+    private fun transform(target: CallbackTarget, name: String): Transformation {
+        val slot = name.substringAfterLast('.').elementSlot()
+        val parameter = target.parameter(slot, context)
+        val results = (target.body as? KtDeclarationWithBody)?.resultExpressions(context).orEmpty()
         val outputs = results.flatMap { expression ->
             outputExpressions(expression).map { value ->
                 when {
@@ -572,7 +574,12 @@ internal class SequenceCallbacks(
             }
         }
         return Transformation(
-            schedules.invoke(body, isConsumedResult = true),
+            schedules.invoke(
+                body = target.body,
+                isConsumedResult = true,
+                input = parameter?.let { CallbackInput(it) },
+                reference = target.reference,
+            ),
             outputs.ifEmpty { listOf(Output.Unknown) }.toSet(),
         )
     }
@@ -660,9 +667,15 @@ internal fun KtExpression.sequenceKey(context: BindingContext): SequenceKey? {
     val type = expression.getType(context)
     val constant = context[BindingContext.COMPILE_TIME_VALUE, expression]
     return when {
-        expression.isNullLiteral() -> SequenceKey(null)
-        type != null && constant != null && !constant.isError -> SequenceKey(constant.getValue(type))
-        else -> null
+        expression.isNullLiteral() -> {
+            SequenceKey(null)
+        }
+        type != null && constant != null && !constant.isError -> {
+            SequenceKey(constant.toConstantValue(type).boxedValue())
+        }
+        else -> {
+            null
+        }
     }
 }
 
@@ -674,7 +687,7 @@ internal fun Step.FilterType.accepts(value: KtExpression?, context: BindingConte
         value.matchesType(type, context)
     }
     SequenceCallbacks.TypeTest.JVM_REFERENCE -> {
-        if (value?.isNullLiteral() == true) false else value.matchesType(type?.makeNotNullable(), context)
+        if (value != null && value.isNullLiteral()) false else value.matchesType(type?.makeNotNullable(), context)
     }
     SequenceCallbacks.TypeTest.JVM_PRIMITIVE -> {
         false
@@ -919,7 +932,6 @@ private const val INDEXED_NULL_DROPPING_MAP = "mapIndexedNotNull"
 private const val INDEXED_FLAT_MAP = "flatMapIndexed"
 private val NULL_DROPPING = sequenceNames("mapNotNull", INDEXED_NULL_DROPPING_MAP)
 private val TRANSFORM = sequenceNames("map", INDEXED_MAP) + NULL_DROPPING
-private val INDEXED_TRANSFORM = sequenceNames(INDEXED_MAP, INDEXED_NULL_DROPPING_MAP, INDEXED_FLAT_MAP)
 private val FLAT_MAP = sequenceNames("flatMap", INDEXED_FLAT_MAP)
 private val BUFFERED = sequenceNames(
     "sorted",

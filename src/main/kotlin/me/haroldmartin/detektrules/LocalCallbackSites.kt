@@ -25,7 +25,7 @@ internal data class LocalInvocation(
     val before: CallbackSchedule<Pseudocode>,
     val after: CallbackSchedule<Pseudocode>,
     val isConsumedResult: Boolean,
-    val element: KtExpression?,
+    val input: CallbackInput?,
 )
 
 // Each invocation has its own continuation. An escape enters a detached body with no return to the escape site.
@@ -184,7 +184,7 @@ internal class LocalCallbackSites(
         schedules.map(source.schedule(resolvedCall, element)) { invocation ->
             val function = invocation.body
             val body = byFunction[function]?.takeUnless { function in inlineBodies[owner].orEmpty() }
-            body?.let { schedules.invoke(it, invocation.isConsumedResult, invocation.element) } ?: CallbackSchedule.Skip
+            body?.let { schedules.invoke(it, invocation.isConsumedResult, invocation.input) } ?: CallbackSchedule.Skip
         }
 
     private fun KtElementInstruction.escapedBodies(): List<Pseudocode> {
@@ -251,7 +251,7 @@ private fun CallbackSchedules<Pseudocode>.invocations(
                             before = before,
                             after = after,
                             isConsumedResult = node.isConsumedResult,
-                            element = node.element,
+                            input = node.input,
                         )
                         entries.add(node.body to invocation)
                     }

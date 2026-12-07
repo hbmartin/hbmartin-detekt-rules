@@ -7,6 +7,7 @@ import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtBreakExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtContinueExpression
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtElement
@@ -118,6 +119,7 @@ internal class CallbackSources(
     private val bindingContext: BindingContext,
     private val schedules: CallbackSchedules<KtFunction>,
     collectionContents: CollectionRead = { null },
+    hasElementOrigins: Boolean = false,
     private val definitions: (KtNameReferenceExpression) -> Collection<KtExpression>?,
 ) {
     private enum class Search { VALUE, CONTAINED }
@@ -128,6 +130,7 @@ internal class CallbackSources(
         functions = { targets(it) },
         inputs = { it.sourceInputs(Search.VALUE).orEmpty() },
         collectionContents = collectionContents,
+        hasElementOrigins = hasElementOrigins,
     )
 
     fun functions(expression: KtExpression?): Set<KtFunction> =
@@ -228,14 +231,19 @@ internal class CallbackSources(
         }
     }
 
-    fun schedule(call: ResolvedCall<*>, element: KtElement): CallbackSchedule<KtFunction> {
+    fun schedule(
+        call: ResolvedCall<*>,
+        element: KtElement,
+        ignoredArguments: Set<KtExpression> = emptySet(),
+    ): CallbackSchedule<KtFunction> {
         val use = element as? KtExpression
         val range = call.loopConsumption(element, bindingContext)
         val consumed = call.consumedStreams(bindingContext)
         val mode = if (call.isExhaustiveSequenceConsumption) StreamIteration.EXHAUSTIVE else StreamIteration.MAY_STOP
         val perElement = consumed.singleOrNull()?.takeIf { call.callbackName in PER_ELEMENT_TERMINALS }
-        val callbacks = call.argumentTargets()
-        val body = callbacks.schedule(schedules)
+        val callbacks = call.argumentTargets(ignoredArguments)
+        val slot = perElement?.let { call.callbackName.substringAfterLast('.').elementSlot() }
+        val body = callbacks.schedule(schedules, bindingContext, slot)
         val optional = schedules.choice(listOf(CallbackSchedule.Skip, body))
         val arguments = if (call.canRepeatCallback(bindingContext)) schedules.repeat(optional) else optional
         val stages = when {
@@ -280,15 +288,15 @@ internal class CallbackSources(
         return if (named != null) {
             schedules.invoke(named)
         } else {
-            callee?.let { targets(it).schedule(schedules) } ?: CallbackSchedule.Skip
+            callee?.let { targets(it).schedule(schedules, bindingContext) } ?: CallbackSchedule.Skip
         }
     }
 
-    private fun ResolvedCall<*>.argumentTargets(): CallbackTargets =
+    private fun ResolvedCall<*>.argumentTargets(ignored: Set<KtExpression>): CallbackTargets =
         if (callbackTiming(bindingContext) == CallbackTiming.DORMANT) {
             UNKNOWN_TARGET
         } else {
-            callbackArguments(bindingContext).map { targets(it) }.combined()
+            callbackArguments(bindingContext).filterNot { it in ignored }.map { targets(it) }.combined()
         }
 
     internal fun targets(expression: KtExpression): CallbackTargets = find(expression, Search.VALUE)
@@ -299,7 +307,7 @@ internal class CallbackSources(
         search: Search,
         expanding: Set<KtExpression> = emptySet(),
     ): CallbackTargets {
-        val targets = buildSet<KtFunction?> {
+        val targets = buildSet<CallbackTarget?> {
             val found = this
             buildSet<KtExpression> {
                 val walk = DeepRecursiveFunction<KtExpression, Unit> { source ->
@@ -321,25 +329,27 @@ internal class CallbackSources(
         value: KtExpression,
         search: Search,
         expanding: Set<KtExpression>,
-    ): Pair<Set<KtFunction?>, Collection<KtExpression>> {
+    ): Pair<Set<CallbackTarget?>, Collection<KtExpression>> {
         val collection = (value as? KtNameReferenceExpression)?.iteratedCollection(bindingContext)
-        val function = value.callbackFunction(bindingContext)
+        val function = value.callbackFunction(bindingContext)?.let {
+            CallbackTarget(it, value as? KtCallableReferenceExpression)
+        }
         val inputs = if (collection == null && function == null) value.sourceInputs(search) else emptyList()
         return when {
             collection != null -> elements(collection, expanding) to emptyList()
             function != null || inputs == null -> setOf(function) to emptyList()
-            else -> emptySet<KtFunction?>() to inputs
+            else -> emptySet<CallbackTarget?>() to inputs
         }
     }
 
     // A collection that is already being expanded can hold anything, so it contributes an unknown element.
-    private fun elements(collection: KtExpression, expanding: Set<KtExpression>): Set<KtFunction?> =
+    private fun elements(collection: KtExpression, expanding: Set<KtExpression>): Set<CallbackTarget?> =
         if (collection in expanding) {
             setOf(null)
         } else {
             val values = collectionValues(collection)
             val functions = values.expressions.map { find(it, Search.VALUE, expanding + collection) }
-            val known = functions.flatMap { it.functions }.toSet()
+            val known = functions.flatMap { it.targets }.toSet()
             if (values.hasUnknownElements || functions.any { it.hasUnknown }) known + null else known
         }
 
@@ -466,6 +476,14 @@ private val SINGLE_INVOCATION_CALLS = setOf(
     "kotlin.collections.MutableMap.computeIfPresent",
     "kotlin.collections.MutableMap.merge",
 )
+internal fun String.elementSlot(): Int = when (this) {
+    "foldIndexed" -> 2
+    "fold", "forEachIndexed", "mapIndexed", "mapIndexedNotNull", "flatMapIndexed",
+    "mapIndexedTo", "mapIndexedNotNullTo",
+    -> 1
+    else -> 0
+}
+
 private val PER_ELEMENT_TERMINALS = setOf("forEach", "forEachIndexed", "fold", "foldIndexed")
     .flatMap { listOf("kotlin.collections.$it", "kotlin.sequences.$it") }
     .toSet() + setOf(

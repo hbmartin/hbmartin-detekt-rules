@@ -1,5 +1,6 @@
 package me.haroldmartin.detektrules
 
+import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
 import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
 import org.jetbrains.kotlin.descriptors.FunctionDescriptor
@@ -13,6 +14,7 @@ import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtObjectLiteralExpression
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtSuperExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
@@ -23,6 +25,7 @@ import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
+import org.jetbrains.kotlin.resolve.calls.util.getType
 import org.jetbrains.kotlin.resolve.descriptorUtil.overriddenTreeAsSequence
 import org.jetbrains.kotlin.resolve.scopes.receivers.ExpressionReceiver
 import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
@@ -39,8 +42,11 @@ internal fun protectedHooks(
     return overrides.filter { it in reached }.toSet()
 }
 
+@Suppress("TooManyFunctions")
 private class HookDispatch(private val receiver: ClassDescriptor, private val context: BindingContext) {
-    private val sources = CallbackSources(context, CallbackSchedules(), definitions = { null })
+    private val sources = CallbackSources(context, CallbackSchedules(), hasElementOrigins = true) {
+        it.stableInitializer(context)?.let(::listOf)
+    }
 
     private data class Invocation(
         val body: KtFunction,
@@ -75,24 +81,86 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
             if (resolved == null) {
                 emptyList()
             } else {
-                val scheduled = sources.schedule(resolved, call).invokedBodies().mapNotNull {
-                    nestedInvocation(it, resolved)
+                val ignored = ignoredCallbackArguments(resolved)
+                val scheduled = sources.schedule(resolved, call, ignored).invocations().flatMap {
+                    scheduledInvocations(it, resolved)
                 }
                 scheduled + virtualInvocations(call, resolved)
             }
         }
     }
 
-    private fun Invocation.nestedInvocation(function: KtFunction, call: ResolvedCall<*>): Invocation? {
+    private fun Invocation.scheduledInvocations(
+        invocation: CallbackSchedule.Invoke<KtFunction>,
+        call: ResolvedCall<*>,
+    ): List<Invocation> {
+        val function = invocation.body
+        val input = invocation.input?.takeIf { it.canAlias(this) }?.parameter
+        val arguments = setOfNotNull(input)
         val isLocal = (function as? KtNamedFunction)?.isLocal == true
-        if (!isLocal && function !is KtFunctionLiteral) return null
+        return if (isLocal || function is KtFunctionLiteral) {
+            listOf(nestedInvocation(function, call, arguments))
+        } else {
+            val reference = invocation.reference?.run { callableReference.getResolvedCall(this@HookDispatch.context) }
+            val target = reference?.resultingDescriptor as? FunctionDescriptor
+            if (target == null || !reference.dispatchReceiver.canAlias(this)) {
+                emptyList()
+            } else {
+                effectiveTargets(target).mapNotNull { method ->
+                    val aliases = method.valueParameters.filter {
+                        input?.index == it.index
+                    }.map { it.original }.toSet()
+                    method.invocation(aliases)
+                }
+            }
+        }
+    }
+
+    private fun Invocation.nestedInvocation(
+        function: KtFunction,
+        call: ResolvedCall<*>,
+        arguments: Set<ValueParameterDescriptor>,
+    ): Invocation {
         val enclosing = function.parents.filterIsInstance<KtFunction>()
             .mapNotNull { context[BindingContext.FUNCTION, it]?.original }
             .toSet()
         val captured = aliases.filter { it.containingDeclaration.original in enclosing }
         val target = context[BindingContext.FUNCTION, function].takeIf { function == call.calledFunction() }
         val forwarded = target?.let { call.forwardedAliases(it, this) }.orEmpty()
-        return copy(body = function, aliases = captured.toSet() + forwarded)
+        return copy(body = function, aliases = captured.toSet() + forwarded + arguments)
+    }
+
+    private fun CallbackInput.canAlias(caller: Invocation): Boolean {
+        val value = expression?.stableOrigin(context)
+        val isDistinct = value is KtObjectLiteralExpression || value is KtThisExpression ||
+            value?.valueCall()?.getResolvedCall(context)?.resultingDescriptor is ClassConstructorDescriptor
+        val type = value?.getType(context) ?: parameter.type
+        val isCompatible = KotlinTypeChecker.DEFAULT.isSubtypeOf(receiver.defaultType, type)
+        return value.canAlias(caller) || !isDistinct && isCompatible
+    }
+
+    private fun Invocation.ignoredCallbackArguments(call: ResolvedCall<*>): Set<KtExpression> {
+        val target = call.resultingDescriptor as? FunctionDescriptor
+        if (target == null || call.callbackTiming(context) != CallbackTiming.UNKNOWN) return emptySet()
+        val implementations = when {
+            target.modality == Modality.FINAL -> target.implementations()
+            call.dispatchReceiver.canAlias(this) -> effectiveTargets(target)
+            else -> emptyList()
+        }
+        return call.valueArguments.flatMap { (parameter, argument) ->
+            val isUnused = implementations.isNotEmpty() && implementations.all { it.ignoresParameter(parameter.index) }
+            argument.arguments.mapNotNull { it.getArgumentExpression() }.takeIf { isUnused }.orEmpty()
+        }.toSet()
+    }
+
+    // A use may forward, store or capture the callback. Only a parameter with no reads can be skipped.
+    private fun FunctionDescriptor.ignoresParameter(index: Int): Boolean {
+        val function = DescriptorToSourceUtils.descriptorToDeclaration(original) as? KtNamedFunction
+        val parameter = valueParameters.getOrNull(index)?.original
+        return function?.bodyExpression != null && parameter != null &&
+            function.collectDescendantsOfType<KtNameReferenceExpression>().none {
+                it.referencedVariable(context)?.original == parameter
+            }
     }
 
     private fun Invocation.virtualInvocations(call: KtCallExpression, resolved: ResolvedCall<*>): List<Invocation> {

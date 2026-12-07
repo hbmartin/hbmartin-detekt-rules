@@ -86,7 +86,7 @@ internal class CallbackRegistrations(
         val instruction: Instruction,
         val slot: CallbackSlot,
         val isRelative: Boolean = false,
-        val element: KtExpression? = null,
+        val input: CallbackInput? = null,
     )
     private val visibility = LocalFlowWorklist<Survival, Boolean>(false, ::survives)
     private val reaching = LocalFlowWorklist<TargetRead, WriteEffect>(UNREACHABLE, ::reachingValues)
@@ -260,7 +260,7 @@ internal class CallbackRegistrations(
                 PASS
             } else {
                 callers.fold(UNREACHABLE) { result, caller ->
-                    val before = before(point.copy(instruction = caller.site, element = null), fact)
+                    val before = before(point.copy(instruction = caller.site, input = null), fact)
                     result + before.followedBy(callEffect(caller.before, slot, fact))
                 }
             }
@@ -278,7 +278,7 @@ internal class CallbackRegistrations(
 
     private fun before(point: TargetRead, fact: FlowFacts<TargetRead, WriteEffect>): WriteEffect =
         point.instruction.previousInstructions.filter {
-            it.owner == point.instruction.owner && it.allowsElement(point.instruction, point.element, bindingContext)
+            it.owner == point.instruction.owner && it.allowsElement(point.instruction, point.input, bindingContext)
         }.fold(UNREACHABLE) { found, previous -> found + fact[point.copy(instruction = previous)] }
 
     private fun callEffect(
@@ -291,7 +291,7 @@ internal class CallbackRegistrations(
                 instruction = invocation.body.exitInstruction,
                 slot = slot,
                 isRelative = true,
-                element = invocation.element,
+                input = invocation.input,
             )
             fact[target]
         },

@@ -1,6 +1,10 @@
 package me.haroldmartin.detektrules
 
+import org.jetbrains.kotlin.descriptors.ValueParameterDescriptor
+import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtExpression
+
+internal data class CallbackInput(val parameter: ValueParameterDescriptor, val expression: KtExpression? = null)
 
 // Interned nodes compare by identity. Child references in the table's keys never trigger recursive hashing.
 @Suppress("UseDataClass")
@@ -10,7 +14,8 @@ internal sealed interface CallbackSchedule<out T> {
     class Invoke<T>(
         val body: T,
         val isConsumedResult: Boolean,
-        val element: KtExpression?,
+        val input: CallbackInput?,
+        val reference: KtCallableReferenceExpression?,
     ) : CallbackSchedule<T>
     class Choice<T>(val options: List<CallbackSchedule<T>>) : CallbackSchedule<T>
     class Chain<T>(val before: CallbackSchedule<T>, val after: CallbackSchedule<T>) : CallbackSchedule<T>
@@ -19,15 +24,34 @@ internal sealed interface CallbackSchedule<out T> {
 
 @Suppress("AvoidMutableCollections")
 internal class CallbackSchedules<T : Any> {
-    private val calls = mutableMapOf<Triple<T, Boolean, KtExpression?>, CallbackSchedule.Invoke<T>>()
+    private data class CallKey<T>(
+        val body: T,
+        val isConsumedResult: Boolean,
+        val input: CallbackInput?,
+        val reference: KtCallableReferenceExpression?,
+    )
+
+    private val calls = mutableMapOf<CallKey<T>, CallbackSchedule.Invoke<T>>()
     private val choices = mutableMapOf<Set<CallbackSchedule<T>>, CallbackSchedule.Choice<T>>()
     private val chains = mutableMapOf<Pair<CallbackSchedule<T>, CallbackSchedule<T>>, CallbackSchedule.Chain<T>>()
     private val repeats = mutableMapOf<CallbackSchedule<T>, CallbackSchedule.Repeat<T>>()
 
-    fun invoke(body: T, isConsumedResult: Boolean = false, element: KtExpression? = null): CallbackSchedule<T> =
-        calls.getOrPut(Triple(body, isConsumedResult, element)) {
-            CallbackSchedule.Invoke(body, isConsumedResult, element)
+    fun invoke(
+        body: T,
+        isConsumedResult: Boolean = false,
+        input: CallbackInput? = null,
+        reference: KtCallableReferenceExpression? = null,
+    ): CallbackSchedule<T> {
+        val key = CallKey(body = body, isConsumedResult = isConsumedResult, input = input, reference = reference)
+        return calls.getOrPut(key) {
+            CallbackSchedule.Invoke(
+                body = body,
+                isConsumedResult = isConsumedResult,
+                input = input,
+                reference = reference,
+            )
         }
+    }
 
     fun choice(options: Collection<CallbackSchedule<T>>): CallbackSchedule<T> {
         val paths = options.filterNot { it == CallbackSchedule.Pending }.toSet()
@@ -94,7 +118,9 @@ internal fun <T, R : Any> CallbackSchedule<T>.fold(
     return visit(this)
 }
 
-internal fun <T> CallbackSchedule<T>.invokedBodies(): Set<T> = buildSet {
+internal fun <T> CallbackSchedule<T>.invokedBodies(): Set<T> = invocations().map { it.body }.toSet()
+
+internal fun <T> CallbackSchedule<T>.invocations(): Set<CallbackSchedule.Invoke<T>> = buildSet {
     val found = this
     buildSet<CallbackSchedule<T>> {
         val visit = DeepRecursiveFunction<CallbackSchedule<T>, Unit> { node ->
@@ -104,7 +130,7 @@ internal fun <T> CallbackSchedule<T>.invokedBodies(): Set<T> = buildSet {
                         // A terminal node has no bodies to visit.
                     }
                     is CallbackSchedule.Invoke -> {
-                        found.add(node.body)
+                        found.add(node)
                     }
                     is CallbackSchedule.Choice -> {
                         node.options.forEach { callRecursive(it) }
@@ -119,6 +145,6 @@ internal fun <T> CallbackSchedule<T>.invokedBodies(): Set<T> = buildSet {
                 }
             }
         }
-        visit(this@invokedBodies)
+        visit(this@invocations)
     }
 }
