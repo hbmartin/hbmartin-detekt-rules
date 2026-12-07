@@ -21,6 +21,7 @@ import org.jetbrains.kotlin.types.expressions.DoubleColonLHS
 internal data class CallbackOrigin(
     val reference: KtCallableReferenceExpression? = null,
     val propertyReads: List<KtNameReferenceExpression> = emptyList(),
+    val hasUnknownPropertyReceiver: Boolean = false,
 )
 
 internal data class CallbackTarget(val body: KtFunction, val origin: CallbackOrigin? = null)
