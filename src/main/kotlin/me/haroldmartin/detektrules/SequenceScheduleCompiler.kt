@@ -7,9 +7,12 @@ import me.haroldmartin.detektrules.SequenceCallbacks.Element
 import me.haroldmartin.detektrules.SequenceCallbacks.Output
 import me.haroldmartin.detektrules.SequenceCallbacks.Producer
 import me.haroldmartin.detektrules.SequenceCallbacks.Step
+import me.haroldmartin.detektrules.SequenceCallbacks.ZipCandidates
+import me.haroldmartin.detektrules.SequenceCallbacks.ZipTransformation
 import org.jetbrains.kotlin.psi.KtConstantExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
+import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.resolve.BindingContext
 
@@ -56,12 +59,17 @@ private fun Window.advance(size: Int, stride: Int, value: KtExpression?): Window
 }
 
 private data class WindowAdvance(val pending: Window, val ready: List<KtExpression?>?)
-private data class GroupMembers(val elements: List<KtExpression?>, val isExact: Boolean)
+private data class GroupMembers(
+    val elements: List<KtExpression?>,
+    val isExact: Boolean,
+    val zipOperands: List<ZipCandidates> = emptyList(),
+)
 
 private data class Iteration(
     val hasEffects: Boolean = true,
     val isUnordered: Boolean = false,
     val isExhaustive: Boolean = false,
+    val unorderedBuffers: Set<Consumer> = emptySet(),
 )
 
 private sealed interface Request {
@@ -107,7 +115,7 @@ private const val MAX_EXACT_UNKNOWN_COUNT = 32
 private const val UNKNOWN_REMAINING = -1
 private const val MAX_DEMAND_STATES = 64
 
-@Suppress("AvoidMutableCollections")
+@Suppress("AvoidMutableCollections", "LargeClass")
 internal class SequenceScheduleCompiler(
     private val context: BindingContext,
     private val schedules: CallbackSchedules<KtFunction>,
@@ -205,6 +213,9 @@ internal class SequenceScheduleCompiler(
             is Producer.Concatenated -> {
                 concatenate(producer, request)
             }
+            is Producer.Zipped -> {
+                zip(producer, request)
+            }
             is Producer.Snapshot -> {
                 val snapshot = request.copy(
                     producer = producer.upstream,
@@ -262,6 +273,115 @@ internal class SequenceScheduleCompiler(
         return complete(paths, request)
     }
 
+    private suspend fun DeepRecursiveScope<Request, Paths>.zip(
+        producer: Producer.Zipped,
+        request: Request.Consume,
+    ): Paths {
+        val limit = producer.maximum
+        val cap = limit?.let { consumer(Step.Take(it), request.consumer, request.iteration.hasEffects) }
+        val demand = if (cap == null) request.demand else request.demand.limit(cap, limit)
+        val input = request.copy(consumer = cap ?: request.consumer, demand = demand)
+        val paths = when {
+            demand.isSatisfied -> {
+                pass(demand)
+            }
+            producer.pairs != null && !request.iteration.isUnordered -> {
+                zipKnown(producer.pairs, input)
+            }
+            else -> {
+                val operands = producer.pairs?.let { pairs ->
+                    (0..1).map { index -> ZipCandidates(pairs.mapNotNull { it.getOrNull(index) }.toSet()) }
+                } ?: producer.operands
+                val members = operands.flatMap { it.values + it.nested }.distinct()
+                val pairs = input.repeating(listOf(null)).copy(
+                    members = GroupMembers(members, isExact = false, zipOperands = operands),
+                )
+                callRecursive(pairs)
+            }
+        }
+        val effects = if (request.iteration.hasEffects) zipEffects(producer, input) else CallbackSchedule.Skip
+        val result = if (cap == null) {
+            paths
+        } else {
+            merge(paths.map { (left, schedule) -> left.release(cap).associateWith { schedule } })
+        }
+        return complete(result.prepend(effects), request)
+    }
+
+    private suspend fun DeepRecursiveScope<Request, Paths>.zipKnown(
+        pairs: List<List<KtExpression>>,
+        request: Request.Consume,
+    ): Paths = pairs.fold(pass(request.demand)) { prefix, pair ->
+        merge(
+            prefix.map { (left, before) ->
+                val emitted = request.emitting(null).withGroup(GroupMembers(pair, isExact = true), left)
+                val result = if (left.isSatisfied) pass(left) else callRecursive(emitted)
+                result.prepend(before)
+            },
+        )
+    }
+
+    private suspend fun DeepRecursiveScope<Request, Paths>.zipEffects(
+        producer: Producer.Zipped,
+        request: Request.Consume,
+    ): SequenceSchedule {
+        val pulls = generateSequence(request.consumer) { it.downstream }
+            .takeWhile { it.step.keepsZipPullCount() }
+            .mapNotNull { request.demand.remaining[it]?.maximum }
+            .minOrNull()
+        if (pulls == 0) {
+            return schedules.chain(zipIteratorEffects(producer.left), zipIteratorEffects(producer.right))
+        }
+        val left = drain(producer.left.limitedTo(pulls))
+        val right = drain(producer.right.limitedTo(pulls))
+        // An iterator may do work in hasNext() before either next() supplies an operand.
+        return if (pulls == 1) {
+            schedules.choice(listOf(schedules.chain(left, right), schedules.chain(right, left)))
+        } else {
+            schedules.repeat(schedules.choice(listOf(left, right)))
+        }
+    }
+
+    private suspend fun DeepRecursiveScope<Request, Paths>.zipIteratorEffects(input: Producer): SequenceSchedule =
+        input.iteratorBuffers().map { drain(it) }.reduceOrNull(schedules::chain) ?: CallbackSchedule.Skip
+
+    private fun Producer.iteratorBuffers(): List<Producer.Buffer> {
+        val root = this
+        val initialized = buildSet {
+            val visited = this
+            val visit = DeepRecursiveFunction<Producer, Unit> { producer ->
+                if (visited.add(producer)) {
+                    producer.iteratorInputs().forEach { callRecursive(it) }
+                }
+            }
+            visit(root)
+        }
+        return initialized.filterIsInstance<Producer.Buffer>()
+    }
+
+    private fun Producer.iteratorInputs(): List<Producer> = when (this) {
+        is Producer.Stage -> {
+            listOf(upstream).takeUnless { (step as? Step.Take)?.count == 0 }.orEmpty()
+        }
+        is Producer.Alternatives -> {
+            paths
+        }
+        is Producer.Zipped -> {
+            listOf(left, right)
+        }
+        is Producer.Values, is Producer.Buffer, is Producer.Snapshot, is Producer.Cyclic, is Producer.Prefetch,
+        is Producer.Concatenated, Producer.Unknown,
+        -> {
+            emptyList()
+        }
+    }
+
+    private fun Producer.limitedTo(count: Int?): Producer = count?.let { Producer.Stage(this, Step.Take(it)) } ?: this
+
+    private fun Step.keepsZipPullCount(): Boolean =
+        this is Step.Take || this is Step.Action || this is Step.ZipTransform ||
+            this == Step.WithIndex || this == Step.Collect
+
     private suspend fun DeepRecursiveScope<Request, Paths>.prefetch(
         producer: Producer.Prefetch,
         request: Request.Consume,
@@ -277,9 +397,11 @@ internal class SequenceScheduleCompiler(
         request: Request.Consume,
     ): Paths {
         val isUniform = producer.upstream.hasEquivalentPositions(context)
+        val unordered = request.consumer.takeUnless { isUniform }
         val iteration = request.iteration.copy(
             hasEffects = false,
             isUnordered = request.iteration.isUnordered || !isUniform,
+            unorderedBuffers = request.iteration.unorderedBuffers + listOfNotNull(unordered),
         )
         val downstream = callRecursive(request.copy(producer = producer.upstream, iteration = iteration))
         val before = if (request.iteration.hasEffects) {
@@ -421,12 +543,13 @@ internal class SequenceScheduleCompiler(
                 val stillOpen = left.copy(
                     remaining = left.remaining + large,
                 )
-                val exhausted = large.keys.fold(stillOpen) { stopped, cap -> stopped.stop(cap) }
-                listOf(mapOf(stillOpen to schedule), mapOf(exhausted to schedule))
+                val exhausted = large.keys.map { cap -> mapOf(stillOpen.stop(cap) to schedule) }
+                listOf(mapOf(stillOpen to schedule)) + exhausted
             },
         )
     }
 
+    @Suppress("CyclomaticComplexMethod")
     private suspend fun DeepRecursiveScope<Request, Paths>.emit(request: Request.Emit): Paths {
         val (value, consumer, iteration) = request
         val demand = request.demand
@@ -464,8 +587,16 @@ internal class SequenceScheduleCompiler(
             is Step.Group -> {
                 group(step = step, consumer = consumer, next = next, value = value)
             }
+            Step.WithIndex -> {
+                val members = next.members ?: GroupMembers(listOf(value), isExact = true)
+                val wrapped = next.withGroup(members, demand)
+                callRecursive(wrapped.copy(isUnresolvedInput = value == null && next.isUnresolvedInput))
+            }
             is Step.Transform -> {
                 transform(step, request, next)
+            }
+            is Step.ZipTransform -> {
+                zipTransform(step, request, next)
             }
             Step.Flatten -> {
                 flatten(value = value, consumer = consumer, next = next)
@@ -555,6 +686,61 @@ internal class SequenceScheduleCompiler(
             merge(outputs).prepend(invoked ?: CallbackSchedule.Skip)
         }
         return merge(paths)
+    }
+
+    private suspend fun DeepRecursiveScope<Request, Paths>.zipTransform(
+        step: Step.ZipTransform,
+        request: Request.Emit,
+        next: Request.Emit,
+    ): Paths {
+        val output = next.copy(value = null, isUnresolvedInput = false, members = null)
+        val alternatives = step.alternatives.map { transform ->
+            val emitted = transform.zipResults(request.members, output).map { callRecursive(it) }
+            val effects = if (request.consumer?.hasEffects == true) {
+                transform.zipCall(request.members)
+            } else {
+                CallbackSchedule.Skip
+            }
+            merge(emitted).prepend(effects)
+        }
+        val unknown = if (step.hasUnknown || alternatives.isEmpty()) listOf(callRecursive(output)) else emptyList()
+        return merge(alternatives + unknown)
+    }
+
+    private fun ZipTransformation.zipResults(pair: GroupMembers?, output: Request.Emit): List<Request.Emit> =
+        results.flatMap { result ->
+            val parameter = (result as? KtNameReferenceExpression)?.referencedVariable(context)
+            val slot = parameters.indexOfFirst { it != null && it.original == parameter?.original }
+            when {
+                slot < 0 -> {
+                    listOf(output.copy(value = result))
+                }
+                pair?.isExact == true -> {
+                    listOf(output.copy(value = pair.elements.getOrNull(slot)))
+                }
+                else -> {
+                    val candidates = pair?.run { zipOperands.getOrNull(slot) }
+                    val nested = candidates?.nested.orEmpty().takeIf { it.isNotEmpty() }
+                    listOf(output) + candidates?.values.orEmpty().map { output.copy(value = it) } +
+                        listOfNotNull(nested?.let { output.withGroup(GroupMembers(it.toList(), false), output.demand) })
+                }
+            }
+        }.ifEmpty { listOf(output) }
+
+    private fun ZipTransformation.zipCall(pair: GroupMembers?): SequenceSchedule {
+        val members = pair?.takeIf { it.isExact }?.elements.orEmpty()
+        val bindings = parameters.zip(members).mapNotNull { (parameter, value) ->
+            if (parameter == null || value == null) null else parameter to value
+        }
+        val input = bindings.firstOrNull()?.let { (parameter, value) ->
+            CallbackInput(parameter, value, bindings.drop(1).toMap())
+        }
+        return schedules.invoke(
+            body = target.body,
+            isConsumedResult = true,
+            input = input,
+            origin = target.origin,
+        )
     }
 
     private suspend fun DeepRecursiveScope<Request, Paths>.transformedOutput(
@@ -757,7 +943,8 @@ private fun demandGroups(
     val counts = entries.groupBy { it.key.remaining to it.key.exhausted }
     val caps = entries.firstOrNull()?.run { key.remaining }.orEmpty()
     val downstream = caps.keys.firstOrNull { cap ->
-        generateSequence(cap.downstream) { it.downstream }.all { caps[it]?.maximum == null }
+        caps[cap]?.maximum != null &&
+            generateSequence(cap.downstream) { it.downstream }.all { caps[it]?.maximum == null }
     }
     val byDownstream = entries.groupBy { it.key.remaining[downstream] }
     return when {
@@ -767,14 +954,18 @@ private fun demandGroups(
     }
 }
 
-private fun nestedRequest(producer: Producer, consumer: Consumer, next: Request.Emit): Request.Consume =
-    Request.Consume(
+private fun nestedRequest(producer: Producer, consumer: Consumer, next: Request.Emit): Request.Consume {
+    // A nested traversal keeps its own order unless a downstream buffer reorders its outputs.
+    val buffers = next.iteration.unorderedBuffers
+    val isReordered = buffers.isNotEmpty() && generateSequence(next.consumer) { it.downstream }.any { it in buffers }
+    return Request.Consume(
         producer = producer,
         consumer = next.consumer,
-        iteration = next.iteration.copy(hasEffects = consumer.hasEffects),
+        iteration = next.iteration.copy(hasEffects = consumer.hasEffects, isUnordered = isReordered),
         demand = next.demand,
         boundary = next.consumer,
     )
+}
 
 private fun Request.Consume.repeating(candidates: List<KtExpression?>): Request.Repeated {
     return Request.Repeated(

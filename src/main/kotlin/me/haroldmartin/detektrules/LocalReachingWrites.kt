@@ -1,3 +1,5 @@
+@file:Suppress("TooManyFunctions")
+
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.cfg.pseudocode.Pseudocode
@@ -8,6 +10,7 @@ import org.jetbrains.kotlin.cfg.pseudocode.instructions.jumps.ConditionalJumpIns
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.SubroutineEnterInstruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.SubroutineExitInstruction
 import org.jetbrains.kotlin.descriptors.CallableDescriptor
+import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
@@ -290,21 +293,33 @@ internal class LocalReachingWrites(
 // Only prune a branch when a modeled literal emission fixes its integer comparison.
 internal fun Instruction.allowsElement(next: Instruction, input: CallbackInput?, context: BindingContext): Boolean {
     val jump = this as? ConditionalJumpInstruction ?: return true
-    val value = input?.expression?.integerValue(context)
     val function = owner.correspondingElement as? KtFunction
     val descriptor = function?.let { context[BindingContext.FUNCTION, it] }
-    val parameter = input?.run { parameter.takeIf { it.containingDeclaration.original == descriptor?.original } }
     val condition = when (val source = jump.element) {
         is KtIfExpression -> source.condition
         is KtExpression -> source
         else -> null
     }
-    val isTaken = if (value != null && parameter != null) {
-        condition?.takeIf { it.compares(parameter, context) }?.compareElement(parameter, value, context)
-    } else {
-        null
-    }
+    val isTaken = condition?.compareInputs(input, descriptor, context)
     return isTaken == null || next == if (isTaken) jump.nextOnTrue else jump.nextOnFalse
+}
+
+private fun KtExpression.compareInputs(
+    input: CallbackInput?,
+    descriptor: DeclarationDescriptor?,
+    context: BindingContext,
+): Boolean? {
+    val primary = input?.let { it.parameter to it.expression }
+    val expressions = listOfNotNull(primary) + input?.additionalExpressions.orEmpty().toList()
+    return expressions.firstNotNullOfOrNull { (parameter, expression) ->
+        val value = expression?.integerValue(context)
+        val isOwnedParameter = parameter.containingDeclaration.original == descriptor?.original
+        if (value == null || !isOwnedParameter || !compares(parameter, context)) {
+            null
+        } else {
+            compareElement(parameter, value, context)
+        }
+    }
 }
 
 private fun KtExpression.compares(parameter: VariableDescriptor, context: BindingContext): Boolean {

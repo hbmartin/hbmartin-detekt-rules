@@ -102,7 +102,7 @@ internal val ResolvedCall<*>.isSequenceStage: Boolean
 internal val ResolvedCall<*>.expressionReceiver: KtExpression?
     get() = ((extensionReceiver ?: dispatchReceiver) as? ExpressionReceiver)?.expression
 
-internal fun ResolvedCall<*>.destinationInput(context: BindingContext): KtExpression? {
+internal fun ResolvedCall<*>.streamReceiver(context: BindingContext): KtExpression? {
     val implicit = (extensionReceiver ?: dispatchReceiver) as? ImplicitReceiver
     val enclosing = generateSequence(implicit?.declarationDescriptor) { descriptor ->
         val literal = DescriptorToSourceUtils.descriptorToDeclaration(descriptor) as? KtFunctionLiteral
@@ -112,6 +112,8 @@ internal fun ResolvedCall<*>.destinationInput(context: BindingContext): KtExpres
     }
     return expressionReceiver ?: enclosing.firstNotNullOfOrNull { it.scopeReceiver(context) }
 }
+
+internal fun ResolvedCall<*>.destinationInput(context: BindingContext): KtExpression? = streamReceiver(context)
 
 private const val MAX_HOOK_ORIGIN_LOOKUPS = 256
 
@@ -161,7 +163,7 @@ internal class CallbackSources(
         expression?.let { find(it, Search.CONTAINED).functions }.orEmpty()
 
     fun collectedValues(call: ResolvedCall<*>): MaterializedSequenceValues? {
-        val receiver = call.expressionReceiver ?: return null
+        val receiver = call.streamReceiver(bindingContext) ?: return null
         val use = call.call.callElement as? KtExpression ?: receiver
         return when {
             call.callbackName in COLLECTION_DESTINATIONS -> {
@@ -567,9 +569,9 @@ private val SINGLE_INVOCATION_CALLS = setOf(
     "kotlin.collections.MutableMap.merge",
 )
 internal fun String.elementSlot(): Int = when (this) {
-    "foldIndexed" -> 2
+    "foldIndexed", "runningFoldIndexed", "scanIndexed", "runningReduceIndexed" -> 2
     "fold", "forEachIndexed", "mapIndexed", "mapIndexedNotNull", "flatMapIndexed",
-    "mapIndexedTo", "mapIndexedNotNullTo", "filterIndexed", "onEachIndexed",
+    "mapIndexedTo", "mapIndexedNotNullTo", "filterIndexed", "onEachIndexed", "runningFold", "scan", "runningReduce",
     -> 1
     else -> 0
 }
