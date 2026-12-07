@@ -298,6 +298,175 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
         )
     }
 
+    @Test
+    fun `follows the receiver of property callbacks in other receiver scopes`() {
+        val cases = linkedMapOf(
+            "extensionScope" to "within { action(Unit) }",
+            "caughtSelf" to "this.runCatching { action(Unit) }",
+            "caughtOther" to "CLASS().runCatching { action(Unit) }",
+            "nestedOther" to "CLASS().apply { run { action(Unit) } }",
+            "explicitUnknown" to "within { listOf(this).forEach { it.perform() } }",
+        )
+        val setup = """
+            fun <T> T.within(block: T.() -> Unit) { block() }
+            class Registry<T, H>(var handler: T? = null, var hook: H? = null)
+        """.trimIndent()
+        val fixtures = cases.entries.joinToString("\n") { (callback, expression) ->
+            val type = "Hook" + callback.replaceFirstChar { it.uppercase() }
+            val body = expression.replace("CLASS", type)
+            """
+            open class $type {
+                private val action: (Unit) -> Unit = { perform() }
+                protected open fun perform() {}
+                fun enter() { $body }
+            }
+            fun example$callback() = Registry<(MutableList<Int>) -> Unit, $type>().apply {
+                hook = object : $type() {
+                    override fun perform() { handler = { $callback: MutableList<Int> -> $callback.clear() } }
+                }
+            }
+            """.trimIndent()
+        }
+        names("$setup\n$fixtures") shouldBe listOf("extensionScope", "caughtSelf", "explicitUnknown")
+    }
+
+    @Test
+    fun `compares inherited parameter aliases with substituted types`() {
+        val code = """
+            abstract class Match<T> {
+                fun enter(other: Match<T>) { other.run { perform() } }
+                protected abstract fun perform()
+            }
+            abstract class Mismatch<T> {
+                fun enter(other: Mismatch<String>) { other.run { perform() } }
+                protected abstract fun perform()
+            }
+            class Registry<T, H>(var handler: T? = null, var hook: H? = null)
+            fun matching() = Registry<(MutableList<Int>) -> Unit, Match<Int>>().apply {
+                hook = object : Match<Int>() {
+                    override fun perform() { handler = { matching: MutableList<Int> -> matching.clear() } }
+                }
+            }
+            fun mismatching() = Registry<(MutableList<Int>) -> Unit, Mismatch<Int>>().apply {
+                hook = object : Mismatch<Int>() {
+                    override fun perform() { handler = { mismatching: MutableList<Int> -> mismatching.clear() } }
+                }
+            }
+        """
+        names(code) shouldBe listOf("matching")
+    }
+
+    @Test
+    fun `follows eager and invoked default values while skipping unused defaults`() {
+        val cases = linkedMapOf(
+            "entryDefault" to Pair("Unit", "fun execute(block: () -> Unit = { perform() }) { block() }"),
+            "directDefault" to Pair("execute({})", "private fun execute(action: () -> Unit, done: Unit = perform()) {}"),
+            "providedValue" to Pair("execute({}, Unit)", "private fun execute(action: () -> Unit, done: Unit = perform()) {}"),
+            "invokedDefault" to Pair("execute()", "private fun execute(block: () -> Unit = { perform() }) { block() }"),
+            "providedCallback" to Pair("execute {}", "private fun execute(block: () -> Unit = { perform() }) { block() }"),
+            "discardedDefault" to Pair("execute()", "private fun execute(block: () -> Unit = { perform() }) {}"),
+            "inheritedDefault" to Pair("execute()", "override fun execute(block: () -> Unit) { block() }"),
+            "otherDefault" to Pair("val other = object : CASE() {}; other.execute()", ""),
+        )
+        val setup = """
+            open class Other {
+                protected open fun execute(block: () -> Unit = { perform() }) { block() }
+                protected open fun perform() {}
+            }
+            class Registry<T, H>(var handler: T? = null, var hook: H? = null)
+        """.trimIndent()
+        val fixtures = cases.entries.joinToString("\n") { (callback, pair) ->
+            val (call, method) = pair
+            val name = "Hook" + callback.replaceFirstChar { it.uppercase() }
+            val inherits = callback == "inheritedDefault" || callback == "otherDefault"
+            val parent = if (inherits) " : Other()" else ""
+            val declaration = if (inherits) "" else "protected abstract fun perform()"
+            """
+            abstract class $name$parent {
+                $declaration
+                $method
+                fun enter() { ${call.replace("CASE", name)} }
+            }
+            fun example$callback() = Registry<(MutableList<Int>) -> Unit, $name>().apply {
+                hook = object : $name() {
+                    override fun perform() { handler = { $callback: MutableList<Int> -> $callback.clear() } }
+                }
+            }
+            """.trimIndent()
+        }
+        names("$setup\n$fixtures") shouldBe listOf("entryDefault", "directDefault", "invokedDefault", "inheritedDefault")
+    }
+
+    @Test
+    fun `resolves an unbound hook reference from its supplied receiver`() {
+        val cases = linkedMapOf(
+            "emittedSelf" to "listOf(this).forEach(CLASS::perform)",
+            "storedSelf" to "val ref = CLASS::perform; listOf(this).forEach(ref)",
+            "transformedSelf" to "sequenceOf(this).map(CLASS::perform).toList()",
+            "directSelf" to "val ref = CLASS::perform; ref(this)",
+            "unknownInput" to "input.forEach(CLASS::perform)",
+            "differentReceiver" to "listOf(CLASS()).forEach(CLASS::perform)",
+            "emptyInput" to "emptyList<CLASS>().forEach(CLASS::perform)",
+        )
+        val setup = "class Registry<T, H>(var handler: T? = null, var hook: H? = null)"
+        val fixtures = cases.entries.joinToString("\n") { (callback, expression) ->
+            val type = "Hook" + callback.replaceFirstChar { it.uppercase() }
+            val body = expression.replace("CLASS", type)
+            """
+            open class $type {
+                protected open fun perform() {}
+                fun enter(input: List<$type>) { $body }
+            }
+            fun example$callback() = Registry<(MutableList<Int>) -> Unit, $type>().apply {
+                hook = object : $type() {
+                    override fun perform() { handler = { $callback: MutableList<Int> -> $callback.clear() } }
+                }
+            }
+            """.trimIndent()
+        }
+        names("$setup\n$fixtures") shouldBe listOf("emittedSelf", "storedSelf", "transformedSelf", "directSelf", "unknownInput")
+    }
+
+    @Test
+    fun `retains the collection property receiver across element and alias lookups`() {
+        val code = """
+            open class Foreign {
+                private val handlers = listOf<(Unit) -> Unit>({ perform() })
+                protected open fun perform() {}
+                fun enter() { Foreign().handlers.forEach { it(Unit) } }
+            }
+            open class LocalAliasForeign {
+                private val handlers = listOf<(Unit) -> Unit>({ perform() })
+                protected open fun perform() {}
+                fun enter() { val cbs = LocalAliasForeign().handlers; cbs.forEach { it(Unit) } }
+            }
+            abstract class Base {
+                protected val handlers = listOf<(Unit) -> Unit>({ perform() })
+                protected abstract fun perform()
+            }
+            abstract class Derived : Base() {
+                fun enter() { handlers.forEach { it(Unit) } }
+            }
+            class Registry<T, H>(var handler: T? = null, var hook: H? = null)
+            fun foreign() = Registry<(MutableList<Int>) -> Unit, Foreign>().apply {
+                hook = object : Foreign() {
+                    override fun perform() { handler = { foreign: MutableList<Int> -> foreign.clear() } }
+                }
+            }
+            fun aliasForeign() = Registry<(MutableList<Int>) -> Unit, LocalAliasForeign>().apply {
+                hook = object : LocalAliasForeign() {
+                    override fun perform() { handler = { aliasForeign: MutableList<Int> -> aliasForeign.clear() } }
+                }
+            }
+            fun inherited() = Registry<(MutableList<Int>) -> Unit, Derived>().apply {
+                hook = object : Derived() {
+                    override fun perform() { handler = { inherited: MutableList<Int> -> inherited.clear() } }
+                }
+            }
+        """.trimIndent()
+        names(code) shouldBe listOf("inherited")
+    }
+
     private fun names(code: String): List<String?> =
         AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true")).compileAndLintWithContext(env, code)
             .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }

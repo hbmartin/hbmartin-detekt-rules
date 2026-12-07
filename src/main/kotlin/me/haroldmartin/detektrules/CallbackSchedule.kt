@@ -4,7 +4,7 @@ import org.jetbrains.kotlin.descriptors.ValueParameterDescriptor
 import org.jetbrains.kotlin.psi.KtExpression
 
 internal data class CallbackInput(
-    val parameter: ValueParameterDescriptor,
+    val parameter: ValueParameterDescriptor?,
     val expression: KtExpression? = null,
     val additionalExpressions: Map<ValueParameterDescriptor, KtExpression> = emptyMap(),
 )

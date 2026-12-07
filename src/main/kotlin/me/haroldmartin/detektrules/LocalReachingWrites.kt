@@ -309,7 +309,7 @@ private fun KtExpression.compareInputs(
     descriptor: DeclarationDescriptor?,
     context: BindingContext,
 ): Boolean? {
-    val primary = input?.let { it.parameter to it.expression }
+    val primary = input?.parameter?.let { it to input.expression }
     val expressions = listOfNotNull(primary) + input?.additionalExpressions.orEmpty().toList()
     return expressions.firstNotNullOfOrNull { (parameter, expression) ->
         val value = expression?.integerValue(context)

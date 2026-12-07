@@ -814,7 +814,7 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         val result = compile(right, collect = true)
         result.materialized.expressions.map { it.text }.toSet() shouldBe setOf("7")
         val binding = checkNotNull(result.schedule.invocations().single().input)
-        binding.parameter.name.asString() shouldBe "left"
+        binding.parameter?.name?.asString() shouldBe "left"
         binding.expression?.text shouldBe "1"
         binding.additionalExpressions.mapKeys { it.key.name.asString() }.mapValues { it.value.text } shouldBe
             mapOf("right" to "7")

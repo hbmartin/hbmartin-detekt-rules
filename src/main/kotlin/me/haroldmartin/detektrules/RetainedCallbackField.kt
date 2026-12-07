@@ -107,7 +107,7 @@ internal fun DeclarationDescriptor.scopeReceiver(context: BindingContext): KtExp
     val (call, _) = (function?.parent as? KtLambdaExpression)?.argumentCall() ?: return null
     val resolved = call.getResolvedCall(context)
     return when (resolved?.callbackName) {
-        "kotlin.apply", "kotlin.run" -> resolved.expressionReceiver
+        "kotlin.apply", "kotlin.run", "kotlin.runCatching" -> resolved.expressionReceiver
         "kotlin.with" -> resolved.arguments().firstOrNull()
         else -> null
     }

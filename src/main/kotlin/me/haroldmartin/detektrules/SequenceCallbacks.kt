@@ -649,7 +649,8 @@ internal class SequenceCallbacks(
 
     private fun transform(target: CallbackTarget, name: String): Transformation {
         val slot = name.substringAfterLast('.').elementSlot()
-        val parameter = target.parameter(slot, context)
+        val input = target.input(slot, context)
+        val parameter = input?.parameter
         val results = (target.body as? KtDeclarationWithBody)?.resultExpressions(context).orEmpty()
         val outputs = results.flatMap { expression ->
             outputExpressions(expression).map { value ->
@@ -665,7 +666,7 @@ internal class SequenceCallbacks(
             schedules.invoke(
                 body = target.body,
                 isConsumedResult = true,
-                input = parameter?.let { CallbackInput(it) },
+                input = input,
                 origin = target.origin,
             ),
             outputs.ifEmpty { listOf(Output.Unknown) }.toSet(),

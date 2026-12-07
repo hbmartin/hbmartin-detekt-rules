@@ -39,11 +39,13 @@ internal class LocalCallbackSites(
     private val schedules: CallbackSchedules<Pseudocode>,
     private val definitions: (KtNameReferenceExpression) -> Collection<KtExpression>?,
     private val collectionContents: CollectionRead,
+    private val hasUnknownDefinition: (KtNameReferenceExpression) -> Boolean = { false },
 ) {
     val sources = CallbackSources(
         bindingContext = context,
         schedules = sourceSchedules,
         collectionContents = collectionContents,
+        hasUnknownDefinition = hasUnknownDefinition,
         definitions = definitions,
     )
     private val byFunction = bodies.associateBy { it.correspondingElement }
@@ -104,7 +106,12 @@ internal class LocalCallbackSites(
         dependencies.resolve(listOf(body)).singleOrNull().orEmpty()
 
     private fun collectTargetReads(calls: List<CallInstruction>): Set<VariableDescriptor> = buildSet {
-        val reader = CallbackSources(context, sourceSchedules, collectionContents) { expression ->
+        val reader = CallbackSources(
+            bindingContext = context,
+            schedules = sourceSchedules,
+            collectionContents = collectionContents,
+            hasUnknownDefinition = hasUnknownDefinition,
+        ) { expression ->
             expression.localFunctionBinding(context)?.let(::add)
             definitions(expression)
         }
@@ -132,7 +139,12 @@ internal class LocalCallbackSites(
         val hasContextualTargets = call.functionValue() != null || call.callbackArguments(context).isNotEmpty() ||
             call.consumesStream(site.element, context)
         return if (hasContextualTargets) {
-            val contextual = CallbackSources(context, sourceSchedules, collectionContents) { read ->
+            val contextual = CallbackSources(
+                bindingContext = context,
+                schedules = sourceSchedules,
+                collectionContents = collectionContents,
+                hasUnknownDefinition = hasUnknownDefinition,
+            ) { read ->
                 override(read) ?: definitions(read)
             }
             site.scheduleWith(contextual)
