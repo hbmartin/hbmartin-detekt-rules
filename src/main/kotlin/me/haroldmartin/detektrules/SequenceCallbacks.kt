@@ -54,24 +54,28 @@ internal class SequenceCallbacks(
         class Alternatives(val paths: List<Producer>) : Producer
         class Concatenated(val inputs: List<Producer>) : Producer
         class Snapshot(val upstream: Producer) : Producer
-        class Zipped(
-            val left: Producer,
-            val right: Producer,
-            val pairs: List<List<KtExpression>>?,
-            val maximum: Int?,
-            val operands: List<ZipCandidates>,
-        ) : Producer
+        class Zipped(val left: Producer, val right: Producer) : Producer
         class Cyclic(val paths: List<Producer>) : Producer
         class Stage(val upstream: Producer, val step: Step) : Producer
         class Buffer(val upstream: Producer, val compare: SequenceSchedule) : Producer
         class Prefetch(val upstream: Producer, val inputs: List<Producer>) : Producer
     }
 
-    internal data class Element(val expression: KtExpression?, val isSpread: Boolean, val isOptional: Boolean = false)
+    // A synthetic wrapper can have known contents without a source expression for the wrapper itself.
+    internal data class Element(
+        val expression: KtExpression?,
+        val isSpread: Boolean,
+        val isOptional: Boolean = false,
+        val opaqueMembers: Set<KtExpression>? = null,
+    )
 
     internal sealed interface Step {
         data class Action(val schedule: SequenceSchedule) : Step
-        data class Preserve(val schedule: SequenceSchedule, val isFilter: Boolean) : Step
+        data class Preserve(
+            val schedule: SequenceSchedule,
+            val isFilter: Boolean,
+            val predicate: Predicate? = null,
+        ) : Step
         data class Distinct(val selector: SequenceSchedule, val isIdentityKey: Boolean) : Step
         data class FilterType(val type: KotlinType?, val kind: TypeTest = TypeTest.REIFIED) : Step
         data class Predicate(val results: Set<PredicateResult>, val isInverted: Boolean) : Step
@@ -99,11 +103,6 @@ internal class SequenceCallbacks(
     }
 
     internal data class Transformation(val invoke: SequenceSchedule, val results: Set<Output>)
-
-    internal data class ZipCandidates(
-        val values: Set<KtExpression>,
-        val nested: Set<KtExpression> = emptySet(),
-    )
 
     internal data class ZipTransformation(
         val target: CallbackTarget,
@@ -233,9 +232,9 @@ internal class SequenceCallbacks(
         return Step.FilterType(target, kind)
     }
 
-    private fun predicate(targets: CallbackTargets, inverted: Boolean): Step.Predicate {
+    private fun predicate(targets: CallbackTargets, inverted: Boolean, slot: Int = 0): Step.Predicate {
         val results = targets.targets.flatMap { target ->
-            val parameter = target.parameter(0, context)
+            val parameter = target.parameter(slot, context)
             (target.body as? KtDeclarationWithBody)?.resultExpressions(context).orEmpty()
                 .flatMap(::outputExpressions)
                 .map { PredicateResult(it, parameter) }
@@ -407,7 +406,7 @@ internal class SequenceCallbacks(
                 Producer.Snapshot(concatenate(call, sources))
             }
             SEQUENCE_ZIP -> {
-                zip(call, sources, use)
+                zip(call, sources)
             }
             "kotlin.sequences.withIndex" -> {
                 Producer.Stage(sources.firstOrNull() ?: Producer.Unknown, Step.WithIndex)
@@ -421,37 +420,11 @@ internal class SequenceCallbacks(
         }
     }
 
-    private fun zip(call: ResolvedCall<*>, sources: List<Producer>, use: Read): Producer {
+    private fun zip(call: ResolvedCall<*>, sources: List<Producer>): Producer {
         val left = sources.firstOrNull() ?: Producer.Unknown
         val right = sources.getOrNull(1) ?: Producer.Unknown
-        val leftPositions = left.exactElements()
-        val rightPositions = right.exactElements()
-        val maximum = listOfNotNull(leftPositions?.size, rightPositions?.size).minOrNull()
-        val pairs = if (leftPositions != null && rightPositions != null) {
-            leftPositions.zip(rightPositions) { first, second -> listOf(first, second) }
-        } else {
-            null
-        }
-        val operands = if (pairs != null || maximum == 0) {
-            emptyList()
-        } else {
-            listOf(zipMembers(left, use, maximum), zipMembers(right, use, maximum))
-        }
-        val zipped = Producer.Zipped(
-            left = left,
-            right = right,
-            pairs = pairs,
-            maximum = maximum,
-            operands = operands,
-        )
+        val zipped = Producer.Zipped(left, right)
         return call.argumentAt(1)?.let { Producer.Stage(zipped, zipTransform(functions(it))) } ?: zipped
-    }
-
-    private fun zipMembers(input: Producer, use: Read, maximum: Int?): ZipCandidates {
-        val compiler = SequenceScheduleCompiler(context, schedules, hasElementOrigins) { producer(it, use) }
-        val capped = maximum?.let { Producer.Stage(input, Step.Take(it)) } ?: input
-        val values = compiler.compile(capped, Step.Collect, StreamIteration.EXHAUSTIVE).materialized
-        return ZipCandidates(values.expressions, values.nestedExpressions)
     }
 
     private fun zipTransform(targets: CallbackTargets): Step.ZipTransform {
@@ -530,9 +503,24 @@ internal class SequenceCallbacks(
         if (factory == null || receiver == null || !activeCopies.add(factory)) return Producer.Unknown
         return try {
             val emitted = collectedValues(receiver, null, factory)
-            val seed = CollectionContents(emitted.expressions, emitted.ordered, emitted.hasUnknownElements)
-            val fallback = if (use.isAllocation(factory)) seed else seed.uncertain()
-            (readCollection(factory, use, seed) ?: fallback).producer()
+            val seed = CollectionContents(
+                elements = emitted.expressions,
+                ordered = emitted.ordered,
+                hasUnknown = emitted.hasUnresolvedInput,
+                hasOpaqueOutput = emitted.hasUnknownOutput,
+                nestedElements = emitted.nestedExpressions,
+            )
+            // The incoming flow at the factory precedes construction. The call result already contains the seed.
+            val result = use.expression.unwrapped()
+            val selector = (result as? KtQualifiedExpression)?.selectorExpression
+            val isCreation = !use.isPublication && (result == factory || selector == factory)
+            val contents = if (isCreation) {
+                seed
+            } else {
+                val fallback = if (use.isAllocation(factory)) seed else seed.uncertain()
+                readCollection(factory, use, seed) ?: fallback
+            }
+            contents.producer()
         } finally {
             activeCopies.remove(factory)
         }
@@ -553,8 +541,8 @@ internal class SequenceCallbacks(
         val targets = call.callbackArguments(context).map(functions).combined()
         val name = call.callbackName
         val count = call.takeLimit(context)
-        val slot = name.substringAfterLast('.').elementSlot().takeUnless { name in BUFFERED }
-        val action = targets.schedule(schedules, context, slot)
+        val slot = name.substringAfterLast('.').elementSlot()
+        val action = targets.schedule(schedules, context, slot.takeUnless { name in BUFFERED })
         return when {
             count != null -> {
                 Producer.Stage(upstream, Step.Take(count.coerceAtLeast(0)))
@@ -582,10 +570,15 @@ internal class SequenceCallbacks(
                 Producer.Stage(upstream, Step.Flatten)
             }
             else -> {
-                Producer.Stage(upstream, Step.Preserve(action, name in FILTERS))
+                val filter = sequencePredicate(name, targets, slot)
+                Producer.Stage(upstream, Step.Preserve(action, name in FILTERS, filter))
             }
         }
     }
+
+    private fun sequencePredicate(name: String, targets: CallbackTargets, slot: Int): Step.Predicate? =
+        name.takeIf { it in PREDICATE_FILTERS }
+            ?.let { predicate(targets, it == "kotlin.sequences.filterNot", slot) }
 
     private fun grouped(call: ResolvedCall<*>, upstream: Producer, targets: CallbackTargets): Producer {
         val grouped = Producer.Stage(upstream, call.grouping())
@@ -883,6 +876,7 @@ internal data class MaterializedSequenceValues(
     val nestedExpressions: Set<KtExpression> = emptySet(),
 ) {
     val hasUnknownElements get() = hasUnresolvedInput || hasUnknownOutput
+    val containedExpressions get() = if (nestedExpressions.isEmpty()) expressions else expressions + nestedExpressions
 }
 
 internal fun Producer.hasEquivalentPositions(context: BindingContext): Boolean {
@@ -979,8 +973,13 @@ private fun SequenceCallbacks.Producer.Values.seed(): CollectionContents {
 
 private fun CollectionContents.producer(): SequenceCallbacks.Producer.Values {
     val known = (ordered ?: elements.toList()).map { SequenceCallbacks.Element(it, isSpread = false) }
-    val unknown = listOfNotNull(SequenceCallbacks.Element(null, isSpread = true).takeIf { hasUnknown })
-    return SequenceCallbacks.Producer.Values(known + unknown, isMutable = ordered == null)
+    val opaque = if (hasOpaqueOutput || nestedElements.isNotEmpty()) {
+        SequenceCallbacks.Element(null, isSpread = false, opaqueMembers = nestedElements)
+    } else {
+        null
+    }
+    val unknown = SequenceCallbacks.Element(null, isSpread = true).takeIf { hasUnknown }
+    return SequenceCallbacks.Producer.Values(known + listOfNotNull(opaque, unknown), isMutable = ordered == null)
 }
 
 internal typealias SequenceSchedule = CallbackSchedule<KtFunction>
@@ -1051,7 +1050,8 @@ private val BUFFERED = sequenceNames(
 private val GROUPING = sequenceNames("chunked", "windowed", "zipWithNext")
 private const val SEQUENCE_MINUS = "kotlin.sequences.minus"
 private val MINUS_OPERANDS = setOf(SEQUENCE, ARRAY_TYPE, "kotlin.collections.Iterable")
-private val FILTERS = sequenceNames("filter", "filterNot", "filterIndexed", "filterNotNull", "drop", "dropWhile")
+private val PREDICATE_FILTERS = sequenceNames("filter", "filterNot", "filterIndexed")
+private val FILTERS = PREDICATE_FILTERS + sequenceNames("filterNotNull", "drop", "dropWhile")
 
 private fun sequenceNames(vararg names: String): Set<String> = names.map { "kotlin.sequences.$it" }.toSet()
 
