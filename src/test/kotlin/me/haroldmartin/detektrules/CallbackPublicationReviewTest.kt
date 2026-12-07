@@ -265,6 +265,38 @@ internal class CallbackPublicationReviewTest(private val env: KotlinCoreEnvironm
         file.declarations.filterIsInstance<KtNamedFunction>().flatMap { writerParameters(it, context) } shouldBe expected
     }
 
+
+    @Test
+    fun `uses the element parameter of indexed sequence stages for reaching registrations`() {
+        val stages = mapOf("filterIndexed" to "true", "onEachIndexed" to "Unit")
+        val declaration = """
+            class Registry<T>(var handler: T? = null, var writer: (() -> Unit)? = null,
+                var reader: (() -> Unit)? = null)
+        """.trimIndent()
+        val cases = stages.entries.joinToString("\n") { (stage, result) ->
+            """
+            fun example$stage() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = {}
+                writer = {}
+                sequenceOf(7).$stage { index, value ->
+                    if (index == 0) writer = { current = { $stage: MutableList<Int> -> $stage.clear() } }
+                    if (value == 9) writer = { current = { dead: MutableList<Int> -> dead.clear() } }
+                    $result
+                }.toList()
+                writer?.invoke()
+                writer = null
+                reader = { handler = current }
+            }
+            """.trimIndent()
+        }
+        val code = "$declaration\n$cases"
+        val expected = stages.keys.toList()
+        names(code) shouldBe expected
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        file.declarations.filterIsInstance<KtNamedFunction>().flatMap { writerParameters(it, context) } shouldBe expected
+    }
+
     private fun writerParameters(owner: KtNamedFunction, context: BindingContext): List<String> {
         val root = PseudocodeUtil.generatePseudocode(owner, context, env.configuration.languageVersionSettings)
         val bodies = root.allBodies()

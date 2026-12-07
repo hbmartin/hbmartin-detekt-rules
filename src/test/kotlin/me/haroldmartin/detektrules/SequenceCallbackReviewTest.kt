@@ -650,6 +650,47 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         }
     }
 
+
+    @Test
+    fun `preserves indexed transform elements for saved and inline references`() {
+        val cases = mapOf("savedMapper" to "mapper", "inlineMapper" to "::keep")
+        val declarations = """
+            class WriterRegistry<T>(var handler: T? = null, var writer: (() -> Unit)? = null,
+                var reader: (() -> Unit)? = null)
+            fun keep(index: Int, value: Int) = value
+            val mapper = ::keep
+        """.trimIndent()
+        val fixtures = cases.entries.joinToString("\n") { (callback, reference) ->
+            val binding = "val mapper = ::keep".takeIf { reference == "mapper" }.orEmpty()
+            """
+            val $callback = sequenceOf(7).mapIndexed($reference).toList()
+            fun example$callback() = WriterRegistry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = {}
+                writer = {}
+                $binding
+                sequenceOf(7).mapIndexed($reference).onEach {
+                    if (it == 9) writer = { current = { dead: MutableList<Int> -> dead.clear() } }
+                    if (it == 7) writer = { current = { $callback: MutableList<Int> -> $callback.clear() } }
+                }.toList()
+                writer?.invoke()
+                writer = null
+                reader = { handler = current }
+            }
+            """.trimIndent()
+        }
+        val code = "$declarations\n$fixtures"
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        val sources = CallbackSources(context, CallbackSchedules()) { read ->
+            read.stableInitializer(context)?.let(::listOf)
+        }
+        val results = file.declarations.filterIsInstance<KtProperty>().filter { it.name in cases }
+        results.map { declaration ->
+            sources.collectionValues(checkNotNull(declaration.initializer)).expressions.map { it.text }.toSet()
+        } shouldBe List(2) { setOf("7") }
+        names(code) shouldBe cases.keys.toList()
+    }
+
     private fun SequenceSchedule.observations(): Set<Int> = fold(
         skip = setOf(0),
         pending = setOf(0),

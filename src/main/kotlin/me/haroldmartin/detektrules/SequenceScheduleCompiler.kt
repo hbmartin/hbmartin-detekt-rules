@@ -718,7 +718,7 @@ internal class SequenceScheduleCompiler(
                     body = invocation.body,
                     isConsumedResult = invocation.isConsumedResult,
                     input = input,
-                    reference = invocation.reference,
+                    origin = invocation.origin,
                 )
             }
         } else {

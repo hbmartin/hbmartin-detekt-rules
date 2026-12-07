@@ -224,6 +224,80 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
         names("$setup\n$fixtures") shouldBe listOf("bound", "self", "possiblySelf", "executed", "forwarded", "opaqueCall")
     }
 
+
+    @Test
+    fun `honors only defaults used by a callback call`() {
+        val cases = linkedMapOf(
+            "inheritedDefault" to Pair("execute({ perform() })", true),
+            "providedInherited" to Pair("execute({ perform() }, Unit)", true),
+            "declaredDefault" to Pair("execute({ perform() })", false),
+            "providedDeclared" to Pair("execute({ perform() }, Unit)", false),
+            "unused" to Pair("discard { perform() }", false),
+        )
+        val declaration = """
+            abstract class Hook {
+                open fun execute(action: () -> Unit, done: Unit = action()) {}
+                protected abstract fun perform()
+            }
+            fun discard(action: () -> Unit) {}
+            class Registry<T, H>(var handler: T? = null, var hook: H? = null)
+        """.trimIndent()
+        val fixtures = cases.entries.joinToString("\n") { (callback, case) ->
+            val (call, overrides) = case
+            val type = "Hook" + callback.replaceFirstChar { it.uppercase() }
+            val override = if (overrides) "final override fun execute(block: () -> Unit, result: Unit) {}" else ""
+            """
+            abstract class $type : Hook() {
+                $override
+                fun enter() { $call }
+            }
+            fun example$callback() = Registry<(MutableList<Int>) -> Unit, $type>().apply {
+                hook = object : $type() {
+                    override fun perform() { handler = { $callback: MutableList<Int> -> $callback.clear() } }
+                }
+            }
+            """.trimIndent()
+        }
+        names("$declaration\n$fixtures") shouldBe listOf("inheritedDefault", "declaredDefault")
+    }
+
+    @Test
+    fun `dispatches property callbacks on the instance that supplied the value`() {
+        val cases = linkedMapOf(
+            "implicitSelf" to "action(Unit)",
+            "explicitSelf" to "this.action(Unit)",
+            "aliasedSelf" to "val callback = this.forwarded; callback(Unit)",
+            "explicitOther" to "val other = CLASS(); other.action(Unit)",
+            "aliasedOther" to "val other = CLASS(); val callback = other.forwarded; callback(Unit)",
+            "possibleOther" to "other.action(Unit)",
+            "scheduledSelf" to "sequenceOf(Unit).onEach(this.action).toList()",
+            "scheduledOther" to "val distinct = CLASS(); sequenceOf(Unit).onEach(distinct.action).toList()",
+            "scopedSelf" to "with(this) { action(Unit) }",
+            "scopedOther" to "with(CLASS()) { action(Unit) }",
+        )
+        val setup = "class Registry<T, H>(var handler: T? = null, var hook: H? = null)"
+        val fixtures = cases.entries.joinToString("\n") { (callback, expression) ->
+            val type = "Hook" + callback.replaceFirstChar { it.uppercase() }
+            val body = expression.replace("CLASS", type)
+            """
+            open class $type {
+                private val action: (Unit) -> Unit = { perform() }
+                private val forwarded = action
+                protected open fun perform() {}
+                fun enter(other: $type) { $body }
+            }
+            fun example$callback() = Registry<(MutableList<Int>) -> Unit, $type>().apply {
+                hook = object : $type() {
+                    override fun perform() { handler = { $callback: MutableList<Int> -> $callback.clear() } }
+                }
+            }
+            """.trimIndent()
+        }
+        names("$setup\n$fixtures") shouldBe listOf(
+            "implicitSelf", "explicitSelf", "aliasedSelf", "possibleOther", "scheduledSelf", "scopedSelf",
+        )
+    }
+
     private fun names(code: String): List<String?> =
         AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true")).compileAndLintWithContext(env, code)
             .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }

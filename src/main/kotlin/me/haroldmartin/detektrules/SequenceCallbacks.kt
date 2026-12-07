@@ -578,7 +578,7 @@ internal class SequenceCallbacks(
                 body = target.body,
                 isConsumedResult = true,
                 input = parameter?.let { CallbackInput(it) },
-                reference = target.reference,
+                origin = target.origin,
             ),
             outputs.ifEmpty { listOf(Output.Unknown) }.toSet(),
         )
