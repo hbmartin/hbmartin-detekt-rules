@@ -251,10 +251,20 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
         input: CallbackInput?,
         call: ResolvedCall<*>,
         type: KotlinType,
-    ): Boolean = if (input == null) {
-        referenceSlotMayAlias(call, slot = 0, type)
-    } else {
-        input.expression.mayAlias(this, type)
+    ): Boolean {
+        val dispatch = input?.dispatchReceiver
+        return when {
+            dispatch != null -> {
+                dispatch.expressions.any { it.mayAlias(this, type) } ||
+                    dispatch.isUnknown && receiver.isCompatibleWith(type)
+            }
+            input == null -> {
+                referenceSlotMayAlias(call, slot = 0, type)
+            }
+            else -> {
+                input.expression.mayAlias(this, type)
+            }
+        }
     }
 
     private fun Invocation.referenceAliases(

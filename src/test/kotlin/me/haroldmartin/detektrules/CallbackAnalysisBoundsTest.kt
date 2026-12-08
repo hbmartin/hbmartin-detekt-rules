@@ -113,6 +113,39 @@ internal class CallbackAnalysisBoundsTest(private val env: KotlinCoreEnvironment
     }
 
     @Test
+    fun `widens deep distinct captures while keeping callback targets`() {
+        val code = buildString {
+            appendLine("class CaptureChain {")
+            appendLine("    private val next get() = this")
+            appendLine("    private val callback0: () -> Unit = { observe() }")
+            appendLine("    private fun observe() {}")
+            (1..400).forEach { depth ->
+                val previous = depth - 1
+                appendLine("    private val callback$depth: () -> Unit = next.callback$previous")
+            }
+            appendLine("    private val shortRoot = next.callback64")
+            appendLine("    private val longRoot = next.callback400")
+            appendLine("}")
+        }
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        val sources = CallbackSources(context, CallbackSchedules(), hasHookOrigins = true) {
+            it.stableInitializer(context)?.let(::listOf)
+        }
+        val roots = file.collectDescendantsOfType<KtProperty>()
+            .filter { it.name in setOf("shortRoot", "longRoot") }
+            .associate { it.name to checkNotNull(it.initializer) }
+        val short = sources.targets(roots.getValue("shortRoot")).targets.single()
+        short.body.text shouldBe "{ observe() }"
+        short.origin?.propertyReads?.size shouldBe 65
+        short.origin?.unknownPropertyReceivers.orEmpty() shouldBe emptySet()
+        val long = sources.targets(roots.getValue("longRoot")).targets.single()
+        long.body.text shouldBe "{ observe() }"
+        (long.origin?.propertyReads.orEmpty().size <= 256) shouldBe true
+        long.origin?.unknownPropertyReceivers.orEmpty().map { it.name.asString() } shouldBe listOf("CaptureChain")
+    }
+
+    @Test
     fun `leaves widened collection exits reachable in either traversal order`() {
         val alternatives = (1..270).joinToString(", ") { "{}" }
         listOf("element, member.value", "member.value, element").forEach { elements ->

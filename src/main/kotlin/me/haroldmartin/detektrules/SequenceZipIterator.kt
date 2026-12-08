@@ -697,7 +697,7 @@ internal class SequenceZipIterator(
 
     private fun ProbeBuffer.finish(cursor: Cursor): List<Probe> = if (isFull) cursor.widenedProbes() else options()
 
-    private data class StageOutcome(val next: Ready, val isSelection: Boolean = false, val isAccepted: Boolean? = true)
+    private data class StageOutcome(val next: Ready, val isLookahead: Boolean = false, val isAccepted: Boolean? = true)
 
     private class StageProbes {
         val paths = ProbeBuffer()
@@ -744,7 +744,7 @@ internal class SequenceZipIterator(
         }
     }
 
-    private fun StageOutcome.asProbe(checked: Probe): Probe = if (isSelection) {
+    private fun StageOutcome.asProbe(checked: Probe): Probe = if (isLookahead) {
         Probe(
             ready = next.copy(effects = CallbackSchedule.Skip),
             effects = schedules.chain(checked.effects, next.effects),
@@ -817,7 +817,7 @@ internal class SequenceZipIterator(
         val after = follow(next.after, seen = present)
         val isAccepted = key?.let { it !in seen }
         val advanced = next.copy(after = after, effects = advance)
-        return StageOutcome(advanced, isSelection = true, isAccepted = isAccepted)
+        return StageOutcome(advanced, isLookahead = true, isAccepted = isAccepted)
     }
 
     private fun Cursor.Staged.minusOutcome(step: Step.Minus, next: Ready): StageOutcome {
@@ -826,7 +826,7 @@ internal class SequenceZipIterator(
         val isAccepted = isPresent?.let { !it || step.isSingle && key in seen }
         val removed = seen + listOfNotNull(key.takeIf { isPresent == true })
         val after = follow(next.after, seen = removed)
-        return StageOutcome(next.copy(after = after), isSelection = true, isAccepted = isAccepted)
+        return StageOutcome(next.copy(after = after), isLookahead = true, isAccepted = isAccepted)
     }
 
     private fun ZipValue.indexed(): ZipValue =
@@ -839,8 +839,10 @@ internal class SequenceZipIterator(
         step: Step.Transform,
     ): Sequence<StageOutcome> = if (cursor.isSeeded) {
         transformOutcomes(cursor = cursor, next = next, following = following, step = step)
+            .map { it.copy(isLookahead = true) }
     } else {
-        sequenceOf(StageOutcome(next.copy(after = cursor.follow(next.after, isSeeded = true))))
+        val seed = next.copy(after = cursor.follow(next.after, isSeeded = true))
+        sequenceOf(StageOutcome(seed, isLookahead = true))
     }
 
     private fun transformOutcomes(
@@ -1014,25 +1016,38 @@ internal class SequenceZipIterator(
     private fun describeStage(cursor: Cursor.Staged, source: PullSummary): PullSummary {
         val value = source.value ?: return source
         val initial = stagePhases(cursor = cursor, source = source, value = value, check = source.check)
-        val steady = if (source.check == source.repeatCheck) {
+        val repeated = cursor.afterSeed(source.maximum)
+        val steady = if (repeated === cursor && source.check == source.repeatCheck) {
             initial
         } else {
-            stagePhases(cursor = cursor, source = source, value = value, check = source.repeatCheck)
+            stagePhases(cursor = repeated, source = source, value = value, check = source.repeatCheck)
         }
-        val output = steady.ready.value()
+        val output = if (repeated === cursor) {
+            steady.ready.value()
+        } else {
+            listOfNotNull(initial.ready.value(), steady.ready.value())
+                .takeIf { it.isNotEmpty() }
+                ?.summarizeValues()
+        }
         val rejected = schedules.choice(steady.rejected)
         val hasMandatoryRejection = output == null && cursor.source.hasMandatorySingleton()
         val loop = if (hasMandatoryRejection) rejected else schedules.repeat(rejected)
         val repeatCheck = schedules.chain(loop, schedules.choice(steady.ready.checks))
         val repeatStop = source.repeatStop?.let { schedules.chain(loop, it) }
-        val (check, stop) = if (initial === steady && source.stop == source.repeatStop) {
-            repeatCheck to repeatStop
-        } else {
-            val firstRejection = schedules.choice(initial.rejected)
-            val ready = schedules.choice(initial.ready.checks)
-            val proceeded = schedules.chain(firstRejection, repeatCheck)
-            val stopped = repeatStop?.let { schedules.chain(firstRejection, it) }
-            schedules.choice(listOf(ready, proceeded)) to joinedEffects(listOfNotNull(source.stop, stopped))
+        val (check, stop) = when {
+            initial === steady && source.stop == source.repeatStop -> {
+                repeatCheck to repeatStop
+            }
+            repeated !== cursor -> {
+                schedules.choice(initial.ready.checks) to source.stop
+            }
+            else -> {
+                val firstRejection = schedules.choice(initial.rejected)
+                val ready = schedules.choice(initial.ready.checks)
+                val proceeded = schedules.chain(firstRejection, repeatCheck)
+                val stopped = repeatStop?.let { schedules.chain(firstRejection, it) }
+                schedules.choice(listOf(ready, proceeded)) to joinedEffects(listOfNotNull(source.stop, stopped))
+            }
         }
         val (maximum, exhausted) = cursor.stageLimit(source, hasOutput = output != null, stop = stop)
         return PullSummary(
@@ -1046,6 +1061,13 @@ internal class SequenceZipIterator(
             repeatStop = repeatStop,
         )
     }
+
+    private fun Cursor.Staged.afterSeed(maximum: Int?): Cursor.Staged =
+        if (step is Step.RunningReduce && !isSeeded && maximum != 1) {
+            follow(source, isSeeded = true)
+        } else {
+            this
+        }
 
     private fun Cursor.hasMandatorySingleton(): Boolean {
         val values = this as? Cursor.Values ?: return false
@@ -1091,11 +1113,7 @@ internal class SequenceZipIterator(
         for (candidate in value.possibleValues()) {
             val isRepeatedKey = candidate.mayRepeatKey(duplicates)
             val next = Ready(candidate, cursor.source, source.advance)
-            val outcomes = stageOutcomes(cursor, next)
-            val later = (cursor.step as? Step.RunningReduce)?.takeIf { !cursor.isSeeded && source.maximum != 1 }
-                ?.let { stageOutcomes(cursor.follow(cursor.source, isSeeded = true), next) }
-                .orEmpty()
-            for (outcome in outcomes + later) {
+            for (outcome in stageOutcomes(cursor, next)) {
                 val option = outcome.asProbe(checked)
                 phases.add(option, outcome.isAccepted)
                 if (isRepeatedKey) {

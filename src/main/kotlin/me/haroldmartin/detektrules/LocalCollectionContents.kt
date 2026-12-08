@@ -571,8 +571,10 @@ internal class LocalCollectionContents(
             caller: Point.After,
             fact: FlowFacts<Point, Fact>,
         ): CollectionContents? {
-            val evaluate = DeepRecursiveFunction<Invocation, CollectionContents?> { (node, value) ->
-                when (node) {
+            val replayed = ReplayMemo<Invocation, CollectionContents>()
+            val evaluate = DeepRecursiveFunction<Invocation, CollectionContents?> { invocation ->
+                val (node, value) = invocation
+                replayed[invocation] ?: when (node) {
                     CallbackSchedule.Skip -> {
                         value
                     }
@@ -589,16 +591,17 @@ internal class LocalCollectionContents(
                         val next = callRecursive(Invocation(node.before, value))
                         next?.let { callRecursive(Invocation(node.after, it)) }
                     }
-                    is CallbackSchedule.Repeat -> {
-                        var iteration = value
-                        do {
-                            val applied = callRecursive(Invocation(node.iteration, iteration))
-                            val next = applied?.join(iteration) ?: iteration
-                            val isStable = next == iteration
-                            iteration = next
-                        } while (!isStable)
-                        iteration
+                    is CallbackSchedule.Replay -> {
+                        replayed.enable()
+                        callRecursive(Invocation(node.exact, value))
                     }
+                    is CallbackSchedule.Repeat -> {
+                        value.repeatToFixpoint(node.maximum) { iteration ->
+                            callRecursive(Invocation(node.iteration, iteration))?.join(iteration) ?: iteration
+                        }
+                    }
+                }.also { result ->
+                    if (result != null) replayed.remember(invocation, result)
                 }
             }
             return evaluate(Invocation(schedule, input))

@@ -85,6 +85,14 @@ internal class LocalCallbackSites(
         entries = entries,
         escapes = escapeSites,
         calls = calls,
+        registrationSchedule = { instruction, target, read ->
+            contextualSchedule(
+                instruction = instruction,
+                unknownDefinition = { if (it == target) read.hasUnknown else hasUnknownDefinition(it) },
+            ) { reference ->
+                read.values.takeIf { reference == target }
+            }
+        },
         earlierWrites = { writes -> earlierWrites(root, writes) },
     )
 
@@ -141,6 +149,7 @@ internal class LocalCallbackSites(
     @Suppress("NoCallbacksInFunctions")
     fun contextualSchedule(
         instruction: Instruction,
+        unknownDefinition: (KtNameReferenceExpression) -> Boolean = hasUnknownDefinition,
         override: (KtNameReferenceExpression) -> Collection<KtExpression>?,
     ): CallbackSchedule<Pseudocode>? {
         val site = instruction as? CallInstruction ?: return calls[instruction]
@@ -152,7 +161,7 @@ internal class LocalCallbackSites(
                 bindingContext = context,
                 schedules = sourceSchedules,
                 collectionContents = collectionContents,
-                hasUnknownDefinition = hasUnknownDefinition,
+                hasUnknownDefinition = unknownDefinition,
             ) { read ->
                 override(read) ?: definitions(read)
             }
@@ -284,7 +293,12 @@ private fun CallbackSchedules<Pseudocode>.invocations(
                         callRecursive(InvocationPath(node.after, chain(before, node.before), after))
                     }
                     is CallbackSchedule.Repeat -> {
-                        callRecursive(InvocationPath(node.iteration, chain(before, node), chain(node, after)))
+                        val other = node.maximum?.let { boundedRepeat(node.iteration, it - 1) } ?: node
+                        callRecursive(InvocationPath(node.iteration, chain(before, other), chain(other, after)))
+                    }
+                    is CallbackSchedule.Replay -> {
+                        val other = boundedRepeat(node.iteration, node.maximum - 1)
+                        callRecursive(InvocationPath(node.iteration, chain(before, other), chain(other, after)))
                     }
                     CallbackSchedule.Skip, CallbackSchedule.Pending -> {
                         // A terminal node has no invocations to index.

@@ -15,13 +15,16 @@ import org.jetbrains.kotlin.contracts.description.EventOccurrencesRange
 import org.jetbrains.kotlin.descriptors.CallableDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
+import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtAnonymousInitializer
 import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtLambdaExpression
@@ -29,10 +32,13 @@ import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtSafeQualifiedExpression
+import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
+import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
+import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import java.util.IdentityHashMap
 
 // Build K1's control flow only when a mutable reference or a conditional check needs it.
@@ -46,6 +52,9 @@ internal class LocalControlFlow(
     @Suppress("AvoidMutableCollections")
     private val referenceWrites = IdentityHashMap<KtNameReferenceExpression, Set<KtExpression>>()
 
+    @Suppress("AvoidMutableCollections")
+    private val savedCalls = IdentityHashMap<KtFile, Map<KtFunctionLiteral, List<KtCallExpression>>>()
+
     fun reachingWrites(reference: KtNameReferenceExpression, variable: VariableDescriptor): Set<KtExpression> =
         referenceWrites.getOrPut(reference) {
             bodyFor(reference)?.reachingWrites(reference, variable.original).orEmpty()
@@ -53,11 +62,43 @@ internal class LocalControlFlow(
 
     fun collectionContents(query: CollectionQuery): CollectionContents? = bodyFor(query.use)?.collectionContents(query)
 
-    fun registrationRead(read: KtNameReferenceExpression): RegistrationRead? {
+    fun registrationRead(read: KtNameReferenceExpression, invocation: KtCallExpression? = null): RegistrationRead? {
         val access = read.propertyAccess(context)
         val property = access?.resultingDescriptor as? PropertyDescriptor
-        val receiver = access?.dispatchReceiver?.scopeLiteral(context)
-        return if (property?.isVar == true && receiver != null) bodyFor(read)?.registrationRead(read) else null
+        val receiver = access?.dispatchReceiver?.scopeLiteral(context) ?: return null
+        return when {
+            property?.isVar != true -> null
+            invocation != null -> bodyFor(invocation)?.registrationRead(read, invocation)
+            else -> ordinaryRegistrationRead(read, receiver)
+        }
+    }
+
+    private fun ordinaryRegistrationRead(
+        read: KtNameReferenceExpression,
+        receiver: KtFunctionLiteral,
+    ): RegistrationRead? {
+        val owner = receiver.registrationScope(context)
+        val isSaved = (owner.parent as? KtLambdaExpression)?.argumentCall() == null
+        val saved = owner.takeIf { isSaved }?.let { savedRegistrationRead(read, it) }
+        return saved ?: bodyFor(read)?.registrationRead(read)
+    }
+
+    private fun savedRegistrationRead(read: KtNameReferenceExpression, receiver: KtFunctionLiteral): RegistrationRead? {
+        val calls = savedCalls.getOrPut(read.containingKtFile) {
+            read.containingKtFile.collectDescendantsOfType<KtCallExpression>().mapNotNull { call ->
+                call.getResolvedCall(context)?.savedReceiverBlock(context)?.let { it to call }
+            }.groupBy({ it.first }, { it.second })
+        }[receiver].orEmpty()
+        val values = calls.take(MAX_REGISTRATION_RECEIVER_CONTEXTS)
+            .mapNotNull { bodyFor(it)?.registrationRead(read, it) }
+        val property = receiver.parent?.parent as? KtProperty
+        val isExposed = property != null && !property.isLocal && !property.hasModifier(KtTokens.PRIVATE_KEYWORD)
+        return values.takeIf { it.isNotEmpty() }?.let { reads ->
+            RegistrationRead(
+                values = reads.flatMap { it.values }.toSet(),
+                hasUnknown = isExposed || reads.size != calls.size || reads.any { it.hasUnknown },
+            )
+        }
     }
 
     fun evaluatesBefore(check: KtElement, use: KtElement, elvis: KtBinaryExpression): Boolean =
@@ -121,7 +162,8 @@ internal class LocalControlFlow(
 
         fun collectionContents(query: CollectionQuery): CollectionContents? = analysis.collectionContents(query)
 
-        fun registrationRead(read: KtNameReferenceExpression): RegistrationRead? = analysis.registrationRead(read)
+        fun registrationRead(read: KtNameReferenceExpression, invocation: KtCallExpression? = null): RegistrationRead? =
+            analysis.registrationRead(read, invocation)
 
         private inner class Analysis(val sites: LocalCallbackSites?) {
             private val collections by lazy(LazyThreadSafetyMode.NONE) {
@@ -144,8 +186,14 @@ internal class LocalControlFlow(
             @Suppress("AvoidMutableCollections")
             private val registrationReads = IdentityHashMap<KtNameReferenceExpression, RegistrationRead?>()
 
-            fun registrationRead(read: KtNameReferenceExpression): RegistrationRead? =
+            fun registrationRead(
+                read: KtNameReferenceExpression,
+                invocation: KtCallExpression? = null,
+            ): RegistrationRead? = if (invocation == null) {
                 registrationReads.getOrPut(read) { sites?.run { registrations.targetReadAt(read) } }
+            } else {
+                sites?.run { registrations.targetReadAt(read, invocation) }
+            }
 
             fun hasUnknownDefinition(read: KtNameReferenceExpression): Boolean =
                 registrationRead(read)?.hasUnknown == true
@@ -260,7 +308,8 @@ private fun Pseudocode.bodies(
             if (add(body)) {
                 body.localDeclarations.forEach { callRecursive(it.body) }
                 val savedBlocks = body.instructions.filterIsInstance<CallInstruction>()
-                    .mapNotNull { it.savedReceiverBlock(context) }
+                    .filter { it.resolvedCall.extensionReceiver?.scopeLiteral(context) != null }
+                    .mapNotNull { it.resolvedCall.savedReceiverBlock(context) }
                     .distinct()
                 for (block in savedBlocks) {
                     if (!body.correspondingElement.isAncestor(block, strict = false) &&
@@ -275,11 +324,9 @@ private fun Pseudocode.bodies(
     }
 }
 
-private fun CallInstruction.savedReceiverBlock(context: BindingContext): KtFunctionLiteral? {
-    val call = resolvedCall
-    val receiver = call.extensionReceiver?.scopeLiteral(context)
-    if (receiver == null || call.callbackName !in IMPLICIT_RECEIVER_SCOPES) return null
-    val value = call.argumentAt(0)
+internal fun ResolvedCall<*>.savedReceiverBlock(context: BindingContext): KtFunctionLiteral? {
+    if (extensionReceiver == null || callbackName !in IMPLICIT_RECEIVER_SCOPES) return null
+    val value = argumentAt(0)
     val block = KtPsiUtil.deparenthesize(value?.stableOrigin(context)) as? KtLambdaExpression
     return block?.functionLiteral
 }

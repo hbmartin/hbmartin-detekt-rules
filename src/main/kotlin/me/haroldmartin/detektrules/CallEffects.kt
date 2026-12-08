@@ -16,7 +16,7 @@ internal class CallEffects(
 
     private data class Step(val schedule: CallbackSchedule<Pseudocode>, val input: Flow)
 
-    @Suppress("AvoidMutableCollections", "AvoidVarsExceptWithDelegate")
+    @Suppress("AvoidMutableCollections")
     fun apply(schedule: CallbackSchedule<Pseudocode>, variable: CallableDescriptor, bindings: Bindings): WriteEffect {
         val results = mutableMapOf<Step, Flow>()
         val walk = DeepRecursiveFunction<Step, Flow> { step ->
@@ -38,14 +38,13 @@ internal class CallEffects(
                     val before = callRecursive(Step(node.before, input))
                     callRecursive(Step(node.after, before))
                 }
+                is CallbackSchedule.Replay -> {
+                    callRecursive(Step(node.exact, input))
+                }
                 is CallbackSchedule.Repeat -> {
-                    var current = input
-                    do {
-                        val next = current.join(callRecursive(Step(node.iteration, current)))
-                        val isStable = next == current
-                        current = next
-                    } while (!isStable)
-                    current
+                    input.repeatToFixpoint(node.maximum) { iteration ->
+                        iteration.join(callRecursive(Step(node.iteration, iteration)))
+                    }
                 }
             }.also { results[step] = it }
         }

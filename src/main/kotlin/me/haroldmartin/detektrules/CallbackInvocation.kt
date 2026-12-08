@@ -120,6 +120,7 @@ internal fun ResolvedCall<*>.streamReceiver(context: BindingContext): KtExpressi
 internal fun ResolvedCall<*>.destinationInput(context: BindingContext): KtExpression? = streamReceiver(context)
 
 private const val MAX_ADDITIONAL_HOOK_ORIGINS = 256
+private const val MAX_HOOK_CAPTURE_DEPTH = 256
 
 internal val IMPLICIT_RECEIVER_SCOPES = setOf("kotlin.apply", "kotlin.run", "kotlin.runCatching")
 
@@ -457,7 +458,12 @@ internal class CallbackSources(
 
     // Trailing captures of uncertain owners cannot refine the result or influence a later preserved capture.
     private fun Lookup.withWidenedOwners(owners: Set<ClassDescriptor>): Lookup {
-        val retained = propertyReads.dropLastWhile { it.memberInitializerOwner(bindingContext)?.original in owners }
+        val last = propertyReads.lastOrNull()?.memberInitializerOwner(bindingContext)?.original
+        val retained = if (last in owners) {
+            propertyReads.dropLastWhile { it.memberInitializerOwner(bindingContext)?.original in owners }
+        } else {
+            propertyReads
+        }
         return copy(propertyReads = retained, collections = emptySet(), uncertainOwners = owners)
     }
 
@@ -469,8 +475,7 @@ internal class CallbackSources(
                 this
             }
             uncertainOwners != null -> {
-                val owner = read.memberInitializerOwner(bindingContext)?.original
-                withWidenedOwners(uncertainOwners + listOfNotNull(owner))
+                widenCapture(read)
             }
             read in propertyReads -> {
                 null
@@ -478,9 +483,23 @@ internal class CallbackSources(
             read.usesCapturedReceiver(propertyReads.lastOrNull()) -> {
                 this
             }
+            propertyReads.size >= MAX_HOOK_CAPTURE_DEPTH -> {
+                widenCapture(read)
+            }
             else -> {
                 copy(propertyReads = propertyReads + read)
             }
+        }
+    }
+
+    // Distinct sites do not spend the alternate-origin budget, so cap their retained capture history separately.
+    private fun Lookup.widenCapture(read: KtNameReferenceExpression): Lookup {
+        val owner = read.memberInitializerOwner(bindingContext)?.original
+        val owners = uncertainOwners.orEmpty()
+        return if (uncertainOwners != null && (owner == null || owner in owners)) {
+            this
+        } else {
+            withWidenedOwners(owners + listOfNotNull(owner))
         }
     }
 

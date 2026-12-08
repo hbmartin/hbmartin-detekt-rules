@@ -114,6 +114,7 @@ internal class SequenceCallbacks(
         val target: CallbackTarget,
         val parameters: List<ValueParameterDescriptor?>,
         val results: Set<KtExpression>,
+        val hasUnboundDispatchReceiver: Boolean,
     )
 
     internal data class PredicateResult(val expression: KtExpression, val input: VariableDescriptor?)
@@ -461,6 +462,7 @@ internal class SequenceCallbacks(
                 target = target,
                 parameters = (0..1).map { target.parameter(it, context) },
                 results = declaration?.resultExpressions(context).orEmpty().flatMap(::outputExpressions).toSet(),
+                hasUnboundDispatchReceiver = target.hasUnboundDispatchReceiver(context),
             )
         }
         return Step.ZipTransform(alternatives.toSet(), targets.hasUnknown)
@@ -1051,8 +1053,11 @@ private suspend fun DeepRecursiveScope<PrefixRead, ExactPrefix?>.readPrefix(quer
         is Producer.Snapshot -> {
             callRecursive(PrefixRead(producer.upstream, left))
         }
+        is Producer.Stage -> {
+            if (producer.step is Step.Capture) callRecursive(PrefixRead(producer.upstream, left)) else null
+        }
         is Producer.Alternatives, is Producer.Buffer, is Producer.Cyclic,
-        is Producer.Prefetch, is Producer.Stage, is Producer.Zipped, Producer.Unknown,
+        is Producer.Prefetch, is Producer.Zipped, Producer.Unknown,
         -> {
             null
         }

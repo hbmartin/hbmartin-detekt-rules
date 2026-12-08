@@ -43,27 +43,52 @@ private data class Remaining(val minimum: Int, val maximum: Int?) {
 }
 
 private data class Window(
-    val open: List<List<KtExpression?>> = emptyList(),
+    val open: List<List<GroupMember>> = emptyList(),
     val untilStart: Int = 0,
-    val candidates: Set<KtExpression?>? = null,
+    val candidates: Set<GroupMember>? = null,
 )
 
-private fun Window.possibleMembers(): Set<KtExpression?> = candidates ?: open.flatten().toSet()
+private fun Window.possibleMembers(): Set<GroupMember> = candidates ?: open.flatten().toSet()
 
-private fun Window.advance(size: Int, stride: Int, value: KtExpression?): WindowAdvance {
-    val opened = open + listOfNotNull(emptyList<KtExpression?>().takeIf { untilStart == 0 })
-    val grown = opened.map { it + value }
+private fun Window.advance(size: Int, stride: Int, member: GroupMember): WindowAdvance {
+    val opened = open + listOfNotNull(emptyList<GroupMember>().takeIf { untilStart == 0 })
+    val grown = opened.map { it + member }
     val ready = grown.firstOrNull()?.takeIf { it.size == size }
     val nextStart = if (untilStart == 0) stride - 1 else untilStart - 1
     return WindowAdvance(Window(grown.drop(if (ready == null) 0 else 1), nextStart), ready)
 }
 
-private data class WindowAdvance(val pending: Window, val ready: List<KtExpression?>?)
+private data class WindowAdvance(val pending: Window, val ready: List<GroupMember>?)
+
+private data class GroupMember(
+    val expression: KtExpression?,
+    // Window members own their origins. Other wrappers retain origins on the request.
+    val origins: SequenceOrigins? = null,
+)
+
+private fun GroupMember.capture(read: KtNameReferenceExpression): GroupMember {
+    val value = expression
+    return if (value == null || origins == null) this else copy(origins = origins.capture(read, setOf(value)))
+}
+
+private fun GroupMember.asElement(groupOrigins: SequenceOrigins): Element {
+    val value = expression
+    val source = origins ?: value?.let(groupOrigins::forValue)
+        ?: SequenceOrigins(unresolvedInputs = groupOrigins.unresolvedMembers)
+    return Element(value, isSpread = value == null, origins = source)
+}
+
 private data class GroupMembers(
-    val elements: List<KtExpression?>,
+    val positions: List<GroupMember>,
     val isExact: Boolean,
     val zipValue: ZipValue? = null,
 )
+
+private val GroupMembers.expressions get() = positions.mapNotNull(GroupMember::expression)
+
+private fun GroupMembers.windowOrigins(): SequenceOrigins = positions.fold(SequenceOrigins.EMPTY) { collected, member ->
+    collected + (member.origins?.asMembers() ?: SequenceOrigins.EMPTY)
+}
 
 private data class Iteration(
     val hasEffects: Boolean = true,
@@ -98,6 +123,8 @@ private sealed interface Request {
         val demand: Demand,
     ) : Request
 
+    data class Replay(val request: Repeated, val count: Int, val steps: ReplaySteps?) : Request
+
     data class RepeatFrontier(val request: Repeated, val live: Paths, val finished: Paths) : Request
 
     data class Repeated(
@@ -111,6 +138,11 @@ private sealed interface Request {
         val pairs: List<ZipValue> = emptyList(),
         val origins: SequenceOrigins = SequenceOrigins.EMPTY,
     ) : Request
+}
+
+@Suppress("AvoidMutableCollections")
+private class ReplaySteps {
+    val iterations = linkedSetOf<SequenceSchedule>()
 }
 
 // Paths with the same demand share future iteration.
@@ -194,6 +226,7 @@ internal class SequenceScheduleCompiler private constructor(
                     is Request.Emit -> emit(request)
                     is Request.Finish -> finish(request)
                     is Request.Repeated -> repeat(request)
+                    is Request.Replay -> replay(request)
                     is Request.RepeatFrontier -> repeatFrontier(request)
                 }
                 if (cutoffs == before) compiled[request] = result
@@ -332,9 +365,11 @@ internal class SequenceScheduleCompiler private constructor(
         producer: Producer.Zipped,
         request: Request.Consume,
     ): Paths = if (request.iteration.isUnordered && !request.iteration.hasEffects) {
+        val maximum = zipIterator(request.iteration.isExhaustive).maximum(producer)
         val candidates = zipSummary(producer, null, effects = false).pairs
         val unordered = request.repeating(emptyList()).copy(pairs = candidates)
-        complete(callRecursive(unordered), request)
+        val paths = if (maximum == null) callRecursive(unordered) else replayBounded(unordered, maximum)
+        complete(paths, request)
     } else {
         zip(producer, request)
     }
@@ -575,7 +610,7 @@ internal class SequenceScheduleCompiler private constructor(
     )
 
     private fun ZipValue.group(): GroupMembers =
-        GroupMembers(nested.toList(), isExact = pair.isNotEmpty(), zipValue = this)
+        GroupMembers(nested.map { GroupMember(it) }, isExact = pair.isNotEmpty(), zipValue = this)
 
     private fun Request.Emit.withZipValue(value: ZipValue): Request.Emit = copy(
         value = value.expression,
@@ -750,6 +785,79 @@ internal class SequenceScheduleCompiler private constructor(
             }
         }
 
+    private suspend fun DeepRecursiveScope<Request, Paths>.replayBounded(
+        request: Request.Repeated,
+        maximum: Int,
+    ): Paths {
+        val steps = if (maximum > MAX_EXACT_UNKNOWN_COUNT) ReplaySteps() else null
+        val paths = callRecursive(Request.Replay(request, maximum, steps))
+        if (steps == null) return paths
+        val one = schedules.choice(steps.iterations)
+        return paths.mapValues { (_, exact) ->
+            val invoked = exact.invocations()
+            if (invoked.isEmpty() || exact is CallbackSchedule.Repeat) {
+                exact
+            } else {
+                val iteration = schedules.map(one) { invocation ->
+                    if (invocation in invoked) invocation else CallbackSchedule.Skip
+                }
+                schedules.replay(exact, iteration, maximum)
+            }
+        }
+    }
+
+    // Divide the available positions into reusable segments. Even a rejected pair spends
+    // one position, so its callbacks cannot repeat after the buffered input is exhausted.
+    private suspend fun DeepRecursiveScope<Request, Paths>.replay(request: Request.Replay): Paths {
+        val (repeated, count) = request
+        val demand = repeated.demand
+        if (count == 0 || demand.isSatisfied || repeated.pairs.isEmpty()) return pass(demand)
+        val one = replayEmission(repeated, request.steps)
+        return when {
+            one.keys.all { it == demand } -> {
+                val stationary = one[demand] ?: CallbackSchedule.Skip
+                mapOf(demand to schedules.boundedRepeat(stationary, count))
+            }
+            count <= MAX_TRACKED_POSITIONS -> {
+                replayFrontier(request, one)
+            }
+            else -> {
+                val firstCount = count / 2
+                val first = callRecursive(request.copy(count = firstCount))
+                val paths = first.map { (remaining, schedule) ->
+                    val next = repeated.copy(demand = remaining)
+                    callRecursive(request.copy(request = next, count = count - firstCount)).prepend(schedule)
+                }
+                merge(paths, joinUnorderedWindows = true)
+            }
+        }
+    }
+
+    @Suppress("AvoidVarsExceptWithDelegate")
+    private suspend fun DeepRecursiveScope<Request, Paths>.replayFrontier(
+        request: Request.Replay,
+        first: Paths,
+    ): Paths {
+        val (repeated, count, steps) = request
+        var frontier = merge(listOf(pass(repeated.demand), first), joinUnorderedWindows = true)
+        repeat(count - 1) {
+            val advanced = frontier.filterKeys { demand -> !demand.isSatisfied }.map { (demand, before) ->
+                replayEmission(repeated.copy(demand = demand), steps).prepend(before)
+            }
+            frontier = merge(listOf(frontier) + advanced, joinUnorderedWindows = true)
+        }
+        return frontier
+    }
+
+    private suspend fun DeepRecursiveScope<Request, Paths>.replayEmission(
+        request: Request.Repeated,
+        steps: ReplaySteps?,
+    ): Paths {
+        val paths = repeatedEmissions(request)
+        steps?.run { iterations.add(schedules.choice(paths.values)) }
+        return paths
+    }
+
     private suspend fun DeepRecursiveScope<Request, Paths>.repeat(request: Request.Repeated): Paths {
         val demand = request.demand
         val large = demand.remaining.filterValues { count ->
@@ -877,7 +985,7 @@ internal class SequenceScheduleCompiler private constructor(
                 minus(step, consumer, next)
             }
             is Step.Group -> {
-                group(step = step, consumer = consumer, next = next, value = value)
+                group(step = step, consumer = consumer, next = next)
             }
             Step.WithIndex -> {
                 callRecursive(next.indexed())
@@ -915,13 +1023,14 @@ internal class SequenceScheduleCompiler private constructor(
     )
 
     private fun Request.Emit.indexed(): Request.Emit {
-        val group = members ?: GroupMembers(listOf(value), isExact = true)
+        val group = members ?: GroupMembers(listOf(GroupMember(value)), isExact = true)
         return withGroup(group, demand).copy(origins = origins.asMembers())
     }
 
     private fun Request.Emit.withCapture(read: KtNameReferenceExpression): Request.Emit {
-        val expressions = (members?.elements.orEmpty() + value).filterNotNull().toSet()
-        return copy(origins = origins.capture(read, expressions))
+        val expressions = (members?.expressions.orEmpty() + listOfNotNull(value)).toSet()
+        val captured = members?.run { copy(positions = positions.map { it.capture(read) }) }
+        return copy(members = captured, origins = origins.capture(read, expressions))
     }
 
     private fun terminalPredicate(step: Step.Find, consumer: Consumer, input: Request.Emit): Paths {
@@ -955,7 +1064,7 @@ internal class SequenceScheduleCompiler private constructor(
 
     private fun collect(request: Request.Emit) {
         request.members?.zipValue?.takeIf { it.pair.isNotEmpty() }?.let { collectedPairs?.add(it) }
-        val members = request.members?.elements.orEmpty().filterNotNull()
+        val members = request.members?.expressions.orEmpty()
         nestedValues.addAll(members)
         unresolvedInputs.addAll(request.origins.unresolvedInputs)
         unresolvedMembers.addAll(request.origins.unresolvedMembers)
@@ -1094,7 +1203,8 @@ internal class SequenceScheduleCompiler private constructor(
             operand.candidates.takeIf { it.isNotEmpty() }?.let { parameter to it }
         }.toMap()
         val binding = bindings.firstOrNull()
-        val input = if (binding == null && possible.isEmpty()) {
+        val dispatchReceiver = if (hasUnboundDispatchReceiver) operands.firstOrNull().receiverInput() else null
+        val input = if (binding == null && possible.isEmpty() && dispatchReceiver == null) {
             null
         } else {
             CallbackInput(
@@ -1102,6 +1212,7 @@ internal class SequenceScheduleCompiler private constructor(
                 expression = binding?.second,
                 additionalExpressions = bindings.drop(1).toMap(),
                 possibleExpressions = possible,
+                dispatchReceiver = dispatchReceiver,
             )
         }
         return schedules.invoke(
@@ -1109,6 +1220,14 @@ internal class SequenceScheduleCompiler private constructor(
             isConsumedResult = true,
             input = input,
             origin = target.origin,
+        )
+    }
+
+    private fun ZipValue?.receiverInput(): CallbackReceiverInput {
+        val expressions = this?.candidates.orEmpty() + listOfNotNull(this?.expression)
+        return CallbackReceiverInput(
+            expressions = expressions,
+            isUnknown = expressions.isEmpty() || this?.isUnresolved == true || this?.isOpaque == true,
         )
     }
 
@@ -1172,7 +1291,6 @@ internal class SequenceScheduleCompiler private constructor(
         step: Step.Group,
         consumer: Consumer,
         next: Request.Emit,
-        value: KtExpression?,
     ): Paths {
         val demand = next.demand
         val size = step.size
@@ -1181,21 +1299,43 @@ internal class SequenceScheduleCompiler private constructor(
         val boundedSize = size?.takeIf { it <= MAX_EXACT_UNKNOWN_COUNT }
         val isUnordered = next.iteration.isUnordered ||
             cursor.candidates != null
+        val member = next.windowMember()
         return if (isUnordered || boundedSize == null || stride == null) {
-            val candidates = cursor.possibleMembers() + value
+            val candidates = cursor.possibleMembers() + member
             val after = demand.copy(windows = demand.windows + (consumer to Window(candidates = candidates)))
-            val emitted = next.withGroup(GroupMembers(candidates.toList(), isExact = false), after)
+            val emitted = next.withWindow(GroupMembers(candidates.toList(), isExact = false), after)
             merge(listOf(pass(after), callRecursive(emitted)))
         } else {
-            val (pending, ready) = cursor.advance(boundedSize, stride, value)
+            val (pending, ready) = cursor.advance(boundedSize, stride, member)
             val after = demand.copy(windows = demand.windows + (consumer to pending))
             if (ready == null) {
                 pass(after)
             } else {
-                callRecursive(next.withGroup(GroupMembers(ready, isExact = true), after))
+                callRecursive(next.withWindow(GroupMembers(ready, isExact = true), after))
             }
         }
     }
+
+    private fun Request.Emit.windowMember(): GroupMember {
+        val expression = value
+        val source = when {
+            expression == null -> {
+                SequenceOrigins(unresolvedInputs = origins.unresolvedInputs + origins.unresolvedMembers)
+            }
+            hasElementOrigins -> {
+                // Record a direct origin explicitly so joining it with a captured origin keeps both.
+                val reads = origins.receiverReads[expression] ?: setOf(null)
+                SequenceOrigins(receiverReads = mapOf(expression to reads))
+            }
+            else -> {
+                SequenceOrigins.EMPTY
+            }
+        }
+        return GroupMember(expression, source)
+    }
+
+    private fun Request.Emit.withWindow(group: GroupMembers, after: Demand): Request.Emit =
+        withGroup(group, after).copy(origins = group.windowOrigins())
 
     private fun Request.Emit.withGroup(group: GroupMembers, after: Demand): Request.Emit =
         copy(value = null, isUnresolvedInput = false, members = group, demand = after)
@@ -1255,11 +1395,7 @@ internal class SequenceScheduleCompiler private constructor(
         val members = next.members
         if (members != null) {
             val grouped = Producer.Values(
-                elements = members.elements.map { expression ->
-                    val origins = expression?.let(next.origins::forValue)
-                        ?: SequenceOrigins(unresolvedInputs = next.origins.unresolvedMembers)
-                    Element(expression, isSpread = expression == null, origins = origins)
-                },
+                elements = members.positions.map { it.asElement(next.origins) },
                 isMutable = !members.isExact,
             )
             return callRecursive(nestedRequest(grouped, consumer, next))
@@ -1376,7 +1512,7 @@ private fun Element.sourceOrigins(): SequenceOrigins =
 private fun Request.Emit.withOpaqueMembers(known: Set<KtExpression>?): Request.Emit = if (known == null) {
     this
 } else {
-    copy(members = GroupMembers(known.toList(), isExact = false), isUnresolvedInput = false)
+    copy(members = GroupMembers(known.map { GroupMember(it) }, isExact = false), isUnresolvedInput = false)
 }
 
 private fun Request.Consume.mayRepeat(): Boolean =
@@ -1457,6 +1593,7 @@ private fun Request.Finish.pendingGroup(group: GroupMembers, consumer: Consumer?
             demand = demand,
             isUnresolvedInput = false,
             members = group,
+            origins = group.windowOrigins(),
         )
     } else {
         Request.Repeated(
@@ -1465,6 +1602,7 @@ private fun Request.Finish.pendingGroup(group: GroupMembers, consumer: Consumer?
             iteration = iteration,
             demand = demand,
             members = group,
+            origins = group.windowOrigins(),
         )
     }
 
