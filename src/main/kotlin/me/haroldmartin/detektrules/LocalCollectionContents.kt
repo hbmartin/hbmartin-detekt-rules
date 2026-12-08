@@ -45,6 +45,7 @@ internal data class CollectionContents(
     val hasUnknown: Boolean = false,
     val hasOpaqueOutput: Boolean = false,
     val nestedElements: Set<KtExpression> = emptySet(),
+    val origins: SequenceOrigins = SequenceOrigins.EMPTY,
 ) {
     companion object {
         fun ordered(elements: List<KtExpression>): CollectionContents =
@@ -63,6 +64,7 @@ private fun CollectionContents.join(other: CollectionContents): CollectionConten
         hasUnknown = hasUnknown || other.hasUnknown,
         hasOpaqueOutput = hasOpaqueOutput || other.hasOpaqueOutput,
         nestedElements = nestedElements + other.nestedElements,
+        origins = origins + other.origins,
     )
 }
 
@@ -85,6 +87,7 @@ private fun CollectionContents.insert(
         hasUnknown = hasUnknown || values.hasUnresolvedInput,
         hasOpaqueOutput = hasOpaqueOutput || values.hasUnknownOutput,
         nestedElements = nestedElements + values.nestedExpressions,
+        origins = origins + values.origins,
     )
 }
 
@@ -99,6 +102,7 @@ private fun CollectionContents.insertSet(
     val hasUnknownElements = hasUnknown || hasOpaqueOutput || values.hasUnknownElements
     return if (!hasUnknownElements && hasKnownKeys) {
         CollectionContents.ordered(candidates.orEmpty().distinctBy { it.sequenceKey(context) })
+            .copy(origins = origins + values.origins)
     } else {
         insert(values.copy(ordered = null), index = null, isIndexed = false)
     }
@@ -110,13 +114,14 @@ private fun CollectionContents.replace(index: Int?, value: KtExpression): Collec
         copy(elements = elements + value, ordered = null)
     } else {
         CollectionContents.ordered(exact.mapIndexed { position, old -> if (position == index) value else old })
+            .copy(origins = origins)
     }
 }
 
 private fun CollectionContents.removeAt(index: Int?): CollectionContents {
     val exact = ordered?.takeIf { index != null && index in it.indices }
     return exact?.let { values ->
-        CollectionContents.ordered(values.filterIndexed { position, _ -> position != index })
+        CollectionContents.ordered(values.filterIndexed { position, _ -> position != index }).copy(origins = origins)
     } ?: copy(ordered = null)
 }
 

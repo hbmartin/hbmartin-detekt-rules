@@ -199,6 +199,138 @@ internal class CallbackPublicationReviewTest(private val env: KotlinCoreEnvironm
     }
 
     @Test
+    fun `reads retained registrations after the owner finishes`() {
+        val reads = registrationReads(
+            """
+            class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }, var reader: () -> Unit = {})
+            fun retained() = Registry().apply {
+                writer = { replaced -> println(replaced) }
+                reader = { writer(0) }
+                writer = { retained -> println(retained) }
+            }
+            fun retainedOnOneBranch(flag: Boolean) = Registry().apply {
+                if (flag) {
+                    reader = { writer(0) }
+                    writer = { matchingPath -> println(matchingPath) }
+                } else {
+                    writer = { otherPath -> println(otherPath) }
+                }
+            }
+            fun called() = Registry().apply {
+                writer = { called -> println(called) }
+                writer(0)
+                writer = { tooLate -> println(tooLate) }
+            }
+            """,
+        )
+        reads.getValue("retained")?.parameterNames() shouldBe listOf("retained")
+        reads.getValue("retainedOnOneBranch")?.parameterNames() shouldBe listOf("matchingPath")
+        reads.getValue("called")?.parameterNames() shouldBe listOf("called")
+    }
+
+    @Test
+    fun `joins an activated writer without restoring overwritten synchronous values`() {
+        val reads = registrationReads(
+            """
+            class Registry(var writer: (Int) -> Unit = { initial -> println(initial) })
+            var saved: () -> Unit = {}
+            fun retain(block: () -> Unit) { saved = block }
+            fun trigger() { saved() }
+            fun active() = Registry().apply {
+                writer = { replaced -> println(replaced) }
+                retain { writer = { detached -> println(detached) } }
+                writer = { synchronous -> println(synchronous) }
+                trigger()
+                writer(0)
+            }
+            fun inactive() = Registry().apply {
+                writer = { synchronous -> println(synchronous) }
+                writer(0)
+                retain { writer = { tooLate -> println(tooLate) } }
+            }
+            """,
+        )
+        reads.getValue("active")?.parameterNames()?.toSet() shouldBe setOf("synchronous", "detached")
+        reads.getValue("inactive")?.parameterNames() shouldBe listOf("synchronous")
+    }
+
+    @Test
+    fun `models writes by saved and inline standard scope callbacks`() {
+        val reads = registrationReads(
+            """
+            class Registry(var writer: (Int) -> Unit = { initial -> println(initial) })
+            val sharedConfigure: Registry.() -> Unit = { writer = { fromShared -> println(fromShared) } }
+            fun externalApply() = Registry().apply {
+                writer = { replaced -> println(replaced) }
+                apply(sharedConfigure)
+                writer(0)
+            }
+            fun savedRun() = Registry().apply {
+                writer = { replaced -> println(replaced) }
+                val configure = { writer = { fromRun -> println(fromRun) } }
+                run(configure)
+                writer(0)
+            }
+            fun savedApply() = Registry().apply {
+                writer = { replaced -> println(replaced) }
+                val configure: Registry.() -> Unit = { writer = { fromApply -> println(fromApply) } }
+                apply(configure)
+                writer(0)
+            }
+            fun savedCatch() = Registry().apply {
+                writer = { replaced -> println(replaced) }
+                val configure: Registry.() -> Unit = { writer = { fromSavedCatch -> println(fromSavedCatch) } }
+                runCatching(configure)
+                writer(0)
+            }
+            fun inlineCatch() = Registry().apply {
+                writer = { replaced -> println(replaced) }
+                runCatching { writer = { fromInlineCatch -> println(fromInlineCatch) } }
+                writer(0)
+            }
+            """,
+        )
+        reads.getValue("externalApply")?.parameterNames() shouldBe listOf("fromShared")
+        reads.getValue("savedRun")?.parameterNames() shouldBe listOf("fromRun")
+        reads.getValue("savedApply")?.parameterNames() shouldBe listOf("fromApply")
+        reads.getValue("savedCatch")?.parameterNames() shouldBe listOf("fromSavedCatch")
+        reads.getValue("inlineCatch")?.parameterNames() shouldBe listOf("fromInlineCatch")
+    }
+
+    @Test
+    fun `invalidates private registration tracking when a captured initializer executes`() {
+        val reads = registrationReads(
+            """
+            class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                val resetter = { reset() }
+                val benign = { Unit }
+                private fun reset() { writer = { reset -> println(reset) } }
+            }
+            fun invokesCapture() = Registry().apply {
+                writer = { old -> println(old) }
+                resetter()
+                writer(0)
+            }
+            fun invokesSavedCapture() = Registry().apply {
+                writer = { old -> println(old) }
+                val callback = resetter
+                runCatching(callback)
+                writer(0)
+            }
+            fun preservesPrivate() = Registry().apply {
+                writer = { current -> println(current) }
+                val unused = resetter
+                benign()
+                writer(0)
+            }
+            """,
+        )
+        reads.getValue("invokesCapture") shouldBe null
+        reads.getValue("invokesSavedCapture") shouldBe null
+        reads.getValue("preservesPrivate")?.parameterNames() shouldBe listOf("current")
+    }
+
+    @Test
     fun `records the writer slot as the source of braced and unbraced copies`() {
         val file = compileContentForTest(
             """
@@ -569,6 +701,18 @@ internal class CallbackPublicationReviewTest(private val env: KotlinCoreEnvironm
             "inline" to (setOf("fromInline") to false),
             "unknown" to (setOf("unknownBranch") to true),
         )
+    }
+
+    private fun registrationReads(code: String): Map<String, RegistrationRead?> {
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        val flow = LocalControlFlow(context, env.configuration.languageVersionSettings)
+        return file.declarations.filterIsInstance<KtNamedFunction>().mapNotNull { owner ->
+            val callee = owner.collectDescendantsOfType<KtCallExpression>().singleOrNull {
+                it.calleeExpression?.text == "writer"
+            }?.calleeExpression as? KtNameReferenceExpression
+            callee?.let { checkNotNull(owner.name) to flow.registrationRead(it) }
+        }.toMap()
     }
 
     private fun RegistrationRead.parameterNames(): List<String> = values.flatMap { expression ->

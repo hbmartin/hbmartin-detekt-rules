@@ -7,6 +7,7 @@ internal data class CallbackInput(
     val parameter: ValueParameterDescriptor?,
     val expression: KtExpression? = null,
     val additionalExpressions: Map<ValueParameterDescriptor, KtExpression> = emptyMap(),
+    val possibleExpressions: Map<ValueParameterDescriptor, Set<KtExpression>> = emptyMap(),
 )
 
 // Interned nodes compare by identity. Child references in the table's keys never trigger recursive hashing.

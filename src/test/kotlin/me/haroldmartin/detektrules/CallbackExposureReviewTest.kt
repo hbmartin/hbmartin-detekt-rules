@@ -325,6 +325,7 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
     fun `follows the receiver of property callbacks in other receiver scopes`() {
         val cases = linkedMapOf(
             "extensionScope" to "within { action(Unit) }",
+            "directExtensionScope" to "within { perform() }",
             "caughtSelf" to "this.runCatching { action(Unit) }",
             "caughtOther" to "CLASS().runCatching { action(Unit) }",
             "nestedOther" to "CLASS().apply { run { action(Unit) } }",
@@ -350,7 +351,9 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
             }
             """.trimIndent()
         }
-        names("$setup\n$fixtures") shouldBe listOf("extensionScope", "caughtSelf", "explicitUnknown")
+        names("$setup\n$fixtures") shouldBe listOf(
+            "extensionScope", "directExtensionScope", "caughtSelf", "explicitUnknown",
+        )
     }
 
     @Test
@@ -372,6 +375,32 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
             }
             fun mismatching() = Registry<(MutableList<Int>) -> Unit, Mismatch<Int>>().apply {
                 hook = object : Mismatch<Int>() {
+                    override fun perform() { handler = { mismatching: MutableList<Int> -> mismatching.clear() } }
+                }
+            }
+        """
+        names(code) shouldBe listOf("matching")
+    }
+
+    @Test
+    fun `substitutes the exposed generic type for unknown callback elements`() {
+        val code = """
+            abstract class Matching<T> {
+                fun enter(others: List<Matching<T>>) { others.forEach { it.perform() } }
+                protected abstract fun perform()
+            }
+            abstract class Mismatching<T> {
+                fun enter(others: List<Mismatching<String>>) { others.forEach { it.perform() } }
+                protected abstract fun perform()
+            }
+            class Registry<T, H>(var handler: T? = null, var hook: H? = null)
+            fun matching() = Registry<(MutableList<Int>) -> Unit, Matching<Int>>().apply {
+                hook = object : Matching<Int>() {
+                    override fun perform() { handler = { matching: MutableList<Int> -> matching.clear() } }
+                }
+            }
+            fun mismatching() = Registry<(MutableList<Int>) -> Unit, Mismatching<Int>>().apply {
+                hook = object : Mismatching<Int>() {
                     override fun perform() { handler = { mismatching: MutableList<Int> -> mismatching.clear() } }
                 }
             }
@@ -427,8 +456,18 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
             "storedSelf" to "val ref = CLASS::perform; listOf(this).forEach(ref)",
             "transformedSelf" to "sequenceOf(this).map(CLASS::perform).toList()",
             "directSelf" to "val ref = CLASS::perform; ref(this)",
+            "explicitInvoke" to "val ref = CLASS::perform; ref.invoke(this)",
+            "extensionInvoke" to "val ref: CLASS.() -> Unit = CLASS::perform; this.ref()",
+            "implicitExtensionInvoke" to "val ref: CLASS.() -> Unit = CLASS::perform; ref()",
+            "letSelf" to "this.let(CLASS::perform)",
+            "withSelf" to "with(this, CLASS::perform)",
+            "runSelf" to "this.run(CLASS::perform)",
             "unknownInput" to "input.forEach(CLASS::perform)",
             "differentReceiver" to "listOf(CLASS()).forEach(CLASS::perform)",
+            "differentLet" to "CLASS().let(CLASS::perform)",
+            "differentWith" to "with(CLASS(), CLASS::perform)",
+            "differentRun" to "CLASS().run(CLASS::perform)",
+            "differentExtensionInvoke" to "val ref: CLASS.() -> Unit = CLASS::perform; CLASS().ref()",
             "emptyInput" to "emptyList<CLASS>().forEach(CLASS::perform)",
         )
         val setup = "class Registry<T, H>(var handler: T? = null, var hook: H? = null)"
@@ -447,7 +486,89 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
             }
             """.trimIndent()
         }
-        names("$setup\n$fixtures") shouldBe listOf("emittedSelf", "storedSelf", "transformedSelf", "directSelf", "unknownInput")
+        names("$setup\n$fixtures") shouldBe listOf(
+            "emittedSelf", "storedSelf", "transformedSelf", "directSelf", "explicitInvoke", "extensionInvoke",
+            "implicitExtensionInvoke", "letSelf", "withSelf", "runSelf", "unknownInput",
+        )
+    }
+
+    @Test
+    fun `tracks adapted reference defaults and replaces recursive default aliases`() {
+        val cases = linkedMapOf(
+            "eager" to "run(this::eager)",
+            "unboundEager" to "this.run(CLASS::eager)",
+            "invoked" to "run(this::invoked)",
+            "ignored" to "run(this::ignored)",
+            "supplied" to "val ref = this::eager; ref(Unit)",
+            "defaultAlias" to "this.let(this::through)",
+            "distinctDefault" to "CLASS().let(this::through)",
+            "foreignBoundDefault" to "this.let(CLASS()::through)",
+            "distinctUnbound" to "CLASS().run(CLASS::eager)",
+            "localDefault" to "fun local(done: Unit = perform()) {}; run(::local)",
+            "recursiveAlias" to "recurse(this, Unit, first = true)",
+            "recursiveDistinct" to "recurse(this, Unit, first = true)",
+        )
+        val setup = "class Registry<T, H>(var handler: T? = null, var hook: H? = null)"
+        val fixtures = cases.entries.joinToString("\n") { (callback, expression) ->
+            val type = "Hook" + callback.replaceFirstChar { it.uppercase() }
+            val retained = if (callback == "recursiveAlias") "this" else "$type()"
+            """
+            open class $type {
+                protected open fun perform() {}
+                private fun eager(before: Unit = perform()) {}
+                private fun invoked(block: () -> Unit = { perform() }) { block() }
+                private fun ignored(block: () -> Unit = { perform() }) {}
+                private fun through(other: $type, before: Unit = other.perform()) {}
+                private fun recurse(other: $type, before: Unit = other.perform(), first: Boolean) {
+                    if (first) recurse($retained, first = false)
+                }
+                fun enter() { ${expression.replace("CLASS", type)} }
+            }
+            fun example$callback() = Registry<(MutableList<Int>) -> Unit, $type>().apply {
+                hook = object : $type() {
+                    override fun perform() { handler = { $callback: MutableList<Int> -> $callback.clear() } }
+                }
+            }
+            """.trimIndent()
+        }
+        names("$setup\n$fixtures") shouldBe listOf(
+            "eager", "unboundEager", "invoked", "defaultAlias", "foreignBoundDefault", "localDefault", "recursiveAlias",
+        )
+    }
+
+    @Test
+    fun `widens inner class receivers without replacing the enclosing capture`() {
+        val cases = listOf("local" to "this", "foreign" to "Hookforeign()")
+        val setup = "class Registry<T, H>(var handler: T? = null, var hook: H? = null)"
+        val fixtures = cases.joinToString("\n") { (callback, receiver) ->
+            val type = "Hook$callback"
+            val branches = (1..20).joinToString("\n") { level ->
+                val previous = "callback" + (level - 1)
+                "private val callback$level: () -> Unit = " +
+                    "if (flag) left?.$previous ?: $previous else right?.$previous ?: $previous"
+            }
+            """
+                open class $type {
+                    protected open fun perform() {}
+                    inner class Branch {
+                        private val flag = kotlin.random.Random.nextBoolean()
+                        private val left: Branch? = null
+                        private val right: Branch? = null
+                        private val callback0: () -> Unit = { this@$type.perform() }
+                        $branches
+                        val top = callback20
+                    }
+                    private val action: () -> Unit = { Branch().top() }
+                    fun enter() { $receiver.action() }
+                }
+                fun example$callback() = Registry<(MutableList<Int>) -> Unit, $type>().apply {
+                    hook = object : $type() {
+                        override fun perform() { handler = { $callback: MutableList<Int> -> $callback.clear() } }
+                    }
+                }
+            """.trimIndent()
+        }
+        names("$setup\n$fixtures") shouldBe listOf("local")
     }
 
     @Test

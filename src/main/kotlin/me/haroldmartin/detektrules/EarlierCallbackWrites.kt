@@ -44,12 +44,18 @@ internal class EarlierCallbackWrites(
     private val facts = LocalFlowWorklist<Point, Reaching>(BOTTOM, ::evaluate)
 
     fun before(site: Instruction): Set<KtExpression> {
-        if (writes.isEmpty()) return emptySet()
-        val points = predecessors(Point.After(site))
-        val state = facts.resolve(points).fold(BOTTOM) { joined, next -> joined.join(next) }
+        val state = reachingBefore(site)
         val written = registrations.slotAt(site)
         val live = state.pending.filterKeys { it != written && registrations.canPublishAfter(site, it) }
         return state.detached + live.values.flatten()
+    }
+
+    fun activeBefore(site: Instruction): Set<KtExpression> = reachingBefore(site).detached
+
+    private fun reachingBefore(site: Instruction): Reaching = if (writes.isEmpty()) {
+        BOTTOM
+    } else {
+        facts.resolve(predecessors(Point.After(site))).fold(BOTTOM) { joined, next -> joined.join(next) }
     }
 
     private fun evaluate(point: Point, fact: FlowFacts<Point, Reaching>): Reaching = when (point) {

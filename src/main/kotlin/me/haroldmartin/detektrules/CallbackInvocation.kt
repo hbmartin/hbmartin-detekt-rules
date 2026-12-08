@@ -3,6 +3,8 @@
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.builtins.isBuiltinFunctionalType
+import org.jetbrains.kotlin.builtins.isFunctionOrKFunctionTypeWithAnySuspendability
+import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
@@ -63,7 +65,9 @@ internal fun ResolvedCall<*>.calledFunction(): KtNamedFunction? =
 internal fun ResolvedCall<*>.functionValue(): KtExpression? {
     val callee = (call.callElement as? KtCallExpression)?.calleeExpression
         .takeIf { this is VariableAsFunctionResolvedCall }
-    val expression = (dispatchReceiver as? ExpressionReceiver)?.takeIf { it.type.isBuiltinFunctionalType }?.expression
+    val expression = (dispatchReceiver as? ExpressionReceiver)
+        ?.takeIf { it.type.isFunctionOrKFunctionTypeWithAnySuspendability }
+        ?.expression
     return (callee ?: expression).takeIf { resultingDescriptor.name == OperatorNameConventions.INVOKE }
 }
 
@@ -115,9 +119,9 @@ internal fun ResolvedCall<*>.streamReceiver(context: BindingContext): KtExpressi
 
 internal fun ResolvedCall<*>.destinationInput(context: BindingContext): KtExpression? = streamReceiver(context)
 
-private const val MAX_HOOK_ORIGIN_LOOKUPS = 256
+private const val MAX_ADDITIONAL_HOOK_ORIGINS = 256
 
-private val IMPLICIT_RECEIVER_SCOPES = setOf("kotlin.apply", "kotlin.run")
+internal val IMPLICIT_RECEIVER_SCOPES = setOf("kotlin.apply", "kotlin.run", "kotlin.runCatching")
 
 // A missing definition model means some target is unknown. An empty reaching set can still grow as calls resolve.
 @Suppress("TooManyFunctions")
@@ -131,14 +135,18 @@ internal class CallbackSources(
 ) {
     private enum class Search { VALUE, CONTAINED, COLLECTION, COLLECTION_CONTAINED }
 
+    private data class LookupSite(val expression: KtExpression, val search: Search, val collectionUse: KtExpression?)
+
     private data class Lookup(
         val expression: KtExpression,
         val search: Search,
         val propertyReads: List<KtNameReferenceExpression> = emptyList(),
         val collections: Set<KtExpression> = emptySet(),
         val collectionUse: KtExpression? = null,
-        val hasUnknownReceiver: Boolean = false,
-    )
+        val uncertainOwners: Set<ClassDescriptor>? = null,
+    ) {
+        val site get() = LookupSite(expression, search, collectionUse)
+    }
 
     private data class LookupStep(
         val next: List<Lookup> = emptyList(),
@@ -213,6 +221,7 @@ internal class CallbackSources(
             ordered = values.firstOrNull()?.ordered?.takeIf { order -> values.all { it.ordered == order } },
             hasUnknownOutput = values.any { it.hasUnknownOutput },
             nestedExpressions = values.flatMap { it.nestedExpressions }.toSet(),
+            origins = values.fold(SequenceOrigins.EMPTY) { accumulated, value -> accumulated + value.origins },
         )
     }
 
@@ -220,8 +229,12 @@ internal class CallbackSources(
         val roots = collectionRoots(expression)
         if (roots.any { it.getResolvedCall(bindingContext)?.callbackName !in MUTABLE_COLLECTION_COPIES }) return null
         val values = roots.map { sequences.publishedValues(it, expression) }
-        return values.takeIf { it.none(MaterializedSequenceValues::hasUnresolvedInput) }
-            ?.run { flatMap { it.containedExpressions }.toSet() }
+        val hasMissingOrigin = values.any { value ->
+            val isUnresolved = value.hasUnresolvedInput && value.origins.unresolvedInputs.isEmpty()
+            val isOpaqueOnly = value.hasUnknownOutput && value.containedExpressions.isEmpty()
+            isUnresolved || isOpaqueOnly && value.origins.unresolvedMembers.isEmpty()
+        }
+        return values.flatMap(MaterializedSequenceValues::retainedInputs).toSet().takeUnless { hasMissingOrigin }
     }
 
     private fun collectionRoots(expression: KtExpression): List<KtExpression> {
@@ -249,7 +262,11 @@ internal class CallbackSources(
         when {
             argument in call.eagerSequenceArguments() && call.retainsSequenceOperand() -> {
                 val use = call.call.callElement as? KtExpression ?: argument
-                collectionValues(argument, use).containedExpressions.toList()
+                val values = collectionValues(argument, use)
+                val fallback = argument.takeIf {
+                    values.hasUnresolvedInput && values.origins.unresolvedInputs.isEmpty()
+                }
+                values.retainedInputs().toList() + listOfNotNull(fallback)
             }
             argument in call.eagerSequenceArguments() -> {
                 emptyList()
@@ -270,45 +287,59 @@ internal class CallbackSources(
         element: KtElement,
         ignoredArguments: Set<KtExpression> = emptySet(),
     ): CallbackSchedule<KtFunction> {
-        val use = element as? KtExpression
         val range = call.loopConsumption(element, bindingContext)
+        val stages = if (range != null) {
+            sequences.consume(range, CallbackSchedule.Skip, range.loopIteration())
+        } else {
+            terminalSchedule(call, element as? KtExpression, call.argumentTargets(ignoredArguments))
+        }
+        return schedules.chain(directSchedule(call), stages)
+    }
+
+    private fun terminalSchedule(
+        call: ResolvedCall<*>,
+        use: KtExpression?,
+        callbacks: CallbackTargets,
+    ): SequenceSchedule {
         val consumed = call.consumedStreams(bindingContext)
-        val mode = if (call.isExhaustiveSequenceConsumption) StreamIteration.EXHAUSTIVE else StreamIteration.MAY_STOP
-        val perElement = consumed.singleOrNull()?.takeIf { call.callbackName in PER_ELEMENT_TERMINALS }
-        val callbacks = call.argumentTargets(ignoredArguments)
-        val slot = perElement?.let { call.callbackName.substringAfterLast('.').elementSlot() }
-        val body = callbacks.schedule(schedules, bindingContext, slot)
-        val optional = schedules.choice(listOf(CallbackSchedule.Skip, body))
-        val arguments = if (call.canRepeatCallback(bindingContext)) schedules.repeat(optional) else optional
-        val stages = when {
-            range != null -> {
-                sequences.consume(range, CallbackSchedule.Skip, range.loopIteration())
+        val input = consumed.singleOrNull()
+        val name = call.callbackName
+        val hasArguments = call.resultingDescriptor.valueParameters.isNotEmpty()
+        val mode = call.streamIteration()
+        return when {
+            input != null && name in SEARCH_TERMINALS && hasArguments -> {
+                sequences.consumeUntilMatch(input, callbacks, use ?: input)
             }
-            perElement != null -> {
-                sequences.consume(
-                    expression = perElement,
-                    action = body,
-                    mode = mode,
-                    use = use ?: perElement,
-                )
+            input != null && name in PER_ELEMENT_TERMINALS -> {
+                val slot = name.substringAfterLast('.').elementSlot()
+                val body = callbacks.schedule(schedules, bindingContext, slot)
+                sequences.consume(expression = input, action = body, mode = mode, use = use ?: input)
             }
             else -> {
-                val isFirstElementTerminal = call.callbackName in FIRST_SEQUENCE_TERMINALS &&
-                    call.resultingDescriptor.valueParameters.isEmpty()
-                val limit = if (isFirstElementTerminal) 1 else call.takeLimit(bindingContext)
-                val upstream = consumed.map { input ->
+                val limit = if (name in FIRST_ELEMENT_TERMINALS && !hasArguments) 1 else call.takeLimit(bindingContext)
+                val upstream = consumed.map { source ->
                     sequences.consume(
-                        expression = input,
+                        expression = source,
                         action = CallbackSchedule.Skip,
                         mode = mode,
                         take = limit,
-                        use = use ?: input,
+                        use = use ?: source,
                     )
                 }
+                val body = callbacks.schedule(schedules, bindingContext)
+                val arguments = argumentSchedule(call, body)
                 schedules.chain(upstream.reduceOrNull(schedules::chain) ?: CallbackSchedule.Skip, arguments)
             }
         }
-        return schedules.chain(directSchedule(call), stages)
+    }
+
+    private fun argumentSchedule(
+        call: ResolvedCall<*>,
+        body: CallbackSchedule<KtFunction>,
+    ): CallbackSchedule<KtFunction> {
+        if (call.callbackName in EXACT_SCOPE_CALLS) return body
+        val optional = schedules.choice(listOf(CallbackSchedule.Skip, body))
+        return if (call.canRepeatCallback(bindingContext)) schedules.repeat(optional) else optional
     }
 
     fun iteration(range: KtExpression): CallbackSchedule<KtFunction> =
@@ -337,52 +368,109 @@ internal class CallbackSources(
 
     internal fun targets(expression: KtExpression): CallbackTargets = find(expression, Search.VALUE)
 
+    // Each lookup is visited once for free. Only alternate paths to the same lookup spend the origin budget.
     private fun find(expression: KtExpression, search: Search): CallbackTargets {
         val start = Lookup(KtPsiUtil.deparenthesize(expression) ?: expression, search)
-        val targets = walk(start, widened = false) ?: walk(start, widened = true).orEmpty()
+        val targets = walk(start)
         return CallbackTargets(targets.filterNotNull().toSet(), null in targets)
     }
 
-    private fun walk(start: Lookup, widened: Boolean): Set<CallbackTarget?>? {
-        val budget = LookupBudget(hasBound = hasHookOrigins && !widened, isWidened = widened)
-        val targets = buildSet {
-            val found = this
-            val visit = DeepRecursiveFunction<Lookup, Unit> { lookup ->
-                if (budget.visit(lookup)) {
-                    val step = lookup.followProperty(widened)?.advance()
-                    step?.target?.let(found::add)
-                    val read = lookup.expression as? KtNameReferenceExpression
-                    val isUnresolved = read != null && hasUnknownDefinition(read)
-                    if (step == null || step.hasUnknown || isUnresolved) found.add(null)
-                    step?.next.orEmpty().forEach { callRecursive(it) }
-                }
+    @Suppress("AvoidMutableCollections")
+    private fun walk(start: Lookup): Set<CallbackTarget?> = buildSet {
+        val budget = LookupBudget()
+        val visited = mutableSetOf<Lookup>()
+        val active = mutableSetOf<Lookup>()
+        val found = this
+        val visit = DeepRecursiveFunction<Lookup, Unit> { incoming ->
+            val lookup = budget.normalize(incoming)
+            if (lookup in active) {
+                found.add(null)
+            } else if (visited.add(lookup)) {
+                active.add(lookup)
+                val step = lookup.step()
+                step.target?.let(found::add)
+                if (step.hasUnknown) found.add(null)
+                step.next.forEach { callRecursive(it) }
+                active.remove(lookup)
             }
-            visit(start)
         }
-        return targets.takeUnless { budget.hasExceededBudget }
+        visit(start)
+    }
+
+    // Unresolved definitions and cycle cutoffs contribute a possible unknown callback alongside known exits.
+    private fun Lookup.step(): LookupStep {
+        val step = followProperty()?.advance() ?: return LookupStep(hasUnknown = true)
+        val read = expression as? KtNameReferenceExpression
+        return if (read != null && hasUnknownDefinition(read)) step.copy(hasUnknown = true) else step
     }
 
     @Suppress("AvoidMutableCollections")
-    private class LookupBudget(private val hasBound: Boolean, private val isWidened: Boolean) {
-        private val visited = mutableSetOf<Lookup>()
-        val hasExceededBudget get() = hasBound && visited.size > MAX_HOOK_ORIGIN_LOOKUPS
+    private inner class LookupBudget {
+        private val exact = mutableMapOf<LookupSite, MutableSet<Lookup>>()
+        private val widened = mutableMapOf<LookupSite, Lookup>()
 
-        fun visit(lookup: Lookup): Boolean {
-            if (hasExceededBudget) return false
-            val key = if (isWidened) lookup.copy(collections = emptySet()) else lookup
-            return visited.add(key) && !hasExceededBudget
+        @Suppress("AvoidVarsExceptWithDelegate")
+        private var additionalOrigins = 0
+
+        fun normalize(lookup: Lookup): Lookup {
+            if (!hasHookOrigins) return lookup
+            val site = lookup.site
+            val previous = widened[site]
+            val paths = exact[site]
+            return when {
+                previous != null -> {
+                    previous.mergeOrigins(lookup).also { widened[site] = it }
+                }
+                lookup.uncertainOwners != null || paths != null && needsWidening(lookup, paths) -> {
+                    val seed = lookup.copy(collections = emptySet(), uncertainOwners = lookup.uncertainOwners.orEmpty())
+                    paths.orEmpty().fold(seed) { summary, path -> summary.mergeOrigins(path) }
+                        .also { widened[site] = it }
+                }
+                else -> {
+                    recordExact(site, lookup, paths)
+                    lookup
+                }
+            }
+        }
+
+        private fun needsWidening(lookup: Lookup, paths: Set<Lookup>): Boolean =
+            additionalOrigins >= MAX_ADDITIONAL_HOOK_ORIGINS && lookup !in paths
+
+        private fun recordExact(site: LookupSite, lookup: Lookup, paths: MutableSet<Lookup>?) {
+            if (paths == null) {
+                exact[site] = mutableSetOf(lookup)
+            } else if (paths.add(lookup)) {
+                additionalOrigins++
+            }
         }
     }
 
-    private fun Lookup.followProperty(widened: Boolean): Lookup? {
+    // A summary follows the common capture prefix. Only owners of discarded reads become uncertain.
+    // Collection history is dropped in both the key and transition. Active visits detect summary cycles.
+    private fun Lookup.mergeOrigins(other: Lookup): Lookup {
+        val common = propertyReads.zip(other.propertyReads).takeWhile { (left, right) -> left == right }.size
+        val differing = propertyReads.drop(common) + other.propertyReads.drop(common)
+        val owners = differing.mapNotNull { it.memberInitializerOwner(bindingContext)?.original }
+        val uncertain = uncertainOwners.orEmpty() + other.uncertainOwners.orEmpty() + owners
+        return copy(propertyReads = propertyReads.take(common)).withWidenedOwners(uncertain)
+    }
+
+    // Trailing captures of uncertain owners cannot refine the result or influence a later preserved capture.
+    private fun Lookup.withWidenedOwners(owners: Set<ClassDescriptor>): Lookup {
+        val retained = propertyReads.dropLastWhile { it.memberInitializerOwner(bindingContext)?.original in owners }
+        return copy(propertyReads = retained, collections = emptySet(), uncertainOwners = owners)
+    }
+
+    private fun Lookup.followProperty(): Lookup? {
         val read = expression.takeIf { hasHookOrigins } as? KtNameReferenceExpression
         val property = read?.referencedVariable(bindingContext) as? PropertyDescriptor
         return when {
             read == null || property?.dispatchReceiverParameter == null -> {
                 this
             }
-            widened -> {
-                copy(hasUnknownReceiver = true)
+            uncertainOwners != null -> {
+                val owner = read.memberInitializerOwner(bindingContext)?.original
+                withWidenedOwners(uncertainOwners + listOfNotNull(owner))
             }
             read in propertyReads -> {
                 null
@@ -433,7 +521,7 @@ internal class CallbackSources(
                 LookupStep(hasUnknown = true)
             }
             else -> {
-                val nested = copy(collections = collections + collection)
+                val nested = if (uncertainOwners == null) copy(collections = collections + collection) else this
                 if (hasHookOrigins) {
                     val mode = if (search == Search.CONTAINED) Search.COLLECTION_CONTAINED else Search.COLLECTION
                     val member = nested.copy(search = mode, collectionUse = collection)
@@ -461,17 +549,32 @@ internal class CallbackSources(
     private fun Lookup.expandElements(values: MaterializedSequenceValues): LookupStep {
         val isContained = search == Search.CONTAINED || search == Search.COLLECTION_CONTAINED
         val nested = copy(search = if (isContained) Search.CONTAINED else Search.VALUE, collectionUse = null)
-        val elements = if (isContained) values.containedExpressions else values.expressions
+        val elements = if (isContained) {
+            values.retainedInputs()
+        } else {
+            values.expressions + values.origins.unresolvedInputs
+        }
         return LookupStep(
-            next = elements.map { nested.withExpression(it) },
+            next = elements.flatMap { value ->
+                val reads = values.origins.receiverReads[value] ?: setOf(null)
+                reads.mapNotNull { read ->
+                    val captured = if (read == null || nested.propertyReads.lastOrNull() == read) {
+                        nested
+                    } else {
+                        nested.withExpression(read).followProperty()
+                    }
+                    captured?.withExpression(value)
+                }
+            },
             hasUnknown = values.hasUnknownElements,
         )
     }
 
     private fun Lookup.origin(): CallbackOrigin? {
         val reference = expression as? KtCallableReferenceExpression
-        return CallbackOrigin(reference, propertyReads, hasUnknownReceiver)
-            .takeIf { reference != null || propertyReads.isNotEmpty() || hasUnknownReceiver }
+        val unknownReceivers = uncertainOwners.orEmpty()
+        return CallbackOrigin(reference, propertyReads, unknownReceivers)
+            .takeIf { reference != null || propertyReads.isNotEmpty() || unknownReceivers.isNotEmpty() }
     }
 
     private fun Lookup.withExpression(value: KtExpression): Lookup =
@@ -482,7 +585,7 @@ internal class CallbackSources(
             val sources = definitions(this)
             if (search == Search.CONTAINED && readsLiveCollection()) {
                 val values = collectionValues(this)
-                val elements = values.containedExpressions
+                val elements = values.retainedInputs() - this
                 val hasKnownValues = elements.isNotEmpty() || values.hasUnknownOutput
                 elements.takeIf { hasKnownValues || !values.hasUnresolvedInput } ?: sources
             } else {
@@ -512,14 +615,18 @@ internal class CallbackSources(
                 call.calledFunction()?.takeIf { it.isLocal && hasModeledReturn }?.resultExpressions(bindingContext)
             }
             emitted.hasUnresolvedInput -> {
-                emitted.containedExpressions + listOfNotNull(call.expressionReceiver)
+                val fallback = call.streamReceiver(bindingContext).takeIf { emitted.origins.unresolvedInputs.isEmpty() }
+                emitted.retainedInputs() + listOfNotNull(fallback)
             }
             else -> {
-                emitted.containedExpressions
+                emitted.retainedInputs()
             }
         }
     }
 }
+
+internal fun MaterializedSequenceValues.retainedInputs(): Set<KtExpression> =
+    containedExpressions + origins.unresolvedInputs + origins.unresolvedMembers
 
 private fun MaterializedSequenceValues.followedBy(next: MaterializedSequenceValues): MaterializedSequenceValues {
     val first = ordered
@@ -530,6 +637,7 @@ private fun MaterializedSequenceValues.followedBy(next: MaterializedSequenceValu
         ordered = if (first != null && second != null) first + second else null,
         hasUnknownOutput = hasUnknownOutput || next.hasUnknownOutput,
         nestedExpressions = nestedExpressions + next.nestedExpressions,
+        origins = origins + next.origins,
     )
 }
 
@@ -586,6 +694,7 @@ private val SYNCHRONOUS_CALLS = setOf(
     "kotlin.Array.<init>", "kotlin.also", "kotlin.apply", "kotlin.let", REPEAT, "kotlin.run",
     "kotlin.runCatching", "kotlin.synchronized", "kotlin.with",
 )
+internal val EXACT_SCOPE_CALLS = IMPLICIT_RECEIVER_SCOPES + setOf("kotlin.also", "kotlin.let", "kotlin.with")
 private val SINGLE_INVOCATION_CALLS = setOf(
     "kotlin.collections.elementAtOrElse",
     "kotlin.collections.getOrElse",
@@ -604,7 +713,16 @@ internal fun String.elementSlot(): Int = when (this) {
     else -> 0
 }
 
-private val FIRST_SEQUENCE_TERMINALS = setOf("kotlin.sequences.first", "kotlin.sequences.firstOrNull")
+private val FIRST_ELEMENT_TERMINALS = setOf("first", "firstOrNull")
+    .flatMap { listOf("kotlin.sequences.$it", "kotlin.collections.$it") }
+    .toSet()
+private val ANY_TERMINALS = setOf("kotlin.sequences.any", "kotlin.collections.any")
+private val SEARCH_TERMINALS = FIRST_ELEMENT_TERMINALS + ANY_TERMINALS
+private fun ResolvedCall<*>.streamIteration(): StreamIteration = when {
+    callbackName in ANY_TERMINALS && resultingDescriptor.valueParameters.isEmpty() -> StreamIteration.CHECK_ONLY
+    isExhaustiveSequenceConsumption -> StreamIteration.EXHAUSTIVE
+    else -> StreamIteration.MAY_STOP
+}
 
 private val PER_ELEMENT_TERMINALS = setOf("forEach", "forEachIndexed", "fold", "foldIndexed")
     .flatMap { listOf("kotlin.collections.$it", "kotlin.sequences.$it") }

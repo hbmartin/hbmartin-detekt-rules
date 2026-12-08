@@ -10,8 +10,10 @@ import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
+import org.jetbrains.kotlin.resolve.calls.components.CallableReferenceAdaptation
 import org.jetbrains.kotlin.resolve.calls.model.FakeKotlinCallArgumentForCallableReference
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
+import org.jetbrains.kotlin.resolve.calls.model.ResolvedCallArgument
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCallableReferenceArgumentAtom
 import org.jetbrains.kotlin.resolve.calls.model.VariableAsFunctionResolvedCall
 import org.jetbrains.kotlin.resolve.calls.tower.NewCallableReferenceResolvedCall
@@ -21,7 +23,7 @@ import org.jetbrains.kotlin.types.expressions.DoubleColonLHS
 internal data class CallbackOrigin(
     val reference: KtCallableReferenceExpression? = null,
     val propertyReads: List<KtNameReferenceExpression> = emptyList(),
-    val hasUnknownPropertyReceiver: Boolean = false,
+    val unknownPropertyReceivers: Set<ClassDescriptor> = emptySet(),
 )
 
 internal data class CallbackTarget(val body: KtFunction, val origin: CallbackOrigin? = null)
@@ -51,21 +53,33 @@ private fun KtCallableReferenceExpression.boundParameter(
     context: BindingContext,
 ): ValueParameterDescriptor? {
     val lhs = receiverExpression?.let { context[BindingContext.DOUBLE_COLON_LHS, it] }
-    if (lhs is DoubleColonLHS.Type) return null
-    val resolved = callableReference.getResolvedCall(context) as? NewCallableReferenceResolvedCall<*>
-    val atom = resolved?.resolvedAtom as? ResolvedCallableReferenceArgumentAtom
-    val adaptation = atom?.candidate?.callableReferenceAdaptation
+    val resolved = callableReference.getResolvedCall(context)
     val descriptor = resolved?.resultingDescriptor as? FunctionDescriptor
+    val index = if (lhs is DoubleColonLHS.Type) {
+        (slot - 1).takeIf { slot > 0 && descriptor?.dispatchReceiverParameter != null }
+    } else {
+        slot
+    } ?: return null
+    val adaptation = resolved?.referenceAdaptation()
     val parameter = if (adaptation != null) {
         adaptation.mappedArguments.entries.singleOrNull { (_, argument) ->
             val value = argument.arguments.singleOrNull() as? FakeKotlinCallArgumentForCallableReference
-            value?.index == slot
+            value?.index == index
         }?.key
     } else {
-        descriptor?.run { valueParameters.getOrNull(slot).takeIf { extensionReceiverParameter == null } }
+        descriptor?.run { valueParameters.getOrNull(index).takeIf { extensionReceiverParameter == null } }
     }
     return parameter?.takeIf { it.varargElementType == null }?.original
 }
+
+private fun ResolvedCall<*>.referenceAdaptation(): CallableReferenceAdaptation? {
+    val resolved = this as? NewCallableReferenceResolvedCall<*>
+    val atom = resolved?.resolvedAtom as? ResolvedCallableReferenceArgumentAtom
+    return atom?.candidate?.callableReferenceAdaptation
+}
+
+internal fun ResolvedCall<*>.referenceDefaultIndexes(): List<Int> = referenceAdaptation()?.mappedArguments.orEmpty()
+    .mapNotNull { (parameter, argument) -> parameter.index.takeIf { argument is ResolvedCallArgument.DefaultArgument } }
 
 internal fun CallbackTarget.input(slot: Int, context: BindingContext): CallbackInput? {
     val parameter = parameter(slot, context)

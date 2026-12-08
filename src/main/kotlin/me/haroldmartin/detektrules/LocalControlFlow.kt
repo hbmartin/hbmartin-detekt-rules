@@ -23,8 +23,11 @@ import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
+import org.jetbrains.kotlin.psi.KtFunctionLiteral
+import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtSafeQualifiedExpression
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.parents
@@ -66,12 +69,17 @@ internal class LocalControlFlow(
         .lastOrNull { it.hasPseudocodeFor(element) }
         ?.let { owner ->
             bodies.getOrPut(owner) {
-                Body(PseudocodeUtil.generatePseudocode(owner, context, languageVersionSettings), context)
+                val root = PseudocodeUtil.generatePseudocode(owner, context, languageVersionSettings)
+                Body(root, context, languageVersionSettings)
             }
         }
 
-    private class Body(private val root: Pseudocode, private val context: BindingContext) {
-        private val bodies = root.bodies()
+    private class Body(
+        private val root: Pseudocode,
+        private val context: BindingContext,
+        languageVersionSettings: LanguageVersionSettings,
+    ) {
+        private val bodies = root.bodies(context, languageVersionSettings)
         private val instructions = bodies.flatMap { it.instructions }.filterIsInstance<KtElementInstruction>()
         private val byElement = instructions.groupBy { it.element }
         private val declarations = instructions.filterIsInstance<LocalFunctionDeclarationInstruction>()
@@ -152,12 +160,25 @@ internal class LocalControlFlow(
                 val declaration = variable?.run { DescriptorToSourceUtils.descriptorToDeclaration(original) }
                 val property = declaration as? KtProperty
                 when {
-                    variable == null || property?.isLocal != true -> registrationRead(read)?.values
-                    variable.isVar && property !in byElement -> null
-                    variable.isVar -> reachingWrites(read, variable.original).mapNotNull { it.boundValue() }
-                    else -> listOfNotNull(property.initializer)
+                    variable == null || property?.isLocal != true -> {
+                        registrationRead(read)?.values ?: read.modeledScopeInitializer()?.let(::listOf)
+                    }
+                    variable.isVar && property !in byElement -> {
+                        null
+                    }
+                    variable.isVar -> {
+                        reachingWrites(read, variable.original).mapNotNull { it.boundValue() }
+                    }
+                    else -> {
+                        listOfNotNull(property.initializer)
+                    }
                 }
             }
+        }
+
+        private fun KtNameReferenceExpression.modeledScopeInitializer(): KtLambdaExpression? {
+            val block = KtPsiUtil.deparenthesize(stableOrigin(this@Body.context)) as? KtLambdaExpression
+            return block?.takeIf { value -> bodies.any { it.correspondingElement == value.functionLiteral } }
         }
 
         fun evaluatesBefore(check: KtElement, use: KtElement, elvis: KtBinaryExpression): Boolean {
@@ -229,12 +250,36 @@ private fun KtDeclaration.hasPseudocodeFor(element: KtElement): Boolean = when (
     else -> false
 }
 
-private fun Pseudocode.bodies(): Set<Pseudocode> {
+private fun Pseudocode.bodies(
+    context: BindingContext,
+    languageVersionSettings: LanguageVersionSettings,
+): Set<Pseudocode> {
     val root = this
     return buildSet {
         val walk = DeepRecursiveFunction<Pseudocode, Unit> { body ->
-            if (add(body)) body.localDeclarations.forEach { callRecursive(it.body) }
+            if (add(body)) {
+                body.localDeclarations.forEach { callRecursive(it.body) }
+                val savedBlocks = body.instructions.filterIsInstance<CallInstruction>()
+                    .mapNotNull { it.savedReceiverBlock(context) }
+                    .distinct()
+                for (block in savedBlocks) {
+                    if (!body.correspondingElement.isAncestor(block, strict = false) &&
+                        none { it.correspondingElement == block }
+                    ) {
+                        callRecursive(PseudocodeUtil.generatePseudocode(block, context, languageVersionSettings))
+                    }
+                }
+            }
         }
         walk(root)
     }
+}
+
+private fun CallInstruction.savedReceiverBlock(context: BindingContext): KtFunctionLiteral? {
+    val call = resolvedCall
+    val receiver = call.extensionReceiver?.scopeLiteral(context)
+    if (receiver == null || call.callbackName !in IMPLICIT_RECEIVER_SCOPES) return null
+    val value = call.argumentAt(0)
+    val block = KtPsiUtil.deparenthesize(value?.stableOrigin(context)) as? KtLambdaExpression
+    return block?.functionLiteral
 }

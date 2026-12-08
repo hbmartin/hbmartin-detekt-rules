@@ -466,7 +466,6 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         (uncapped.requests < 10_000) shouldBe true
         val full = compile("$declarations\nval stage = $source", collect = true)
         (full.requests < 10_000) shouldBe true
-        (compile("$declarations\nval stage = $source").requests < 10_000) shouldBe true
         full.materialized.expressions.mapNotNull { it.text.toIntOrNull() }.toSet() shouldBe (1..30).toSet()
         val capped = compile("$declarations\nval stage = $source.take(2).onEach(::observe)")
         (capped.requests < 10_000) shouldBe true
@@ -1427,6 +1426,152 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         }
     }
 
+    @Test
+    fun `separates ordinary exhaustion from reaching a widened operand cap`() {
+        val limit = MAX_TRACKED_POSITIONS + 1
+        val items = (1..limit + 8).joinToString()
+        val fixture = """
+            fun check(value: Int) = sequenceOf(value)
+            fun project(left: Int, right: Int) = left
+            val left = sequenceOf($items).flatMap(::check).take($limit)
+            val stage = left.zip(sequenceOf($items), ::project)
+        """.trimIndent()
+        val traces = compile(fixture, collect = true).schedule.traces()
+        val atLimit = traces.filter { trace -> trace.count { it == "project" } == limit }
+        atLimit shouldBe listOf(List(limit) { listOf("check", "project") }.flatten())
+        traces.any { trace ->
+            trace.count { it == "project" } < limit && trace.lastOrNull() == "check"
+        } shouldBe true
+    }
+
+    @Test
+    fun `preserves a nested widened left stop without probing any right operand`() {
+        val alternatives = (1..9).joinToString("\n") { "$it -> halted.zip(sequenceOf($it).filter(::rightProbe))" }
+        val rights = (1..9).joinToString("\n") { "$it -> sequenceOf($it).filter(::rightProbe)" }
+        val fixture = """
+            fun mode() = kotlin.random.Random.nextInt()
+            fun leftRejected(value: Int) = false
+            fun rightProbe(value: Int) = true
+            val halted = sequenceOf(1).filter(::leftRejected)
+            val left = when (mode()) {
+                $alternatives
+                else -> halted.zip(sequenceOf(10).filter(::rightProbe))
+            }
+            val right = when (mode()) {
+                $rights
+                else -> sequenceOf(10).filter(::rightProbe)
+            }
+            val stage = left.zip(right).zip(sequenceOf(11).filter(::rightProbe))
+        """.trimIndent()
+        val result = compile(fixture, collect = true)
+        result.schedule.traces() shouldBe setOf(listOf("leftRejected"))
+        result.materialized.expressions shouldBe emptySet()
+    }
+
+    @Test
+    fun `preserves the failed check of an empty approximate operand`() {
+        val fixture = """
+            fun openLeft(value: Int) = Unit
+            fun rightProbe(value: Int) = true
+            val left = (emptySequence<Int>() - sequenceOf(7).onEach(::openLeft)).chunked(2)
+            val stage = left.zip(sequenceOf(1).filter(::rightProbe))
+        """.trimIndent()
+        compile(fixture, collect = true).schedule.traces() shouldBe setOf(listOf("openLeft"))
+    }
+
+    @Test
+    fun `runs nonempty widened tail initialization once before its repeated pairs`() {
+        val prefix = (1..MAX_TRACKED_POSITIONS + 1).joinToString()
+        val right = (1..MAX_TRACKED_POSITIONS + 6).joinToString()
+        val fixture = """
+            fun openTail(value: Int) = Unit
+            fun check(value: Int) = true
+            fun project(left: Int, right: Int) = left
+            val tail = sequenceOf(9, 8, 7, 6).onEach(::openTail).sorted().filter(::check)
+            val stage = (sequenceOf($prefix) + tail).zip(sequenceOf($right), ::project)
+        """.trimIndent()
+        val traces = compile(fixture, collect = true).schedule.traces()
+        val initialized = traces.filter { "openTail" in it }
+        val expected = List(4) { "openTail" } + List(4) { listOf("check", "project") }.flatten()
+        initialized.any { it.drop(MAX_TRACKED_POSITIONS + 1) == expected } shouldBe true
+        initialized.all { trace -> trace.count { it == "openTail" } == 4 } shouldBe true
+    }
+
+    @Test
+    fun `does not replay the opening of an unbounded widened operand`() {
+        val fixture = """
+            fun openTail() = Unit
+            fun next() = Unit
+            val stage = 1
+        """.trimIndent()
+        withSequence(fixture) { file, context, _ ->
+            val schedules = CallbackSchedules<KtFunction>()
+            val callbacks = file.declarations.filterIsInstance<KtNamedFunction>().associateBy { it.name }
+            val value = ZipValue(checkNotNull(stage(file).initializer))
+            val next = schedules.invoke(callbacks.getValue("next"))
+            val open = schedules.invoke(callbacks.getValue("openTail"))
+            val left = SequenceZipIterator.Cursor.Widened(
+                SequenceZipIterator.PullSummary(value = value, check = open, repeatCheck = CallbackSchedule.Skip),
+            )
+            val right = SequenceZipIterator.Cursor.Candidates(listOf(value), advance = next)
+            val iterator = zipIterator(context, schedules)
+            val first = iterator.checkPair(left, right).single { it.ready != null }
+            first.effects.traces() shouldBe setOf(listOf("openTail"))
+            val after = checkNotNull(first.ready?.after as? SequenceZipIterator.Cursor.Zip)
+            val later = iterator.checkPair(after.left, after.right).single { it.ready != null }
+            later.effects.traces() shouldBe setOf(emptyList())
+            later.ready?.effects?.traces() shouldBe setOf(listOf("next"))
+        }
+    }
+
+    @Test
+    fun `preserves widened single removal and repeated distinct selector checks`() {
+        val prefix = List(MAX_TRACKED_POSITIONS + 6) { 0 }.joinToString()
+        val right = (1..MAX_TRACKED_POSITIONS + 20).joinToString()
+        val removed = compile(
+            "val stage = sequenceOf($prefix, 5, 5).minus(5).zip(sequenceOf($right)) { left, _ -> left }",
+            collect = true,
+        )
+        removed.materialized.expressions.map { it.text }.toSet() shouldBe setOf("0", "5")
+
+        val uniquePrefix = (1..MAX_TRACKED_POSITIONS + 1).joinToString()
+        val distinct = compile(
+            """
+            fun key(value: Int): Int { return value }
+            fun project(left: Int, right: Int) = left
+            val stage = sequenceOf($uniquePrefix, 66, 66, 67).distinctBy(::key)
+                .zip(sequenceOf($right), ::project)
+            """.trimIndent(),
+            collect = true,
+        )
+        val traces = distinct.schedule.traces { invoke -> "${invoke.body.name}:${invoke.input?.expression?.text}" }
+        traces.any { trace -> ("key:66" to "key:67") in trace.zipWithNext() } shouldBe true
+        distinct.materialized.expressions.mapNotNull { it.text.toIntOrNull() }.toSet() shouldBe (1..67).toSet()
+    }
+
+    @Test
+    fun `bounds the top level zip opening product`() {
+        val left = (1 until MAX_TRACKED_POSITIONS).joinToString("\n") { "$it -> sequenceOf($it)" }
+        val right = (1 until MAX_TRACKED_POSITIONS).joinToString("\n") { "$it -> sequenceOf(${it + 100})" }
+        val fixture = """
+            fun mode() = kotlin.random.Random.nextInt()
+            val left = when (mode()) {
+                $left
+                else -> sequenceOf($MAX_TRACKED_POSITIONS)
+            }
+            val right = when (mode()) {
+                $right
+                else -> sequenceOf(${MAX_TRACKED_POSITIONS + 100})
+            }
+            val stage = left.zip(right) { _, value -> value }
+        """.trimIndent()
+        val result = compile(fixture, collect = true)
+        result.materialized.expressions.mapNotNull { it.text.toIntOrNull() }.toSet() shouldBe
+            (101..MAX_TRACKED_POSITIONS + 100).toSet()
+        (result.requests in 1..MAX_TRACKED_POSITIONS * 8) shouldBe true
+        (result.peakZipProbes in 1..MAX_TRACKED_POSITIONS) shouldBe true
+    }
+
     private fun zipAppendTraces(tail: String, suffix: String = "", widened: Boolean = true): Set<List<String>> {
         val operands = if (widened) {
             zipAppendOperands()
@@ -1446,6 +1591,208 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
                 .zip(sequenceOf(100, 101).filter(::outerCheck), ::outerProject)$suffix
         """.trimIndent()
         return compile(fixture, collect = true).schedule.traces()
+    }
+
+    @Test
+    fun `zip buffering can emit either projected member first`() {
+        val result = compile(
+            "val stage = sequenceOf(1, 2).zip(sequenceOf(7, 8)) { _, right -> right }.shuffled().take(1)",
+            collect = true,
+        )
+        result.materialized.expressions.map { it.text }.toSet() shouldBe setOf("7", "8")
+    }
+
+    @Test
+    fun `zip terminals stop at the matching pair and availability does not project a pair`() {
+        val terminals = mapOf(
+            "predicateFirst" to "first { it == 7 }",
+            "predicateLast" to "firstOrNull { it == 8 }",
+            "predicateAny" to "any { true }",
+            "iterableFirst" to "asIterable().first()",
+            "availability" to "any()",
+            "exhaustive" to "forEach { }",
+        )
+        val fixtures = terminals.entries.joinToString("\n") { (name, terminal) ->
+            """
+            fun ${name}Test() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = { _: List<Int> -> }
+                val first = sequenceOf(1).onEach {
+                    current = { ${name}Early: MutableList<Int> -> ${name}Early.clear() }
+                }
+                val last = sequenceOf(2).onEach {
+                    current = { ${name}Late: MutableList<Int> -> ${name}Late.clear() }
+                }
+                (first + last).zip(sequenceOf(7, 8)) { _, right -> right }.$terminal
+                handler = current
+            }
+            """.trimIndent()
+        }
+        names(fixtures) shouldBe listOf("predicateFirstEarly", "predicateLastLate", "predicateAnyEarly",
+            "iterableFirstEarly", "exhaustiveLate")
+    }
+
+    @Test
+    fun `uses the first running reduction element only as the seed`() {
+        val fixture = """
+            fun regular() = Registry<(MutableList<Int>) -> Unit>().apply {
+                sequenceOf(1, 2).runningReduce { acc, item ->
+                    handler = { regular: MutableList<Int> -> regular.clear() }
+                    acc + item
+                }.toList()
+            }
+            fun indexed() = Registry<(MutableList<Int>) -> Unit>().apply {
+                sequenceOf(1, 2).runningReduceIndexed { _, acc, item ->
+                    handler = { indexed: MutableList<Int> -> indexed.clear() }
+                    acc + item
+                }.toList()
+            }
+            fun singleton() = Registry<(MutableList<Int>) -> Unit>().apply {
+                sequenceOf(1).runningReduce { acc, item ->
+                    handler = { impossible: MutableList<Int> -> impossible.clear() }
+                    acc + item
+                }.toList()
+            }
+            fun empty() = Registry<(MutableList<Int>) -> Unit>().apply {
+                emptySequence<Int>().runningReduce { acc, item ->
+                    handler = { empty: MutableList<Int> -> empty.clear() }
+                    acc + item
+                }.toList()
+            }
+        """
+        names(fixture) shouldBe listOf("regular", "indexed")
+        val result = compile("val stage = sequenceOf(1).runningReduce { a, b -> a + b }.take(1)", collect = true)
+        result.materialized.expressions.map { it.text } shouldBe listOf("1")
+        val withOperation = compile(
+            """
+            fun add(acc: Int, item: Int) = acc + item
+            val stage = sequenceOf(1, 2).runningReduce(::add)
+            """,
+            collect = true,
+        )
+        val invocations = withOperation.schedule.invocations()
+        invocations.map { it.input?.expression?.text } shouldBe listOf("2")
+    }
+
+    @Test
+    fun `continues through staged appended and nested right heads after the exact check budget`() {
+        val rejected = List(4_200) { 1 }.joinToString()
+        val heads = listOf(
+            "sequenceOf(7, 8).onEach(::observe).map { it }.take(2)",
+            "sequenceOf(7) + sequenceOf(8)",
+            "sequenceOf(7, 8).zip(sequenceOf(0, 1)) { value, _ -> value }",
+        )
+        val fixture = """
+            fun accepts(value: Int) = value == 2
+            fun observe(value: Int) = Unit
+            val left = sequenceOf($rejected, 2, 2).filter(::accepts)
+        """.trimIndent()
+        val variants = heads.flatMap { right ->
+            (1..2).map { limit -> "left.zip($right) { _, value -> value }.take($limit)" }
+        }
+        val declarations = variants.mapIndexed { index, expression -> "val result$index = $expression" }
+        withSequence(fixture + "\n" + declarations.joinToString("\n")) { file, _, sequence ->
+            val results = file.declarations.filterIsInstance<KtProperty>().filter { it.name != "left" }
+            results.forEachIndexed { index, result ->
+                val values = sequence.analyzeCollection(checkNotNull(result.initializer), null)
+                val expected = if (index % 2 == 0) setOf("7") else setOf("7", "8")
+                values.materialized.expressions.map { it.text }.toSet() shouldBe expected
+                (values.peakZipProbes <= MAX_TRACKED_POSITIONS) shouldBe true
+            }
+        }
+    }
+
+    @Test
+    fun `tracks unresolved wrapper members through materialization without widening the wrapper`() {
+        val fixture = """
+            fun unresolved(): Sequence<Int> = error("opaque input")
+            val stage = unresolved().zip(sequenceOf(7)).toMutableList()
+        """
+        val result = compile(fixture, collect = true).materialized
+        result.hasUnresolvedInput shouldBe false
+        result.hasUnknownOutput shouldBe true
+        result.nestedExpressions.map { it.text } shouldBe listOf("7")
+        result.origins.unresolvedMembers.map { it.text } shouldBe listOf("unresolved()")
+    }
+
+    @Test
+    fun `preserves receiver facts through sequence transforms and widened zip operands`() {
+        val inputs = (1..40).joinToString()
+        val fixture = """
+            class HookOwner<T, H>(var handler: T? = null, var exposed: H? = null)
+            open class Hook {
+                val handlers: Sequence<(Unit) -> Unit> = sequenceOf({ perform() })
+                protected open fun perform() {}
+            }
+            open class Self : Hook() {
+                fun enter() { this.handlers.filter { true }.map { it }.toList().forEach { it(Unit) } }
+            }
+            open class Foreign : Hook() {
+                fun enter() { Foreign().handlers.filter { true }.map { it }.toList().forEach { it(Unit) } }
+            }
+            open class Wide : Hook() {
+                fun enter(flag: () -> Boolean) {
+                    val me = sequenceOf(Wide(), this).filter { flag() }
+                    val numbers = sequenceOf($inputs).filter { flag() }
+                    numbers.zip(me) { _, right -> right.performHere() }.take(1).toList()
+                    me.zip(numbers) { left, _ -> left.perform() }.take(1).toList()
+                }
+                protected open fun performHere() {}
+            }
+            fun self() = HookOwner<(MutableList<Int>) -> Unit, Self>().apply {
+                exposed = object : Self() {
+                    override fun perform() { handler = { myHandler: MutableList<Int> -> myHandler.clear() } }
+                }
+            }
+            fun foreign() = HookOwner<(MutableList<Int>) -> Unit, Foreign>().apply {
+                exposed = object : Foreign() {
+                    override fun perform() { handler = { foreignHandler: MutableList<Int> -> foreignHandler.clear() } }
+                }
+            }
+            fun widened() = HookOwner<(MutableList<Int>) -> Unit, Wide>().apply {
+                exposed = object : Wide() {
+                    override fun perform() { handler = { fromLeft: MutableList<Int> -> fromLeft.clear() } }
+                    override fun performHere() { handler = { fromRight: MutableList<Int> -> fromRight.clear() } }
+                }
+            }
+        """
+        names(fixture) shouldBe listOf("myHandler", "fromLeft", "fromRight")
+    }
+
+    @Test
+    fun `retains an unresolved operand alongside known copied and concatenated callbacks`() {
+        val fixture = """
+            fun known() = Unit
+            fun unknown(): Sequence<() -> Unit> = error("opaque stream")
+            fun generate(): (() -> Unit)? = null
+            fun implicitReceiver() = with(generateSequence(::generate)) {
+                val implicitCopy = toList()
+                implicitCopy
+            }
+            fun collections(extra: Iterable<() -> Unit>, pairs: Iterable<Pair<Int, () -> Unit>>) {
+                val copy = (sequenceOf(::known) + unknown()).toMutableList()
+                val alias: List<() -> Unit> = copy
+                val added = listOf(::known) + extra
+                val mapped = mapOf(1 to ::known) + pairs
+            }
+            val stage = 0
+        """
+        withSequence(fixture) { file, context, _ ->
+            val sources = CallbackSources(context, CallbackSchedules(), collectionContents = { it.seed }) { read ->
+                read.stableInitializer(context)?.let(::listOf)
+            }
+            val declarations = file.collectDescendantsOfType<KtProperty>().associateBy { it.name }
+            val alias = checkNotNull(declarations.getValue("alias").initializer)
+            val emitted = sources.collectionValues(alias)
+            emitted.expressions.map { it.text } shouldBe listOf("::known")
+            emitted.origins.unresolvedInputs.map { it.text } shouldBe listOf("unknown()")
+            val implicit = checkNotNull(declarations.getValue("implicitCopy").initializer)
+            sources.containedFunctions(implicit).map { it.name } shouldBe listOf("generate")
+            listOf("added" to "extra", "mapped" to "pairs").forEach { (name, operand) ->
+                val expression = checkNotNull(declarations.getValue(name).initializer)
+                val call = checkNotNull(expression.getResolvedCall(context))
+                sources.retainedArguments(call).map { it.text } shouldBe listOf(operand)
+            }
+        }
     }
 
     private fun zipIterator(
