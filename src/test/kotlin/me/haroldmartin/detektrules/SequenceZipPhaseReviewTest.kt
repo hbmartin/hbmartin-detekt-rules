@@ -125,6 +125,54 @@ internal class SequenceZipPhaseReviewTest(private val env: KotlinCoreEnvironment
     }
 
     @Test
+    fun `keeps finite replay effects separate from the invocation index`() {
+        val schedules = CallbackSchedules<String>()
+        val observe = schedules.invoke("observe")
+        val finite = schedules.boundedRepeat(observe, 5)
+        val indexed = schedules.choice(listOf(observe, schedules.invoke("indexOnly")))
+        val replay = schedules.replay(schedules.chain(schedules.invoke("open"), finite), indexed, 5)
+        val copied = schedules.map(replay) { schedules.invoke(it.body) }
+        val traces = copied.fold(
+            skip = setOf(emptyList()),
+            pending = emptySet(),
+            invoke = { setOf(listOf(it.body)) },
+            choice = { it.flatten().toSet() },
+            chain = { before, after -> before.flatMap { prefix -> after.map { prefix + it } }.toSet() },
+            repeat = { error("finite replay must not use an unbounded repetition") },
+        )
+        traces shouldBe (0..5).map { listOf("open") + List(it) { "observe" } }.toSet()
+        copied.invokedBodies() shouldBe setOf("open", "observe")
+        schedules.boundedRepeat(observe, 0) shouldBe CallbackSchedule.Skip
+    }
+
+    @Test
+    @Timeout(45)
+    fun `transfers writes and collection changes through large reordered zip replays`() {
+        val code = """
+            class Registry<T>(var handler: T? = null, var writer: (() -> Unit)? = null, var reader: (() -> Unit)? = null)
+            fun unknown(): Sequence<Int> = error("opaque")
+            fun earlier() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = { _: List<Int> -> }
+                unknown().take(Int.MAX_VALUE).zip(unknown()).shuffled().onEach {
+                    writer = { current = { installed: MutableList<Int> -> installed.clear() } }
+                }.filter { kotlin.random.Random.nextBoolean() }.take(2).toList()
+                reader = { handler = current }
+            }
+            fun collection() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val callbacks = mutableListOf<(MutableList<Int>) -> Unit>()
+                unknown().take(Int.MAX_VALUE).zip(unknown()).shuffled().onEach {
+                    callbacks.add { collected: MutableList<Int> -> collected.clear() }
+                }.filter { kotlin.random.Random.nextBoolean() }.take(2).toList()
+                handler = callbacks.firstOrNull()
+            }
+        """.trimIndent()
+        val findings = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
+            .compileAndLintWithContext(env, code)
+            .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }
+        findings shouldBe listOf("installed", "collected")
+    }
+
+    @Test
     fun `limits combined demand paths without widening the producer bound`() {
         val result = compile(
             "unknown().take(130).zip(unknown()).shuffled().onEach(::observe)" +
