@@ -293,7 +293,9 @@ internal class CallbackSources(
                 )
             }
             else -> {
-                val limit = call.takeLimit(bindingContext)
+                val isFirstElementTerminal = call.callbackName in FIRST_SEQUENCE_TERMINALS &&
+                    call.resultingDescriptor.valueParameters.isEmpty()
+                val limit = if (isFirstElementTerminal) 1 else call.takeLimit(bindingContext)
                 val upstream = consumed.map { input ->
                     sequences.consume(
                         expression = input,
@@ -601,6 +603,8 @@ internal fun String.elementSlot(): Int = when (this) {
     -> 1
     else -> 0
 }
+
+private val FIRST_SEQUENCE_TERMINALS = setOf("kotlin.sequences.first", "kotlin.sequences.firstOrNull")
 
 private val PER_ELEMENT_TERMINALS = setOf("forEach", "forEachIndexed", "fold", "foldIndexed")
     .flatMap { listOf("kotlin.collections.$it", "kotlin.sequences.$it") }

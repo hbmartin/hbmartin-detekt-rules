@@ -139,6 +139,9 @@ internal class SequenceScheduleCompiler private constructor(
     @Suppress("AvoidVarsExceptWithDelegate")
     private var requests = 0
 
+    @Suppress("AvoidVarsExceptWithDelegate")
+    private var peakZipProbes = 0
+
     constructor(
         context: BindingContext,
         schedules: CallbackSchedules<KtFunction>,
@@ -178,7 +181,12 @@ internal class SequenceScheduleCompiler private constructor(
             hasUnknownOutput = hasUnknownOutput,
             nestedExpressions = nestedValues.toSet(),
         )
-        return Compilation(schedules.choice(result.values), materialized, requests)
+        return Compilation(
+            schedule = schedules.choice(result.values),
+            materialized = materialized,
+            requests = requests,
+            peakZipProbes = peakZipProbes,
+        )
     }
 
     private fun start(producer: Producer, step: Step?, mode: StreamIteration): Request.Consume {
@@ -315,6 +323,7 @@ internal class SequenceScheduleCompiler private constructor(
         val run = ZipRun(producer, request, iterator)
         val result = zipPaths(run, started)
         requests += iterator.requests
+        peakZipProbes = maxOf(peakZipProbes, iterator.peakProbes)
         return complete(result, request)
     }
 
@@ -376,7 +385,7 @@ internal class SequenceScheduleCompiler private constructor(
                 if (pair == null || after == null) {
                     emptyList()
                 } else {
-                    val before = schedules.chain(lane.before, schedules.chain(check.effects, pair.effects))
+                    val before = schedules.chain(lane.before, check.pullEffects(pair))
                     val input = run.request.copy(demand = lane.demand).emitting(null)
                     val result = callRecursive(input.withZipValue(pair.value)).prepend(before)
                     result.map { (demand, schedule) ->
@@ -402,79 +411,86 @@ internal class SequenceScheduleCompiler private constructor(
         }
         val finished = checks.filter { (_, check) -> check.ready == null || remaining == 0 }
             .map { (before, check) -> schedules.chain(before, check.effects) }
-        val ready = checks.filter { (_, check) -> check.ready != null && remaining != 0 }
-        val firstPull = ready.map { (before, check) ->
-            schedules.chain(before, schedules.chain(check.effects, check.ready?.effects ?: CallbackSchedule.Skip))
+        val pulls = checks.mapNotNull { (before, check) ->
+            val ready = check.ready
+            val after = ready?.after as? SequenceZipIterator.Cursor.Zip
+            if (ready == null || after == null || remaining == 0) {
+                null
+            } else {
+                ZipPull(ready.value, after, schedules.chain(before, check.pullEffects(ready)))
+            }
         }
-        val continued = if (firstPull.isEmpty()) {
+        val continued = if (pulls.isEmpty()) {
             emptyMap()
         } else {
-            repeatZip(
-                run = run,
-                demand = demand,
-                remaining = remaining,
-                firstValue = ready.mapNotNull { (_, check) -> check.ready?.value }.summarizePairValues(),
-                firstEffects = schedules.choice(firstPull),
-            )
+            repeatZip(run = run, demand = demand, remaining = remaining, pulls = pulls)
         }
         val ended = mapOf(demand to schedules.choice(finished)).takeIf { finished.isNotEmpty() }
         return merge(listOfNotNull(ended) + continued)
     }
 
-    // Widen uncertain operand positions into effects for one pair at a time. Each resumed
-    // downstream consumer still charges its own demand before another pair is considered.
+    private data class ZipPull(
+        val value: ZipValue,
+        val after: SequenceZipIterator.Cursor.Zip,
+        val effects: SequenceSchedule,
+    )
+
+    private fun SequenceZipIterator.Probe.pullEffects(ready: SequenceZipIterator.Ready): SequenceSchedule =
+        schedules.chain(effects, ready.effects)
+
+    // Use the live operand tails to summarize another pull. In particular, advancing a
+    // staged operand can have effects that do not belong in a failed check.
     private suspend fun DeepRecursiveScope<Request, Paths>.repeatZip(
         run: ZipRun,
         demand: Demand,
         remaining: Int?,
-        firstValue: ZipValue,
-        firstEffects: SequenceSchedule,
+        pulls: List<ZipPull>,
     ): Paths {
-        val (producer, request) = run
-        val hasEffects = request.iteration.hasEffects
-        val left = zipSummary(producer.left, null, false).materialized.zipCandidates()
-        val right = zipSummary(producer.right, null, false).materialized.zipCandidates()
-        val value = zippedValue(left, right)
-        val prefixes = if (hasEffects) {
-            val leftEffects = zipSummary(producer.left, null, true).schedule.possibleInvocations()
-            val rightEffects = zipSummary(producer.right, null, true).schedule.possibleInvocations()
-            schedules.chain(leftEffects, rightEffects)
-        } else {
-            CallbackSchedule.Skip
-        }
-        val cap = remaining?.let { consumer(Step.Take(it), request.consumer, hasEffects) }
+        val request = run.request
+        val cap = remaining?.let { consumer(Step.Take(it), request.consumer, request.iteration.hasEffects) }
         val bounded = if (cap == null) demand else demand.limit(cap, remaining)
         val input = request.copy(consumer = cap ?: request.consumer, demand = bounded)
+        val firstValue = pulls.map(ZipPull::value).summarizePairValues()
+        val firstEffects = schedules.choice(pulls.map(ZipPull::effects))
         val firstPair = callRecursive(input.emitting(null).withZipValue(firstValue))
+        val hasFurtherDemand = firstPair.keys.any { after -> after.releaseZipLimit(cap).any { !it.isSatisfied } }
+        val tail = if (hasFurtherDemand) {
+            pulls.map(ZipPull::after).distinct().flatMap { run.iterator.summarizePair(it.left, it.right) }
+        } else {
+            emptyList()
+        }
+        val repeat = repeatedZipPull(input, tail)
         val result = firstPair.map { (after, effects) ->
-            val repeat = input.copy(demand = after).repeating(listOf(null)).copy(
-                members = value.group(),
-                beforeEach = prefixes,
-            )
-            val rest = if (after.isSatisfied) pass(after) else callRecursive(repeat)
+            val rest = if (after.isSatisfied || repeat == null) {
+                pass(after)
+            } else {
+                callRecursive(repeat.copy(demand = after))
+            }
             rest.prepend(schedules.chain(firstEffects, effects))
         }
-        val finalCheck = if (hasEffects) run.iterator.failedCheck(producer) else CallbackSchedule.Skip
+        val stopped = tail.filter { it.ready == null }.map(SequenceZipIterator.Probe::effects)
+        val finalCheck = if (stopped.isEmpty()) CallbackSchedule.Skip else schedules.choice(stopped)
         return finishRepeatedZip(merge(result), cap, finalCheck)
     }
 
+    private fun repeatedZipPull(input: Request.Consume, checks: List<SequenceZipIterator.Probe>): Request.Repeated? {
+        val ready = checks.mapNotNull { check -> check.ready?.let { it.value to check.pullEffects(it) } }
+        if (ready.isEmpty()) return null
+        val value = ready.map { it.first }.summarizePairValues()
+        return input.repeating(listOf(null)).copy(
+            members = value.group(),
+            beforeEach = schedules.choice(ready.map { (_, effects) -> effects }),
+        )
+    }
+
+    private fun Demand.releaseZipLimit(cap: Consumer?): List<Demand> = if (cap == null) listOf(this) else release(cap)
+
     private fun finishRepeatedZip(paths: Paths, cap: Consumer?, check: SequenceSchedule): Paths = merge(
         paths.map { (after, schedule) ->
-            val released = if (cap == null) listOf(after) else after.release(cap)
-            released.associateWith {
+            after.releaseZipLimit(cap).associateWith {
                 if (it.isSatisfied) schedule else schedules.chain(schedule, check)
             }
         },
-    )
-
-    private fun SequenceSchedule.possibleInvocations(): SequenceSchedule =
-        schedules.repeat(schedules.choice(invocations()))
-
-    private fun MaterializedSequenceValues.zipCandidates(): ZipValue = ZipValue(
-        isUnresolved = hasUnresolvedInput,
-        nested = nestedExpressions,
-        candidates = expressions,
-        isOpaque = hasUnknownOutput,
     )
 
     private fun ZipValue.group(): GroupMembers =
@@ -511,6 +527,7 @@ internal class SequenceScheduleCompiler private constructor(
                     zipSummaries = zipSummaries,
                 ).compile(bounded, Step.Collect, StreamIteration.EXHAUSTIVE)
                 requests += summary.requests
+                peakZipProbes = maxOf(peakZipProbes, summary.peakZipProbes)
                 if (before == zipSummaries.cutoffs) zipSummaries.completed[key] = summary else cutoffs++
                 summary
             } finally {
@@ -877,12 +894,20 @@ internal class SequenceScheduleCompiler private constructor(
         }
     }.ifEmpty { listOf(ZipValue(isUnresolved = false)) }
 
-    private fun ZipValue.projections(): List<ZipValue> = if (candidates.isEmpty()) {
-        listOf(this)
-    } else {
-        candidates.map { ZipValue(it) } + listOfNotNull(
-            copy(candidates = emptySet()).takeIf { isOpaque || isUnresolved || nested.isNotEmpty() },
-        )
+    private fun ZipValue.projections(): List<ZipValue> {
+        val remainder = copy(candidates = emptySet())
+        val alternatives = when {
+            isUnresolved && isOpaque -> {
+                listOf(ZipValue(), remainder.copy(isUnresolved = false))
+            }
+            candidates.isEmpty() || isOpaque || isUnresolved || nested.isNotEmpty() -> {
+                listOf(remainder)
+            }
+            else -> {
+                emptyList()
+            }
+        }
+        return candidates.map { ZipValue(it) } + alternatives
     }
 
     private fun ZipTransformation.zipCall(operands: List<ZipValue>): SequenceSchedule {

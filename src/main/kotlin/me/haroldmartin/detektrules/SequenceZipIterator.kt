@@ -61,6 +61,7 @@ internal class SequenceZipIterator(
         ) : Cursor
         class Append(val current: Cursor, val remaining: List<Producer>, val hasEffects: Boolean) : Cursor
         class Zip(val left: Cursor, val right: Cursor) : Cursor
+        class Widened(val summary: PullSummary, val remaining: Int? = summary.maximum) : Cursor
         class Candidates(
             val values: List<ZipValue>,
             val check: SequenceSchedule = CallbackSchedule.Skip,
@@ -82,6 +83,16 @@ internal class SequenceZipIterator(
         val isWidened: Boolean = false,
     )
 
+    // A null stop is an impossible path. Skip is a possible stop with no effects.
+    data class PullSummary(
+        val value: ZipValue? = null,
+        val check: SequenceSchedule = CallbackSchedule.Skip,
+        val advance: SequenceSchedule = CallbackSchedule.Skip,
+        val stop: SequenceSchedule? = CallbackSchedule.Skip,
+        val maximum: Int? = null,
+        val stopAtMaximum: SequenceSchedule = CallbackSchedule.Skip,
+    )
+
     private data class Open(val producer: Producer, val hasEffects: Boolean)
     private data class StagePosition(
         val source: Cursor,
@@ -93,6 +104,9 @@ internal class SequenceZipIterator(
 
     private val openings = mutableMapOf<Open, List<Opened>>()
     private val probes = mutableMapOf<Cursor, List<Probe>>()
+    private val widenedChecks = mutableMapOf<Cursor, List<Probe>>()
+    private val summaries = mutableMapOf<Cursor, PullSummary>()
+    private val activeChecks = mutableSetOf<Cursor>()
     private val counts = mutableMapOf<Producer, Int?>()
     private val stages = mutableMapOf<StagePosition, Cursor.Staged>()
     private val pairs = mutableMapOf<Pair<Cursor, Cursor>, Cursor.Zip>()
@@ -100,6 +114,13 @@ internal class SequenceZipIterator(
     @Suppress("AvoidVarsExceptWithDelegate")
     var requests = 0
         private set
+
+    @Suppress("AvoidVarsExceptWithDelegate")
+    var peakProbes = 0
+        private set
+
+    @Suppress("AvoidVarsExceptWithDelegate")
+    private var exactChecks = 0
 
     private val open = DeepRecursiveFunction<Open, List<Opened>> { request ->
         openings[request] ?: initialize(request).also { options ->
@@ -109,100 +130,76 @@ internal class SequenceZipIterator(
     }
 
     private val check = DeepRecursiveFunction<Cursor, List<Probe>> { cursor ->
-        probes[cursor] ?: probe(cursor).also { options ->
-            requests++
-            probes[cursor] = options
+        probes[cursor] ?: if (exactChecks >= MAX_EXACT_ZIP_CHECKS || !activeChecks.add(cursor)) {
+            cursor.widenedProbes()
+        } else {
+            exactChecks++
+            try {
+                probe(cursor).also { options ->
+                    requests++
+                    peakProbes = maxOf(peakProbes, options.size)
+                    probes[cursor] = options
+                }
+            } finally {
+                activeChecks.remove(cursor)
+            }
         }
+    }
+
+    private val describe = DeepRecursiveFunction<Cursor, PullSummary> { cursor ->
+        summaries[cursor] ?: describeCursor(cursor).also { summaries[cursor] = it }
     }
 
     private val limit = DeepRecursiveFunction<Producer, Int?> { producer ->
         if (producer in counts) counts[producer] else upperBound(producer).also { counts[producer] = it }
     }
 
-    private val lookahead = DeepRecursiveFunction<Producer, SequenceSchedule> { producer ->
-        when (producer) {
-            is Producer.Stage -> {
-                when {
-                    (producer.step as? Step.Take)?.count == 0 -> CallbackSchedule.Skip
-                    producer.step.doesLookahead() -> summarize(producer, 1, true).schedule.possibleEffects()
-                    else -> callRecursive(producer.upstream)
-                }
-            }
-            is Producer.Alternatives -> {
-                schedules.choice(producer.paths.map { callRecursive(it) })
-            }
-            is Producer.Concatenated -> {
-                schedules.choice(producer.inputs.map { callRecursive(it) })
-            }
-            is Producer.Zipped -> {
-                val left = callRecursive(producer.left)
-                schedules.choice(listOf(left, schedules.chain(left, callRecursive(producer.right))))
-            }
-            is Producer.Prefetch -> {
-                callRecursive(producer.upstream)
-            }
-            is Producer.Cyclic -> {
-                summarize(producer, 1, true).schedule.possibleEffects()
-            }
-            is Producer.Values, is Producer.Buffer, is Producer.Snapshot, Producer.Unknown -> {
-                CallbackSchedule.Skip
-            }
-        }
-    }
-
     fun open(producer: Producer, effects: Boolean): List<Opened> = open(Open(producer, effects))
 
-    fun checkPair(left: Cursor, right: Cursor): List<Probe> {
-        val checks = check(left)
-        val leftReady = checks.filter { it.ready != null }
-        val leftStopped = checks.filter { it.ready == null }
-        val rightChecks = if (leftReady.isEmpty()) emptyList() else check(right)
-        val combinations = leftReady.size.toLong() * rightChecks.size + leftStopped.size
-        return if (combinations <= MAX_TRACKED_POSITIONS) {
-            check(pair(left, right))
-        } else {
-            leftStopped + summarizePair(leftReady, rightChecks)
-        }
+    fun checkPair(left: Cursor, right: Cursor): List<Probe> = check(pair(left, right))
+
+    fun summarizePair(left: Cursor, right: Cursor): List<Probe> {
+        val first = describe(left)
+        val second = if (first.value == null) PullSummary(maximum = 0) else describe(right)
+        val phases = zipSummary(first, second)
+        return pairProbes(phases, pair(first.residual(), second.residual()))
     }
 
-    private fun summarizePair(left: List<Probe>, right: List<Probe>): List<Probe> {
-        val leftProbe = schedules.choice(left.map(Probe::effects))
-        val (rightReady, rightStopped) = right.partition { it.ready != null }
-        val failed = schedules.chain(leftProbe, schedules.choice(rightStopped.map(Probe::effects)))
-        val leftConsumed = schedules.choice(left.mapNotNull { it.ready?.effects })
-        val rightConsumed = schedules.choice(rightReady.mapNotNull { it.ready?.effects })
-        val consumed = schedules.chain(leftConsumed, rightConsumed)
-        val leftValue = left.mapNotNull { it.ready?.value }.summarizeValues()
-        val rightValue = rightReady.mapNotNull { it.ready?.value }.summarizeValues()
-        val ready = Ready(zippedValue(leftValue, rightValue), Cursor.End, consumed)
-        val probed = schedules.chain(leftProbe, schedules.choice(rightReady.map(Probe::effects)))
-        return listOfNotNull(
-            Probe(null, failed).takeIf { rightStopped.isNotEmpty() },
-            Probe(ready, probed, isWidened = true).takeIf { left.isNotEmpty() && rightReady.isNotEmpty() },
+    private fun pairProbes(summary: PullSummary, after: Cursor.Zip): List<Probe> {
+        val stopped = summary.stop?.let { Probe(null, it, isWidened = true) }
+        val ready = summary.value?.let {
+            Probe(Ready(it, after, summary.advance), summary.check, isWidened = true)
+        }
+        return listOfNotNull(stopped, ready)
+    }
+
+    private fun zipSummary(left: PullSummary, right: PullSummary): PullSummary {
+        val leftValue = left.value
+        val rightValue = right.value
+        val rightStop = right.stop?.takeIf { leftValue != null }?.let { schedules.chain(left.check, it) }
+        val leftLimit = left.maximum
+        val rightLimit = right.maximum
+        val isLeftLimitFirst = leftLimit != null && (rightLimit == null || leftLimit <= rightLimit)
+        val finalCheck = if (isLeftLimitFirst) left.stopAtMaximum else schedules.chain(left.check, right.stopAtMaximum)
+        return PullSummary(
+            value = if (leftValue == null || rightValue == null) null else zippedValue(leftValue, rightValue),
+            check = schedules.chain(left.check, right.check),
+            advance = schedules.chain(left.advance, right.advance),
+            stop = joinedEffects(listOfNotNull(left.stop, rightStop)),
+            maximum = listOfNotNull(leftLimit, rightLimit).minOrNull(),
+            stopAtMaximum = finalCheck,
         )
+    }
+
+    private fun PullSummary.residual(): Cursor {
+        val count = if (value == null) 0 else maximum?.run { (this - 1).coerceAtLeast(0) }
+        return Cursor.Widened(this, remaining = count)
     }
 
     private fun pair(left: Cursor, right: Cursor): Cursor.Zip =
         pairs.getOrPut(left to right) { Cursor.Zip(left, right) }
 
     fun maximum(producer: Producer): Int? = limit(producer)
-
-    // After widening a zip suffix, preserve a possible final hasNext without introducing any
-    // next-only effects from the operands' outer stages.
-    fun failedCheck(producer: Producer.Zipped): SequenceSchedule {
-        val left = lookahead(producer.left)
-        val right = lookahead(producer.right)
-        return schedules.choice(listOf(left, schedules.chain(left, right)))
-    }
-
-    private fun SequenceSchedule.possibleEffects(): SequenceSchedule = schedules.repeat(schedules.choice(invocations()))
-
-    private fun Step.doesLookahead(): Boolean = when (this) {
-        is Step.Preserve -> isFilter
-        is Step.Transform -> isFlattening || isNullDropping
-        is Step.Distinct, is Step.FilterType, is Step.Predicate, is Step.Group, is Step.Minus, Step.Flatten -> true
-        is Step.Action, is Step.Take, is Step.ZipTransform, Step.Collect, Step.WithIndex -> false
-    }
 
     private suspend fun DeepRecursiveScope<Producer, Int?>.upperBound(producer: Producer): Int? = when (producer) {
         is Producer.Values -> {
@@ -249,7 +246,7 @@ internal class SequenceZipIterator(
     @Suppress("CyclomaticComplexMethod")
     private suspend fun DeepRecursiveScope<Open, List<Opened>>.initialize(request: Open): List<Opened> {
         val (producer, hasEffects) = request
-        val options = when (producer) {
+        return when (producer) {
             Producer.Unknown -> {
                 listOf(Opened(Cursor.Candidates(listOf(ZipValue()))))
             }
@@ -257,7 +254,7 @@ internal class SequenceZipIterator(
                 listOf(Opened(valuesCursor(producer)))
             }
             is Producer.Alternatives -> {
-                producer.paths.flatMap { callRecursive(request.copy(producer = it)) }
+                openAlternatives(request, producer.paths)
             }
             is Producer.Concatenated -> {
                 listOf(Opened(Cursor.Append(Cursor.End, producer.inputs, hasEffects)))
@@ -271,9 +268,7 @@ internal class SequenceZipIterator(
             is Producer.Zipped -> {
                 val left = callRecursive(Open(producer.left, hasEffects))
                 val right = callRecursive(Open(producer.right, hasEffects))
-                left.flatMap { a ->
-                    right.map { b -> Opened(pair(a.cursor, b.cursor), schedules.chain(a.effects, b.effects)) }
-                }
+                combineOpenings(left, right)
             }
             is Producer.Buffer -> {
                 openBuffer(producer, hasEffects)
@@ -285,7 +280,36 @@ internal class SequenceZipIterator(
                 listOf(Opened(approximate(producer, hasEffects)))
             }
         }
-        return if (options.size <= MAX_TRACKED_POSITIONS) options else listOf(Opened(approximate(producer, hasEffects)))
+    }
+
+    private suspend fun DeepRecursiveScope<Open, List<Opened>>.openAlternatives(
+        request: Open,
+        inputs: List<Producer>,
+    ): List<Opened> {
+        val exact = mutableListOf<Opened>()
+        val hasOverflow = inputs.any { input ->
+            val openings = callRecursive(request.copy(producer = input))
+            val isOverLimit = exact.size + openings.size > MAX_TRACKED_POSITIONS
+            if (!isOverLimit) exact.addAll(openings)
+            isOverLimit
+        }
+        return if (hasOverflow) listOf(Opened(approximate(request.producer, request.hasEffects))) else exact
+    }
+
+    private fun combineOpenings(left: List<Opened>, right: List<Opened>): List<Opened> =
+        if (left.size.toLong() * right.size <= MAX_TRACKED_POSITIONS) {
+            left.flatMap { a ->
+                right.map { b -> Opened(pair(a.cursor, b.cursor), schedules.chain(a.effects, b.effects)) }
+            }
+        } else {
+            val first = summarizeOpenings(left)
+            val second = summarizeOpenings(right)
+            listOf(Opened(pair(first.cursor, second.cursor), schedules.chain(first.effects, second.effects)))
+        }
+
+    private fun summarizeOpenings(openings: List<Opened>): Opened {
+        val summary = joinSummaries(openings.map { describe(it.cursor) })
+        return Opened(Cursor.Widened(summary), schedules.choice(openings.map(Opened::effects)))
     }
 
     private suspend fun DeepRecursiveScope<Open, List<Opened>>.openStage(
@@ -370,83 +394,215 @@ internal class SequenceZipIterator(
             listOf(Probe(null))
         }
         is Cursor.Values -> {
-            val item = cursor.elements.getOrNull(cursor.index)
-            if (item == null) {
-                listOf(Probe(null))
-            } else {
-                val remainder = Cursor.Values(cursor.elements, cursor.index + 1)
-                val ready = Probe(Ready(item.zipValue(), remainder))
-                if (item.isOptional) listOf(ready) + callRecursive(remainder) else listOf(ready)
-            }
+            probeValue(cursor)
         }
         is Cursor.Candidates -> {
-            listOf(Probe(null, cursor.check)) + cursor.values.map { value ->
-                Probe(Ready(value, cursor, cursor.advance), cursor.check)
-            }
+            probeCandidates(cursor)
+        }
+        is Cursor.Widened -> {
+            cursor.widenedProbes()
         }
         is Cursor.Append -> {
             append(cursor)
         }
         is Cursor.Zip -> {
-            callRecursive(cursor.left).flatMap { left ->
-                val a = left.ready
-                if (a == null) {
-                    listOf(left)
-                } else {
-                    callRecursive(cursor.right).map { right ->
-                        val ready = right.ready?.let { b ->
-                            Ready(
-                                value = zippedValue(a.value, b.value),
-                                after = pair(a.after, b.after),
-                                effects = schedules.chain(a.effects, b.effects),
-                            )
-                        }
-                        Probe(ready, schedules.chain(left.effects, right.effects))
-                    }
-                }
-            }
+            zipProbes(cursor)
         }
         is Cursor.Staged -> {
             staged(cursor)
         }
     }
 
-    private suspend fun DeepRecursiveScope<Cursor, List<Probe>>.append(cursor: Cursor.Append): List<Probe> =
-        callRecursive(cursor.current).flatMap { checked ->
-            val next = checked.ready
-            val head = cursor.remaining.firstOrNull()
-            when {
-                next != null -> {
-                    val after = Cursor.Append(next.after, cursor.remaining, cursor.hasEffects)
-                    listOf(checked.copy(ready = next.copy(after = after)))
-                }
-                head == null -> {
-                    listOf(checked)
-                }
-                else -> {
-                    open(head, cursor.hasEffects).flatMap { opened ->
-                        val rest = Cursor.Append(opened.cursor, cursor.remaining.drop(1), cursor.hasEffects)
-                        callRecursive(rest).map { it.after(schedules.chain(checked.effects, opened.effects)) }
-                    }
-                }
-            }
-        }
+    private suspend fun DeepRecursiveScope<Cursor, List<Probe>>.probeValue(cursor: Cursor.Values): List<Probe> {
+        val item = cursor.elements.getOrNull(cursor.index) ?: return listOf(Probe(null))
+        val remainder = Cursor.Values(cursor.elements, cursor.index + 1)
+        val ready = Probe(Ready(item.zipValue(), remainder))
+        val later = if (item.isOptional) callRecursive(remainder) else emptyList()
+        return if (later.size >= MAX_TRACKED_POSITIONS) cursor.widenedProbes() else listOf(ready) + later
+    }
 
-    private suspend fun DeepRecursiveScope<Cursor, List<Probe>>.staged(cursor: Cursor.Staged): List<Probe> =
-        if (cursor.remaining == 0) {
-            listOf(Probe(null))
+    private fun probeCandidates(cursor: Cursor.Candidates): List<Probe> {
+        return if (cursor.values.size >= MAX_TRACKED_POSITIONS) {
+            cursor.widenedProbes()
         } else {
-            callRecursive(cursor.source).flatMap { checked ->
-                val next = checked.ready
-                if (next == null) listOf(checked) else stageValue(cursor, next).map { it.after(checked.effects) }
+            listOf(Probe(null, cursor.check)) + cursor.values.map { value ->
+                Probe(Ready(value, cursor, cursor.advance), cursor.check)
             }
         }
+    }
 
-    @Suppress("CyclomaticComplexMethod")
-    private suspend fun DeepRecursiveScope<Cursor, List<Probe>>.stageValue(
+    private suspend fun DeepRecursiveScope<Cursor, List<Probe>>.zipProbes(cursor: Cursor.Zip): List<Probe> {
+        val left = callRecursive(cursor.left)
+        val leftReady = left.filter { it.ready != null }
+        val right = if (leftReady.isEmpty()) emptyList() else callRecursive(cursor.right)
+        val count = leftReady.size.toLong() * right.size + left.size - leftReady.size
+        return if (count > MAX_TRACKED_POSITIONS) {
+            val first = summarizeChecks(left)
+            val second = summarizeChecks(right)
+            pairProbes(zipSummary(first.phases, second.phases), pair(first.after, second.after))
+        } else {
+            left.flatMap { first ->
+                if (first.ready == null) listOf(first) else right.map { combineReady(first, it) }
+            }
+        }
+    }
+
+    private fun combineReady(left: Probe, right: Probe): Probe {
+        val first = left.ready
+        val second = right.ready
+        val ready = if (first == null || second == null) {
+            null
+        } else {
+            Ready(
+                value = zippedValue(first.value, second.value),
+                after = pair(first.after, second.after),
+                effects = schedules.chain(first.effects, second.effects),
+            )
+        }
+        return Probe(ready, schedules.chain(left.effects, right.effects), left.isWidened || right.isWidened)
+    }
+
+    private data class SummarizedChecks(val phases: PullSummary, val after: Cursor)
+
+    private fun summarizeChecks(options: List<Probe>): SummarizedChecks {
+        val (ready, stopped) = options.partition { it.ready != null }
+        val values = ready.mapNotNull(Probe::ready)
+        val after = values.map(Ready::after).distinct()
+        val tail = after.singleOrNull() ?: Cursor.Widened(joinSummaries(after.map { describe(it) }))
+        return SummarizedChecks(
+            phases = PullSummary(
+                value = values.map(Ready::value).takeIf { it.isNotEmpty() }?.summarizeValues(),
+                check = schedules.choice(ready.map(Probe::effects)),
+                advance = schedules.choice(values.map(Ready::effects)),
+                stop = joinedEffects(stopped.map(Probe::effects)),
+            ),
+            after = tail,
+        )
+    }
+
+    private suspend fun DeepRecursiveScope<Cursor, List<Probe>>.append(cursor: Cursor.Append): List<Probe> {
+        val result = ProbeBuffer()
+        for (checked in callRecursive(cursor.current)) {
+            val ready = checked.ready
+            if (ready == null) {
+                appendStopped(cursor, checked, result)
+            } else {
+                val after = if (ready.after === cursor.current) {
+                    cursor
+                } else {
+                    Cursor.Append(ready.after, cursor.remaining, cursor.hasEffects)
+                }
+                result.add(checked.copy(ready = ready.copy(after = after)))
+            }
+            if (result.isFull) break
+        }
+        return result.finish(cursor)
+    }
+
+    private suspend fun DeepRecursiveScope<Cursor, List<Probe>>.appendStopped(
+        cursor: Cursor.Append,
+        checked: Probe,
+        result: ProbeBuffer,
+    ) {
+        val head = cursor.remaining.firstOrNull()
+        if (head == null) {
+            result.add(checked)
+        } else {
+            for (opened in open(head, cursor.hasEffects)) {
+                val rest = Cursor.Append(opened.cursor, cursor.remaining.drop(1), cursor.hasEffects)
+                val before = schedules.chain(checked.effects, opened.effects)
+                result.addAfter(callRecursive(rest), before, checked.isWidened)
+                if (result.isFull) break
+            }
+        }
+    }
+
+    private fun ProbeBuffer.addAfter(options: List<Probe>, before: SequenceSchedule, widened: Boolean) {
+        for (option in options) {
+            if (!add(option.after(before, widened))) break
+        }
+    }
+
+    private class ProbeBuffer {
+        private val exact = linkedSetOf<Probe>()
+
+        @Suppress("AvoidVarsExceptWithDelegate")
+        var isFull = false
+            private set
+
+        fun add(probe: Probe): Boolean {
+            if (exact.size == MAX_TRACKED_POSITIONS && probe !in exact) {
+                isFull = true
+            } else {
+                exact.add(probe)
+            }
+            return !isFull
+        }
+
+        fun options(): List<Probe> = exact.toList()
+    }
+
+    private fun ProbeBuffer.finish(cursor: Cursor): List<Probe> = if (isFull) cursor.widenedProbes() else options()
+
+    private data class StageOutcome(val next: Ready, val isSelection: Boolean = false, val isAccepted: Boolean? = true)
+
+    private class StageProbes {
+        val paths = ProbeBuffer()
+        val stationaryRejects = linkedSetOf<Probe>()
+    }
+
+    private suspend fun DeepRecursiveScope<Cursor, List<Probe>>.staged(cursor: Cursor.Staged): List<Probe> {
+        if (cursor.remaining == 0) return listOf(Probe(null))
+        val result = StageProbes()
+        for (checked in callRecursive(cursor.source)) {
+            val next = checked.ready
+            if (next == null) {
+                result.paths.add(checked)
+            } else {
+                addStageOutcomes(cursor = cursor, next = next, checked = checked, result = result)
+            }
+            if (result.paths.isFull) break
+        }
+
+        val options = result.paths.finish(cursor)
+        val loop = schedules.repeat(schedules.choice(result.stationaryRejects.map(Probe::effects)))
+        val isWidened = result.stationaryRejects.any(Probe::isWidened)
+        return if (result.paths.isFull) options else options.map { it.after(loop, isWidened) }
+    }
+
+    private suspend fun DeepRecursiveScope<Cursor, List<Probe>>.addStageOutcomes(
         cursor: Cursor.Staged,
         next: Ready,
-    ): List<Probe> {
+        checked: Probe,
+        result: StageProbes,
+    ) {
+        for (outcome in stageOutcomes(cursor, next)) {
+            val selected = outcome.asProbe(checked)
+            if (outcome.isAccepted != false) result.paths.add(selected)
+            if (outcome.isAccepted != true && !result.paths.isFull) {
+                val after = outcome.next.after
+                if (after === cursor) {
+                    result.stationaryRejects.add(selected)
+                } else {
+                    result.paths.addAfter(callRecursive(after), selected.effects, selected.isWidened)
+                }
+            }
+            if (result.paths.isFull) break
+        }
+    }
+
+    private fun StageOutcome.asProbe(checked: Probe): Probe = if (isSelection) {
+        Probe(
+            ready = next.copy(effects = CallbackSchedule.Skip),
+            effects = schedules.chain(checked.effects, next.effects),
+            isWidened = checked.isWidened,
+        )
+    } else {
+        Probe(next, checked.effects, checked.isWidened)
+    }
+
+    @Suppress("CyclomaticComplexMethod")
+    private fun stageOutcomes(cursor: Cursor.Staged, next: Ready): Sequence<StageOutcome> {
         val expression = next.value.expression
         val following = cursor.follow(next.after)
         return when (val step = cursor.step) {
@@ -454,87 +610,229 @@ internal class SequenceZipIterator(
                 val remaining = cursor.remaining
                 val isWide = remaining != null && remaining > MAX_TRACKED_POSITIONS && next.after === cursor.source
                 val after = cursor.follow(next.after, if (isWide) remaining else remaining?.minus(1))
-                listOf(Probe(next.copy(after = after)))
+                sequenceOf(StageOutcome(next.copy(after = after)))
             }
             is Step.Preserve -> {
-                val action = action(step.schedule, expression, cursor.hasEffects)
-                val advanced = next.copy(after = following, effects = schedules.chain(next.effects, action))
-                if (step.isFilter) {
-                    select(cursor, advanced, step.predicate?.accepts(expression, context))
-                } else {
-                    listOf(Probe(advanced))
-                }
+                val effect = action(step.schedule, expression, cursor.hasEffects)
+                val advanced = next.copy(after = following, effects = schedules.chain(next.effects, effect))
+                val isAccepted = if (step.isFilter) step.predicate?.accepts(expression, context) else true
+                sequenceOf(StageOutcome(advanced, step.isFilter, isAccepted))
             }
             is Step.Transform -> {
-                transformValue(cursor = cursor, next = next, following = following, step = step)
+                transformOutcomes(cursor = cursor, next = next, following = following, step = step)
             }
             is Step.FilterType -> {
-                select(cursor, next.copy(after = following), step.accepts(expression, context))
+                sequenceOf(StageOutcome(next.copy(after = following), true, step.accepts(expression, context)))
             }
             is Step.Predicate -> {
-                select(cursor, next.copy(after = following), step.accepts(expression, context))
+                sequenceOf(StageOutcome(next.copy(after = following), true, step.accepts(expression, context)))
             }
             is Step.Distinct -> {
                 val key = expression?.sequenceKey(context).takeIf { step.isIdentityKey }
                 val seen = cursor.seen + listOfNotNull(key)
-                val action = action(step.selector, expression, cursor.hasEffects)
-                val advance = schedules.chain(next.effects, action)
+                val effect = action(step.selector, expression, cursor.hasEffects)
+                val advance = schedules.chain(next.effects, effect)
                 val after = cursor.follow(next.after, seen = seen)
-                select(cursor, next.copy(after = after, effects = advance), key?.let { it !in cursor.seen })
+                val isAccepted = key?.let { it !in cursor.seen }
+                val advanced = next.copy(after = after, effects = advance)
+                sequenceOf(StageOutcome(advanced, isSelection = true, isAccepted = isAccepted))
             }
             is Step.Minus -> {
                 val key = expression?.sequenceKey(context)
                 val isPresent = key?.let { step.values?.contains(it) }
                 val isAccepted = isPresent?.let { !it || step.isSingle && key in cursor.seen }
                 val removed = cursor.seen + listOfNotNull(key.takeIf { isPresent == true })
-                select(cursor, next.copy(after = cursor.follow(next.after, seen = removed)), isAccepted)
+                val after = cursor.follow(next.after, seen = removed)
+                sequenceOf(StageOutcome(next.copy(after = after), true, isAccepted))
             }
             Step.WithIndex -> {
-                val wrapped = ZipValue(isUnresolved = false, nested = next.value.nested + listOfNotNull(expression))
-                listOf(Probe(next.copy(value = wrapped, after = following)))
+                val wrapped = ZipValue(isUnresolved = false, nested = next.value.contained())
+                sequenceOf(StageOutcome(next.copy(value = wrapped, after = following)))
             }
             is Step.ZipTransform -> {
-                zipTransform(step, next.value, cursor.hasEffects).map { (value, effect) ->
-                    Probe(next.copy(value = value, after = following, effects = schedules.chain(next.effects, effect)))
+                zipTransform(step, next.value, cursor.hasEffects).asSequence().map { (value, effect) ->
+                    val advance = schedules.chain(next.effects, effect)
+                    StageOutcome(next.copy(value = value, after = following, effects = advance))
                 }
             }
             else -> {
-                listOf(Probe(next.copy(after = following)))
+                sequenceOf(StageOutcome(next.copy(after = following)))
             }
         }
     }
 
-    private suspend fun DeepRecursiveScope<Cursor, List<Probe>>.transformValue(
+    private fun transformOutcomes(
         cursor: Cursor.Staged,
         next: Ready,
         following: Cursor.Staged,
         step: Step.Transform,
-    ): List<Probe> = step.alternatives.flatMap { transform ->
+    ): Sequence<StageOutcome> = step.alternatives.asSequence().flatMap { transform ->
         val invocation = action(transform.invoke, next.value.expression, cursor.hasEffects)
         val advance = schedules.chain(next.effects, invocation)
-        transform.results.flatMap { output ->
+        transform.results.asSequence().map { output ->
             val value = output.zipValue(next.value)
             val result = next.copy(value = value, after = following, effects = advance)
-            if (step.isNullDropping) select(cursor, result, output.accepts(value)) else listOf(Probe(result))
+            val isAccepted = if (step.isNullDropping) output.accepts(value) else true
+            StageOutcome(result, step.isNullDropping, isAccepted)
         }
     }
 
-    private suspend fun DeepRecursiveScope<Cursor, List<Probe>>.select(
-        cursor: Cursor.Staged,
-        next: Ready,
-        accepts: Boolean?,
-    ): List<Probe> {
-        val ready = Probe(next.copy(effects = CallbackSchedule.Skip), next.effects)
-        val rejected = if (accepts == true) {
-            emptyList()
-        } else if (next.after === cursor) {
-            val skipped = schedules.repeat(next.effects)
-            listOf(Probe(null, skipped), ready.after(skipped)).take(if (accepts == false) 1 else 2)
+    private fun Cursor.widenedProbes(): List<Probe> = widenedChecks.getOrPut(this) {
+        val options = if (this is Cursor.Zip) {
+            summarizePair(left, right)
         } else {
-            callRecursive(next.after).map { it.after(next.effects) }
+            widenedValueProbes(this)
         }
-        return listOfNotNull(ready.takeIf { accepts != false }) + rejected
+        peakProbes = maxOf(peakProbes, options.size)
+        options
     }
+
+    private fun widenedValueProbes(cursor: Cursor): List<Probe> {
+        val summary = describe(cursor)
+        val stopped = summary.stop?.let { Probe(null, it, isWidened = true) }
+        val ready = summary.value?.let { value ->
+            val next = if (cursor is Cursor.Widened && cursor.remaining == null) cursor else summary.residual()
+            Probe(Ready(value, next, summary.advance), summary.check, isWidened = true)
+        }
+        return listOfNotNull(stopped, ready)
+    }
+
+    private suspend fun DeepRecursiveScope<Cursor, PullSummary>.describeCursor(cursor: Cursor): PullSummary {
+        return when (cursor) {
+            Cursor.End -> {
+                PullSummary(maximum = 0)
+            }
+            is Cursor.Values -> {
+                val values = cursor.elements.drop(cursor.index).map(Element::zipValue)
+                PullSummary(value = values.takeIf { it.isNotEmpty() }?.summarizeValues(), maximum = values.size)
+            }
+            is Cursor.Candidates -> {
+                PullSummary(
+                    value = cursor.values.takeIf { it.isNotEmpty() }?.summarizeValues(),
+                    check = cursor.check,
+                    advance = cursor.advance,
+                    stop = cursor.check,
+                )
+            }
+            is Cursor.Widened -> {
+                if (cursor.remaining == 0) {
+                    PullSummary(stop = cursor.summary.stopAtMaximum, maximum = 0)
+                } else {
+                    cursor.summary.copy(maximum = cursor.remaining)
+                }
+            }
+            is Cursor.Zip -> {
+                val left = callRecursive(cursor.left)
+                val right = if (left.value == null) PullSummary(maximum = 0) else callRecursive(cursor.right)
+                zipSummary(left, right)
+            }
+            is Cursor.Append -> {
+                describeAppend(cursor)
+            }
+            is Cursor.Staged -> {
+                val source = if (cursor.remaining == 0) PullSummary(maximum = 0) else callRecursive(cursor.source)
+                describeStage(cursor, source)
+            }
+        }
+    }
+
+    private suspend fun DeepRecursiveScope<Cursor, PullSummary>.describeAppend(cursor: Cursor.Append): PullSummary {
+        val current = callRecursive(cursor.current)
+        return cursor.remaining.fold(current) { before, producer ->
+            val stop = before.stop
+            if (stop == null) {
+                before
+            } else {
+                val opened = open(producer, cursor.hasEffects)
+                val alternatives = opened.map { input ->
+                    callRecursive(input.cursor).prependCheck(schedules.chain(stop, input.effects))
+                }
+                val appended = joinSummaries(alternatives)
+                joinSummaries(listOf(before, appended)).copy(
+                    stop = appended.stop,
+                    maximum = sumBounds(before.maximum, appended.maximum),
+                    stopAtMaximum = appended.stopAtMaximum,
+                )
+            }
+        }
+    }
+
+    private fun PullSummary.prependCheck(before: SequenceSchedule): PullSummary = copy(
+        check = schedules.chain(before, check),
+        stop = stop?.let { schedules.chain(before, it) },
+    )
+
+    private fun sumBounds(left: Int?, right: Int?): Int? =
+        if (left == null || right == null) null else (left.toLong() + right).takeIf { it <= Int.MAX_VALUE }?.toInt()
+
+    private fun describeStage(cursor: Cursor.Staged, source: PullSummary): PullSummary {
+        val value = source.value ?: return source
+        val ready = PhaseValues()
+        val rejected = linkedSetOf<SequenceSchedule>()
+        val checked = Probe(null, source.check)
+        for (candidate in value.possibleValues()) {
+            val next = Ready(candidate, cursor.source, source.advance)
+            for (outcome in stageOutcomes(cursor, next)) {
+                val option = outcome.asProbe(checked)
+                if (outcome.isAccepted != false) ready.add(option)
+                if (outcome.isAccepted != true) rejected.add(option.effects)
+            }
+        }
+        val loop = schedules.repeat(schedules.choice(rejected))
+        val cap = cursor.remaining
+        val isCappedBeforeSource = cap != null && (source.maximum == null || cap <= source.maximum)
+        return PullSummary(
+            value = ready.value(),
+            check = schedules.chain(loop, schedules.choice(ready.checks)),
+            advance = schedules.choice(ready.advances),
+            stop = source.stop?.let { schedules.chain(loop, it) },
+            maximum = listOfNotNull(cursor.step.upperBound(source.maximum), cap).minOrNull(),
+            stopAtMaximum = if (isCappedBeforeSource) CallbackSchedule.Skip else source.stopAtMaximum,
+        )
+    }
+
+    private class PhaseValues {
+        private val values = linkedSetOf<ZipValue>()
+        val checks = linkedSetOf<SequenceSchedule>()
+        val advances = linkedSetOf<SequenceSchedule>()
+
+        fun add(probe: Probe) {
+            val ready = probe.ready ?: return
+            values.add(ready.value)
+            checks.add(probe.effects)
+            advances.add(ready.effects)
+        }
+
+        fun value(): ZipValue? = values.toList().takeIf { it.isNotEmpty() }?.summarizeValues()
+    }
+
+    private fun ZipValue.possibleValues(): Sequence<ZipValue> {
+        return if (candidates.isEmpty()) {
+            sequenceOf(this)
+        } else {
+            val unknown = copy(candidates = emptySet()).takeIf { isOpaque || isUnresolved || nested.isNotEmpty() }
+            candidates.asSequence().map { ZipValue(it) } + sequenceOfNotNull(unknown)
+        }
+    }
+
+    private fun joinSummaries(parts: Collection<PullSummary>): PullSummary {
+        val live = parts.filter { it.value != null }
+        val values = live.mapNotNull(PullSummary::value)
+        val maxima = parts.map(PullSummary::maximum)
+        return PullSummary(
+            value = values.takeIf { it.isNotEmpty() }?.summarizeValues(),
+            check = schedules.choice(live.map(PullSummary::check)),
+            advance = schedules.choice(live.map(PullSummary::advance)),
+            stop = joinedEffects(parts.mapNotNull(PullSummary::stop)),
+            maximum = maxima.filterNotNull().maxOrNull().takeIf { null !in maxima },
+            stopAtMaximum = schedules.choice(parts.map(PullSummary::stopAtMaximum)).takeUnless {
+                it == CallbackSchedule.Pending
+            } ?: CallbackSchedule.Skip,
+        )
+    }
+
+    private fun joinedEffects(effects: Collection<SequenceSchedule>): SequenceSchedule? =
+        effects.takeIf { it.isNotEmpty() }?.let(schedules::choice)
 
     private fun Cursor.Staged.follow(
         after: Cursor,
@@ -558,7 +856,12 @@ internal class SequenceZipIterator(
     private fun action(schedule: SequenceSchedule, expression: KtExpression?, effects: Boolean): SequenceSchedule =
         if (effects) bind(schedule, expression) else CallbackSchedule.Skip
 
-    private fun Probe.after(before: SequenceSchedule): Probe = copy(effects = schedules.chain(before, effects))
+    private fun Probe.after(before: SequenceSchedule, widened: Boolean): Probe =
+        if (before == CallbackSchedule.Skip && (!widened || isWidened)) {
+            this
+        } else {
+            copy(effects = schedules.chain(before, effects), isWidened = isWidened || widened)
+        }
 
     private fun Output.accepts(value: ZipValue): Boolean? = when {
         this == Output.Dropped || value.expression?.isNullLiteral() == true -> false
@@ -566,6 +869,8 @@ internal class SequenceZipIterator(
         else -> true
     }
 }
+
+private const val MAX_EXACT_ZIP_CHECKS = MAX_TRACKED_POSITIONS * MAX_TRACKED_POSITIONS
 
 private fun Element.zipValue(): ZipValue = ZipValue(
     expression = expression.takeUnless { isSpread },

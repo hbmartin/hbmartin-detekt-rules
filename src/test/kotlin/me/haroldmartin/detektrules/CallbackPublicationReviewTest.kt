@@ -14,9 +14,11 @@ import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.jetbrains.kotlin.config.languageVersionSettings
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameter
+import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtSafeQualifiedExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.resolve.BindingContext
@@ -370,6 +372,124 @@ internal class CallbackPublicationReviewTest(private val env: KotlinCoreEnvironm
         val file = compileContentForTest(code)
         val context = env.getContextForPaths(listOf(file))
         file.declarations.filterIsInstance<KtNamedFunction>().flatMap { writerParameters(it, context) } shouldBe expected
+    }
+
+    @Test
+    fun `stops after the first zip result only for predicate-free first terminals`() {
+        val terminals = linkedMapOf(
+            "first" to "first()",
+            "firstOrNull" to "firstOrNull()",
+            "explicitLimit" to "take(1).toList()",
+            "exhaustive" to "toList()",
+            "predicate" to "first { it.first == 4 }",
+            "predicateOrNull" to "firstOrNull { it.first == 4 }",
+        )
+        val declaration = "class Registry<T>(var handler: T? = null)"
+        val fixtures = terminals.entries.joinToString("\n") { (name, terminal) ->
+            """
+            fun ${name}Result() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = { _: List<Int> -> }
+                val first = sequenceOf(1).onEach {
+                    current = { ${name}Early: MutableList<Int> -> ${name}Early.clear() }
+                }
+                val last = sequenceOf(2).onEach {
+                    current = { ${name}Late: MutableList<Int> -> ${name}Late.clear() }
+                }
+                sequenceOf(3, 4).zip(first + last).$terminal
+                handler = current
+            }
+            """.trimIndent()
+        }
+        names("$declaration\n$fixtures") shouldBe listOf(
+            "firstEarly",
+            "firstOrNullEarly",
+            "explicitLimitEarly",
+            "exhaustiveLate",
+            "predicateLate",
+            "predicateOrNullLate",
+        )
+    }
+
+    @Test
+    fun `preserves unresolved and opaque output together in widened zip projections`() {
+        val positions = (1..40).joinToString()
+        val fixture = """
+            fun first() = Unit
+            fun opaque() = kotlin.random.Random.nextBoolean()
+
+            fun project(flag: Boolean, other: Sequence<IndexedValue<() -> Unit>>) {
+                val source = if (flag) sequenceOf(::first).withIndex() else other
+                val copy = source.toMutableList()
+                val right = sequenceOf($positions).filter { opaque() }
+                val original = copy
+                val wide = copy.asSequence().zip(right) { left, _ -> left }.toList()
+                val narrow = copy.asSequence().zip(sequenceOf(1)) { left, _ -> left }.toList()
+                val unresolved = other.zip(right) { left, _ -> left }.toList()
+                val opaqueOnly = sequenceOf(::first).withIndex().zip(right) { left, _ -> left }.toList()
+                val literal = copy.asSequence().zip(right) { _, _ -> 7 }.toList()
+            }
+        """.trimIndent()
+        val file = compileContentForTest(fixture)
+        val context = env.getContextForPaths(listOf(file))
+        // The copy is never mutated. Its seed isolates materialization from local callback path indexing.
+        val sources = CallbackSources(context, CallbackSchedules(), collectionContents = { it.seed }) { read ->
+            read.stableInitializer(context)?.let(::listOf)
+        }
+        val flags = mapOf(
+            "original" to (true to true),
+            "wide" to (true to true),
+            "narrow" to (true to true),
+            "unresolved" to (true to false),
+            "opaqueOnly" to (false to true),
+            "literal" to (false to false),
+        )
+        val projections = file.collectDescendantsOfType<KtProperty>()
+            .filter { it.name in flags }
+            .associate { declaration ->
+                declaration.name to sources.collectionValues(checkNotNull(declaration.initializer))
+            }
+        projections.mapValues { (_, values) -> values.hasUnresolvedInput to values.hasUnknownOutput } shouldBe flags
+        projections.filterKeys { it != "literal" }.values.flatMap { it.expressions } shouldBe emptyList()
+        projections["literal"]?.expressions?.map { it.text } shouldBe listOf("7")
+        projections.filterValues { it.nestedExpressions.isNotEmpty() }
+            .mapValues { (_, values) -> values.nestedExpressions.map { it.text }.toSet() } shouldBe
+            listOf("original", "wide", "narrow", "opaqueOnly").associateWith { setOf("::first") }
+    }
+
+    @Test
+    fun `a widened zip operand stops checking at its own take limit`() {
+        val code = """
+            fun leftProbe() = Unit
+            fun rightProbe() = Unit
+            val element = 1
+        """.trimIndent()
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        val marker = file.declarations.filterIsInstance<KtNamedFunction>().associateBy { it.name }
+        val expression = checkNotNull(file.declarations.filterIsInstance<KtProperty>().single().initializer)
+        val schedules = CallbackSchedules<KtFunction>()
+        fun operand(name: String) = SequenceZipIterator.Cursor.Candidates(
+            values = listOf(ZipValue(expression)),
+            check = schedules.invoke(marker.getValue(name)),
+        )
+        val iterator = SequenceZipIterator(
+            context = context,
+            schedules = schedules,
+            bind = { schedule, _ -> schedule },
+            summarize = { _, _, _ -> error("the operands have modeled cursors") },
+            zipTransform = { _, _, _ -> error("there is no transform") },
+        )
+        val left = SequenceZipIterator.Cursor.Staged(
+            source = operand("leftProbe"),
+            step = SequenceCallbacks.Step.Take(1),
+            hasEffects = true,
+        )
+        val probe = iterator.summarizePair(left, operand("rightProbe")).single { it.ready != null }
+        probe.effects.invocations().mapNotNull { it.body.name }.toSet() shouldBe setOf("leftProbe", "rightProbe")
+        val after = checkNotNull(probe.ready).after as SequenceZipIterator.Cursor.Zip
+        val final = iterator.checkPair(after.left, after.right)
+        final.map { it.ready } shouldBe listOf(null)
+        final.flatMap { it.effects.invocations() } shouldBe emptyList()
     }
 
     @Test

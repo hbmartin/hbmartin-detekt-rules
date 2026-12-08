@@ -275,6 +275,7 @@ internal class SequenceCallbacks(
         val materialized: MaterializedSequenceValues,
         val requests: Int,
         val producerPlans: Int = 0,
+        val peakZipProbes: Int = 0,
     )
 
     fun analyze(expression: KtExpression): Compilation =
