@@ -384,15 +384,20 @@ internal class CallbackSources(
         val found = this
         val visit = DeepRecursiveFunction<Lookup, Unit> { incoming ->
             val lookup = budget.normalize(incoming)
-            if (lookup in active) {
-                found.add(null)
-            } else if (visited.add(lookup)) {
-                active.add(lookup)
-                val step = lookup.step()
-                step.target?.let(found::add)
-                if (step.hasUnknown) found.add(null)
-                step.next.forEach { callRecursive(it) }
-                active.remove(lookup)
+            when {
+                lookup in active -> {
+                    // Revisiting an exact lookup adds nothing new. A widened summary has dropped the collection
+                    // history that would otherwise cut the cycle, so its revisit may stand for unseen values.
+                    if (lookup.uncertainOwners != null) found.add(null)
+                }
+                visited.add(lookup) -> {
+                    active.add(lookup)
+                    val step = lookup.step()
+                    step.target?.let(found::add)
+                    if (step.hasUnknown) found.add(null)
+                    step.next.forEach { callRecursive(it) }
+                    active.remove(lookup)
+                }
             }
         }
         visit(start)

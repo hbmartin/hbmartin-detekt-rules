@@ -76,7 +76,8 @@ private fun GroupMember.asElement(groupOrigins: SequenceOrigins): Element {
     val value = expression
     val source = origins ?: value?.let(groupOrigins::forValue)
         ?: SequenceOrigins(unresolvedInputs = groupOrigins.unresolvedMembers)
-    return Element(value, isSpread = value == null, origins = source)
+    // Each member is one element, even when its value is unknown.
+    return Element(value, isSpread = false, origins = source)
 }
 
 private data class GroupMembers(

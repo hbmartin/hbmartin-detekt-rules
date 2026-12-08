@@ -677,6 +677,27 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
     }
 
     @Test
+    fun `flattens an unresolved window member as one element`() {
+        val cases = mapOf(
+            "sequenceOf(1, 2).map(transform).chunked(2).flatten().take(1)" to setOf(1),
+            "sequenceOf(1, 2).map(transform).windowed(2).flatten().take(2)" to setOf(2),
+            "sequenceOf(1, 2).zip(sequenceOf(3, 4)).chunked(2).flatten().take(1)" to setOf(1),
+            "sequenceOf(1, 2).chunked(2).flatten().take(1)" to setOf(1),
+            "unknown.take(2).chunked(2).flatten().take(1)" to setOf(0, 1),
+        )
+        cases.forEach { (operation, expected) ->
+            val source = """
+                fun source(): Sequence<Int> = sequenceOf(1, 2, 3)
+                val unknown = source()
+                val transform: (Int) -> Int = { it }
+                fun observe(item: Any) = Unit
+                val stage = $operation.onEach(::observe)
+            """
+            compile(source).schedule.observations() shouldBe expected
+        }
+    }
+
+    @Test
     fun `counts unique elements only for a set concatenation`() {
         val set = compile("val stage = (setOf(1) + listOf(1, 2)).asSequence().take(2)", collect = true)
         val list = compile("val stage = (listOf(1) + listOf(1, 2)).asSequence().take(2)", collect = true)

@@ -1,5 +1,7 @@
 package me.haroldmartin.detektrules
 
+import org.jetbrains.kotlin.builtins.getReceiverTypeFromFunctionType
+import org.jetbrains.kotlin.builtins.isExtensionFunctionType
 import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
 import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
@@ -25,6 +27,7 @@ import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
+import org.jetbrains.kotlin.resolve.calls.model.ArgumentMatch
 import org.jetbrains.kotlin.resolve.calls.model.DefaultValueArgument
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
@@ -261,8 +264,13 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
             input == null -> {
                 referenceSlotMayAlias(call, slot = 0, type)
             }
-            else -> {
+            input.parameter == null -> {
                 input.expression.mayAlias(this, type)
+            }
+            else -> {
+                // The input binds a value parameter, so the receiver is another slot whose value is not described,
+                // e.g. a fold accumulator that starts as the initial value and then becomes the hook's own result.
+                receiver.isCompatibleWith(type)
             }
         }
     }
@@ -384,13 +392,25 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
             explicit != null -> {
                 explicit.mayAlias(caller, type)
             }
-            scope?.callbackName in RECEIVER_SCOPE_CALLS -> {
-                scope?.extensionReceiver.mayAlias(caller, type)
+            scope != null && (scope.callbackName in RECEIVER_SCOPE_CALLS || runsOnScopeReceiver(scope)) -> {
+                scope.extensionReceiver.mayAlias(caller, type)
             }
             else -> {
                 receiver.isCompatibleWith(type)
             }
         }
+    }
+
+    // A helper such as `fun <T> T.within(block: T.() -> Unit)` passes its own receiver to this lambda.
+    private fun DeclarationDescriptor.runsOnScopeReceiver(scope: ResolvedCall<*>): Boolean {
+        val function = DescriptorToSourceUtils.descriptorToDeclaration(this) as? KtFunctionLiteral
+        val argument = (function?.parent as? KtLambdaExpression)?.argumentCall()?.second
+        val match = argument?.let { scope.getArgumentMapping(it) as? ArgumentMatch }
+        val blockType = match?.run { valueParameter.original.type.takeIf { it.isExtensionFunctionType } }
+        val blockReceiver = blockType?.getReceiverTypeFromFunctionType()
+        val scopeReceiver = scope.resultingDescriptor.original.extensionReceiverParameter?.type
+        return blockReceiver != null && scopeReceiver != null &&
+            KotlinTypeChecker.DEFAULT.equalTypes(blockReceiver, scopeReceiver)
     }
 
     private fun Invocation.ignoredCallbackArguments(call: ResolvedCall<*>): Set<KtExpression> {
@@ -642,4 +662,5 @@ private fun FunctionDescriptor.implementations(): List<FunctionDescriptor> = if 
 }
 
 private val RECEIVER_SCOPE_CALLS = setOf("kotlin.apply", "kotlin.run", "kotlin.runCatching")
-private val REFERENCE_RECEIVER_SCOPES = setOf("kotlin.let", "kotlin.run")
+private val REFERENCE_RECEIVER_SCOPES =
+    RECEIVER_SCOPE_CALLS + setOf("kotlin.let", "kotlin.also", "kotlin.takeIf", "kotlin.takeUnless")

@@ -330,6 +330,9 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
             "caughtOther" to "CLASS().runCatching { action(Unit) }",
             "nestedOther" to "CLASS().apply { run { action(Unit) } }",
             "explicitUnknown" to "within { listOf(this).forEach { it.perform() } }",
+            "foreignDirectScope" to "CLASS().within { perform() }",
+            "foreignPropertyScope" to "CLASS().within { action(Unit) }",
+            "selfDirectScope" to "this.within { perform() }",
         )
         val setup = """
             fun <T> T.within(block: T.() -> Unit) { block() }
@@ -352,7 +355,7 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
             """.trimIndent()
         }
         names("$setup\n$fixtures") shouldBe listOf(
-            "extensionScope", "directExtensionScope", "caughtSelf", "explicitUnknown",
+            "extensionScope", "directExtensionScope", "caughtSelf", "explicitUnknown", "selfDirectScope",
         )
     }
 
@@ -462,11 +465,17 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
             "letSelf" to "this.let(CLASS::perform)",
             "withSelf" to "with(this, CLASS::perform)",
             "runSelf" to "this.run(CLASS::perform)",
+            "alsoSelf" to "this.also(CLASS::perform)",
+            "applySelf" to "this.apply(CLASS::perform)",
+            "caughtSelf" to "this.runCatching(CLASS::perform)",
             "unknownInput" to "input.forEach(CLASS::perform)",
             "differentReceiver" to "listOf(CLASS()).forEach(CLASS::perform)",
             "differentLet" to "CLASS().let(CLASS::perform)",
             "differentWith" to "with(CLASS(), CLASS::perform)",
             "differentRun" to "CLASS().run(CLASS::perform)",
+            "differentAlso" to "CLASS().also(CLASS::perform)",
+            "differentApply" to "CLASS().apply(CLASS::perform)",
+            "differentCaught" to "CLASS().runCatching(CLASS::perform)",
             "differentExtensionInvoke" to "val ref: CLASS.() -> Unit = CLASS::perform; CLASS().ref()",
             "emptyInput" to "emptyList<CLASS>().forEach(CLASS::perform)",
         )
@@ -488,8 +497,39 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
         }
         names("$setup\n$fixtures") shouldBe listOf(
             "emittedSelf", "storedSelf", "transformedSelf", "directSelf", "explicitInvoke", "extensionInvoke",
-            "implicitExtensionInvoke", "letSelf", "withSelf", "runSelf", "unknownInput",
+            "implicitExtensionInvoke", "letSelf", "withSelf", "runSelf", "alsoSelf", "applySelf", "caughtSelf",
+            "unknownInput",
         )
+    }
+
+    @Test
+    fun `resolves an unbound predicate reference from its supplied receiver`() {
+        val cases = linkedMapOf(
+            "takeSelf" to "this.takeIf(CLASS::accepts)",
+            "dropSelf" to "this.takeUnless(CLASS::accepts)",
+            "takeOther" to "CLASS().takeIf(CLASS::accepts)",
+            "dropOther" to "CLASS().takeUnless(CLASS::accepts)",
+        )
+        val setup = "class Registry<T, H>(var handler: T? = null, var hook: H? = null)"
+        val fixtures = cases.entries.joinToString("\n") { (callback, expression) ->
+            val type = "Hook" + callback.replaceFirstChar { it.uppercase() }
+            val body = expression.replace("CLASS", type)
+            """
+            open class $type {
+                protected open fun accepts(): Boolean = true
+                fun enter() { $body }
+            }
+            fun example$callback() = Registry<(MutableList<Int>) -> Unit, $type>().apply {
+                hook = object : $type() {
+                    override fun accepts(): Boolean {
+                        handler = { $callback: MutableList<Int> -> $callback.clear() }
+                        return true
+                    }
+                }
+            }
+            """.trimIndent()
+        }
+        names("$setup\n$fixtures") shouldBe listOf("takeSelf", "dropSelf")
     }
 
     @Test
@@ -542,6 +582,36 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
         names("$setup\n$fixtures\n$forwarded") shouldBe listOf(
             "zipSelf", "zipWidenedSelf", "zipUnknown", "zipLambda", "zipForwarded",
         )
+    }
+
+    @Test
+    fun `checks an unbound fold receiver as its accumulator, not its element`() {
+        val cases = linkedMapOf(
+            "foldSelf" to "sequenceOf(1).fold(this, CLASS::step)",
+            "foldEmpty" to "emptySequence<Int>().fold(this, CLASS::step)",
+            "runningSelf" to "sequenceOf(1).runningFold(this, CLASS::step).toList()",
+            "foldListSelf" to "listOf(1).fold(this, CLASS::step)",
+        )
+        val setup = "class Registry<T, H>(var handler: T? = null, var hook: H? = null)"
+        val fixtures = cases.entries.joinToString("\n") { (callback, expression) ->
+            val type = "Hook" + callback.replaceFirstChar { it.uppercase() }
+            val body = expression.replace("CLASS", type)
+            """
+            open class $type {
+                protected open fun step(item: Int): $type = this
+                fun enter() { $body }
+            }
+            fun example$callback() = Registry<(MutableList<Int>) -> Unit, $type>().apply {
+                hook = object : $type() {
+                    override fun step(item: Int): $type {
+                        handler = { $callback: MutableList<Int> -> $callback.clear() }
+                        return this
+                    }
+                }
+            }
+            """.trimIndent()
+        }
+        names("$setup\n$fixtures") shouldBe listOf("foldSelf", "runningSelf", "foldListSelf")
     }
 
     @Test
