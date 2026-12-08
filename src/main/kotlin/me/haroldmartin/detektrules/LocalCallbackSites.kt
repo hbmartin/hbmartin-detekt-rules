@@ -85,7 +85,14 @@ internal class LocalCallbackSites(
         entries = entries,
         escapes = escapeSites,
         calls = calls,
-        registrationSchedule = ::registrationSchedule,
+        registrationSchedule = { instruction, target, read ->
+            contextualSchedule(
+                instruction = instruction,
+                unknownDefinition = { if (it == target) read.hasUnknown else hasUnknownDefinition(it) },
+            ) { reference ->
+                read.values.takeIf { reference == target }
+            }
+        },
         earlierWrites = { writes -> earlierWrites(root, writes) },
     )
 
@@ -162,19 +169,6 @@ internal class LocalCallbackSites(
         } else {
             calls[instruction]
         }
-    }
-
-    private fun registrationSchedule(
-        instruction: CallInstruction,
-        target: KtNameReferenceExpression,
-        read: RegistrationRead,
-    ): CallbackSchedule<Pseudocode>? = contextualSchedule(
-        instruction = instruction,
-        unknownDefinition = { reference ->
-            if (reference == target) read.hasUnknown else hasUnknownDefinition(reference)
-        },
-    ) { reference ->
-        read.values.takeIf { reference == target }
     }
 
     private fun reachableBodies(root: Pseudocode): Set<Pseudocode> = buildSet {

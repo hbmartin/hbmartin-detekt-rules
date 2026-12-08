@@ -65,7 +65,7 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
                     writer = { known -> println(known) }
                     apply(useWriter)
                 }
-                registry.apply { apply(useWriter) }
+                registry.apply(useWriter)
             }
         """.trimIndent()
         val file = compileContentForTest(code)
@@ -76,6 +76,55 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
         val values = checkNotNull(flow.registrationRead(checkNotNull(read)))
         values.parameters() shouldBe setOf("known")
         values.hasUnknown shouldBe true
+    }
+
+    @Test
+    fun `keeps a possible external call to a public saved block`() {
+        val code = """
+            class Registry(var writer: (Int) -> Unit = {})
+            val useWriter: Registry.() -> Unit = { writer(0) }
+            fun configure() = Registry().apply {
+                writer = { known -> println(known) }
+                apply(useWriter)
+            }
+        """.trimIndent()
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        val flow = LocalControlFlow(context, env.configuration.languageVersionSettings)
+        val calls = file.collectDescendantsOfType<KtCallExpression>()
+        val reader = calls.single { it.calleeExpression?.text == "writer" }.calleeExpression as? KtNameReferenceExpression
+        val read = checkNotNull(reader)
+        val knownCall = calls.single { it.text == "apply(useWriter)" }
+        val standalone = checkNotNull(flow.registrationRead(read))
+        standalone.parameters() shouldBe setOf("known")
+        standalone.hasUnknown shouldBe true
+        flow.registrationRead(read, knownCall)?.hasUnknown shouldBe false
+    }
+
+    @Test
+    fun `bounds aggregate saved calls without discarding an explicitly selected caller`() {
+        val count = MAX_REGISTRATION_RECEIVER_CONTEXTS + 8
+        val calls = (1..count).joinToString("\n") { value ->
+            "writer = { value$value -> println(value$value) }; apply(useWriter)"
+        }
+        val code = """
+            class Registry(var writer: (Int) -> Unit = {})
+            private val useWriter: Registry.() -> Unit = { writer(0) }
+            fun configure() = Registry().apply {
+                $calls
+            }
+        """.trimIndent()
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        val flow = LocalControlFlow(context, env.configuration.languageVersionSettings)
+        val sites = file.collectDescendantsOfType<KtCallExpression>()
+        val reader = sites.single { it.calleeExpression?.text == "writer" }.calleeExpression as? KtNameReferenceExpression
+        val read = checkNotNull(reader)
+        val lastCall = sites.last { it.text == "apply(useWriter)" }
+        val standalone = checkNotNull(flow.registrationRead(read))
+        standalone.parameters().size shouldBe MAX_REGISTRATION_RECEIVER_CONTEXTS
+        standalone.hasUnknown shouldBe true
+        flow.registrationRead(read, lastCall)?.parameters() shouldBe setOf("value$count")
     }
 
     @Test
@@ -110,6 +159,100 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "keepsCopy" to setOf("defaultAction", "copied"),
         )
         publishedWriters(code) shouldBe mapOf("sameReceiver" to false, "separateReceiver" to true, "keepsCopy" to true)
+    }
+
+    @Test
+    fun `checks publication of a writer assigned in a saved block on its receiver`() {
+        val code = """
+            class Registry(var writer: (Int) -> Unit = {}) {
+                var action: (Int) -> Unit = {}
+            }
+            fun killed() = Registry().apply {
+                val change: Registry.() -> Unit = {
+                    writer = { action = { removed -> println(removed) } }
+                    writer = {}
+                }
+                apply(change)
+            }
+            fun kept() = Registry().apply {
+                val change: Registry.() -> Unit = {
+                    writer = { action = { alive -> println(alive) } }
+                }
+                apply(change)
+            }
+        """.trimIndent()
+        publishedWriters(code) shouldBe mapOf("killed" to false, "kept" to true)
+    }
+
+    @Test
+    fun `keeps only writers sharing the retained reader publication path`() {
+        val code = """
+            class Registry(var writer: (Int) -> Unit = { defaultWriter -> println(defaultWriter) }) {
+                var reader: () -> Unit = {}
+                var backupBefore: () -> Unit = {}
+                var backupAfter: () -> Unit = {}
+            }
+            fun separate(flag: Boolean) = Registry().apply {
+                if (flag) reader = { writer(0) }
+                else backupAfter = { writer = { opposite -> println(opposite) } }
+            }
+            fun together(flag: Boolean) = Registry().apply {
+                if (flag) {
+                    backupBefore = { writer = { earlier -> println(earlier) } }
+                    reader = { writer(0) }
+                    backupAfter = { writer = { later -> println(later) } }
+                }
+            }
+            fun overwritten(flag: Boolean) = Registry().apply {
+                if (flag) {
+                    backupBefore = { writer = { removed -> println(removed) } }
+                    reader = { writer(0) }
+                    backupBefore = {}
+                }
+            }
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "separate" to setOf("defaultWriter"),
+            "together" to setOf("defaultWriter", "earlier", "later"),
+            "overwritten" to setOf("defaultWriter"),
+        )
+    }
+
+    @Test
+    fun `filters the publication suffix and resumes through the emitting invocation`() {
+        val code = """
+            class Registry(var writer: (Int) -> Unit = { defaultWriter -> println(defaultWriter) })
+            var saved: (Int) -> Unit = {}
+            fun one() = Registry().apply {
+                sequenceOf(1).onEach { value ->
+                    saved = { writer(it) }
+                    if (value == 2) writer = { impossible -> println(impossible) }
+                }.toList()
+            }
+            fun two() = Registry().apply {
+                sequenceOf(2).onEach { value ->
+                    saved = { writer(it) }
+                    if (value == 2) writer = { current -> println(current) }
+                }.toList()
+            }
+            fun laterIteration() = Registry().apply {
+                sequenceOf(1, 2).onEach { value ->
+                    if (value == 1) saved = { writer(it) }
+                    if (value == 2) writer = { later -> println(later) }
+                }.toList()
+            }
+            fun unreachablePublication() = Registry().apply {
+                sequenceOf(1).onEach { value ->
+                    if (value == 2) saved = { writer(it) }
+                }.toList()
+            }
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "one" to setOf("defaultWriter"),
+            "two" to setOf("defaultWriter", "current"),
+            "laterIteration" to setOf("defaultWriter", "later"),
+            "unreachablePublication" to null,
+        )
     }
 
     private fun publishedWriters(code: String): Map<String, Boolean> {

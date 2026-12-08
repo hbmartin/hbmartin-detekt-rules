@@ -15,6 +15,7 @@ import org.jetbrains.kotlin.contracts.description.EventOccurrencesRange
 import org.jetbrains.kotlin.descriptors.CallableDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
+import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtAnonymousInitializer
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
@@ -68,8 +69,18 @@ internal class LocalControlFlow(
         return when {
             property?.isVar != true -> null
             invocation != null -> bodyFor(invocation)?.registrationRead(read, invocation)
-            else -> bodyFor(read)?.registrationRead(read) ?: savedRegistrationRead(read, receiver)
+            else -> ordinaryRegistrationRead(read, receiver)
         }
+    }
+
+    private fun ordinaryRegistrationRead(
+        read: KtNameReferenceExpression,
+        receiver: KtFunctionLiteral,
+    ): RegistrationRead? {
+        val owner = receiver.registrationScope(context)
+        val isSaved = (owner.parent as? KtLambdaExpression)?.argumentCall() == null
+        val saved = owner.takeIf { isSaved }?.let { savedRegistrationRead(read, it) }
+        return saved ?: bodyFor(read)?.registrationRead(read)
     }
 
     private fun savedRegistrationRead(read: KtNameReferenceExpression, receiver: KtFunctionLiteral): RegistrationRead? {
@@ -77,12 +88,15 @@ internal class LocalControlFlow(
             read.containingKtFile.collectDescendantsOfType<KtCallExpression>().mapNotNull { call ->
                 call.getResolvedCall(context)?.savedReceiverBlock(context)?.let { it to call }
             }.groupBy({ it.first }, { it.second })
-        }[receiver.registrationScope(context)].orEmpty()
-        val values = calls.mapNotNull { bodyFor(it)?.registrationRead(read, it) }
+        }[receiver].orEmpty()
+        val values = calls.take(MAX_REGISTRATION_RECEIVER_CONTEXTS)
+            .mapNotNull { bodyFor(it)?.registrationRead(read, it) }
+        val property = receiver.parent?.parent as? KtProperty
+        val isExposed = property != null && !property.isLocal && !property.hasModifier(KtTokens.PRIVATE_KEYWORD)
         return values.takeIf { it.isNotEmpty() }?.let { reads ->
             RegistrationRead(
                 values = reads.flatMap { it.values }.toSet(),
-                hasUnknown = reads.size != calls.size || reads.any { it.hasUnknown },
+                hasUnknown = isExposed || reads.size != calls.size || reads.any { it.hasUnknown },
             )
         }
     }
@@ -176,9 +190,9 @@ internal class LocalControlFlow(
                 read: KtNameReferenceExpression,
                 invocation: KtCallExpression? = null,
             ): RegistrationRead? = if (invocation == null) {
-                registrationReads.getOrPut(read) { sites?.registrations?.targetReadAt(read) }
+                registrationReads.getOrPut(read) { sites?.run { registrations.targetReadAt(read) } }
             } else {
-                sites?.registrations?.targetReadAt(read, invocation)
+                sites?.run { registrations.targetReadAt(read, invocation) }
             }
 
             fun hasUnknownDefinition(read: KtNameReferenceExpression): Boolean =
@@ -294,6 +308,7 @@ private fun Pseudocode.bodies(
             if (add(body)) {
                 body.localDeclarations.forEach { callRecursive(it.body) }
                 val savedBlocks = body.instructions.filterIsInstance<CallInstruction>()
+                    .filter { it.resolvedCall.extensionReceiver?.scopeLiteral(context) != null }
                     .mapNotNull { it.resolvedCall.savedReceiverBlock(context) }
                     .distinct()
                 for (block in savedBlocks) {
@@ -310,8 +325,7 @@ private fun Pseudocode.bodies(
 }
 
 internal fun ResolvedCall<*>.savedReceiverBlock(context: BindingContext): KtFunctionLiteral? {
-    val receiver = extensionReceiver?.scopeLiteral(context)
-    if (receiver == null || callbackName !in IMPLICIT_RECEIVER_SCOPES) return null
+    if (extensionReceiver == null || callbackName !in IMPLICIT_RECEIVER_SCOPES) return null
     val value = argumentAt(0)
     val block = KtPsiUtil.deparenthesize(value?.stableOrigin(context)) as? KtLambdaExpression
     return block?.functionLiteral
