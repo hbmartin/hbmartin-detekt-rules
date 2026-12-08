@@ -131,7 +131,11 @@ internal class SequenceZipIterator(
 
     private val check = DeepRecursiveFunction<Cursor, List<Probe>> { cursor ->
         probes[cursor] ?: if (exactChecks >= MAX_EXACT_ZIP_CHECKS || !activeChecks.add(cursor)) {
-            cursor.widenedProbes()
+            // A mandatory leaf needs no further lookahead or cache entry.
+            cursor.mandatoryHead()?.let { head ->
+                peakProbes = maxOf(peakProbes, 1)
+                listOf(head)
+            } ?: cursor.widenedProbes()
         } else {
             exactChecks++
             try {
@@ -415,10 +419,29 @@ internal class SequenceZipIterator(
 
     private suspend fun DeepRecursiveScope<Cursor, List<Probe>>.probeValue(cursor: Cursor.Values): List<Probe> {
         val item = cursor.elements.getOrNull(cursor.index) ?: return listOf(Probe(null))
-        val remainder = Cursor.Values(cursor.elements, cursor.index + 1)
-        val ready = Probe(Ready(item.zipValue(), remainder))
-        val later = if (item.isOptional) callRecursive(remainder) else emptyList()
-        return if (later.size >= MAX_TRACKED_POSITIONS) cursor.widenedProbes() else listOf(ready) + later
+        val ready = cursor.readyElement(item)
+        val later = if (item.isOptional) callRecursive(ready.after) else emptyList()
+        return if (later.size >= MAX_TRACKED_POSITIONS) cursor.widenedProbes() else listOf(Probe(ready)) + later
+    }
+
+    private fun Cursor.Values.readyElement(item: Element): Ready =
+        Ready(item.zipValue(), Cursor.Values(elements, index + 1))
+
+    private fun Cursor.mandatoryHead(): Probe? = when (this) {
+        Cursor.End -> {
+            Probe(null)
+        }
+        is Cursor.Values -> {
+            val item = elements.getOrNull(index)
+            when {
+                item == null -> Probe(null)
+                item.isOptional -> null
+                else -> Probe(readyElement(item))
+            }
+        }
+        is Cursor.Append, is Cursor.Candidates, is Cursor.Staged, is Cursor.Widened, is Cursor.Zip -> {
+            null
+        }
     }
 
     private fun probeCandidates(cursor: Cursor.Candidates): List<Probe> {
@@ -679,12 +702,36 @@ internal class SequenceZipIterator(
 
     private fun Cursor.widenedProbes(): List<Probe> = widenedChecks.getOrPut(this) {
         val options = if (this is Cursor.Zip) {
-            summarizePair(left, right)
+            widenedPairProbes(this)
         } else {
             widenedValueProbes(this)
         }
         peakProbes = maxOf(peakProbes, options.size)
         options
+    }
+
+    private fun widenedPairProbes(cursor: Cursor.Zip): List<Probe> {
+        val first = cursor.left.firstProbeSummary()
+        if (first.phases.value == null) return pairProbes(first.phases, pair(first.after, Cursor.End))
+        val second = cursor.right.firstProbeSummary()
+        return pairProbes(zipSummary(first.phases, second.phases), pair(first.after, second.after))
+    }
+
+    private fun Cursor.firstProbeSummary(): SummarizedChecks {
+        val head = mandatoryHead()
+        return if (head == null) {
+            val summary = describe(this)
+            SummarizedChecks(summary, summary.residual())
+        } else {
+            val ready = head.ready
+            val phases = PullSummary(
+                value = ready?.value,
+                check = head.effects,
+                advance = ready?.effects ?: CallbackSchedule.Skip,
+                stop = head.effects.takeIf { ready == null },
+            )
+            SummarizedChecks(phases, ready?.after ?: Cursor.End)
+        }
     }
 
     private fun widenedValueProbes(cursor: Cursor): List<Probe> {
@@ -744,8 +791,9 @@ internal class SequenceZipIterator(
                 before
             } else {
                 val opened = open(producer, cursor.hasEffects)
+                val boundedStop = if (before.value == null) stop else before.stopAtMaximum
                 val alternatives = opened.map { input ->
-                    callRecursive(input.cursor).prependCheck(schedules.chain(stop, input.effects))
+                    callRecursive(input.cursor).appendAfter(stop, boundedStop, input.effects)
                 }
                 val appended = joinSummaries(alternatives)
                 joinSummaries(listOf(before, appended)).copy(
@@ -757,10 +805,23 @@ internal class SequenceZipIterator(
         }
     }
 
-    private fun PullSummary.prependCheck(before: SequenceSchedule): PullSummary = copy(
-        check = schedules.chain(before, check),
-        stop = stop?.let { schedules.chain(before, it) },
-    )
+    private fun PullSummary.appendAfter(
+        previousStop: SequenceSchedule,
+        previousBoundedStop: SequenceSchedule,
+        opening: SequenceSchedule,
+    ): PullSummary {
+        val before = schedules.chain(previousStop, opening)
+        // An empty child opens during the final check because it never produces a ready value.
+        val emptyStop = stop?.takeIf { value == null }
+        return copy(
+            check = schedules.chain(before, check),
+            stop = stop?.let { schedules.chain(before, it) },
+            maximum = if (emptyStop == null) maximum else 0,
+            stopAtMaximum = emptyStop?.let {
+                schedules.chain(schedules.chain(previousBoundedStop, opening), it)
+            } ?: stopAtMaximum,
+        )
+    }
 
     private fun sumBounds(left: Int?, right: Int?): Int? =
         if (left == null || right == null) null else (left.toLong() + right).takeIf { it <= Int.MAX_VALUE }?.toInt()
@@ -819,13 +880,16 @@ internal class SequenceZipIterator(
         val live = parts.filter { it.value != null }
         val values = live.mapNotNull(PullSummary::value)
         val maxima = parts.map(PullSummary::maximum)
+        val maximum = maxima.filterNotNull().maxOrNull().takeIf { null !in maxima }
+        // Shorter alternatives can stop earlier, but cannot exhaust this cursor at its maximum.
+        val longest = if (maximum == null) parts else parts.filter { it.maximum == maximum }
         return PullSummary(
             value = values.takeIf { it.isNotEmpty() }?.summarizeValues(),
             check = schedules.choice(live.map(PullSummary::check)),
             advance = schedules.choice(live.map(PullSummary::advance)),
             stop = joinedEffects(parts.mapNotNull(PullSummary::stop)),
-            maximum = maxima.filterNotNull().maxOrNull().takeIf { null !in maxima },
-            stopAtMaximum = schedules.choice(parts.map(PullSummary::stopAtMaximum)).takeUnless {
+            maximum = maximum,
+            stopAtMaximum = schedules.choice(longest.map(PullSummary::stopAtMaximum)).takeUnless {
                 it == CallbackSchedule.Pending
             } ?: CallbackSchedule.Skip,
         )
