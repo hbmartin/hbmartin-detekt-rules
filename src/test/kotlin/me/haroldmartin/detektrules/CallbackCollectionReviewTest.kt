@@ -168,7 +168,7 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
             var cb: (MutableList<Int>) -> Unit = { unorderedInitial: MutableList<Int> -> unorderedInitial.clear() }
             val next: (MutableList<Int>) -> Unit = { unorderedNext: MutableList<Int> -> unorderedNext.clear() }
             sequenceOf(2, 1)
-                .sortedWith { a, b -> if (descending) b.compareTo(a) else a.compareTo(b) }
+                .sortedBy { if (descending) -it else it }
                 .map { if (it == 2) cb = next; it }
                 .mapTo(mutableListOf<Int>()) { if (it == 1) handler = cb; it }
         }

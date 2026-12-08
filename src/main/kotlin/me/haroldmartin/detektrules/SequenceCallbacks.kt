@@ -69,11 +69,13 @@ internal class SequenceCallbacks(
         val isSpread: Boolean,
         val isOptional: Boolean = false,
         val opaqueMembers: Set<KtExpression>? = null,
+        val origins: SequenceOrigins = SequenceOrigins.EMPTY,
     )
 
     internal sealed interface Step {
         data class Action(val schedule: SequenceSchedule) : Step
         data class Find(val schedule: SequenceSchedule, val predicate: Predicate) : Step
+        data class Capture(val read: KtNameReferenceExpression) : Step
         data class RunningReduce(val operation: Transform) : Step
         data class Preserve(
             val schedule: SequenceSchedule,
@@ -356,7 +358,15 @@ internal class SequenceCallbacks(
 
     private fun resultAt(site: IterationSite, plan: Plan?, results: Map<IterationSite, Producer>): Producer {
         return producers[site] ?: if (plan != null) {
-            lower(plan, site.use, plan.sources.map { results[it] ?: Producer.Unknown })
+            val lowered = lower(plan, site.use, plan.sources.map { results[it] ?: Producer.Unknown })
+            val read = (site.source as? KtNameReferenceExpression)?.takeIf {
+                hasElementOrigins && it.memberInitializerOwner(context) != null
+            }
+            when {
+                lowered == Producer.Unknown -> Producer.Values(listOf(Element(site.source, isSpread = true)))
+                read != null -> Producer.Stage(lowered, Step.Capture(read))
+                else -> lowered
+            }
         } else {
             materializationCutoffs++
             Producer.Unknown
@@ -526,6 +536,7 @@ internal class SequenceCallbacks(
                 hasUnknown = emitted.hasUnresolvedInput,
                 hasOpaqueOutput = emitted.hasUnknownOutput,
                 nestedElements = emitted.nestedExpressions,
+                origins = emitted.origins,
             )
             // The incoming flow at the factory precedes construction. The call result already contains the seed.
             val result = use.expression.unwrapped()
@@ -771,6 +782,7 @@ private fun destinationOrder(step: Step, order: List<KtExpression>, context: Bin
             is Step.Predicate -> selected(step.accepts(value, context), value)
             is Step.Action, Step.Collect, is Step.Distinct, Step.Flatten, is Step.Group, is Step.Minus,
             is Step.Preserve, is Step.Take, Step.WithIndex, is Step.ZipTransform, is Step.Find, is Step.RunningReduce,
+            is Step.Capture,
             -> Output.Unknown
         }
     }
@@ -932,10 +944,46 @@ internal data class MaterializedSequenceValues(
     val ordered: List<KtExpression>? = null,
     val hasUnknownOutput: Boolean = false,
     val nestedExpressions: Set<KtExpression> = emptySet(),
+    val origins: SequenceOrigins = SequenceOrigins.EMPTY,
 ) {
     val hasUnknownElements get() = hasUnresolvedInput || hasUnknownOutput
     val containedExpressions get() = if (nestedExpressions.isEmpty()) expressions else expressions + nestedExpressions
 }
+
+// Keep unresolved stream sources separate from the opaque value that can enclose them.
+internal data class SequenceOrigins(
+    val unresolvedInputs: Set<KtExpression> = emptySet(),
+    val unresolvedMembers: Set<KtExpression> = emptySet(),
+    val receiverReads: Map<KtExpression, Set<KtNameReferenceExpression?>> = emptyMap(),
+) {
+    companion object {
+        val EMPTY = SequenceOrigins()
+    }
+}
+
+internal operator fun SequenceOrigins.plus(other: SequenceOrigins): SequenceOrigins = when {
+    this == SequenceOrigins.EMPTY -> other
+    other == SequenceOrigins.EMPTY || this == other -> this
+    else -> SequenceOrigins(
+        unresolvedInputs = unresolvedInputs + other.unresolvedInputs,
+        unresolvedMembers = unresolvedMembers + other.unresolvedMembers,
+        receiverReads = (receiverReads.keys + other.receiverReads.keys).associateWith {
+            receiverReads[it].orEmpty() + other.receiverReads[it].orEmpty()
+        },
+    )
+}
+
+internal fun SequenceOrigins.capture(read: KtNameReferenceExpression, expressions: Set<KtExpression>): SequenceOrigins {
+    val captured = expressions.filterNot { receiverReads[it]?.all { origin -> origin != null } == true }
+        .associateWith { expression -> receiverReads[expression].orEmpty().filterNotNull().toSet() + read }
+    return copy(receiverReads = receiverReads + captured)
+}
+
+internal fun SequenceOrigins.asMembers(): SequenceOrigins =
+    copy(unresolvedInputs = emptySet(), unresolvedMembers = unresolvedInputs + unresolvedMembers)
+
+internal fun SequenceOrigins.forValue(expression: KtExpression): SequenceOrigins =
+    SequenceOrigins(receiverReads = receiverReads[expression]?.let { mapOf(expression to it) }.orEmpty())
 
 internal fun Producer.hasEquivalentPositions(context: BindingContext): Boolean {
     val source = generateSequence(this) { upstream ->
@@ -955,7 +1003,9 @@ internal fun Producer.hasEquivalentPositions(context: BindingContext): Boolean {
 }
 
 private fun Step.preservesValues(): Boolean = when (this) {
-    is Step.Take, is Step.Preserve, is Step.Distinct, is Step.Minus, is Step.Predicate, is Step.FilterType -> true
+    is Step.Take, is Step.Preserve, is Step.Distinct, is Step.Minus, is Step.Predicate, is Step.FilterType,
+    is Step.Capture,
+    -> true
     is Step.Action, is Step.Transform, is Step.Group, Step.Flatten, Step.WithIndex,
     is Step.ZipTransform, Step.Collect, is Step.Find, is Step.RunningReduce,
     -> false
@@ -1030,13 +1080,22 @@ private fun SequenceCallbacks.Producer.Values.seed(): CollectionContents {
 }
 
 private fun CollectionContents.producer(): SequenceCallbacks.Producer.Values {
-    val known = (ordered ?: elements.toList()).map { SequenceCallbacks.Element(it, isSpread = false) }
+    val known = (ordered ?: elements.toList()).map {
+        SequenceCallbacks.Element(expression = it, isSpread = false, origins = origins.forValue(it))
+    }
     val opaque = if (hasOpaqueOutput || nestedElements.isNotEmpty()) {
-        SequenceCallbacks.Element(null, isSpread = false, opaqueMembers = nestedElements)
+        val members = origins.copy(unresolvedInputs = emptySet())
+        SequenceCallbacks.Element(
+            expression = null,
+            isSpread = false,
+            opaqueMembers = nestedElements,
+            origins = members,
+        )
     } else {
         null
     }
-    val unknown = SequenceCallbacks.Element(null, isSpread = true).takeIf { hasUnknown }
+    val unresolved = SequenceOrigins(unresolvedInputs = origins.unresolvedInputs)
+    val unknown = SequenceCallbacks.Element(null, isSpread = true, origins = unresolved).takeIf { hasUnknown }
     return SequenceCallbacks.Producer.Values(known + listOfNotNull(opaque, unknown), isMutable = ordered == null)
 }
 

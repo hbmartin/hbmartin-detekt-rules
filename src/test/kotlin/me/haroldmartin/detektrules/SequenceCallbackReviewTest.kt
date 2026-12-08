@@ -466,7 +466,6 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         (uncapped.requests < 10_000) shouldBe true
         val full = compile("$declarations\nval stage = $source", collect = true)
         (full.requests < 10_000) shouldBe true
-        (compile("$declarations\nval stage = $source").requests < 10_000) shouldBe true
         full.materialized.expressions.mapNotNull { it.text.toIntOrNull() }.toSet() shouldBe (1..30).toSet()
         val capped = compile("$declarations\nval stage = $source.take(2).onEach(::observe)")
         (capped.requests < 10_000) shouldBe true
@@ -1698,6 +1697,100 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
                 val expected = if (index % 2 == 0) setOf("7") else setOf("7", "8")
                 values.materialized.expressions.map { it.text }.toSet() shouldBe expected
                 (values.peakZipProbes <= MAX_TRACKED_POSITIONS) shouldBe true
+            }
+        }
+    }
+
+    @Test
+    fun `tracks unresolved wrapper members through materialization without widening the wrapper`() {
+        val fixture = """
+            fun unresolved(): Sequence<Int> = error("opaque input")
+            val stage = unresolved().zip(sequenceOf(7)).toMutableList()
+        """
+        val result = compile(fixture, collect = true).materialized
+        result.hasUnresolvedInput shouldBe false
+        result.hasUnknownOutput shouldBe true
+        result.nestedExpressions.map { it.text } shouldBe listOf("7")
+        result.origins.unresolvedMembers.map { it.text } shouldBe listOf("unresolved()")
+    }
+
+    @Test
+    fun `preserves receiver facts through sequence transforms and widened zip operands`() {
+        val inputs = (1..40).joinToString()
+        val fixture = """
+            class HookOwner<T, H>(var handler: T? = null, var exposed: H? = null)
+            open class Hook {
+                val handlers: Sequence<(Unit) -> Unit> = sequenceOf({ perform() })
+                protected open fun perform() {}
+            }
+            open class Self : Hook() {
+                fun enter() { this.handlers.filter { true }.map { it }.toList().forEach { it(Unit) } }
+            }
+            open class Foreign : Hook() {
+                fun enter() { Foreign().handlers.filter { true }.map { it }.toList().forEach { it(Unit) } }
+            }
+            open class Wide : Hook() {
+                fun enter(flag: () -> Boolean) {
+                    val me = sequenceOf(Wide(), this).filter { flag() }
+                    val numbers = sequenceOf($inputs).filter { flag() }
+                    numbers.zip(me) { _, right -> right.performHere() }.take(1).toList()
+                    me.zip(numbers) { left, _ -> left.perform() }.take(1).toList()
+                }
+                protected open fun performHere() {}
+            }
+            fun self() = HookOwner<(MutableList<Int>) -> Unit, Self>().apply {
+                exposed = object : Self() {
+                    override fun perform() { handler = { myHandler: MutableList<Int> -> myHandler.clear() } }
+                }
+            }
+            fun foreign() = HookOwner<(MutableList<Int>) -> Unit, Foreign>().apply {
+                exposed = object : Foreign() {
+                    override fun perform() { handler = { foreignHandler: MutableList<Int> -> foreignHandler.clear() } }
+                }
+            }
+            fun widened() = HookOwner<(MutableList<Int>) -> Unit, Wide>().apply {
+                exposed = object : Wide() {
+                    override fun perform() { handler = { fromLeft: MutableList<Int> -> fromLeft.clear() } }
+                    override fun performHere() { handler = { fromRight: MutableList<Int> -> fromRight.clear() } }
+                }
+            }
+        """
+        names(fixture) shouldBe listOf("myHandler", "fromLeft", "fromRight")
+    }
+
+    @Test
+    fun `retains an unresolved operand alongside known copied and concatenated callbacks`() {
+        val fixture = """
+            fun known() = Unit
+            fun unknown(): Sequence<() -> Unit> = error("opaque stream")
+            fun generate(): (() -> Unit)? = null
+            fun implicitReceiver() = with(generateSequence(::generate)) {
+                val implicitCopy = toList()
+                implicitCopy
+            }
+            fun collections(extra: Iterable<() -> Unit>, pairs: Iterable<Pair<Int, () -> Unit>>) {
+                val copy = (sequenceOf(::known) + unknown()).toMutableList()
+                val alias: List<() -> Unit> = copy
+                val added = listOf(::known) + extra
+                val mapped = mapOf(1 to ::known) + pairs
+            }
+            val stage = 0
+        """
+        withSequence(fixture) { file, context, _ ->
+            val sources = CallbackSources(context, CallbackSchedules(), collectionContents = { it.seed }) { read ->
+                read.stableInitializer(context)?.let(::listOf)
+            }
+            val declarations = file.collectDescendantsOfType<KtProperty>().associateBy { it.name }
+            val alias = checkNotNull(declarations.getValue("alias").initializer)
+            val emitted = sources.collectionValues(alias)
+            emitted.expressions.map { it.text } shouldBe listOf("::known")
+            emitted.origins.unresolvedInputs.map { it.text } shouldBe listOf("unknown()")
+            val implicit = checkNotNull(declarations.getValue("implicitCopy").initializer)
+            sources.containedFunctions(implicit).map { it.name } shouldBe listOf("generate")
+            listOf("added" to "extra", "mapped" to "pairs").forEach { (name, operand) ->
+                val expression = checkNotNull(declarations.getValue(name).initializer)
+                val call = checkNotNull(expression.getResolvedCall(context))
+                sources.retainedArguments(call).map { it.text } shouldBe listOf(operand)
             }
         }
     }

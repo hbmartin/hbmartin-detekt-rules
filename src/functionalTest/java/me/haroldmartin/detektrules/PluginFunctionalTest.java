@@ -1,5 +1,6 @@
 package me.haroldmartin.detektrules;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -10,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.gradle.testkit.runner.GradleRunner;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,7 +19,9 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Runs {@code detektMain} in a throwaway consumer project that applies the built rules jar exactly as users do,
- * with {@code detektPlugins(files(...))} and no detekt.yml of its own. This catches what unit tests can't: a
+ * with {@code detektPlugins(files(...))}. The default-config test runs without a custom configuration.
+ * The hash-set test supplies a configuration that enables callback findings in local scopes.
+ * These tests catch what unit tests can't: a
  * broken META-INF/services registration or packaging, a shipped config/config.yml that doesn't activate the rules
  * (third-party rules are inactive unless a config enables them), and typed rules not running end-to-end.
  *
@@ -86,8 +90,16 @@ class PluginFunctionalTest {
     }
 
     private boolean reportsParameter(String report, String fixture, String parameter) {
-        long line = fixture.lines().takeWhile(source -> !source.contains("{ " + parameter + ":")).count() + 1;
-        return report.lines().anyMatch(error -> error.contains("line=\"" + line + "\"")
+        String declaration = "{ " + parameter + ": ";
+        List<String> lines = fixture.lines().toList();
+        int[] matchingLines = IntStream.range(0, lines.size())
+            .filter(index -> lines.get(index).contains(declaration))
+            .toArray();
+        assertEquals(1, matchingLines.length, "Expected one fixture declaration for " + parameter);
+        int index = matchingLines[0];
+        int column = lines.get(index).indexOf(declaration) + declaration.length() + 1;
+        return report.lines().anyMatch(error -> error.contains("line=\"" + (index + 1) + "\"")
+            && error.contains("column=\"" + column + "\"")
             && error.contains("source=\"detekt.AvoidMutableCollections\""));
     }
 

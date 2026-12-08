@@ -127,7 +127,10 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
         val additional = invocation.input?.additionalExpressions.orEmpty().filter { (parameter, expression) ->
             expression.mayAlias(this, parameter.type)
         }.keys
-        val arguments = setOfNotNull(input) + additional
+        val possible = invocation.input?.possibleExpressions.orEmpty().filter { (parameter, expressions) ->
+            expressions.any { it.mayAlias(this, parameter.type) }
+        }.keys
+        val arguments = setOfNotNull(input) + additional + possible
         val captured = atOrigin(invocation.origin)
         val reference = invocation.origin?.reference
         if (reference != null) {

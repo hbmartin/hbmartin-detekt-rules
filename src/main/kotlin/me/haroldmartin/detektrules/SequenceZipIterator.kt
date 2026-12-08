@@ -15,12 +15,14 @@ internal data class ZipValue(
     val pair: List<ZipValue> = emptyList(),
     val candidates: Set<KtExpression> = emptySet(),
     val isOpaque: Boolean = expression == null && !isUnresolved,
+    val origins: SequenceOrigins = SequenceOrigins.EMPTY,
 )
 
 internal fun zippedValue(left: ZipValue, right: ZipValue): ZipValue = ZipValue(
     isUnresolved = false,
     nested = left.contained() + right.contained(),
     pair = listOf(left, right),
+    origins = (left.origins + right.origins).asMembers(),
 )
 
 internal fun List<ZipValue>.summarizePairValues(): ZipValue {
@@ -34,6 +36,7 @@ internal fun List<ZipValue>.summarizeValues(): ZipValue = distinct().singleOrNul
     nested = flatMap { it.nested }.toSet(),
     candidates = flatMap { it.candidates + listOfNotNull(it.expression) }.toSet(),
     isOpaque = any(ZipValue::isOpaque),
+    origins = fold(SequenceOrigins.EMPTY) { result, value -> result + value.origins },
 )
 
 private fun ZipValue.contained(): Set<KtExpression> = nested + candidates + listOfNotNull(expression)
@@ -264,6 +267,7 @@ internal class SequenceZipIterator(
         Step.Flatten -> null
         is Step.Action, is Step.Preserve, is Step.Distinct, is Step.FilterType, is Step.Predicate, is Step.Minus,
         is Step.Group, is Step.ZipTransform, Step.WithIndex, Step.Collect, is Step.Find, is Step.RunningReduce,
+        is Step.Capture,
         -> upstream
     }
 
@@ -403,10 +407,17 @@ internal class SequenceZipIterator(
 
     private fun approximate(producer: Producer, effects: Boolean): Cursor {
         val all = summarize(producer, null, false).materialized
-        val values = all.expressions.map { ZipValue(it) } +
-            listOfNotNull(ZipValue().takeIf { all.hasUnresolvedInput }) +
+        val values = all.expressions.map { ZipValue(it, origins = all.origins.forValue(it)) } +
             listOfNotNull(
-                ZipValue(isUnresolved = false, nested = all.nestedExpressions).takeIf {
+                ZipValue(origins = SequenceOrigins(unresolvedInputs = all.origins.unresolvedInputs))
+                    .takeIf { all.hasUnresolvedInput },
+            ) +
+            listOfNotNull(
+                ZipValue(
+                    isUnresolved = false,
+                    nested = all.nestedExpressions,
+                    origins = all.origins.copy(unresolvedInputs = emptySet()),
+                ).takeIf {
                     all.hasUnknownOutput || all.nestedExpressions.isNotEmpty()
                 },
             )
@@ -761,6 +772,11 @@ internal class SequenceZipIterator(
             is Step.Transform -> {
                 transformOutcomes(cursor = cursor, next = next, following = following, step = step)
             }
+            is Step.Capture -> {
+                val value = next.value
+                val origins = value.origins.capture(step.read, value.contained())
+                sequenceOf(StageOutcome(next.copy(value = value.copy(origins = origins), after = following)))
+            }
             is Step.RunningReduce -> {
                 runningReduceOutcomes(cursor = cursor, next = next, following = following, step = step.operation)
             }
@@ -771,25 +787,13 @@ internal class SequenceZipIterator(
                 sequenceOf(StageOutcome(next.copy(after = following), true, step.accepts(expression, context)))
             }
             is Step.Distinct -> {
-                val key = expression?.sequenceKey(context).takeIf { step.isIdentityKey }
-                val seen = cursor.seen + listOfNotNull(key)
-                val effect = action(step.selector, expression, cursor.hasEffects)
-                val advance = schedules.chain(next.effects, effect)
-                val after = cursor.follow(next.after, seen = seen)
-                val isAccepted = key?.let { it !in cursor.seen }
-                val advanced = next.copy(after = after, effects = advance)
-                sequenceOf(StageOutcome(advanced, isSelection = true, isAccepted = isAccepted))
+                sequenceOf(cursor.distinctOutcome(step, next))
             }
             is Step.Minus -> {
-                val key = expression?.sequenceKey(context)
-                val isPresent = key?.let { step.values?.contains(it) }
-                val isAccepted = isPresent?.let { !it || step.isSingle && key in cursor.seen }
-                val removed = cursor.seen + listOfNotNull(key.takeIf { isPresent == true })
-                val after = cursor.follow(next.after, seen = removed)
-                sequenceOf(StageOutcome(next.copy(after = after), true, isAccepted))
+                sequenceOf(cursor.minusOutcome(step, next))
             }
             Step.WithIndex -> {
-                val wrapped = ZipValue(isUnresolved = false, nested = next.value.contained())
+                val wrapped = next.value.indexed()
                 sequenceOf(StageOutcome(next.copy(value = wrapped, after = following)))
             }
             is Step.ZipTransform -> {
@@ -803,6 +807,30 @@ internal class SequenceZipIterator(
             }
         }
     }
+
+    private fun Cursor.Staged.distinctOutcome(step: Step.Distinct, next: Ready): StageOutcome {
+        val expression = next.value.expression
+        val key = expression?.sequenceKey(context).takeIf { step.isIdentityKey }
+        val present = seen + listOfNotNull(key)
+        val effect = action(step.selector, expression, hasEffects)
+        val advance = schedules.chain(next.effects, effect)
+        val after = follow(next.after, seen = present)
+        val isAccepted = key?.let { it !in seen }
+        val advanced = next.copy(after = after, effects = advance)
+        return StageOutcome(advanced, isSelection = true, isAccepted = isAccepted)
+    }
+
+    private fun Cursor.Staged.minusOutcome(step: Step.Minus, next: Ready): StageOutcome {
+        val key = next.value.expression?.sequenceKey(context)
+        val isPresent = key?.let { step.values?.contains(it) }
+        val isAccepted = isPresent?.let { !it || step.isSingle && key in seen }
+        val removed = seen + listOfNotNull(key.takeIf { isPresent == true })
+        val after = follow(next.after, seen = removed)
+        return StageOutcome(next.copy(after = after), isSelection = true, isAccepted = isAccepted)
+    }
+
+    private fun ZipValue.indexed(): ZipValue =
+        ZipValue(isUnresolved = false, nested = contained(), origins = origins.asMembers())
 
     private fun runningReduceOutcomes(
         cursor: Cursor.Staged,
@@ -1133,7 +1161,7 @@ internal class SequenceZipIterator(
             sequenceOf(this)
         } else {
             val unknown = copy(candidates = emptySet()).takeIf { isOpaque || isUnresolved || nested.isNotEmpty() }
-            candidates.asSequence().map { ZipValue(it) } + sequenceOfNotNull(unknown)
+            candidates.asSequence().map { ZipValue(it, origins = origins.forValue(it)) } + sequenceOfNotNull(unknown)
         }
     }
 
@@ -1212,6 +1240,11 @@ private fun Element.zipValue(): ZipValue = ZipValue(
     expression = expression.takeUnless { isSpread },
     isUnresolved = expression == null && opaqueMembers == null || isSpread,
     nested = opaqueMembers.orEmpty(),
+    origins = if (isSpread && expression != null) {
+        origins + SequenceOrigins(unresolvedInputs = setOf(expression))
+    } else {
+        origins
+    },
 )
 
 private fun Output.zipValue(input: ZipValue): ZipValue = when (this) {
