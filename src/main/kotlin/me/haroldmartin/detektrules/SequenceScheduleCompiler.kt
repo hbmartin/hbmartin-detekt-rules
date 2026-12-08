@@ -308,17 +308,8 @@ internal class SequenceScheduleCompiler private constructor(
             zipTransform = ::zipOutputs,
         )
         val hasEffects = request.iteration.hasEffects
-        val left = iterator.open(producer.left, hasEffects)
-        val right = iterator.open(producer.right, hasEffects)
-        val started = left.flatMap { a ->
-            right.map { b ->
-                ZipLane(
-                    left = a.cursor,
-                    right = b.cursor,
-                    demand = request.demand,
-                    before = schedules.chain(a.effects, b.effects),
-                )
-            }
+        val started = iterator.openPair(producer.left, producer.right, hasEffects).map { (cursor, effects) ->
+            ZipLane(left = cursor.left, right = cursor.right, demand = request.demand, before = effects)
         }
         val run = ZipRun(producer, request, iterator)
         val result = zipPaths(run, started)
@@ -455,41 +446,94 @@ internal class SequenceScheduleCompiler private constructor(
         val firstPair = callRecursive(input.emitting(null).withZipValue(firstValue))
         val hasFurtherDemand = firstPair.keys.any { after -> after.releaseZipLimit(cap).any { !it.isSatisfied } }
         val tail = if (hasFurtherDemand) {
-            pulls.map(ZipPull::after).distinct().flatMap { run.iterator.summarizePair(it.left, it.right) }
+            pulls.map(ZipPull::after).distinct().map(run.iterator::summarizeTail)
         } else {
             emptyList()
         }
-        val repeat = repeatedZipPull(input, tail)
-        val result = firstPair.map { (after, effects) ->
-            val rest = if (after.isSatisfied || repeat == null) {
-                pass(after)
-            } else {
-                callRecursive(repeat.copy(demand = after))
-            }
+        val continuation = zipContinuation(tail)
+        val continued = firstPair.map { (after, effects) ->
+            val rest = continueZip(input.copy(demand = after), cap, continuation)
             rest.prepend(schedules.chain(firstEffects, effects))
         }
-        val stopped = tail.filter { it.ready == null }.map(SequenceZipIterator.Probe::effects)
-        val finalCheck = if (stopped.isEmpty()) CallbackSchedule.Skip else schedules.choice(stopped)
-        return finishRepeatedZip(merge(result), cap, finalCheck)
+        return merge(continued)
     }
 
-    private fun repeatedZipPull(input: Request.Consume, checks: List<SequenceZipIterator.Probe>): Request.Repeated? {
-        val ready = checks.mapNotNull { check -> check.ready?.let { it.value to check.pullEffects(it) } }
-        if (ready.isEmpty()) return null
-        val value = ready.map { it.first }.summarizePairValues()
-        return input.repeating(listOf(null)).copy(
-            members = value.group(),
-            beforeEach = schedules.choice(ready.map { (_, effects) -> effects }),
+    private data class ZipContinuation(
+        val value: ZipValue?,
+        val first: SequenceSchedule,
+        val repeated: SequenceSchedule,
+        val firstStop: SequenceSchedule,
+        val repeatedStop: SequenceSchedule,
+        val exhausted: SequenceSchedule,
+    )
+
+    private fun zipContinuation(summaries: List<SequenceZipIterator.PullSummary>): ZipContinuation {
+        val ready = summaries.filter { it.value != null }
+        return ZipContinuation(
+            value = ready.mapNotNull { it.value }.takeIf { it.isNotEmpty() }?.summarizePairValues(),
+            first = schedules.choice(ready.map { schedules.chain(it.check, it.advance) }),
+            repeated = schedules.choice(ready.map { schedules.chain(it.repeatCheck, it.advance) }),
+            firstStop = schedules.choice(summaries.mapNotNull { it.stop }),
+            repeatedStop = schedules.choice(summaries.mapNotNull { it.repeatStop }),
+            exhausted = schedules.choice(summaries.map { it.stopAtMaximum }),
         )
+    }
+
+    // A deferred opening belongs to the first pull from that tail. Keep it out of
+    // the schedule repeated for subsequent pairs.
+    private suspend fun DeepRecursiveScope<Request, Paths>.continueZip(
+        input: Request.Consume,
+        cap: Consumer?,
+        tail: ZipContinuation,
+    ): Paths {
+        val initial = pass(input.demand)
+        val value = tail.value
+        if (input.demand.isSatisfied || value == null) {
+            return finishRepeatedZip(paths = initial, cap = cap, stopped = tail.firstStop, exhausted = tail.exhausted)
+        }
+        val repeat = input.repeating(listOf(null)).copy(members = value.group(), beforeEach = tail.repeated)
+        return if (tail.first == tail.repeated && tail.firstStop == tail.repeatedStop) {
+            val result = callRecursive(repeat)
+            finishRepeatedZip(paths = result, cap = cap, stopped = tail.repeatedStop, exhausted = tail.exhausted)
+        } else {
+            val first = callRecursive(input.emitting(null).withZipValue(value))
+            val continued = first.map { (after, effects) ->
+                val rest = if (after.isSatisfied) pass(after) else callRecursive(repeat.copy(demand = after))
+                rest.prepend(schedules.chain(tail.first, effects))
+            }
+            val ended = finishRepeatedZip(
+                paths = initial,
+                cap = cap,
+                stopped = tail.firstStop,
+                exhausted = tail.exhausted,
+            )
+            val rest = finishRepeatedZip(
+                paths = merge(continued),
+                cap = cap,
+                stopped = tail.repeatedStop,
+                exhausted = tail.exhausted,
+            )
+            merge(listOf(ended, rest))
+        }
     }
 
     private fun Demand.releaseZipLimit(cap: Consumer?): List<Demand> = if (cap == null) listOf(this) else release(cap)
 
-    private fun finishRepeatedZip(paths: Paths, cap: Consumer?, check: SequenceSchedule): Paths = merge(
+    private fun finishRepeatedZip(
+        paths: Paths,
+        cap: Consumer?,
+        stopped: SequenceSchedule,
+        exhausted: SequenceSchedule,
+    ): Paths = merge(
         paths.map { (after, schedule) ->
-            after.releaseZipLimit(cap).associateWith {
-                if (it.isSatisfied) schedule else schedules.chain(schedule, check)
-            }
+            val check = if (cap in after.exhausted) exhausted else stopped
+            after.releaseZipLimit(cap).mapNotNull { released ->
+                when {
+                    released.isSatisfied -> released to schedule
+                    check == CallbackSchedule.Pending -> null
+                    else -> released to schedules.chain(schedule, check)
+                }
+            }.toMap()
         },
     )
 
