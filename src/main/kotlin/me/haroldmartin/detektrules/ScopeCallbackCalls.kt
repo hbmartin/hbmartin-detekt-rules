@@ -177,8 +177,7 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
         val hasLocalReturn = call.calledFunction()?.isLocal == true && descriptor.returnType.canCarryCallback()
         val returned = when {
             emitted != null -> {
-                val hasForwardedReceiver = emitted.hasUnresolvedInput && emitted.origins.unresolvedInputs.isEmpty() &&
-                    name !in MUTABLE_COLLECTION_COPIES
+                val hasForwardedReceiver = emitted.hasUnrecordedOrigin && name !in MUTABLE_COLLECTION_COPIES
                 emitted.retainedInputs().map(values::node) +
                     receiver.takeIf { hasForwardedReceiver }.orEmpty()
             }

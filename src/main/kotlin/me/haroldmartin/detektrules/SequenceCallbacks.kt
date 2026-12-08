@@ -951,13 +951,23 @@ internal data class MaterializedSequenceValues(
 ) {
     val hasUnknownElements get() = hasUnresolvedInput || hasUnknownOutput
     val containedExpressions get() = if (nestedExpressions.isEmpty()) expressions else expressions + nestedExpressions
+
+    // An unresolved input with no recorded source is marked, so merging it with a recorded one cannot hide it.
+    val recordedOrigins get() = origins.forUnresolved(hasUnresolvedInput)
+
+    // Some unresolved input or member has no recorded source, so only the whole operand can stand for it.
+    val hasUnrecordedOrigin get() = hasUnresolvedInput && recordedOrigins.hasUnrecordedInputs ||
+        origins.hasUnrecordedMembers
 }
 
-// Keep unresolved stream sources separate from the opaque value that can enclose them.
+// Keep unresolved stream sources separate from the opaque value that can enclose them. The flags record that some
+// unresolved input or member came from a source with no expression, e.g. an implicit receiver or a cutoff.
 internal data class SequenceOrigins(
     val unresolvedInputs: Set<KtExpression> = emptySet(),
     val unresolvedMembers: Set<KtExpression> = emptySet(),
     val receiverReads: Map<KtExpression, Set<KtNameReferenceExpression?>> = emptyMap(),
+    val hasUnrecordedInputs: Boolean = false,
+    val hasUnrecordedMembers: Boolean = false,
 ) {
     companion object {
         val EMPTY = SequenceOrigins()
@@ -973,8 +983,20 @@ internal operator fun SequenceOrigins.plus(other: SequenceOrigins): SequenceOrig
         receiverReads = (receiverReads.keys + other.receiverReads.keys).associateWith {
             receiverReads[it].orEmpty() + other.receiverReads[it].orEmpty()
         },
+        hasUnrecordedInputs = hasUnrecordedInputs || other.hasUnrecordedInputs,
+        hasUnrecordedMembers = hasUnrecordedMembers || other.hasUnrecordedMembers,
     )
 }
+
+// The origins of a value that may be an unresolved input. With no recorded source, that input is unrecorded.
+internal fun SequenceOrigins.forUnresolved(isUnresolved: Boolean): SequenceOrigins =
+    if (isUnresolved && unresolvedInputs.isEmpty() && !hasUnrecordedInputs) copy(hasUnrecordedInputs = true) else this
+
+internal fun SequenceOrigins.inputsOnly(): SequenceOrigins =
+    SequenceOrigins(unresolvedInputs = unresolvedInputs, hasUnrecordedInputs = hasUnrecordedInputs)
+
+internal fun SequenceOrigins.withoutInputs(): SequenceOrigins =
+    copy(unresolvedInputs = emptySet(), hasUnrecordedInputs = false)
 
 internal fun SequenceOrigins.capture(read: KtNameReferenceExpression, expressions: Set<KtExpression>): SequenceOrigins {
     val captured = expressions.filterNot { receiverReads[it]?.all { origin -> origin != null } == true }
@@ -982,8 +1004,12 @@ internal fun SequenceOrigins.capture(read: KtNameReferenceExpression, expression
     return copy(receiverReads = receiverReads + captured)
 }
 
-internal fun SequenceOrigins.asMembers(): SequenceOrigins =
-    copy(unresolvedInputs = emptySet(), unresolvedMembers = unresolvedInputs + unresolvedMembers)
+internal fun SequenceOrigins.asMembers(): SequenceOrigins = copy(
+    unresolvedInputs = emptySet(),
+    unresolvedMembers = unresolvedInputs + unresolvedMembers,
+    hasUnrecordedInputs = false,
+    hasUnrecordedMembers = hasUnrecordedInputs || hasUnrecordedMembers,
+)
 
 internal fun SequenceOrigins.forValue(expression: KtExpression): SequenceOrigins =
     SequenceOrigins(receiverReads = receiverReads[expression]?.let { mapOf(expression to it) }.orEmpty())
@@ -1090,7 +1116,7 @@ private fun CollectionContents.producer(): SequenceCallbacks.Producer.Values {
         SequenceCallbacks.Element(expression = it, isSpread = false, origins = origins.forValue(it))
     }
     val opaque = if (hasOpaqueOutput || nestedElements.isNotEmpty()) {
-        val members = origins.copy(unresolvedInputs = emptySet())
+        val members = origins.withoutInputs()
         SequenceCallbacks.Element(
             expression = null,
             isSpread = false,
@@ -1100,8 +1126,7 @@ private fun CollectionContents.producer(): SequenceCallbacks.Producer.Values {
     } else {
         null
     }
-    val unresolved = SequenceOrigins(unresolvedInputs = origins.unresolvedInputs)
-    val unknown = SequenceCallbacks.Element(null, isSpread = true, origins = unresolved).takeIf { hasUnknown }
+    val unknown = SequenceCallbacks.Element(null, isSpread = true, origins = origins.inputsOnly()).takeIf { hasUnknown }
     return SequenceCallbacks.Producer.Values(known + listOfNotNull(opaque, unknown), isMutable = ordered == null)
 }
 

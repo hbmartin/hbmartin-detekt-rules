@@ -74,8 +74,10 @@ private fun GroupMember.capture(read: KtNameReferenceExpression): GroupMember {
 
 private fun GroupMember.asElement(groupOrigins: SequenceOrigins): Element {
     val value = expression
-    val source = origins ?: value?.let(groupOrigins::forValue)
-        ?: SequenceOrigins(unresolvedInputs = groupOrigins.unresolvedMembers)
+    val source = origins ?: value?.let(groupOrigins::forValue) ?: SequenceOrigins(
+        unresolvedInputs = groupOrigins.unresolvedMembers,
+        hasUnrecordedInputs = groupOrigins.hasUnrecordedMembers,
+    )
     // Each member is one element, even when its value is unknown.
     return Element(value, isSpread = false, origins = source)
 }
@@ -194,6 +196,12 @@ internal class SequenceScheduleCompiler private constructor(
     private var hasUnknownOutput = false
 
     @Suppress("AvoidVarsExceptWithDelegate")
+    private var hasUnrecordedInputs = false
+
+    @Suppress("AvoidVarsExceptWithDelegate")
+    private var hasUnrecordedMembers = false
+
+    @Suppress("AvoidVarsExceptWithDelegate")
     private var cutoffs = 0
 
     @Suppress("AvoidVarsExceptWithDelegate")
@@ -264,9 +272,12 @@ internal class SequenceScheduleCompiler private constructor(
             hasUnknownOutput = hasUnknownOutput,
             nestedExpressions = nestedValues.toSet(),
             origins = SequenceOrigins(
-                unresolvedInputs.toSet(),
-                unresolvedMembers.toSet(),
-                receiverReads.filterValues { reads -> reads.any { it != null } }.mapValues { it.value.toSet() },
+                unresolvedInputs = unresolvedInputs.toSet(),
+                unresolvedMembers = unresolvedMembers.toSet(),
+                receiverReads = receiverReads.filterValues { reads -> reads.any { it != null } }
+                    .mapValues { it.value.toSet() },
+                hasUnrecordedInputs = hasUnrecordedInputs,
+                hasUnrecordedMembers = hasUnrecordedMembers,
             ),
         )
         return Compilation(
@@ -957,7 +968,7 @@ internal class SequenceScheduleCompiler private constructor(
         val candidates = request.candidates.map { callRecursive(request.emitting(it)) }
         val opaque = request.opaqueMembers?.let { members ->
             val value = request.emitting(null).withOpaqueMembers(members)
-            callRecursive(value.copy(origins = value.origins.copy(unresolvedInputs = emptySet())))
+            callRecursive(value.copy(origins = value.origins.withoutInputs()))
         }
         val pairs = request.pairs.map { callRecursive(request.emitting(null).withZipValue(it)) }
         val alternatives = candidates + pairs + listOfNotNull(opaque)
@@ -1100,7 +1111,7 @@ internal class SequenceScheduleCompiler private constructor(
 
     private fun Request.Emit.indexed(): Request.Emit {
         val group = members ?: GroupMembers(listOf(GroupMember(value)), isExact = true)
-        return withGroup(group, demand).copy(origins = origins.asMembers())
+        return withGroup(group, demand).copy(origins = recordedOrigins().asMembers())
     }
 
     private fun Request.Emit.withCapture(read: KtNameReferenceExpression): Request.Emit {
@@ -1142,8 +1153,11 @@ internal class SequenceScheduleCompiler private constructor(
         request.members?.zipValue?.takeIf { it.pair.isNotEmpty() }?.let { collectedPairs?.add(it) }
         val members = request.members?.expressions.orEmpty()
         nestedValues.addAll(members)
-        unresolvedInputs.addAll(request.origins.unresolvedInputs)
-        unresolvedMembers.addAll(request.origins.unresolvedMembers)
+        val origins = request.recordedOrigins()
+        unresolvedInputs.addAll(origins.unresolvedInputs)
+        unresolvedMembers.addAll(origins.unresolvedMembers)
+        hasUnrecordedInputs = hasUnrecordedInputs || origins.hasUnrecordedInputs
+        hasUnrecordedMembers = hasUnrecordedMembers || origins.hasUnrecordedMembers
         if (hasElementOrigins) {
             (members + listOfNotNull(request.value)).forEach { value ->
                 receiverReads.getOrPut(value, ::linkedSetOf).addAll(request.origins.receiverReads[value] ?: setOf(null))
@@ -1253,11 +1267,8 @@ internal class SequenceScheduleCompiler private constructor(
         val remainder = copy(candidates = emptySet())
         val alternatives = when {
             isUnresolved && isOpaque -> {
-                val unresolved = ZipValue(origins = SequenceOrigins(unresolvedInputs = origins.unresolvedInputs))
-                val opaque = remainder.copy(
-                    isUnresolved = false,
-                    origins = origins.copy(unresolvedInputs = emptySet()),
-                )
+                val unresolved = ZipValue(origins = origins.inputsOnly())
+                val opaque = remainder.copy(isUnresolved = false, origins = origins.withoutInputs())
                 listOf(unresolved, opaque)
             }
             candidates.isEmpty() || isOpaque || isUnresolved || nested.isNotEmpty() -> {
@@ -1396,7 +1407,11 @@ internal class SequenceScheduleCompiler private constructor(
         val expression = value
         val source = when {
             expression == null -> {
-                SequenceOrigins(unresolvedInputs = origins.unresolvedInputs + origins.unresolvedMembers)
+                val recorded = recordedOrigins()
+                SequenceOrigins(
+                    unresolvedInputs = recorded.unresolvedInputs + recorded.unresolvedMembers,
+                    hasUnrecordedInputs = recorded.hasUnrecordedInputs || recorded.hasUnrecordedMembers,
+                )
             }
             hasElementOrigins -> {
                 // Record a direct origin explicitly so joining it with a captured origin keeps both.
@@ -1581,6 +1596,9 @@ private fun Request.Repeated.emitting(value: KtExpression?): Request.Emit = Requ
     members = members,
     origins = value?.let(origins::forValue) ?: origins,
 )
+
+// An emitted unresolved value with no recorded source.
+private fun Request.Emit.recordedOrigins(): SequenceOrigins = origins.forUnresolved(value == null && isUnresolvedInput)
 
 private fun Element.sourceOrigins(): SequenceOrigins =
     if (isSpread && expression != null) origins + SequenceOrigins(unresolvedInputs = setOf(expression)) else origins
