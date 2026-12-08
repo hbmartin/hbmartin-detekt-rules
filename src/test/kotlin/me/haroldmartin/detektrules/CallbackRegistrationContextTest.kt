@@ -21,6 +21,90 @@ import org.junit.jupiter.api.Test
 @KotlinCoreEnvironmentTest
 internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnvironment) {
     @Test
+    fun `keeps both synchronous and detached entries of the same publisher`() {
+        val code = """
+            class Registry(var writer: (Int) -> Unit = { initial -> println(initial) })
+            var saved: () -> Unit = {}
+            var delayed: () -> Unit = {}
+            fun mixed(flag: Boolean) = Registry().apply {
+                val publish: () -> Unit = { saved = { writer(0) } }
+                if (flag) {
+                    writer = { direct -> println(direct) }
+                    publish()
+                } else {
+                    writer = { detached -> println(detached) }
+                    delayed = publish
+                }
+            }
+            fun synchronousOnly() = Registry().apply {
+                val publish: () -> Unit = { saved = { writer(0) } }
+                writer = { synchronous -> println(synchronous) }
+                publish()
+            }
+            fun detachedOnly() = Registry().apply {
+                val publish: () -> Unit = { saved = { writer(0) } }
+                writer = { deferred -> println(deferred) }
+                delayed = publish
+            }
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "mixed" to setOf("direct", "detached"),
+            "synchronousOnly" to setOf("synchronous"),
+            "detachedOnly" to setOf("deferred"),
+        )
+    }
+
+    @Test
+    fun `follows private saved registrations to the owning exit`() {
+        val code = """
+            class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                var reader: () -> Unit = {}
+                var backupBefore: () -> Unit = {}
+                var backupAfter: () -> Unit = {}
+            }
+            var saved: () -> Unit = {}
+            fun retained(): Registry {
+                val install: Registry.() -> Unit = { reader = { writer(0) } }
+                return Registry().apply {
+                    apply(install)
+                    writer = { intermediate -> println(intermediate) }
+                    writer = { finalWriter -> println(finalWriter) }
+                }
+            }
+            fun nested(): Registry {
+                val install: Registry.() -> Unit = { reader = { writer(0) } }
+                val wrap: Registry.() -> Unit = {
+                    apply(install)
+                    writer = { inside -> println(inside) }
+                }
+                return Registry().apply {
+                    backupBefore = { writer = { earlier -> println(earlier) } }
+                    apply(wrap)
+                    backupAfter = { writer = { later -> println(later) } }
+                    writer = { finalNested -> println(finalNested) }
+                }
+            }
+            fun explicitlyExposed(): Registry {
+                val expose: Registry.() -> Unit = {
+                    val callback: () -> Unit = { writer(0) }
+                    reader = callback
+                    saved = callback
+                }
+                return Registry().apply {
+                    apply(expose)
+                    writer = { exposedIntermediate -> println(exposedIntermediate) }
+                    writer = { exposedFinal -> println(exposedFinal) }
+                }
+            }
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "retained" to setOf("finalWriter"),
+            "nested" to setOf("finalNested", "earlier", "later"),
+            "explicitlyExposed" to setOf("initial", "exposedIntermediate", "exposedFinal"),
+        )
+    }
+
+    @Test
     fun `uses the actual fresh receiver for each invocation of a saved read`() {
         val code = """
             class Registry(var writer: (Int) -> Unit = {})

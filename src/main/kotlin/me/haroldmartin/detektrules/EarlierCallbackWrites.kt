@@ -31,6 +31,7 @@ internal class EarlierCallbackWrites(
             val body: Pseudocode,
             val receivers: RegistrationReceivers,
             val caller: LocalInvocation?,
+            val hasDetachedPublication: Boolean,
         ) : Point
 
         data class After(
@@ -41,7 +42,11 @@ internal class EarlierCallbackWrites(
             val receivers: RegistrationReceivers = emptyMap(),
             val caller: LocalInvocation? = null,
             val startsAt: Instruction? = null,
+            val hasDetachedPublication: Boolean = false,
+            val isResumingAfterCall: Boolean = false,
         ) : Point
+
+        data class Resume(val continuation: RegistrationContinuation, val seed: Reaching) : Point
     }
 
     private data class Invocation(
@@ -62,16 +67,27 @@ internal class EarlierCallbackWrites(
         return state.detached + live.values.flatten()
     }
 
-    // Seed only paths that contain the reader's publication, then apply writes on its way to the owning exit.
-    fun retainedAtExit(publication: RegistrationPublication): Set<KtExpression> {
+    // Seed only paths containing this publication and carry pending writers through its callers to the owning exit.
+    fun retainedAtExit(
+        publication: RegistrationPublication,
+        continuations: List<RegistrationContinuation>,
+    ): Set<KtExpression> {
         val anchor = publication.point()
-        val seed = reachingBefore(anchor)
+        val state = throughExit(anchor, reachingBefore(anchor))
+        return continuations.fold(state) { previous, continuation ->
+            val resumed = facts.resolve(listOf(Point.Resume(continuation, previous))).singleOrNull() ?: BOTTOM
+            throughExit(continuation.point(), resumed, isResumingAfterCall = true)
+        }.detached
+    }
+
+    private fun throughExit(anchor: Point.After, seed: Reaching, isResumingAfterCall: Boolean = false): Reaching {
         val exit = anchor.copy(
             instruction = anchor.instruction.owner.exitInstruction,
             seed = seed,
             startsAt = anchor.instruction,
+            isResumingAfterCall = isResumingAfterCall,
         )
-        return facts.resolve(listOf(exit)).singleOrNull()?.detached.orEmpty()
+        return facts.resolve(listOf(exit)).singleOrNull() ?: BOTTOM
     }
 
     fun activeBefore(site: Instruction, receivers: RegistrationReceivers = emptyMap()): Set<KtExpression> =
@@ -82,6 +98,14 @@ internal class EarlierCallbackWrites(
         input = input,
         receivers = receivers,
         caller = invocation,
+        hasDetachedPublication = isDetached,
+    )
+
+    private fun RegistrationContinuation.point(): Point.After = Point.After(
+        instruction = call.site,
+        input = enclosing?.input,
+        receivers = receivers,
+        caller = enclosing,
     )
 
     private fun reachingBefore(point: Point.After): Reaching = if (writes.isEmpty()) {
@@ -92,27 +116,48 @@ internal class EarlierCallbackWrites(
 
     private fun evaluate(point: Point, fact: FlowFacts<Point, Reaching>): Reaching = when (point) {
         is Point.Entry -> {
-            if (point.body == root) {
-                Reaching()
-            } else {
-                val called = entered(point, fact)
-                if (point.caller == null) called.join(detachedEntry(point.body, fact)) else called
-            }
+            enter(point, fact)
         }
         is Point.After -> {
-            val incoming = incoming(point, fact)
-            if (!incoming.isReachable) {
-                BOTTOM
-            } else {
-                val schedule = select(point)
-                val after = apply(schedule = schedule, value = incoming, caller = point, fact = fact)
-                transfer(point, after)
-            }
+            after(point, fact)
+        }
+        is Point.Resume -> {
+            val continuation = point.continuation
+            apply(schedule = continuation.call.after, value = point.seed, caller = continuation.point(), fact = fact)
+        }
+    }
+
+    private fun enter(point: Point.Entry, fact: FlowFacts<Point, Reaching>): Reaching = when {
+        point.body == root -> {
+            Reaching()
+        }
+        point.hasDetachedPublication -> {
+            detachedEntry(point, fact)
+        }
+        else -> {
+            val called = entered(point, fact)
+            if (point.caller == null) called.join(detachedEntry(point, fact)) else called
+        }
+    }
+
+    private fun after(point: Point.After, fact: FlowFacts<Point, Reaching>): Reaching {
+        val incoming = incoming(point, fact)
+        val result = if (incoming.isReachable) {
+            val after = apply(schedule = select(point), value = incoming, caller = point, fact = fact)
+            transfer(point, after)
+        } else {
+            BOTTOM
+        }
+        // The selected callback and the rest of its call already ran on the seeded path.
+        return if (point.instruction == point.startsAt && point.isResumingAfterCall) {
+            result.join(point.seed ?: BOTTOM)
+        } else {
+            result
         }
     }
 
     private fun incoming(point: Point.After, fact: FlowFacts<Point, Reaching>): Reaching = when {
-        point.instruction == point.startsAt -> {
+        point.instruction == point.startsAt && !point.isResumingAfterCall -> {
             (point.seed ?: BOTTOM).join(before(point, fact))
         }
         point.instruction !is SubroutineEnterInstruction -> {
@@ -122,7 +167,13 @@ internal class EarlierCallbackWrites(
             BOTTOM
         }
         else -> {
-            point.seed ?: fact[Point.Entry(point.instruction.owner, point.receivers, point.caller)]
+            val entry = Point.Entry(
+                body = point.instruction.owner,
+                receivers = point.receivers,
+                caller = point.caller,
+                hasDetachedPublication = point.hasDetachedPublication,
+            )
+            point.seed ?: fact[entry]
         }
     }
 
@@ -139,14 +190,17 @@ internal class EarlierCallbackWrites(
     }
 
     // The callback can run after its owner is published. Preserve sibling writers from the path that retained it.
-    private fun detachedEntry(body: Pseudocode, fact: FlowFacts<Point, Reaching>): Reaching =
-        sites.escapeSites[body].orEmpty().fold(BOTTOM) { joined, site ->
-            val state = before(Point.After(site), fact)
-            if (!state.isReachable || !registrations.canPublish(site)) {
+    private fun detachedEntry(point: Point.Entry, fact: FlowFacts<Point, Reaching>): Reaching =
+        sites.escapeSites[point.body].orEmpty().fold(BOTTOM) { joined, site ->
+            val receivers = point.receivers
+            val state = before(Point.After(site, receivers = receivers), fact)
+            if (!state.isReachable || !registrations.canPublish(site, receivers)) {
                 joined
             } else {
-                val replaced = registrations.slotAt(site)
-                val live = state.pending.filterKeys { it != replaced && registrations.canPublishAfter(site, it) }
+                val replaced = registrations.slotAt(site, receivers)
+                val live = state.pending.filterKeys { target ->
+                    target != replaced && registrations.canPublishAfter(site, target, receivers)
+                }
                 joined.join(Reaching(detached = state.detached + live.values.flatten()))
             }
         }
