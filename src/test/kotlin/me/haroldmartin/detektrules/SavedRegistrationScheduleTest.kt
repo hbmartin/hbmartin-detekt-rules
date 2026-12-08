@@ -3,6 +3,7 @@ package me.haroldmartin.detektrules
 import io.github.detekt.test.utils.compileContentForTest
 import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
 import io.gitlab.arturbosch.detekt.test.getContextForPaths
+import io.kotest.assertions.assertSoftly
 import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.jetbrains.kotlin.config.languageVersionSettings
@@ -106,6 +107,78 @@ internal class SavedRegistrationScheduleTest(private val env: KotlinCoreEnvironm
         )
     }
 
+    @Test
+    fun `any use of a saved block other than a recognized run leaves its reads open`() {
+        assertSavedAliases(
+            declarations = """
+                private val invoked: Registry.() -> Unit = { writer(1) }
+                fun leakInvoke(r: Registry) = r.invoked()
+                private val passed: Registry.() -> Unit = { writer(2) }
+                fun leakWith(r: Registry) = with(r, passed)
+                private val viaGetter: Registry.() -> Unit = { writer(3) }
+                val getterExport: Registry.() -> Unit get() = viaGetter
+                private val viaVar: Registry.() -> Unit = { writer(4) }
+                private var middle = viaVar
+                val varExport = middle
+                private val viaLazy: Registry.() -> Unit = { writer(5) }
+                val lazyExport by lazy { viaLazy }
+                private val viaFunction: Registry.() -> Unit = { writer(6) }
+                fun functionExport() = viaFunction
+                private val viaDefault: Registry.() -> Unit = { writer(7) }
+                class Holder(val block: Registry.() -> Unit = viaDefault)
+                private val closed: Registry.() -> Unit = { writer(8) }
+                private val closedAlias = (closed)
+                fun configure() = Registry().apply {
+                    writer = { known -> println(known) }
+                    apply(invoked)
+                    apply(passed)
+                    apply(viaGetter)
+                    apply(viaVar)
+                    apply(viaLazy)
+                    apply(viaFunction)
+                    apply(viaDefault)
+                    apply(closedAlias)
+                }
+            """.trimIndent(),
+            expected = mapOf(
+                "writer(1)" to AliasExpectation("apply(invoked)", "known", hasUnknown = true),
+                "writer(2)" to AliasExpectation("apply(passed)", "known", hasUnknown = true),
+                "writer(3)" to AliasExpectation("apply(viaGetter)", "known", hasUnknown = true),
+                "writer(4)" to AliasExpectation("apply(viaVar)", "known", hasUnknown = true),
+                "writer(5)" to AliasExpectation("apply(viaLazy)", "known", hasUnknown = true),
+                "writer(6)" to AliasExpectation("apply(viaFunction)", "known", hasUnknown = true),
+                "writer(7)" to AliasExpectation("apply(viaDefault)", "known", hasUnknown = true),
+                "writer(8)" to AliasExpectation("apply(closedAlias)", "known", hasUnknown = false),
+            ),
+        )
+    }
+
+    @Test
+    fun `judges a saved block by its effective visibility`() {
+        assertSavedAliases(
+            declarations = """
+                private object Owner {
+                    val member: Registry.() -> Unit = { writer(1) }
+                    fun configure() = Registry().apply {
+                        writer = { ownerWriter -> println(ownerWriter) }
+                        apply(member)
+                    }
+                }
+                object Shared {
+                    val shared: Registry.() -> Unit = { writer(2) }
+                    fun configure() = Registry().apply {
+                        writer = { sharedWriter -> println(sharedWriter) }
+                        apply(shared)
+                    }
+                }
+            """.trimIndent(),
+            expected = mapOf(
+                "writer(1)" to AliasExpectation("apply(member)", "ownerWriter", hasUnknown = false),
+                "writer(2)" to AliasExpectation("apply(shared)", "sharedWriter", hasUnknown = true),
+            ),
+        )
+    }
+
     private data class AliasExpectation(val call: String, val writer: String, val hasUnknown: Boolean)
 
     private fun assertSavedAliases(declarations: String, expected: Map<String, AliasExpectation>) {
@@ -119,7 +192,8 @@ internal class SavedRegistrationScheduleTest(private val env: KotlinCoreEnvironm
             definitions = { flow.registrationRead(it)?.values },
             hasUnknownDefinition = { flow.registrationRead(it)?.hasUnknown == true },
         )
-        expected.forEach { (reader, expectedCall) ->
+        assertSoftly {
+            expected.forEach { (reader, expectedCall) ->
             val (selectedCall, writer, hasUnknown) = expectedCall
             val read = checkNotNull(calls.single { it.text == reader }.calleeExpression as? KtNameReferenceExpression)
             val aggregate = checkNotNull(flow.registrationRead(read))
@@ -130,6 +204,7 @@ internal class SavedRegistrationScheduleTest(private val env: KotlinCoreEnvironm
             val selected = checkNotNull(flow.registrationRead(read, calls.single { it.text == selectedCall }))
             selected.hasUnknown shouldBe false
             selected.values shouldBe aggregate.values
+            }
         }
     }
 }
