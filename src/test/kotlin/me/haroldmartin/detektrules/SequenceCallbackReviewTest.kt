@@ -1164,6 +1164,99 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
     }
 
     @Test
+    fun `keeps the first projected right element after the exact zip check budget`() {
+        val rejected = List(4_200) { 1 }.joinToString()
+        val fixture = """
+            fun accepts(value: Int) = value == 2
+            val left = sequenceOf($rejected, 2, 2).filter(::accepts)
+            val stage = left.zip(sequenceOf(7, 8)) { _, right -> right }
+        """.trimIndent()
+        val result = compile("$fixture.take(1)", collect = true)
+        result.materialized.expressions.map { it.text }.toSet() shouldBe setOf("7")
+        result.materialized.hasUnknownElements shouldBe false
+        (result.requests in 1 until 10_000) shouldBe true
+        (result.peakZipProbes in 1..MAX_TRACKED_POSITIONS) shouldBe true
+    }
+
+    @Test
+    fun `keeps mandatory right heads and resumes them after the zip check budget`() {
+        val fixture = """
+            fun accepts(value: Boolean) = value
+            val rejected = false
+            val accepted = true
+            val stage = listOf(7, 8)
+        """.trimIndent()
+        withSequence(fixture) { file, context, _ ->
+            val declarations = file.declarations.filterIsInstance<KtProperty>().associateBy { it.name }
+            val accepts = file.declarations.filterIsInstance<KtNamedFunction>().single()
+            val condition = SequenceCallbacks.PredicateResult(
+                expression = checkNotNull(accepts.bodyExpression),
+                input = checkNotNull(context[BindingContext.FUNCTION, accepts]).valueParameters.single(),
+            )
+            val rejected = checkNotNull(declarations.getValue("rejected").initializer)
+            val accepted = checkNotNull(declarations.getValue("accepted").initializer)
+            val rejectedElement = SequenceCallbacks.Element(rejected, isSpread = false)
+            val acceptedElement = SequenceCallbacks.Element(accepted, isSpread = false)
+            val factory = checkNotNull(stage(file).initializer as? KtCallExpression)
+            val rightElements = factory.valueArguments.mapNotNull { it.getArgumentExpression() }.map {
+                SequenceCallbacks.Element(it, isSpread = false)
+            }
+            val schedules = CallbackSchedules<KtFunction>()
+            val iterator = zipIterator(context, schedules)
+            val leftElements = List(4_200) { rejectedElement } + List(2) { acceptedElement }
+            val left = SequenceZipIterator.Cursor.Staged(
+                source = SequenceZipIterator.Cursor.Values(leftElements),
+                step = SequenceCallbacks.Step.Predicate(setOf(condition), isInverted = false),
+                hasEffects = true,
+            )
+            val right = SequenceZipIterator.Cursor.Values(rightElements)
+            val initial = iterator.checkPair(left, right)
+            initial.any { it.isWidened } shouldBe true
+            val ready = initial.mapNotNull { it.ready }
+            ready.map { it.value.pair.getOrNull(1)?.expression?.text } shouldBe listOf("7")
+
+            val after = checkNotNull(ready.single().after as? SequenceZipIterator.Cursor.Zip)
+            val second = iterator.checkPair(after.left, after.right).mapNotNull { it.ready }.single()
+            second.value.pair.getOrNull(1)?.expression?.text shouldBe "8"
+
+            val knownLeft = SequenceZipIterator.Cursor.Values(List(2) { acceptedElement })
+            val fresh = iterator.checkPair(knownLeft, SequenceZipIterator.Cursor.Values(rightElements))
+                .mapNotNull { it.ready }.single()
+            fresh.value.pair.getOrNull(1)?.expression?.text shouldBe "7"
+
+            val possible = rightElements.mapIndexed { index, element ->
+                element.copy(isOptional = index == 0)
+            }
+            val optional = iterator.checkPair(knownLeft, SequenceZipIterator.Cursor.Values(possible))
+            val optionalValues = optional.mapNotNull { it.ready?.value?.pair?.getOrNull(1) }
+                .flatMap { it.candidates + listOfNotNull(it.expression) }
+            optionalValues.map { it.text }.toSet() shouldBe setOf("7", "8")
+
+            val empty = iterator.checkPair(knownLeft, SequenceZipIterator.Cursor.Values(emptyList()))
+            empty.map { it.ready } shouldBe listOf(null)
+            val unvisitedRight = SequenceZipIterator.Cursor.Candidates(
+                values = listOf(ZipValue(accepted)),
+                check = schedules.invoke(accepts),
+            )
+            val stopped = iterator.checkPair(SequenceZipIterator.Cursor.End, unvisitedRight).single()
+            stopped.ready shouldBe null
+            stopped.effects shouldBe CallbackSchedule.Skip
+            val budget = MAX_TRACKED_POSITIONS * MAX_TRACKED_POSITIONS
+            iterator.requests shouldBe budget
+            (iterator.peakProbes in 1..MAX_TRACKED_POSITIONS) shouldBe true
+
+            val optionalHead = checkNotNull(possible.firstOrNull())
+            val optionalPrefix = List(MAX_TRACKED_POSITIONS) { optionalHead } + possible.drop(1)
+            val narrowIterator = zipIterator(context, schedules)
+            val wide = narrowIterator.checkPair(knownLeft, SequenceZipIterator.Cursor.Values(optionalPrefix))
+            wide.any { it.isWidened } shouldBe true
+            wide.mapNotNull { it.ready?.value?.pair?.getOrNull(1) }
+                .flatMap { it.candidates + listOfNotNull(it.expression) }.map { it.text }.toSet() shouldBe setOf("7", "8")
+            (narrowIterator.peakProbes in 1..MAX_TRACKED_POSITIONS) shouldBe true
+        }
+    }
+
+    @Test
     fun `widens nested zip openings and keeps each operand's checks advances and values`() {
         val inputs = ((1..9).toList() + (101..109)).joinToString()
         val fixture = """
@@ -1263,6 +1356,96 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
             stopped.ready shouldBe null
             stopped.effects.traces() shouldBe setOf(emptyList())
         }
+    }
+
+    @Test
+    fun `runs empty widened append initialization after the last accepted pair`() {
+        val pair = listOf("innerCheck", "outerCheck", "innerProject", "outerProject")
+        val emptyTail = "emptySequence<Int>() - sequenceOf(99).onEach(::openTail)"
+        val empty = zipAppendTraces(emptyTail)
+        empty.filter { "outerProject" in it }.toSet() shouldBe setOf(pair + "openTail")
+
+        val capped = zipAppendTraces(emptyTail, suffix = ".take(1)")
+        capped.filter { "outerProject" in it }.toSet() shouldBe setOf(pair)
+
+        val nonemptyTail = "sequenceOf(10).onEach(::openTail).sorted()"
+        zipAppendTraces(nonemptyTail, widened = false) shouldBe setOf(pair + "openTail" + pair)
+    }
+
+    @Test
+    fun `runs consecutive empty append checks at the maximum without replaying shorter openings`() {
+        val fixture = """
+            fun openShortBranch() = Unit
+            fun openLongBranch() = Unit
+            fun openFirstEmptyTail() = Unit
+            fun openSecondEmptyTail() = Unit
+            fun rightCheck() = Unit
+            val stage = 1
+        """.trimIndent()
+        withSequence(fixture) { file, context, _ ->
+            val schedules = CallbackSchedules<KtFunction>()
+            val callbacks = file.declarations.filterIsInstance<KtNamedFunction>().associateBy { it.name }
+            val value = checkNotNull(stage(file).initializer)
+            val elements = listOf(SequenceCallbacks.Element(value, isSpread = false))
+            val inputs = callbacks.mapValues { SequenceCallbacks.Producer.Values(elements) }
+            fun deferred(callback: String, hasValue: Boolean): SequenceCallbacks.Producer {
+                val tail = SequenceCallbacks.Producer.Values(elements.takeIf { hasValue }.orEmpty())
+                return SequenceCallbacks.Producer.Prefetch(tail, listOf(inputs.getValue(callback)))
+            }
+            val alternatives = SequenceCallbacks.Producer.Alternatives(
+                listOf(deferred("openShortBranch", false), deferred("openLongBranch", true)),
+            )
+            val left = SequenceZipIterator.Cursor.Append(
+                current = SequenceZipIterator.Cursor.Values(elements),
+                remaining = listOf(
+                    alternatives,
+                    deferred("openFirstEmptyTail", false),
+                    deferred("openSecondEmptyTail", false),
+                ),
+                hasEffects = true,
+            )
+            val right = SequenceZipIterator.Cursor.Candidates(
+                values = listOf(ZipValue(value)),
+                check = schedules.invoke(callbacks.getValue("rightCheck")),
+            )
+            val iterator = zipIterator(context, schedules) { input, _, _ ->
+                val callback = inputs.entries.single { it.value === input }.key
+                SequenceCallbacks.Compilation(
+                    schedule = schedules.invoke(callbacks.getValue(callback)),
+                    materialized = MaterializedSequenceValues(emptySet(), hasUnresolvedInput = false),
+                    requests = 0,
+                )
+            }
+
+            val first = iterator.summarizePair(left, right).single { it.ready != null }
+            val next = checkNotNull(first.ready?.after as? SequenceZipIterator.Cursor.Zip)
+            val second = iterator.summarizePair(next.left, next.right).single { it.ready != null }
+            val end = checkNotNull(second.ready?.after as? SequenceZipIterator.Cursor.Zip)
+            val stopped = iterator.summarizePair(end.left, end.right).single()
+            stopped.ready shouldBe null
+            stopped.effects.traces() shouldBe setOf(listOf("openFirstEmptyTail", "openSecondEmptyTail"))
+        }
+    }
+
+    private fun zipAppendTraces(tail: String, suffix: String = "", widened: Boolean = true): Set<List<String>> {
+        val operands = if (widened) {
+            zipAppendOperands()
+        } else {
+            "val left = sequenceOf(1) + tail\nval right = sequenceOf(1, 21)"
+        }
+        val fixture = """
+            fun openTail(value: Int) = Unit
+            fun innerCheck(value: Int) = true
+            fun outerCheck(value: Int) = true
+            fun innerProject(left: Int, right: Int) = left
+            fun outerProject(left: Int, right: Int) = left
+            val mode = kotlin.random.Random.nextInt()
+            val tail = $tail
+            $operands
+            val stage = left.zip(right.filter(::innerCheck), ::innerProject)
+                .zip(sequenceOf(100, 101).filter(::outerCheck), ::outerProject)$suffix
+        """.trimIndent()
+        return compile(fixture, collect = true).schedule.traces()
     }
 
     private fun zipIterator(
@@ -1372,3 +1555,19 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
 private const val REGISTRY = """
     class Registry<T>(var handler: T? = null, var deferred: List<() -> Unit> = emptyList())
 """
+
+// Nine alternatives on each side exceed the exact nested opening product limit.
+internal fun zipAppendOperands(): String {
+    val left = (1..8).joinToString("\n") { "$it -> sequenceOf($it) + tail" }
+    val right = (1..8).joinToString("\n") { "$it -> sequenceOf($it, ${it + 20})" }
+    return """
+        val left = when (mode) {
+            $left
+            else -> sequenceOf(9) + tail
+        }
+        val right = when (mode) {
+            $right
+            else -> sequenceOf(9, 29)
+        }
+    """.trimIndent()
+}

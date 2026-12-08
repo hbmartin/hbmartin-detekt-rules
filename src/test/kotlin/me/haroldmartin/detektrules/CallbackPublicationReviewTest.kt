@@ -375,6 +375,31 @@ internal class CallbackPublicationReviewTest(private val env: KotlinCoreEnvironm
     }
 
     @Test
+    fun `reports an empty widened append callback after zip installs its writer`() {
+        val limits = mapOf("exhaustedTail" to "", "cappedTail" to ".take(1)")
+        val declaration = """
+            class Registry<T>(var handler: T? = null, var writer: (() -> Unit)? = null,
+                var reader: (() -> Unit)? = null)
+        """.trimIndent()
+        val functions = limits.entries.joinToString("\n") { (callback, suffix) ->
+            """
+            fun example$callback(mode: Int) = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = {}
+                writer = {}
+                val tail = emptySequence<Int>() - sequenceOf(9).onEach { writer?.invoke() }
+                ${zipAppendOperands()}
+                left.zip(right).zip(sequenceOf(100, 101)) { _, _ ->
+                    writer = { current = { $callback: MutableList<Int> -> $callback.clear() } }
+                }$suffix.toList()
+                writer = null
+                reader = { handler = current }
+            }
+            """.trimIndent()
+        }
+        names("$declaration\n$functions") shouldBe listOf("exhaustedTail")
+    }
+
+    @Test
     fun `stops after the first zip result only for predicate-free first terminals`() {
         val terminals = linkedMapOf(
             "first" to "first()",
