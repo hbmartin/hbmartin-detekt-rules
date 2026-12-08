@@ -3,6 +3,8 @@
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.builtins.isBuiltinFunctionalType
+import org.jetbrains.kotlin.builtins.isFunctionOrKFunctionTypeWithAnySuspendability
+import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
@@ -63,7 +65,9 @@ internal fun ResolvedCall<*>.calledFunction(): KtNamedFunction? =
 internal fun ResolvedCall<*>.functionValue(): KtExpression? {
     val callee = (call.callElement as? KtCallExpression)?.calleeExpression
         .takeIf { this is VariableAsFunctionResolvedCall }
-    val expression = (dispatchReceiver as? ExpressionReceiver)?.takeIf { it.type.isBuiltinFunctionalType }?.expression
+    val expression = (dispatchReceiver as? ExpressionReceiver)
+        ?.takeIf { it.type.isFunctionOrKFunctionTypeWithAnySuspendability }
+        ?.expression
     return (callee ?: expression).takeIf { resultingDescriptor.name == OperatorNameConventions.INVOKE }
 }
 
@@ -115,7 +119,7 @@ internal fun ResolvedCall<*>.streamReceiver(context: BindingContext): KtExpressi
 
 internal fun ResolvedCall<*>.destinationInput(context: BindingContext): KtExpression? = streamReceiver(context)
 
-private const val MAX_HOOK_ORIGIN_LOOKUPS = 256
+private const val MAX_ADDITIONAL_HOOK_ORIGINS = 256
 
 internal val IMPLICIT_RECEIVER_SCOPES = setOf("kotlin.apply", "kotlin.run", "kotlin.runCatching")
 
@@ -131,14 +135,18 @@ internal class CallbackSources(
 ) {
     private enum class Search { VALUE, CONTAINED, COLLECTION, COLLECTION_CONTAINED }
 
+    private data class LookupSite(val expression: KtExpression, val search: Search, val collectionUse: KtExpression?)
+
     private data class Lookup(
         val expression: KtExpression,
         val search: Search,
         val propertyReads: List<KtNameReferenceExpression> = emptyList(),
         val collections: Set<KtExpression> = emptySet(),
         val collectionUse: KtExpression? = null,
-        val hasUnknownReceiver: Boolean = false,
-    )
+        val uncertainOwners: Set<ClassDescriptor>? = null,
+    ) {
+        val site get() = LookupSite(expression, search, collectionUse)
+    }
 
     private data class LookupStep(
         val next: List<Lookup> = emptyList(),
@@ -345,52 +353,109 @@ internal class CallbackSources(
 
     internal fun targets(expression: KtExpression): CallbackTargets = find(expression, Search.VALUE)
 
+    // Each lookup is visited once for free. Only alternate paths to the same lookup spend the origin budget.
     private fun find(expression: KtExpression, search: Search): CallbackTargets {
         val start = Lookup(KtPsiUtil.deparenthesize(expression) ?: expression, search)
-        val targets = walk(start, widened = false) ?: walk(start, widened = true).orEmpty()
+        val targets = walk(start)
         return CallbackTargets(targets.filterNotNull().toSet(), null in targets)
     }
 
-    private fun walk(start: Lookup, widened: Boolean): Set<CallbackTarget?>? {
-        val budget = LookupBudget(hasBound = hasHookOrigins && !widened, isWidened = widened)
-        val targets = buildSet {
-            val found = this
-            val visit = DeepRecursiveFunction<Lookup, Unit> { lookup ->
-                if (budget.visit(lookup)) {
-                    val step = lookup.followProperty(widened)?.advance()
-                    step?.target?.let(found::add)
-                    val read = lookup.expression as? KtNameReferenceExpression
-                    val isUnresolved = read != null && hasUnknownDefinition(read)
-                    if (step == null || step.hasUnknown || isUnresolved) found.add(null)
-                    step?.next.orEmpty().forEach { callRecursive(it) }
-                }
+    @Suppress("AvoidMutableCollections")
+    private fun walk(start: Lookup): Set<CallbackTarget?> = buildSet {
+        val budget = LookupBudget()
+        val visited = mutableSetOf<Lookup>()
+        val active = mutableSetOf<Lookup>()
+        val found = this
+        val visit = DeepRecursiveFunction<Lookup, Unit> { incoming ->
+            val lookup = budget.normalize(incoming)
+            if (lookup in active) {
+                found.add(null)
+            } else if (visited.add(lookup)) {
+                active.add(lookup)
+                val step = lookup.step()
+                step.target?.let(found::add)
+                if (step.hasUnknown) found.add(null)
+                step.next.forEach { callRecursive(it) }
+                active.remove(lookup)
             }
-            visit(start)
         }
-        return targets.takeUnless { budget.hasExceededBudget }
+        visit(start)
+    }
+
+    // Unresolved definitions and cycle cutoffs contribute a possible unknown callback alongside known exits.
+    private fun Lookup.step(): LookupStep {
+        val step = followProperty()?.advance() ?: return LookupStep(hasUnknown = true)
+        val read = expression as? KtNameReferenceExpression
+        return if (read != null && hasUnknownDefinition(read)) step.copy(hasUnknown = true) else step
     }
 
     @Suppress("AvoidMutableCollections")
-    private class LookupBudget(private val hasBound: Boolean, private val isWidened: Boolean) {
-        private val visited = mutableSetOf<Lookup>()
-        val hasExceededBudget get() = hasBound && visited.size > MAX_HOOK_ORIGIN_LOOKUPS
+    private inner class LookupBudget {
+        private val exact = mutableMapOf<LookupSite, MutableSet<Lookup>>()
+        private val widened = mutableMapOf<LookupSite, Lookup>()
 
-        fun visit(lookup: Lookup): Boolean {
-            if (hasExceededBudget) return false
-            val key = if (isWidened) lookup.copy(collections = emptySet()) else lookup
-            return visited.add(key) && !hasExceededBudget
+        @Suppress("AvoidVarsExceptWithDelegate")
+        private var additionalOrigins = 0
+
+        fun normalize(lookup: Lookup): Lookup {
+            if (!hasHookOrigins) return lookup
+            val site = lookup.site
+            val previous = widened[site]
+            val paths = exact[site]
+            return when {
+                previous != null -> {
+                    previous.mergeOrigins(lookup).also { widened[site] = it }
+                }
+                lookup.uncertainOwners != null || paths != null && needsWidening(lookup, paths) -> {
+                    val seed = lookup.copy(collections = emptySet(), uncertainOwners = lookup.uncertainOwners.orEmpty())
+                    paths.orEmpty().fold(seed) { summary, path -> summary.mergeOrigins(path) }
+                        .also { widened[site] = it }
+                }
+                else -> {
+                    recordExact(site, lookup, paths)
+                    lookup
+                }
+            }
+        }
+
+        private fun needsWidening(lookup: Lookup, paths: Set<Lookup>): Boolean =
+            additionalOrigins >= MAX_ADDITIONAL_HOOK_ORIGINS && lookup !in paths
+
+        private fun recordExact(site: LookupSite, lookup: Lookup, paths: MutableSet<Lookup>?) {
+            if (paths == null) {
+                exact[site] = mutableSetOf(lookup)
+            } else if (paths.add(lookup)) {
+                additionalOrigins++
+            }
         }
     }
 
-    private fun Lookup.followProperty(widened: Boolean): Lookup? {
+    // A summary follows the common capture prefix. Only owners of discarded reads become uncertain.
+    // Collection history is dropped in both the key and transition. Active visits detect summary cycles.
+    private fun Lookup.mergeOrigins(other: Lookup): Lookup {
+        val common = propertyReads.zip(other.propertyReads).takeWhile { (left, right) -> left == right }.size
+        val differing = propertyReads.drop(common) + other.propertyReads.drop(common)
+        val owners = differing.mapNotNull { it.memberInitializerOwner(bindingContext)?.original }
+        val uncertain = uncertainOwners.orEmpty() + other.uncertainOwners.orEmpty() + owners
+        return copy(propertyReads = propertyReads.take(common)).withWidenedOwners(uncertain)
+    }
+
+    // Trailing captures of uncertain owners cannot refine the result or influence a later preserved capture.
+    private fun Lookup.withWidenedOwners(owners: Set<ClassDescriptor>): Lookup {
+        val retained = propertyReads.dropLastWhile { it.memberInitializerOwner(bindingContext)?.original in owners }
+        return copy(propertyReads = retained, collections = emptySet(), uncertainOwners = owners)
+    }
+
+    private fun Lookup.followProperty(): Lookup? {
         val read = expression.takeIf { hasHookOrigins } as? KtNameReferenceExpression
         val property = read?.referencedVariable(bindingContext) as? PropertyDescriptor
         return when {
             read == null || property?.dispatchReceiverParameter == null -> {
                 this
             }
-            widened -> {
-                copy(hasUnknownReceiver = true)
+            uncertainOwners != null -> {
+                val owner = read.memberInitializerOwner(bindingContext)?.original
+                withWidenedOwners(uncertainOwners + listOfNotNull(owner))
             }
             read in propertyReads -> {
                 null
@@ -441,7 +506,7 @@ internal class CallbackSources(
                 LookupStep(hasUnknown = true)
             }
             else -> {
-                val nested = copy(collections = collections + collection)
+                val nested = if (uncertainOwners == null) copy(collections = collections + collection) else this
                 if (hasHookOrigins) {
                     val mode = if (search == Search.CONTAINED) Search.COLLECTION_CONTAINED else Search.COLLECTION
                     val member = nested.copy(search = mode, collectionUse = collection)
@@ -478,8 +543,9 @@ internal class CallbackSources(
 
     private fun Lookup.origin(): CallbackOrigin? {
         val reference = expression as? KtCallableReferenceExpression
-        return CallbackOrigin(reference, propertyReads, hasUnknownReceiver)
-            .takeIf { reference != null || propertyReads.isNotEmpty() || hasUnknownReceiver }
+        val unknownReceivers = uncertainOwners.orEmpty()
+        return CallbackOrigin(reference, propertyReads, unknownReceivers)
+            .takeIf { reference != null || propertyReads.isNotEmpty() || unknownReceivers.isNotEmpty() }
     }
 
     private fun Lookup.withExpression(value: KtExpression): Lookup =
