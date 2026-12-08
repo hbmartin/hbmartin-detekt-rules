@@ -85,6 +85,7 @@ internal class LocalCallbackSites(
         entries = entries,
         escapes = escapeSites,
         calls = calls,
+        registrationSchedule = ::registrationSchedule,
         earlierWrites = { writes -> earlierWrites(root, writes) },
     )
 
@@ -141,6 +142,7 @@ internal class LocalCallbackSites(
     @Suppress("NoCallbacksInFunctions")
     fun contextualSchedule(
         instruction: Instruction,
+        unknownDefinition: (KtNameReferenceExpression) -> Boolean = hasUnknownDefinition,
         override: (KtNameReferenceExpression) -> Collection<KtExpression>?,
     ): CallbackSchedule<Pseudocode>? {
         val site = instruction as? CallInstruction ?: return calls[instruction]
@@ -152,7 +154,7 @@ internal class LocalCallbackSites(
                 bindingContext = context,
                 schedules = sourceSchedules,
                 collectionContents = collectionContents,
-                hasUnknownDefinition = hasUnknownDefinition,
+                hasUnknownDefinition = unknownDefinition,
             ) { read ->
                 override(read) ?: definitions(read)
             }
@@ -160,6 +162,19 @@ internal class LocalCallbackSites(
         } else {
             calls[instruction]
         }
+    }
+
+    private fun registrationSchedule(
+        instruction: CallInstruction,
+        target: KtNameReferenceExpression,
+        read: RegistrationRead,
+    ): CallbackSchedule<Pseudocode>? = contextualSchedule(
+        instruction = instruction,
+        unknownDefinition = { reference ->
+            if (reference == target) read.hasUnknown else hasUnknownDefinition(reference)
+        },
+    ) { reference ->
+        read.values.takeIf { reference == target }
     }
 
     private fun reachableBodies(root: Pseudocode): Set<Pseudocode> = buildSet {

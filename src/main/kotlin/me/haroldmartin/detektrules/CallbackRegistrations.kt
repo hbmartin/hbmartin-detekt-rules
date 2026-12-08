@@ -19,6 +19,7 @@ import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtClass
+import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtIfExpression
@@ -45,6 +46,9 @@ internal sealed interface RegistrationStorage
 internal data class CallbackSlot(val owner: KtFunctionLiteral, val property: PropertyDescriptor) : RegistrationStorage
 private data class LocalRegistration(val variable: VariableDescriptor) : RegistrationStorage
 
+internal data class RegistrationReceiver(val owner: KtFunctionLiteral, val invocation: Instruction)
+internal typealias RegistrationReceivers = Map<KtFunctionLiteral, RegistrationReceiver>
+
 internal data class RegistrationRead(val values: Set<KtExpression>, val hasUnknown: Boolean)
 
 internal data class RegistrationCopy(
@@ -61,6 +65,8 @@ internal class CallbackRegistrations(
     private val entries: Map<Pseudocode, List<LocalInvocation>>,
     private val escapes: Map<Pseudocode, List<Instruction>>,
     private val calls: Map<KtElementInstruction, CallbackSchedule<Pseudocode>>,
+    private val registrationSchedule:
+        ((CallInstruction, KtNameReferenceExpression, RegistrationRead) -> CallbackSchedule<Pseudocode>?)? = null,
     private val earlierWrites: ((Map<Instruction, Set<KtExpression>>) -> EarlierCallbackWrites)? = null,
 ) {
     private data class Scope(val constructor: ResolvedCall<*>?)
@@ -91,14 +97,23 @@ internal class CallbackRegistrations(
         .eachCount()
         .filterValues { it > 1 }
         .keys
+    private val savedOwners = entries.filter { (body, callers) ->
+        callers.any { savedBlock(it.site) == body.correspondingElement }
+    }.keys.map { it.correspondingElement }.toSet()
+    private val dynamicallyWritten = writeReceivers.values.filter { it.owner in savedOwners }.map { it.property }.toSet()
 
-    private data class Survival(val instruction: Instruction, val storage: RegistrationStorage)
+    private data class ReceiverContext(val receivers: RegistrationReceivers?, val invocation: Instruction? = null)
+    private data class Survival(
+        val instruction: Instruction,
+        val storage: RegistrationStorage,
+        val receivers: RegistrationReceivers,
+    )
     private data class TargetRead(
         val instruction: Instruction,
         val slot: CallbackSlot,
         val isRelative: Boolean = false,
         val input: CallbackInput? = null,
-        val boundReceivers: Set<KtFunctionLiteral> = emptySet(),
+        val boundReceivers: RegistrationReceivers = emptyMap(),
         val startsAfter: Instruction? = null,
     )
     private val visibility = LocalFlowWorklist<Survival, Boolean>(false, ::survives)
@@ -112,7 +127,7 @@ internal class CallbackRegistrations(
             val instruction: Instruction,
             override val slot: CallbackSlot,
             val input: CallbackInput? = null,
-            val boundReceivers: Set<KtFunctionLiteral> = emptySet(),
+            val boundReceivers: RegistrationReceivers = emptyMap(),
         ) : Later
 
         data class Continuation(val body: Pseudocode, override val slot: CallbackSlot) : Later
@@ -124,17 +139,27 @@ internal class CallbackRegistrations(
     private val earlier = mutableMapOf<CallbackSlot, EarlierCallbackWrites>()
     private val reads = instructions.filterIsInstance<KtElementInstruction>().groupBy { it.element }
 
-    fun slotAt(site: Instruction): CallbackSlot? = writes[site]
-    fun copyAt(site: Instruction): RegistrationCopy? = copies[site]
-    fun publishedAt(site: Instruction): Set<RegistrationStorage> = exposed[site].orEmpty()
+    fun slotAt(site: Instruction, receivers: RegistrationReceivers = emptyMap()): CallbackSlot? =
+        writes[site] ?: writeReceivers[site]?.resolve(receivers)
 
-    fun canPublish(site: Instruction): Boolean = slotAt(site)?.let { canPublishAfter(site, it) } != false
+    fun copyAt(site: Instruction, receivers: RegistrationReceivers = emptyMap()): RegistrationCopy? =
+        if (receivers.isEmpty()) copies[site] else storageWrite(site, receivers)
 
-    fun canPublishAfter(site: Instruction, storage: RegistrationStorage): Boolean =
-        storage is CallbackSlot && storage !in overwritten || follows(site, storage)
+    fun publishedAt(site: Instruction, receivers: RegistrationReceivers = emptyMap()): Set<RegistrationStorage> =
+        if (receivers.isEmpty()) exposed[site].orEmpty() else publishedBy(site, receivers)
 
-    private fun follows(site: Instruction, storage: RegistrationStorage): Boolean =
-        visibility.resolve(site.localSuccessors().map { Survival(it, storage) }).any { it }
+    fun canPublish(site: Instruction, receivers: RegistrationReceivers = emptyMap()): Boolean =
+        slotAt(site, receivers)?.let { canPublishAfter(site, it, receivers) } != false
+
+    fun canPublishAfter(
+        site: Instruction,
+        storage: RegistrationStorage,
+        receivers: RegistrationReceivers = emptyMap(),
+    ): Boolean = canSkipVisibilityWalk(storage, receivers) ||
+        visibility.resolve(site.localSuccessors().map { Survival(it, storage, receivers) }).any { it }
+
+    private fun canSkipVisibilityWalk(storage: RegistrationStorage, receivers: RegistrationReceivers): Boolean =
+        storage is CallbackSlot && storage !in overwritten && storage.property !in dynamicallyWritten && receivers.isEmpty()
 
     fun publishesOnExit(site: Instruction, storage: RegistrationStorage, hasDetachedEntry: Boolean = true): Boolean {
         val exit = site as? SubroutineExitInstruction
@@ -145,42 +170,66 @@ internal class CallbackRegistrations(
     }
 
     private fun survives(point: Survival, fact: FlowFacts<Survival, Boolean>): Boolean {
-        val (instruction, storage) = point
-        val copy = copyAt(instruction)
+        val (instruction, storage, receivers) = point
+        val copy = copyAt(instruction, receivers)
         return when {
-            storage in publishedAt(instruction) || publishesOnExit(instruction, storage) -> {
+            storage in publishedAt(instruction, receivers) || publishesOnExit(instruction, storage) -> {
                 true
             }
             instruction is SubroutineExitInstruction -> {
-                !instruction.isError && entries[instruction.owner].orEmpty().any { invocation ->
-                    invocation.site.localSuccessors().any { fact[point.copy(instruction = it)] }
-                }
+                !instruction.isError && survivesReturn(point, fact)
             }
             copy?.destination == storage && copy.isOverwrite && storage !in copy.sources -> {
                 false
             }
             else -> {
-                instruction.localSuccessors().any { next ->
-                    fact[point.copy(instruction = next)] ||
-                        copy?.takeIf { storage in it.sources }?.let { fact[Survival(next, it.destination)] } == true
+                survivalSuccessors(point).any { next ->
+                    fact[next] || copy?.takeIf { storage in it.sources }
+                        ?.let { fact[next.copy(storage = it.destination)] } == true
                 }
             }
         }
     }
 
-    private fun storageWrite(site: Instruction): RegistrationCopy? = when (site) {
+    private fun survivalSuccessors(point: Survival): List<Survival> {
+        val saved = savedBlock(point.instruction)
+        val call = (point.instruction as? KtElementInstruction)?.let(calls::get) as? CallbackSchedule.Invoke
+        val body = call?.body?.takeIf { saved != null && it.correspondingElement == saved && saved !in point.receivers }
+        val receivers = body?.let { bindReceivers(point.instruction, it.correspondingElement, point.receivers) }
+        return if (body != null && receivers != null && receivers != point.receivers) {
+            listOf(point.copy(instruction = body.enterInstruction, receivers = receivers))
+        } else {
+            point.instruction.localSuccessors().map { point.copy(instruction = it) }
+        }
+    }
+
+    private fun survivesReturn(point: Survival, fact: FlowFacts<Survival, Boolean>): Boolean {
+        val body = point.instruction.owner
+        val literal = body.correspondingElement as? KtFunctionLiteral
+        val caller = literal?.let(point.receivers::get)
+        val outer = point.receivers - listOfNotNull(literal)
+        return entries[body].orEmpty().filter { caller == null || it.site == caller.invocation }.any { invocation ->
+            invocation.site.localSuccessors().any { fact[point.copy(instruction = it, receivers = outer)] }
+        }
+    }
+
+    private fun storageWrite(
+        site: Instruction,
+        receivers: RegistrationReceivers = emptyMap(),
+    ): RegistrationCopy? = when (site) {
         is WriteValueInstruction -> {
             val variable = PseudocodeUtil.extractVariableDescriptorIfAny(site, bindingContext)
-            val target = writes[site] ?: variable?.localStorage()
+            val target = slotAt(site, receivers) ?: variable?.localStorage()
             val value = (site.element as? KtExpression)?.boundValue()
-            target?.let { RegistrationCopy(it, sources(value), isOverwrite = true) }
+            target?.let { RegistrationCopy(it, sources(value, receivers), isOverwrite = true) }
         }
         is CallInstruction -> {
             val call = site.resolvedCall
             if (call.resultingDescriptor.isRetainingOperation) {
                 storage(
                     call.expressionReceiver,
-                )?.let { RegistrationCopy(it, retainedSources(call), isOverwrite = false) }
+                    receivers,
+                )?.let { RegistrationCopy(it, retainedSources(call, receivers), isOverwrite = false) }
             } else {
                 null
             }
@@ -190,46 +239,59 @@ internal class CallbackRegistrations(
         }
     }
 
-    private fun publishedBy(site: Instruction): Set<RegistrationStorage> = when (site) {
+    private fun publishedBy(
+        site: Instruction,
+        receivers: RegistrationReceivers = emptyMap(),
+    ): Set<RegistrationStorage> = when (site) {
         is WriteValueInstruction -> {
             val value = (site.element as? KtBinaryExpression)?.takeIf { it.operationToken == KtTokens.EQ }
-            if (site !in writes && storage(value?.left) == null) sources(value?.right) else emptySet()
+            if (slotAt(site, receivers) == null && storage(value?.left, receivers) == null) {
+                sources(value?.right, receivers)
+            } else {
+                emptySet()
+            }
         }
         is ReturnValueInstruction -> {
             val body = site.owner
             if (entries[body].orEmpty().isEmpty() || escapes[body].orEmpty().isNotEmpty()) {
-                sources(site.returnedValue.element as? KtExpression)
+                sources(site.returnedValue.element as? KtExpression, receivers)
             } else {
                 emptySet()
             }
         }
         is CallInstruction -> {
-            callPublication(site.resolvedCall)
+            callPublication(site.resolvedCall, receivers)
         }
         else -> {
             emptySet()
         }
     }
 
-    private fun callPublication(call: ResolvedCall<*>): Set<RegistrationStorage> = when {
+    private fun callPublication(
+        call: ResolvedCall<*>,
+        receivers: RegistrationReceivers,
+    ): Set<RegistrationStorage> = when {
         call.resultingDescriptor.isRetainingOperation -> {
-            if (storage(call.expressionReceiver) == null) retainedSources(call) else emptySet()
+            if (storage(call.expressionReceiver, receivers) == null) retainedSources(call, receivers) else emptySet()
         }
         call.functionValue() != null -> {
             emptySet()
         }
         !call.callbackName.startsWith("kotlin.") && call.calledFunction()?.isLocal != true -> {
-            retainedSources(call) + sources(call.expressionReceiver)
+            retainedSources(call, receivers) + sources(call.expressionReceiver, receivers)
         }
         else -> {
             emptySet()
         }
     }
 
-    private fun sources(expression: KtExpression?): Set<RegistrationStorage> = buildSet {
+    private fun sources(
+        expression: KtExpression?,
+        receivers: RegistrationReceivers,
+    ): Set<RegistrationStorage> = buildSet {
         val visit = DeepRecursiveFunction<KtExpression, Unit> { value ->
             val unwrapped = KtPsiUtil.deparenthesize(value) ?: value
-            storage(unwrapped)?.let(::add)
+            storage(unwrapped, receivers)?.let(::add)
             val inputs = when (unwrapped) {
                 is KtPostfixExpression -> listOfNotNull(
                     unwrapped.baseExpression.takeIf {
@@ -259,12 +321,12 @@ internal class CallbackRegistrations(
             emptyList()
         }
 
-    private fun retainedSources(call: ResolvedCall<*>): Set<RegistrationStorage> =
-        call.arguments().flatMap(::sources).toSet()
+    private fun retainedSources(call: ResolvedCall<*>, receivers: RegistrationReceivers): Set<RegistrationStorage> =
+        call.arguments().flatMap { sources(it, receivers) }.toSet()
 
-    private fun storage(expression: KtExpression?): RegistrationStorage? {
+    private fun storage(expression: KtExpression?, receivers: RegistrationReceivers): RegistrationStorage? {
         val value = KtPsiUtil.deparenthesize(expression)
-        return slot(value, isRead = true)
+        return propertyReceiver(value, isRead = true)?.resolve(receivers)
             ?: (value as? KtNameReferenceExpression)?.referencedVariable(bindingContext)?.localStorage()
     }
 
@@ -274,19 +336,42 @@ internal class CallbackRegistrations(
             .takeIf { declaration?.isLocal == true && type.canCarryCallback() }
     }
 
-    fun targetReadAt(expression: KtNameReferenceExpression): RegistrationRead? {
-        val storage = slot(expression, isRead = true) ?: return null
-        val read = reads[expression].orEmpty()
+    fun targetReadAt(expression: KtNameReferenceExpression, invocation: KtCallExpression? = null): RegistrationRead? {
+        val target = propertyReceiver(expression, isRead = true) ?: return null
+        val sites = readSites(expression)
+        val contexts = receiverContexts(target.owner).filter { context ->
+            invocation == null || (context.invocation as? KtElementInstruction)?.element == invocation
+        }
+        val resolved = contexts.mapNotNull { it.receivers }.mapNotNull { readTarget(target, sites, it) }
+        return resolved.takeIf { it.isNotEmpty() }?.let {
+            RegistrationRead(
+                values = resolved.flatMap { it.values }.toSet(),
+                hasUnknown = contexts.any { it.receivers == null } || resolved.any { it.hasUnknown },
+            )
+        }
+    }
+
+    private fun readSites(expression: KtNameReferenceExpression): List<KtElementInstruction> {
         val directCall = (expression.parent as? KtCallExpression)?.takeIf { it.calleeExpression == expression }
-        val sites = read.ifEmpty { directCall?.let(reads::get).orEmpty().filterIsInstance<CallInstruction>() }
+        return reads[expression].orEmpty().ifEmpty {
+            directCall?.let(reads::get).orEmpty().filterIsInstance<CallInstruction>()
+        }
+    }
+
+    private fun readTarget(
+        target: CallbackSlot,
+        sites: List<KtElementInstruction>,
+        receivers: RegistrationReceivers,
+    ): RegistrationRead? {
+        val storage = target.resolve(receivers) ?: return null
         val points = sites.flatMap { instruction ->
             instruction.previousInstructions.filter { it.owner == instruction.owner }
-                .map { TargetRead(it, storage) }
+                .map { TargetRead(it, storage, boundReceivers = receivers) }
         }
         val effect = reaching.resolve(points).fold(UNREACHABLE, WriteEffect::plus)
         val active = if (effect.isReachable) {
             val earlier = earlier(storage)
-            sites.flatMap { earlier?.activeBefore(it).orEmpty() }
+            sites.flatMap { earlier?.activeBefore(it, receivers).orEmpty() }
         } else {
             emptyList()
         }
@@ -298,6 +383,37 @@ internal class CallbackRegistrations(
             )
         } else {
             null
+        }
+    }
+
+    private fun receiverContexts(
+        owner: KtFunctionLiteral,
+        seen: Set<KtFunctionLiteral> = emptySet(),
+    ): List<ReceiverContext> = when {
+        scope(owner).constructor != null -> {
+            listOf(ReceiverContext(emptyMap()))
+        }
+        owner in seen || seen.size >= MAX_ALIAS_STEPS -> {
+            emptyList()
+        }
+        else -> {
+            entries.filterKeys { it.correspondingElement == owner }.values.flatten().flatMap { entry ->
+                contextsAt(entry.site, owner, seen + owner)
+            }.distinct()
+        }
+    }
+
+    private fun contextsAt(
+        site: Instruction,
+        literal: KtFunctionLiteral,
+        seen: Set<KtFunctionLiteral>,
+    ): List<ReceiverContext> {
+        val call = (site as? CallInstruction)?.resolvedCall
+        val receiver = call?.extensionReceiver?.scopeLiteral(bindingContext)?.registrationScope()
+        val contexts = receiver?.let { receiverContexts(it, seen) }.orEmpty()
+        return contexts.ifEmpty { listOf(ReceiverContext(null)) }.map { context ->
+            val bindings = context.receivers?.let { bindReceivers(site, literal, it) }?.takeIf { literal in it }
+            ReceiverContext(bindings, site)
         }
     }
 
@@ -348,16 +464,41 @@ internal class CallbackRegistrations(
                 val local = if (write != null && writesSlot(instruction, slot, point.boundReceivers)) {
                     WriteEffect(setOf(write), false)
                 } else {
-                    callEffect((instruction as? KtElementInstruction)?.let(calls::get), point, fact)
+                    callEffect(callSchedule(point, fact), point, fact)
                 }
                 preceding.followedBy(local)
             }
         }
     }
 
+    // Read the callee slot in this activation through the same worklist. Using the cached union would
+    // execute writers from different fresh receivers, and resolving a separate query here would reenter the worklist.
+    private fun callSchedule(point: TargetRead, fact: FlowFacts<TargetRead, WriteEffect>): CallbackSchedule<Pseudocode>? {
+        val instruction = point.instruction as? KtElementInstruction ?: return null
+        val call = instruction as? CallInstruction
+        val reference = call?.resolvedCall?.functionValue() as? KtNameReferenceExpression
+        val target = reference?.let { propertyReceiver(it, isRead = true) }
+        return if (registrationSchedule != null && call != null && reference != null &&
+            target != null && target.owner in point.boundReceivers
+        ) {
+            val storage = target.resolve(point.boundReceivers) ?: return calls[instruction]
+            val sites = readSites(reference).filter { it.owner == instruction.owner }.ifEmpty { listOf(call) }
+            val effect = sites.fold(UNREACHABLE) { joined, site ->
+                joined + before(point.copy(instruction = site, slot = storage, isRelative = false, startsAfter = null), fact)
+            }
+            val initial = if (effect.hasPass) storage.initialValue() else null
+            val values = effect.writes.mapNotNull { it.boundValue() }.toSet() + listOfNotNull(initial)
+            registrationSchedule(call, reference, RegistrationRead(values, effect.hasPass && initial == null))
+        } else {
+            calls[instruction]
+        }
+    }
+
     private fun reachingEntry(point: TargetRead, fact: FlowFacts<TargetRead, WriteEffect>): WriteEffect {
         val body = point.instruction.owner
-        val callers = entries[body].orEmpty()
+        val literal = body.correspondingElement as? KtFunctionLiteral
+        val bound = literal?.let(point.boundReceivers::get)
+        val callers = entries[body].orEmpty().filter { bound == null || it.site == bound.invocation }
         val sites = escapes[body].orEmpty()
         return when {
             point.startsAfter != null -> {
@@ -368,7 +509,11 @@ internal class CallbackRegistrations(
             }
             else -> {
                 val called = callers.fold(UNREACHABLE) { result, caller ->
-                    val site = point.copy(instruction = caller.site, input = null)
+                    val site = point.copy(
+                        instruction = caller.site,
+                        input = null,
+                        boundReceivers = point.boundReceivers - listOfNotNull(literal),
+                    )
                     result + before(site, fact).followedBy(callEffect(caller.before, site, fact))
                 }
                 called + detachedEntry(point, sites, fact)
@@ -465,17 +610,16 @@ internal class CallbackRegistrations(
         fact: FlowFacts<Later, WriteEffect>,
     ): WriteEffect = schedule.effect(
         invoke = { invocation ->
-            val receiver = boundReceiver(
+            val receivers = bindReceivers(
                 site = point.instruction,
-                body = invocation.body,
-                slot = point.slot,
-                bound = point.boundReceivers,
+                literal = invocation.body.correspondingElement,
+                receivers = point.boundReceivers,
             )
             val entry = Later.Before(
                 instruction = invocation.body.enterInstruction,
                 slot = point.slot,
                 input = invocation.input,
-                boundReceivers = point.boundReceivers + listOfNotNull(receiver),
+                boundReceivers = receivers,
             )
             fact[entry]
         },
@@ -496,17 +640,16 @@ internal class CallbackRegistrations(
         fact: FlowFacts<TargetRead, WriteEffect>,
     ): WriteEffect = schedule.effect(
         invoke = { invocation ->
-            val receiver = boundReceiver(
+            val receivers = bindReceivers(
                 site = point.instruction,
-                body = invocation.body,
-                slot = point.slot,
-                bound = point.boundReceivers,
+                literal = invocation.body.correspondingElement,
+                receivers = point.boundReceivers,
             )
             val exit = point.copy(
                 instruction = invocation.body.exitInstruction,
                 isRelative = true,
                 input = invocation.input,
-                boundReceivers = point.boundReceivers + listOfNotNull(receiver),
+                boundReceivers = receivers,
                 startsAfter = null,
             )
             fact[exit]
@@ -514,31 +657,37 @@ internal class CallbackRegistrations(
         then = WriteEffect::followedBy,
     )
 
-    private fun writesSlot(site: Instruction, slot: CallbackSlot, bound: Set<KtFunctionLiteral>): Boolean {
-        val target = writeReceivers[site]
-        return writes[site] == slot || target?.property == slot.property && target.owner in bound
-    }
+    private fun writesSlot(site: Instruction, slot: CallbackSlot, receivers: RegistrationReceivers): Boolean =
+        slotAt(site, receivers) == slot
 
-    private fun boundReceiver(
+    fun bindReceivers(
         site: Instruction,
-        body: Pseudocode,
-        slot: CallbackSlot,
-        bound: Set<KtFunctionLiteral>,
-    ): KtFunctionLiteral? {
-        val call = (site as? CallInstruction)?.resolvedCall ?: return null
-        val receiver = call.extensionReceiver?.scopeLiteral(bindingContext)?.registrationScope()
-        return (body.correspondingElement as? KtFunctionLiteral)?.takeIf {
-            call.callbackName in IMPLICIT_RECEIVER_SCOPES && (receiver == slot.owner || receiver in bound)
+        literal: KtElement,
+        receivers: RegistrationReceivers,
+    ): RegistrationReceivers {
+        val call = (site as? CallInstruction)?.resolvedCall
+        val saved = savedBlock(site)?.takeIf { it == literal }
+        val receiver = call?.extensionReceiver?.scopeLiteral(bindingContext)?.registrationScope()
+        val owner = receivers[receiver]?.owner ?: receiver
+        return if (saved != null && owner != null && scope(owner).constructor != null) {
+            receivers + (saved to RegistrationReceiver(owner, site))
+        } else {
+            receivers
         }
     }
+
+    private fun savedBlock(site: Instruction): KtFunctionLiteral? =
+        (site as? CallInstruction)?.resolvedCall?.savedReceiverBlock(bindingContext)
 
     private fun WriteValueInstruction.writeTarget(): KtExpression? =
         (element as? KtBinaryExpression)?.takeIf { it.operationToken == KtTokens.EQ }?.left
 
     private fun scope(owner: KtFunctionLiteral): Scope = scopes.getOrPut(owner) { Scope(owner.freshConstructor()) }
 
-    private fun slot(expression: KtExpression?, isRead: Boolean): CallbackSlot? =
-        propertyReceiver(expression, isRead)?.takeIf { scope(it.owner).constructor != null }
+    private fun CallbackSlot.resolve(receivers: RegistrationReceivers): CallbackSlot? {
+        val boundOwner = receivers[owner]?.owner ?: owner
+        return copy(owner = boundOwner).takeIf { scope(boundOwner).constructor != null }
+    }
 
     private fun propertyReceiver(expression: KtExpression?, isRead: Boolean): CallbackSlot? {
         val value = KtPsiUtil.deparenthesize(expression)
@@ -551,13 +700,7 @@ internal class CallbackRegistrations(
         return if (owner != null && property != null) CallbackSlot(owner, property.original) else null
     }
 
-    private tailrec fun KtFunctionLiteral.registrationScope(): KtFunctionLiteral {
-        val argument = (parent as? KtLambdaExpression)?.argumentCall()
-        val call = argument?.run { first.getResolvedCall(bindingContext) }
-        val outer = call?.takeIf { it.callbackName in IMPLICIT_RECEIVER_SCOPES }
-            ?.run { extensionReceiver?.scopeLiteral(bindingContext) }
-        return if (outer == null || outer == this) this else outer.registrationScope()
-    }
+    private fun KtFunctionLiteral.registrationScope(): KtFunctionLiteral = registrationScope(bindingContext)
 
     private fun KtFunctionLiteral.freshConstructor(): ResolvedCall<*>? {
         val descriptor = bindingContext[BindingContext.FUNCTION, this] ?: return null
@@ -620,6 +763,14 @@ internal class CallbackRegistrations(
         val block = KtPsiUtil.deparenthesize(argumentAt(0)?.stableOrigin(bindingContext)) as? KtLambdaExpression
         return block == null || block.functionLiteral.exposesReceiver(visited)
     }
+}
+
+internal tailrec fun KtFunctionLiteral.registrationScope(context: BindingContext): KtFunctionLiteral {
+    val argument = (parent as? KtLambdaExpression)?.argumentCall()
+    val call = argument?.run { first.getResolvedCall(context) }
+    val outer = call?.takeIf { it.callbackName in IMPLICIT_RECEIVER_SCOPES }
+        ?.run { extensionReceiver?.scopeLiteral(context) }
+    return if (outer == null || outer == this) this else outer.registrationScope(context)
 }
 
 private fun KtExpression.isQualifiedReceiver(): Boolean = (parent as? KtQualifiedExpression)?.receiverExpression == this

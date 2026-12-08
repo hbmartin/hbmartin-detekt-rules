@@ -5,6 +5,7 @@ import org.jetbrains.kotlin.cfg.pseudocode.instructions.Instruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.SubroutineEnterInstruction
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtFunctionLiteral
 
 // Project the graph onto callbacks that can write the value being read. Reuse the reaching facts across readers.
 @Suppress("LongParameterList", "TooManyFunctions")
@@ -26,12 +27,13 @@ internal class EarlierCallbackWrites(
     )
 
     private sealed interface Point {
-        data class Entry(val body: Pseudocode) : Point
+        data class Entry(val body: Pseudocode, val receivers: RegistrationReceivers) : Point
         data class After(
             val instruction: Instruction,
             val seed: Reaching? = null,
             val bindings: CallBindings? = null,
             val input: CallbackInput? = null,
+            val receivers: RegistrationReceivers = emptyMap(),
         ) : Point
     }
 
@@ -50,12 +52,18 @@ internal class EarlierCallbackWrites(
         return state.detached + live.values.flatten()
     }
 
-    fun activeBefore(site: Instruction): Set<KtExpression> = reachingBefore(site).detached
+    fun activeBefore(site: Instruction, receivers: RegistrationReceivers = emptyMap()): Set<KtExpression> =
+        reachingBefore(site, receivers).detached
 
-    private fun reachingBefore(site: Instruction): Reaching = if (writes.isEmpty()) {
+    private fun reachingBefore(
+        site: Instruction,
+        receivers: RegistrationReceivers = emptyMap(),
+    ): Reaching = if (writes.isEmpty()) {
         BOTTOM
     } else {
-        facts.resolve(predecessors(Point.After(site))).fold(BOTTOM) { joined, next -> joined.join(next) }
+        facts.resolve(predecessors(Point.After(site, receivers = receivers))).fold(BOTTOM) { joined, next ->
+            joined.join(next)
+        }
     }
 
     private fun evaluate(point: Point, fact: FlowFacts<Point, Reaching>): Reaching = when (point) {
@@ -63,13 +71,13 @@ internal class EarlierCallbackWrites(
             if (point.body == root) {
                 Reaching()
             } else {
-                entered(point.body, fact).join(detachedEntry(point.body, fact))
+                entered(point, fact).join(detachedEntry(point.body, fact))
             }
         }
         is Point.After -> {
             val instruction = point.instruction
             val incoming = if (instruction is SubroutineEnterInstruction) {
-                point.seed ?: fact[Point.Entry(instruction.owner)]
+                point.seed ?: fact[Point.Entry(instruction.owner, point.receivers)]
             } else {
                 before(point, fact)
             }
@@ -83,11 +91,15 @@ internal class EarlierCallbackWrites(
         }
     }
 
-    private fun entered(body: Pseudocode, fact: FlowFacts<Point, Reaching>): Reaching =
-        sites.entries[body].orEmpty().fold(BOTTOM) { joined, invocation ->
-            val call = Point.After(invocation.site)
+    private fun entered(point: Point.Entry, fact: FlowFacts<Point, Reaching>): Reaching {
+        val literal = point.body.correspondingElement as? KtFunctionLiteral
+        val bound = literal?.let(point.receivers::get)
+        val entries = sites.entries[point.body].orEmpty().filter { bound == null || bound.invocation == it.site }
+        return entries.fold(BOTTOM) { joined, invocation ->
+            val call = Point.After(invocation.site, receivers = point.receivers - listOfNotNull(literal))
             joined.join(apply(schedule = invocation.before, value = before(call, fact), caller = call, fact = fact))
         }
+    }
 
     // The callback can run after its owner is published. Preserve sibling writers from the path that retained it.
     private fun detachedEntry(body: Pseudocode, fact: FlowFacts<Point, Reaching>): Reaching =
@@ -129,9 +141,9 @@ internal class EarlierCallbackWrites(
     private fun transfer(point: Point.After, incoming: Reaching): Reaching {
         if (!incoming.isReachable) return incoming
         val instruction = point.instruction
-        val copy = registrations.copyAt(instruction)
+        val copy = registrations.copyAt(instruction, point.receivers)
         val stored = writes[instruction].orEmpty() + copy?.sources.orEmpty().flatMap { incoming.pending[it].orEmpty() }
-        val exposed = registrations.publishedAt(instruction).flatMap { incoming.pending[it].orEmpty() }
+        val exposed = registrations.publishedAt(instruction, point.receivers).flatMap { incoming.pending[it].orEmpty() }
         val detached = incoming.detached + exposed
         val state = if (copy == null) {
             incoming.copy(detached = detached + stored)
@@ -170,11 +182,17 @@ internal class EarlierCallbackWrites(
                 }
                 is CallbackSchedule.Invoke -> {
                     val bindings = callBindings(call.instruction, sites.inputsFor(node.body), call.bindings)
+                    val receivers = registrations.bindReceivers(
+                        call.instruction,
+                        node.body.correspondingElement,
+                        call.receivers,
+                    )
                     val exit = Point.After(
                         instruction = node.body.exitInstruction,
                         seed = state,
                         bindings = bindings,
                         input = node.input,
+                        receivers = receivers,
                     )
                     fact[exit]
                 }
