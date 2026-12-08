@@ -5,7 +5,6 @@ import org.jetbrains.kotlin.cfg.pseudocode.instructions.Instruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.SubroutineEnterInstruction
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.psi.KtExpression
-import org.jetbrains.kotlin.psi.KtFunctionLiteral
 
 // Project the graph onto callbacks that can write the value being read. Reuse the reaching facts across readers.
 @Suppress("LongParameterList", "TooManyFunctions")
@@ -177,22 +176,17 @@ internal class EarlierCallbackWrites(
         }
     }
 
-    private fun entered(point: Point.Entry, fact: FlowFacts<Point, Reaching>): Reaching {
-        val literal = point.body.correspondingElement as? KtFunctionLiteral
-        val bound = literal?.let(point.receivers::get)
-        val entries = sites.entries[point.body].orEmpty().filter {
-            (bound == null || bound.invocation == it.site) && (point.caller == null || it == point.caller)
+    private fun entered(point: Point.Entry, fact: FlowFacts<Point, Reaching>): Reaching =
+        registrations.callsInto(point.body, point.receivers, point.caller).fold(BOTTOM) { joined, entry ->
+            val call = Point.After(entry.invocation.site, receivers = entry.receivers)
+            joined.join(
+                apply(schedule = entry.invocation.before, value = before(call, fact), caller = call, fact = fact),
+            )
         }
-        return entries.fold(BOTTOM) { joined, invocation ->
-            val call = Point.After(invocation.site, receivers = point.receivers - listOfNotNull(literal))
-            joined.join(apply(schedule = invocation.before, value = before(call, fact), caller = call, fact = fact))
-        }
-    }
 
     // The callback can run after its owner is published. Preserve sibling writers from the path that retained it.
     private fun detachedEntry(point: Point.Entry, fact: FlowFacts<Point, Reaching>): Reaching =
-        sites.escapeSites[point.body].orEmpty().fold(BOTTOM) { joined, site ->
-            val receivers = point.receivers
+        registrations.detachedRuns(point.body, point.receivers).fold(BOTTOM) { joined, (site, receivers) ->
             val state = before(Point.After(site, receivers = receivers), fact)
             if (!state.isReachable || !registrations.canPublish(site, receivers)) {
                 joined

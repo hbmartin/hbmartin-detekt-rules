@@ -67,6 +67,12 @@ internal data class RegistrationContinuation(
 
 internal data class RegistrationRead(val values: Set<KtExpression>, val hasUnknown: Boolean)
 
+// A local call into a body, with the receivers of the calling frame.
+internal data class BodyCall(val invocation: LocalInvocation, val receivers: RegistrationReceivers)
+
+// A site that publishes a body for a later, detached run, with the receivers that run starts from.
+internal data class DetachedRun(val site: Instruction, val receivers: RegistrationReceivers)
+
 private typealias RegistrationSchedule =
     (CallInstruction, KtNameReferenceExpression, RegistrationRead) -> CallbackSchedule<Pseudocode>?
 
@@ -257,15 +263,38 @@ internal class CallbackRegistrations(
         }
     }
 
-    private fun survivesReturn(point: Survival, fact: FlowFacts<Survival, Boolean>): Boolean {
-        val body = point.instruction.owner
-        val literal = body.correspondingElement as? KtFunctionLiteral
-        val caller = literal?.let(point.receivers::get)
-        val outer = point.receivers - listOfNotNull(literal)
-        return entries[body].orEmpty().filter { caller == null || it.site == caller.invocation }.any { invocation ->
+    private fun survivesReturn(point: Survival, fact: FlowFacts<Survival, Boolean>): Boolean =
+        callsInto(point.instruction.owner, point.receivers).any { (invocation, outer) ->
             invocation.site.localSuccessors().any { fact[point.copy(instruction = it, receivers = outer)] }
         }
+
+    // The local calls that can enter this body under these receivers. A body bound to one saved-block run is entered
+    // only from that run, and a selected caller narrows the calls to that one.
+    fun callsInto(
+        body: Pseudocode,
+        receivers: RegistrationReceivers,
+        selected: LocalInvocation? = null,
+    ): List<BodyCall> {
+        val bound = body.literal()?.let(receivers::get)
+        val outer = callerReceivers(body, receivers)
+        return entries[body].orEmpty()
+            .filter { (bound == null || it.site == bound.invocation) && (selected == null || it == selected) }
+            .map { BodyCall(it, outer) }
     }
+
+    // The sites that publish this body, each starting a detached run of it.
+    fun detachedRuns(body: Pseudocode, receivers: RegistrationReceivers): List<DetachedRun> =
+        escapes[body].orEmpty().map { DetachedRun(it, receivers) }
+
+    // The bodies this site publishes for a later run, with the receivers each run starts from.
+    private fun escapedRuns(site: Instruction): List<Pair<Pseudocode, RegistrationReceivers>> =
+        escapeBodies[site].orEmpty().map { it to emptyMap() }
+
+    // Leaving a body drops its own saved-block binding.
+    private fun callerReceivers(body: Pseudocode, receivers: RegistrationReceivers): RegistrationReceivers =
+        receivers - listOfNotNull(body.literal())
+
+    private fun Pseudocode.literal(): KtFunctionLiteral? = correspondingElement as? KtFunctionLiteral
 
     private fun storageWrite(site: Instruction, receivers: RegistrationReceivers): RegistrationCopy? = when (site) {
         is WriteValueInstruction -> {
@@ -567,50 +596,44 @@ internal class CallbackRegistrations(
 
     private fun reachingEntry(point: TargetRead, fact: FlowFacts<TargetRead, WriteEffect>): WriteEffect {
         val body = point.instruction.owner
-        val literal = body.correspondingElement as? KtFunctionLiteral
-        val bound = literal?.let(point.boundReceivers::get)
-        val publication = point.publicationCaller
-        val callers = entries[body].orEmpty().filter {
-            (bound == null || it.site == bound.invocation) && (publication == null || it == publication)
-        }
-        val sites = escapes[body].orEmpty()
+        val callers = callsInto(body, point.boundReceivers, point.publicationCaller)
+        val runs = detachedRuns(body, point.boundReceivers)
         return when {
             point.startsAfter != null -> {
                 UNREACHABLE
             }
             point.hasDetachedPublication -> {
-                detachedEntry(point, sites, fact)
+                detachedEntry(point, runs, fact)
             }
-            point.isRelative || callers.isEmpty() && sites.isEmpty() -> {
+            point.isRelative || callers.isEmpty() && runs.isEmpty() -> {
                 PASS
             }
             else -> {
-                val called = callers.fold(UNREACHABLE) { result, caller ->
+                val called = callers.fold(UNREACHABLE) { result, call ->
                     val site = point.copy(
-                        instruction = caller.site,
+                        instruction = call.invocation.site,
                         input = null,
-                        boundReceivers = point.boundReceivers - listOfNotNull(literal),
+                        boundReceivers = call.receivers,
                         publicationCaller = null,
                     )
-                    result + before(site, fact).followedBy(callEffect(caller.before, site, fact))
+                    result + before(site, fact).followedBy(callEffect(call.invocation.before, site, fact))
                 }
-                if (point.publicationCaller == null) called + detachedEntry(point, sites, fact) else called
+                if (point.publicationCaller == null) called + detachedEntry(point, runs, fact) else called
             }
         }
     }
 
     private fun detachedEntry(
         point: TargetRead,
-        sites: List<Instruction>,
+        runs: List<DetachedRun>,
         fact: FlowFacts<TargetRead, WriteEffect>,
-    ): WriteEffect = sites.flatMap { publications(it, point.boundReceivers) }.fold(UNREACHABLE) { result, publication ->
+    ): WriteEffect = runs.flatMap { publications(it.site, it.receivers) }.fold(UNREACHABLE) { result, publication ->
         result + publicationEffect(point, publication, fact)
     }
 
     private fun publications(site: Instruction, receivers: RegistrationReceivers): List<RegistrationPublication> {
-        val literal = site.owner.correspondingElement as? KtFunctionLiteral
-        val bound = literal?.let(receivers::get)
-        val callers = entries[site.owner].orEmpty().filter { bound == null || it.site == bound.invocation }
+        val literal = site.owner.literal()
+        val callers = callsInto(site.owner, receivers).map { it.invocation }
         val contexts = callers.flatMap { call ->
             if (literal != null && savedBlock(call.site) == literal) {
                 contextsAt(call.site, literal, emptySet()).map { context ->
@@ -694,10 +717,8 @@ internal class CallbackRegistrations(
             null
         }
         else -> {
-            val literal = body.correspondingElement as? KtFunctionLiteral
-            val bound = literal?.let(receivers::get)
-            val call = selected ?: entries[body].orEmpty().singleOrNull { bound == null || it.site == bound.invocation }
-            val outer = receivers - listOfNotNull(literal)
+            val call = selected ?: callsInto(body, receivers).singleOrNull()?.invocation
+            val outer = callerReceivers(body, receivers)
             call?.let { invocation ->
                 continuationFrom(
                     call = invocation,
@@ -769,10 +790,12 @@ internal class CallbackRegistrations(
             null
         } else {
             earlier.getOrPut(slot) {
-                val mutations = escapeBodies.filterKeys(::canPublish).mapValues { (_, bodies) ->
-                    future.resolve(bodies.map { Later.Before(it.enterInstruction, slot) })
-                        .flatMap { it.writes }
-                        .toSet()
+                val mutations = escapeBodies.keys.filter(::canPublish).associateWith { site ->
+                    future.resolve(
+                        escapedRuns(site).map { (body, receivers) ->
+                            Later.Before(body.enterInstruction, slot, boundReceivers = receivers)
+                        },
+                    ).flatMap { it.writes }.toSet()
                 }.filterValues { it.isNotEmpty() }
                 earlierWrites.invoke(mutations)
             }
@@ -785,10 +808,12 @@ internal class CallbackRegistrations(
                 if (instruction.isError) UNREACHABLE else PASS
             } else {
                 val effects = futureEffect((instruction as? KtElementInstruction)?.let(calls::get), point, fact)
-                val detached = escapeBodies[instruction].orEmpty()
+                val detached = escapedRuns(instruction)
                     .takeIf { canPublish(instruction, point.boundReceivers) }
                     .orEmpty()
-                    .flatMap { fact[Later.Before(it.enterInstruction, point.slot)].writes }
+                    .flatMap { (body, receivers) ->
+                        fact[Later.Before(body.enterInstruction, point.slot, boundReceivers = receivers)].writes
+                    }
                 val assignment = ((instruction as? WriteValueInstruction)?.element as? KtExpression)
                     .takeIf { writesSlot(instruction, point.slot, point.boundReceivers) }
                 val next = collectWrites(effects, afterSite(point, fact))
@@ -796,16 +821,10 @@ internal class CallbackRegistrations(
             }
         }
         is Later.Continuation -> {
-            val literal = point.body.correspondingElement as? KtFunctionLiteral
-            val bound = literal?.let(point.receivers::get)
-            val receivers = point.receivers - listOfNotNull(literal)
-            val callers = entries[point.body].orEmpty().filter {
-                (bound == null || it.site == bound.invocation) && (point.caller == null || it == point.caller)
-            }
-            callers.fold(UNREACHABLE) { result, caller ->
-                val site = Later.Before(caller.site, point.slot, boundReceivers = receivers)
-                val resumed = collectWrites(futureEffect(caller.after, site, fact), afterSite(site, fact))
-                val outer = point.copy(body = caller.site.owner, caller = null, receivers = receivers)
+            callsInto(point.body, point.receivers, point.caller).fold(UNREACHABLE) { result, call ->
+                val site = Later.Before(call.invocation.site, point.slot, boundReceivers = call.receivers)
+                val resumed = collectWrites(futureEffect(call.invocation.after, site, fact), afterSite(site, fact))
+                val outer = point.copy(body = call.invocation.site.owner, caller = null, receivers = call.receivers)
                 result + collectWrites(resumed, fact[outer])
             }
         }
