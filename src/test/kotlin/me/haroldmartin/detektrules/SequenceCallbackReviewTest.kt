@@ -9,8 +9,10 @@ import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
+import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtForExpression
+import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameter
@@ -1014,6 +1016,268 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         result.materialized.expressions.map { it.text }.toSet() shouldBe setOf("7")
     }
 
+    @Test
+    fun `checks both zip operands before advancing a widened pair`() {
+        val inputs = (1..67).joinToString()
+        val left = "sequenceOf($inputs).onEach(::leftNext)"
+        val right = "sequenceOf($inputs).map(::receive).filter(::rightProbe).onEach(::rightNext)"
+        val zip = "$left.zip($right, ::project)"
+        val pair = listOf("receive", "rightProbe", "leftNext", "rightNext", "project")
+        val exact = List(65) { pair }.flatten()
+
+        zipTrace("$zip.take(65)") shouldBe setOf(exact)
+        val completedSuffixes = zipTrace("$zip.take(66)")
+            .filter { trace -> trace.count { it == "project" } == 66 }
+            .map { trace ->
+                trace.take(exact.size) shouldBe exact
+                trace.drop(exact.size)
+            }
+        (pair in completedSuffixes) shouldBe true
+        val phases = mapOf("receive" to 0, "rightProbe" to 0, "leftNext" to 1, "rightNext" to 2, "project" to 3)
+        completedSuffixes.forEach { suffix ->
+            val order = suffix.map(phases::getValue)
+            order shouldBe order.sorted()
+            suffix.lastOrNull() shouldBe "project"
+        }
+    }
+
+    @Test
+    fun `keeps rejected candidate effects on a successful zip probe`() {
+        val fixture = """
+            fun leftNext(value: Int) = Unit
+            fun accept(value: Int) = value == 2
+            fun project(left: Int, right: Int) = right
+            val copy = sequenceOf(1, 2).map { it }.toMutableList()
+            val left = copy.asSequence().onEach(::leftNext).filter(::accept)
+            val stage = left.zip(sequenceOf(7), ::project).take(1)
+        """.trimIndent()
+        withSequence(fixture, collectionContents = { it.seed }) { file, _, sequence ->
+            val schedule = sequence.analyzeCollection(checkNotNull(stage(file).initializer), null).schedule
+            val traces = schedule.traces { invocation ->
+                if (invocation.body.name == "leftNext") {
+                    "leftNext:" + invocation.input?.expression?.text
+                } else {
+                    checkNotNull(invocation.body.name)
+                }
+            }
+            (listOf("leftNext:1", "accept", "leftNext:2", "accept", "project") in traces) shouldBe true
+            (listOf("leftNext:2", "accept", "project") in traces) shouldBe true
+            (listOf("leftNext:1", "accept") in traces) shouldBe true
+        }
+    }
+
+    @Test
+    fun `terminates a rejected unresolved zip append and still advances a finite append`() {
+        val fixtures = mapOf(
+            "(unknown() + sequenceOf(1)).filter { false }" to emptySet(),
+            "(sequenceOf(1) + sequenceOf(2)).filter { it == 2 }" to setOf("2"),
+        )
+        fixtures.forEach { (left, expected) ->
+            val result = compile(
+                """
+                fun unknown(): Sequence<Int> = error("opaque sequence")
+                fun observe(value: Int) = Unit
+                val stage = ($left).zip(sequenceOf(7)) { value, _ -> value }.onEach(::observe).take(1)
+                """,
+                collect = true,
+            )
+            (result.requests in 1 until 10_000) shouldBe true
+            result.materialized.hasUnknownElements shouldBe false
+            result.materialized.expressions.map { it.text }.toSet() shouldBe expected
+            result.schedule.observations() shouldBe setOf(expected.size)
+        }
+    }
+
+    @Test
+    fun `bounds composed filter probes without losing the last possible zip value`() {
+        val inputs = (1..40).joinToString()
+        val source = """
+            fun opaque() = kotlin.random.Random.nextBoolean()
+            fun observe(value: Int) = Unit
+            val left = sequenceOf($inputs).filter { opaque() }.filter { opaque() }
+            val stage = left.zip(sequenceOf(0)) { value, _ -> value }.onEach(::observe).take(1)
+        """.trimIndent()
+        val plain = compile(source)
+        val collected = compile(source, collect = true)
+        listOf(plain, collected).forEach { result ->
+            (result.requests in 1 until 10_000) shouldBe true
+            (result.peakZipProbes in 1..MAX_TRACKED_POSITIONS) shouldBe true
+            result.schedule.observations() shouldBe setOf(0, 1)
+        }
+        collected.materialized.expressions.mapNotNull { it.text.toIntOrNull() }.toSet() shouldBe (1..40).toSet()
+    }
+
+    @Test
+    fun `bounds Cartesian probes inside nested zip and retains the projected values`() {
+        val input = "sequenceOf(1).zip(sequenceOf(101, 102).filter { opaque() }) { _, value -> value }"
+        val nested = (2..12).fold(input) { left, level ->
+            val nextValue = level + 1
+            val right = "sequenceOf($level, $nextValue).filter { opaque() }"
+            "($left).zip($right) { value, _ -> value }"
+        }
+        val source = """
+            fun opaque() = kotlin.random.Random.nextBoolean()
+            fun observe(value: Int) = Unit
+            val stage = ($nested).zip(sequenceOf(7)) { value, _ -> value }.onEach(::observe).take(1)
+        """.trimIndent()
+        val result = compile(source, collect = true)
+        (result.requests in 1 until 10_000) shouldBe true
+        (result.peakZipProbes in 1..MAX_TRACKED_POSITIONS) shouldBe true
+        result.schedule.observations() shouldBe setOf(0, 1)
+        result.materialized.expressions.mapNotNull { it.text.toIntOrNull() }.toSet() shouldBe setOf(101, 102)
+
+        val exhausted = "sequenceOf(1).zip(emptySequence<Int>(), ::project)"
+        val observed = "$exhausted.zip(sequenceOf(2).filter(::rightProbe), ::project)"
+        zipTrace(observed) shouldBe setOf(emptyList())
+    }
+
+    @Test
+    fun `stops at the exact zip check budget without probing the right operand`() {
+        val fixture = """
+            fun rightProbe() = Unit
+            val rejected = false
+            val stage = 1
+        """.trimIndent()
+        withSequence(fixture) { file, context, _ ->
+            val value = checkNotNull(stage(file).initializer)
+            val condition = file.declarations.filterIsInstance<KtProperty>().single { it.name == "rejected" }
+            val outcome = SequenceCallbacks.PredicateResult(checkNotNull(condition.initializer), input = null)
+            val step = SequenceCallbacks.Step.Predicate(setOf(outcome), isInverted = false)
+            val element = SequenceCallbacks.Element(value, isSpread = false)
+            val source = SequenceZipIterator.Cursor.Values(List(4_200) { element })
+            val left = SequenceZipIterator.Cursor.Staged(source, step, hasEffects = true)
+            val schedules = CallbackSchedules<KtFunction>()
+            val rightProbe = file.declarations.filterIsInstance<KtNamedFunction>().single()
+            val right = SequenceZipIterator.Cursor.Candidates(
+                values = listOf(ZipValue(value)),
+                check = schedules.invoke(rightProbe),
+            )
+            val iterator = zipIterator(context, schedules)
+
+            val probes = iterator.checkPair(left, right)
+            probes.any { it.isWidened } shouldBe true
+            probes.all { it.ready == null && it.effects.invocations().isEmpty() } shouldBe true
+            val budget = MAX_TRACKED_POSITIONS * MAX_TRACKED_POSITIONS
+            (iterator.requests in 1..budget) shouldBe true
+            (iterator.peakProbes in 1..MAX_TRACKED_POSITIONS) shouldBe true
+        }
+    }
+
+    @Test
+    fun `widens nested zip openings and keeps each operand's checks advances and values`() {
+        val inputs = ((1..9).toList() + (101..109)).joinToString()
+        val fixture = """
+            fun leftCheck() = Unit
+            fun rightCheck() = Unit
+            fun leftNext() = Unit
+            fun rightNext() = Unit
+            val accepted = true
+            val stage = listOf($inputs)
+        """.trimIndent()
+        withSequence(fixture) { file, context, _ ->
+            val schedules = CallbackSchedules<KtFunction>()
+            val callbacks = file.declarations.filterIsInstance<KtNamedFunction>().associateBy { it.name }
+            val factory = checkNotNull(stage(file).initializer as? KtCallExpression)
+            val values = factory.valueArguments.mapNotNull { it.getArgumentExpression() }
+            val accepted = file.declarations.filterIsInstance<KtProperty>().single { it.name == "accepted" }
+            val condition = SequenceCallbacks.PredicateResult(checkNotNull(accepted.initializer), input = null)
+            val predicate = SequenceCallbacks.Step.Predicate(setOf(condition), isInverted = false)
+            fun side(items: List<KtExpression>, check: String, next: String): SequenceCallbacks.Producer {
+                val probing = SequenceCallbacks.Step.Preserve(
+                    schedule = schedules.invoke(callbacks.getValue(check)),
+                    isFilter = true,
+                    predicate = predicate,
+                )
+                val advancing = SequenceCallbacks.Step.Preserve(
+                    schedule = schedules.invoke(callbacks.getValue(next)),
+                    isFilter = false,
+                )
+                return SequenceCallbacks.Producer.Alternatives(items.map { item ->
+                    val element = SequenceCallbacks.Element(item, isSpread = false)
+                    val source = SequenceCallbacks.Producer.Values(listOf(element))
+                    SequenceCallbacks.Producer.Stage(SequenceCallbacks.Producer.Stage(source, probing), advancing)
+                })
+            }
+
+            val producer = SequenceCallbacks.Producer.Zipped(
+                left = side(values.take(9), "leftCheck", "leftNext"),
+                right = side(values.drop(9), "rightCheck", "rightNext"),
+            )
+            val iterator = zipIterator(context, schedules)
+            val opened = iterator.open(producer, effects = true).single()
+            opened.effects shouldBe CallbackSchedule.Skip
+            val cursor = checkNotNull(opened.cursor as? SequenceZipIterator.Cursor.Zip)
+            val probe = iterator.checkPair(cursor.left, cursor.right).single { it.ready != null }
+            val ready = checkNotNull(probe.ready)
+            ready.value.pair.map { operand -> operand.candidates.mapNotNull { it.text.toIntOrNull() }.toSet() } shouldBe
+                listOf((1..9).toSet(), (101..109).toSet())
+            probe.effects.traces() shouldBe setOf(listOf("leftCheck", "rightCheck"))
+            ready.effects.traces() shouldBe setOf(listOf("leftNext", "rightNext"))
+        }
+    }
+
+    @Test
+    fun `keeps deferred append initialization in zip lookahead and stops before checking the right`() {
+        val fixture = """
+            fun openTail() = Unit
+            fun rightCheck() = Unit
+            fun rightNext() = Unit
+            val stage = listOf(1, 2, 3)
+        """.trimIndent()
+        withSequence(fixture) { file, context, _ ->
+            val schedules = CallbackSchedules<KtFunction>()
+            val callbacks = file.declarations.filterIsInstance<KtNamedFunction>().associateBy { it.name }
+            val factory = checkNotNull(stage(file).initializer as? KtCallExpression)
+            val items = factory.valueArguments.mapNotNull { it.getArgumentExpression() }
+            val elements = items.take(2).map { SequenceCallbacks.Element(it, isSpread = false) }
+            val tail = SequenceCallbacks.Producer.Values(elements.drop(1))
+            val deferred = SequenceCallbacks.Producer.Buffer(tail, CallbackSchedule.Skip)
+            val left = SequenceZipIterator.Cursor.Append(
+                current = SequenceZipIterator.Cursor.Values(elements.take(1)),
+                remaining = listOf(deferred),
+                hasEffects = true,
+            )
+            val right = SequenceZipIterator.Cursor.Candidates(
+                values = listOf(ZipValue(checkNotNull(items.lastOrNull()))),
+                check = schedules.invoke(callbacks.getValue("rightCheck")),
+                advance = schedules.invoke(callbacks.getValue("rightNext")),
+            )
+            val iterator = zipIterator(context, schedules) { producer, _, effects ->
+                (producer === tail && effects) shouldBe true
+                SequenceCallbacks.Compilation(
+                    schedule = schedules.invoke(callbacks.getValue("openTail")),
+                    materialized = MaterializedSequenceValues(emptySet(), hasUnresolvedInput = false),
+                    requests = 0,
+                )
+            }
+
+            val probe = iterator.summarizePair(left, right).single { it.ready != null }
+            val first = checkNotNull(probe.ready)
+            first.value.pair.firstOrNull()?.candidates?.map { it.text }?.toSet() shouldBe setOf("1", "2")
+            probe.effects.traces() shouldBe setOf(listOf("rightCheck"), listOf("openTail", "rightCheck"))
+            first.effects.traces() shouldBe setOf(listOf("rightNext"))
+            val next = checkNotNull(first.after as? SequenceZipIterator.Cursor.Zip)
+            val second = checkNotNull(iterator.summarizePair(next.left, next.right).single { it.ready != null }.ready)
+            val end = checkNotNull(second.after as? SequenceZipIterator.Cursor.Zip)
+            val stopped = iterator.summarizePair(end.left, end.right).single()
+            stopped.ready shouldBe null
+            stopped.effects.traces() shouldBe setOf(emptyList())
+        }
+    }
+
+    private fun zipIterator(
+        context: BindingContext,
+        schedules: CallbackSchedules<KtFunction>,
+        summarize: (SequenceCallbacks.Producer, Int?, Boolean) -> SequenceCallbacks.Compilation =
+            { _, _, _ -> error("the source has a modeled cursor") },
+    ): SequenceZipIterator = SequenceZipIterator(
+        context = context,
+        schedules = schedules,
+        bind = { schedule, _ -> schedule },
+        summarize = summarize,
+        zipTransform = { _, _, _ -> error("the pair has no transform") },
+    )
+
     private fun zipTrace(expression: String): Set<List<String>> {
         val result = compile(
             """
@@ -1031,15 +1295,19 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
             """,
             collect = true,
         )
-        return result.schedule.fold(
-            skip = setOf(emptyList()),
-            pending = emptySet(),
-            invoke = { setOf(listOf(checkNotNull(it.body.name))) },
-            choice = { it.flatten().toSet() },
-            chain = { before, after -> before.flatMap { prefix -> after.map { prefix + it } }.toSet() },
-            repeat = { traces -> traces + traces.map { it + it } + setOf(emptyList()) },
-        )
+        return result.schedule.traces()
     }
+
+    private fun SequenceSchedule.traces(
+        label: (CallbackSchedule.Invoke<KtFunction>) -> String = { checkNotNull(it.body.name) },
+    ): Set<List<String>> = fold(
+        skip = setOf(emptyList()),
+        pending = emptySet(),
+        invoke = { setOf(listOf(label(it))) },
+        choice = { it.flatten().toSet() },
+        chain = { before, after -> before.flatMap { prefix -> after.map { prefix + it } }.toSet() },
+        repeat = { traces -> traces + traces.map { it + it } + setOf(emptyList()) },
+    )
 
     private fun SequenceSchedule.observations(): Set<Int> = fold(
         skip = setOf(0),
@@ -1065,6 +1333,7 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
     private fun <T> withSequence(
         source: String,
         reconnect: Boolean = false,
+        collectionContents: CollectionRead = { null },
         inspect: (KtFile, BindingContext, SequenceCallbacks) -> T,
     ): T {
         val file = compileContentForTest(source)
@@ -1089,6 +1358,7 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
                     value.callbackInputs(false, context)
                 }
             },
+            collectionContents = collectionContents,
         )
         return inspect(file, context, sequence)
     }
