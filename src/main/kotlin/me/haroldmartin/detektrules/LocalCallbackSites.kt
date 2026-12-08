@@ -284,7 +284,12 @@ private fun CallbackSchedules<Pseudocode>.invocations(
                         callRecursive(InvocationPath(node.after, chain(before, node.before), after))
                     }
                     is CallbackSchedule.Repeat -> {
-                        callRecursive(InvocationPath(node.iteration, chain(before, node), chain(node, after)))
+                        val other = node.maximum?.let { boundedRepeat(node.iteration, it - 1) } ?: node
+                        callRecursive(InvocationPath(node.iteration, chain(before, other), chain(other, after)))
+                    }
+                    is CallbackSchedule.Replay -> {
+                        val other = boundedRepeat(node.iteration, node.maximum - 1)
+                        callRecursive(InvocationPath(node.iteration, chain(before, other), chain(other, after)))
                     }
                     CallbackSchedule.Skip, CallbackSchedule.Pending -> {
                         // A terminal node has no invocations to index.

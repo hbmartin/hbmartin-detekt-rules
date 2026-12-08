@@ -98,6 +98,8 @@ private sealed interface Request {
         val demand: Demand,
     ) : Request
 
+    data class Replay(val request: Repeated, val count: Int, val steps: ReplaySteps?) : Request
+
     data class RepeatFrontier(val request: Repeated, val live: Paths, val finished: Paths) : Request
 
     data class Repeated(
@@ -111,6 +113,11 @@ private sealed interface Request {
         val pairs: List<ZipValue> = emptyList(),
         val origins: SequenceOrigins = SequenceOrigins.EMPTY,
     ) : Request
+}
+
+@Suppress("AvoidMutableCollections")
+private class ReplaySteps {
+    val iterations = linkedSetOf<SequenceSchedule>()
 }
 
 // Paths with the same demand share future iteration.
@@ -194,6 +201,7 @@ internal class SequenceScheduleCompiler private constructor(
                     is Request.Emit -> emit(request)
                     is Request.Finish -> finish(request)
                     is Request.Repeated -> repeat(request)
+                    is Request.Replay -> replay(request)
                     is Request.RepeatFrontier -> repeatFrontier(request)
                 }
                 if (cutoffs == before) compiled[request] = result
@@ -332,9 +340,11 @@ internal class SequenceScheduleCompiler private constructor(
         producer: Producer.Zipped,
         request: Request.Consume,
     ): Paths = if (request.iteration.isUnordered && !request.iteration.hasEffects) {
+        val maximum = zipIterator(request.iteration.isExhaustive).maximum(producer)
         val candidates = zipSummary(producer, null, effects = false).pairs
         val unordered = request.repeating(emptyList()).copy(pairs = candidates)
-        complete(callRecursive(unordered), request)
+        val paths = if (maximum == null) callRecursive(unordered) else replayBounded(unordered, maximum)
+        complete(paths, request)
     } else {
         zip(producer, request)
     }
@@ -749,6 +759,79 @@ internal class SequenceScheduleCompiler private constructor(
                 if (item.isOptional) merge(listOf(emitted, pass(request.demand))) else emitted
             }
         }
+
+    private suspend fun DeepRecursiveScope<Request, Paths>.replayBounded(
+        request: Request.Repeated,
+        maximum: Int,
+    ): Paths {
+        val steps = if (maximum > MAX_EXACT_UNKNOWN_COUNT) ReplaySteps() else null
+        val paths = callRecursive(Request.Replay(request, maximum, steps))
+        if (steps == null) return paths
+        val one = schedules.choice(steps.iterations)
+        return paths.mapValues { (_, exact) ->
+            val invoked = exact.invocations()
+            if (invoked.isEmpty() || exact is CallbackSchedule.Repeat) {
+                exact
+            } else {
+                val iteration = schedules.map(one) { invocation ->
+                    if (invocation in invoked) invocation else CallbackSchedule.Skip
+                }
+                schedules.replay(exact, iteration, maximum)
+            }
+        }
+    }
+
+    // Divide the available positions into reusable segments. Even a rejected pair spends
+    // one position, so its callbacks cannot repeat after the buffered input is exhausted.
+    private suspend fun DeepRecursiveScope<Request, Paths>.replay(request: Request.Replay): Paths {
+        val (repeated, count) = request
+        val demand = repeated.demand
+        if (count == 0 || demand.isSatisfied || repeated.pairs.isEmpty()) return pass(demand)
+        val one = replayEmission(repeated, request.steps)
+        return when {
+            one.keys.all { it == demand } -> {
+                val stationary = one[demand] ?: CallbackSchedule.Skip
+                mapOf(demand to schedules.boundedRepeat(stationary, count))
+            }
+            count <= MAX_TRACKED_POSITIONS -> {
+                replayFrontier(request, one)
+            }
+            else -> {
+                val firstCount = count / 2
+                val first = callRecursive(request.copy(count = firstCount))
+                val paths = first.map { (remaining, schedule) ->
+                    val next = repeated.copy(demand = remaining)
+                    callRecursive(request.copy(request = next, count = count - firstCount)).prepend(schedule)
+                }
+                merge(paths, joinUnorderedWindows = true)
+            }
+        }
+    }
+
+    @Suppress("AvoidVarsExceptWithDelegate")
+    private suspend fun DeepRecursiveScope<Request, Paths>.replayFrontier(
+        request: Request.Replay,
+        first: Paths,
+    ): Paths {
+        val (repeated, count, steps) = request
+        var frontier = merge(listOf(pass(repeated.demand), first), joinUnorderedWindows = true)
+        repeat(count - 1) {
+            val advanced = frontier.filterKeys { demand -> !demand.isSatisfied }.map { (demand, before) ->
+                replayEmission(repeated.copy(demand = demand), steps).prepend(before)
+            }
+            frontier = merge(listOf(frontier) + advanced, joinUnorderedWindows = true)
+        }
+        return frontier
+    }
+
+    private suspend fun DeepRecursiveScope<Request, Paths>.replayEmission(
+        request: Request.Repeated,
+        steps: ReplaySteps?,
+    ): Paths {
+        val paths = repeatedEmissions(request)
+        steps?.run { iterations.add(schedules.choice(paths.values)) }
+        return paths
+    }
 
     private suspend fun DeepRecursiveScope<Request, Paths>.repeat(request: Request.Repeated): Paths {
         val demand = request.demand

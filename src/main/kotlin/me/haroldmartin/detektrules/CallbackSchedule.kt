@@ -23,7 +23,14 @@ internal sealed interface CallbackSchedule<out T> {
     ) : CallbackSchedule<T>
     class Choice<T>(val options: List<CallbackSchedule<T>>) : CallbackSchedule<T>
     class Chain<T>(val before: CallbackSchedule<T>, val after: CallbackSchedule<T>) : CallbackSchedule<T>
-    class Repeat<T>(val iteration: CallbackSchedule<T>) : CallbackSchedule<T>
+    class Repeat<T>(val iteration: CallbackSchedule<T>, val maximum: Int?) : CallbackSchedule<T>
+
+    // The exact graph is used for effects. The one-position summary bounds contextual invocation indexing.
+    class Replay<T>(
+        val exact: CallbackSchedule<T>,
+        val iteration: CallbackSchedule<T>,
+        val maximum: Int,
+    ) : CallbackSchedule<T>
 }
 
 @Suppress("AvoidMutableCollections")
@@ -35,10 +42,17 @@ internal class CallbackSchedules<T : Any> {
         val origin: CallbackOrigin?,
     )
 
+    private data class ReplayKey<T>(
+        val exact: CallbackSchedule<T>,
+        val iteration: CallbackSchedule<T>,
+        val maximum: Int,
+    )
+
     private val calls = mutableMapOf<CallKey<T>, CallbackSchedule.Invoke<T>>()
     private val choices = mutableMapOf<Set<CallbackSchedule<T>>, CallbackSchedule.Choice<T>>()
     private val chains = mutableMapOf<Pair<CallbackSchedule<T>, CallbackSchedule<T>>, CallbackSchedule.Chain<T>>()
-    private val repeats = mutableMapOf<CallbackSchedule<T>, CallbackSchedule.Repeat<T>>()
+    private val repeats = mutableMapOf<Pair<CallbackSchedule<T>, Int?>, CallbackSchedule.Repeat<T>>()
+    private val replays = mutableMapOf<ReplayKey<T>, CallbackSchedule.Replay<T>>()
 
     fun invoke(
         body: T,
@@ -77,11 +91,34 @@ internal class CallbackSchedules<T : Any> {
             CallbackSchedule.Skip
         }
         is CallbackSchedule.Repeat -> {
-            iteration
+            if (iteration.maximum == null) iteration else internRepeat(iteration, maximum = null)
         }
-        is CallbackSchedule.Invoke, is CallbackSchedule.Choice, is CallbackSchedule.Chain -> {
-            repeats.getOrPut(iteration) { CallbackSchedule.Repeat(iteration) }
+        is CallbackSchedule.Invoke, is CallbackSchedule.Choice, is CallbackSchedule.Chain,
+        is CallbackSchedule.Replay,
+        -> {
+            internRepeat(iteration, maximum = null)
         }
+    }
+
+    fun boundedRepeat(iteration: CallbackSchedule<T>, maximum: Int): CallbackSchedule<T> = when {
+        maximum == 0 || iteration == CallbackSchedule.Skip || iteration == CallbackSchedule.Pending -> {
+            CallbackSchedule.Skip
+        }
+        maximum == 1 -> {
+            choice(listOf(CallbackSchedule.Skip, iteration))
+        }
+        else -> {
+            internRepeat(iteration, maximum)
+        }
+    }
+
+    private fun internRepeat(iteration: CallbackSchedule<T>, maximum: Int?): CallbackSchedule.Repeat<T> =
+        repeats.getOrPut(iteration to maximum) { CallbackSchedule.Repeat(iteration, maximum) }
+
+    fun replay(exact: CallbackSchedule<T>, iteration: CallbackSchedule<T>, maximum: Int): CallbackSchedule<T> {
+        if (exact == CallbackSchedule.Skip || exact == CallbackSchedule.Pending) return exact
+        val key = ReplayKey(exact, iteration, maximum)
+        return replays.getOrPut(key) { CallbackSchedule.Replay(exact, iteration, maximum) }
     }
 
     @Suppress("NoCallbacksInFunctions")
@@ -95,6 +132,8 @@ internal class CallbackSchedules<T : Any> {
         choice = ::choice,
         chain = ::chain,
         repeat = ::repeat,
+        boundedRepeat = ::boundedRepeat,
+        replay = ::replay,
     )
 }
 
@@ -107,19 +146,85 @@ internal fun <T, R : Any> CallbackSchedule<T>.fold(
     choice: (List<R>) -> R,
     chain: (R, R) -> R,
     repeat: (R) -> R,
+    boundedRepeat: (R, Int) -> R = { iteration, maximum ->
+        iteration.foldBoundedRepeat(maximum = maximum, skip = skip, choice = choice, chain = chain)
+    },
+    replay: ((R, R, Int) -> R)? = null,
 ): R {
     val results = mutableMapOf<CallbackSchedule<T>, R>()
     val visit = DeepRecursiveFunction<CallbackSchedule<T>, R> { node ->
         results[node] ?: when (node) {
-            CallbackSchedule.Skip -> skip
-            CallbackSchedule.Pending -> pending
-            is CallbackSchedule.Invoke -> invoke(node)
-            is CallbackSchedule.Choice -> choice(node.options.map { callRecursive(it) })
-            is CallbackSchedule.Chain -> chain(callRecursive(node.before), callRecursive(node.after))
-            is CallbackSchedule.Repeat -> repeat(callRecursive(node.iteration))
+            CallbackSchedule.Skip -> {
+                skip
+            }
+            CallbackSchedule.Pending -> {
+                pending
+            }
+            is CallbackSchedule.Invoke -> {
+                invoke(node)
+            }
+            is CallbackSchedule.Choice -> {
+                choice(node.options.map { callRecursive(it) })
+            }
+            is CallbackSchedule.Chain -> {
+                chain(callRecursive(node.before), callRecursive(node.after))
+            }
+            is CallbackSchedule.Repeat -> {
+                val iteration = callRecursive(node.iteration)
+                val maximum = node.maximum
+                if (maximum == null) repeat(iteration) else boundedRepeat(iteration, maximum)
+            }
+            is CallbackSchedule.Replay -> {
+                val exact = callRecursive(node.exact)
+                replay?.invoke(exact, callRecursive(node.iteration), node.maximum) ?: exact
+            }
         }.also { results[node] = it }
     }
     return visit(this)
+}
+
+// Each factor can skip an occurrence. Doubling shares the meaning of equal-sized prefixes.
+@Suppress("AvoidVarsExceptWithDelegate")
+private fun <R> R.foldBoundedRepeat(maximum: Int, skip: R, choice: (List<R>) -> R, chain: (R, R) -> R): R {
+    var factor = choice(listOf(skip, this))
+    var result = skip
+    var remaining = maximum
+    while (remaining > 0) {
+        if (remaining % 2 != 0) result = chain(result, factor)
+        remaining /= 2
+        if (remaining > 0) factor = chain(factor, factor)
+    }
+    return result
+}
+
+@Suppress("AvoidVarsExceptWithDelegate")
+internal inline fun <R> R.repeatToFixpoint(maximum: Int?, update: (R) -> R): R {
+    var current = this
+    var remaining = maximum
+    do {
+        val next = update(current)
+        val isStable = next == current
+        current = next
+        remaining = remaining?.minus(1)
+    } while (!isStable && remaining != 0)
+    return current
+}
+
+// Exact replay schedules share subgraphs. Cache their transfer results without changing ordinary schedule evaluation.
+@Suppress("AvoidMutableCollections", "AvoidVarsExceptWithDelegate")
+internal class ReplayMemo<K, V : Any> {
+    private var isEnabled = false
+    private val values by lazy(LazyThreadSafetyMode.NONE) { mutableMapOf<K, V>() }
+
+    fun enable() {
+        isEnabled = true
+    }
+
+    operator fun get(key: K): V? = if (isEnabled) values[key] else null
+
+    fun remember(key: K, value: V) {
+        if (isEnabled) values[key] = value
+    }
 }
 
 internal fun <T> CallbackSchedule<T>.invokedBodies(): Set<T> = invocations().map { it.body }.toSet()
@@ -145,6 +250,9 @@ internal fun <T> CallbackSchedule<T>.invocations(): Set<CallbackSchedule.Invoke<
                     }
                     is CallbackSchedule.Repeat -> {
                         callRecursive(node.iteration)
+                    }
+                    is CallbackSchedule.Replay -> {
+                        callRecursive(node.exact)
                     }
                 }
             }

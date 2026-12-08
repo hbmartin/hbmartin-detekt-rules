@@ -152,15 +152,16 @@ internal class EarlierCallbackWrites(
         }
     }
 
-    @Suppress("AvoidVarsExceptWithDelegate")
     private fun apply(
         schedule: CallbackSchedule<Pseudocode>?,
         value: Reaching,
         caller: Point.After,
         fact: FlowFacts<Point, Reaching>,
     ): Reaching {
-        val evaluate = DeepRecursiveFunction<Invocation, Reaching> { (node, state, call) ->
-            when (node) {
+        val replayed = ReplayMemo<Invocation, Reaching>()
+        val evaluate = DeepRecursiveFunction<Invocation, Reaching> { invocation ->
+            val (node, state, call) = invocation
+            replayed[invocation] ?: when (node) {
                 CallbackSchedule.Skip -> {
                     state
                 }
@@ -186,16 +187,16 @@ internal class EarlierCallbackWrites(
                     val earlier = callRecursive(Invocation(node.before, state, call))
                     if (earlier.isReachable) callRecursive(Invocation(node.after, earlier, call)) else BOTTOM
                 }
-                is CallbackSchedule.Repeat -> {
-                    var iteration = state
-                    do {
-                        val next = iteration.join(callRecursive(Invocation(node.iteration, iteration, call)))
-                        val isStable = next == iteration
-                        iteration = next
-                    } while (!isStable)
-                    iteration
+                is CallbackSchedule.Replay -> {
+                    replayed.enable()
+                    callRecursive(Invocation(node.exact, state, call))
                 }
-            }
+                is CallbackSchedule.Repeat -> {
+                    state.repeatToFixpoint(node.maximum) { iteration ->
+                        iteration.join(callRecursive(Invocation(node.iteration, iteration, call)))
+                    }
+                }
+            }.also { replayed.remember(invocation, it) }
         }
         return if (schedule == null || !value.isReachable) value else evaluate(Invocation(schedule, value, caller))
     }
