@@ -8,7 +8,10 @@ internal data class CallbackInput(
     val expression: KtExpression? = null,
     val additionalExpressions: Map<ValueParameterDescriptor, KtExpression> = emptyMap(),
     val possibleExpressions: Map<ValueParameterDescriptor, Set<KtExpression>> = emptyMap(),
+    val dispatchReceiver: CallbackReceiverInput? = null,
 )
+
+internal data class CallbackReceiverInput(val expressions: Set<KtExpression>, val isUnknown: Boolean)
 
 // Interned nodes compare by identity. Child references in the table's keys never trigger recursive hashing.
 @Suppress("UseDataClass")

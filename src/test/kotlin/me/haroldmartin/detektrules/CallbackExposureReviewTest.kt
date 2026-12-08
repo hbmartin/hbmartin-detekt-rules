@@ -493,6 +493,58 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
     }
 
     @Test
+    fun `keeps an unbound zip receiver distinct from its value arguments`() {
+        val foreign = List(70) { "CLASS()" }.joinToString()
+        val numbers = List(71) { "1" }.joinToString()
+        val aliases = List(70) { "this" }.joinToString()
+        val cases = linkedMapOf(
+            "zipSelf" to ("Int" to "sequenceOf(this).zip(sequenceOf(1), CLASS::step)"),
+            "zipForeign" to ("Int" to "sequenceOf(CLASS()).zip(sequenceOf(1), CLASS::step)"),
+            "zipWrongReceiver" to ("CLASS" to "sequenceOf(CLASS()).zip(sequenceOf(this), CLASS::step)"),
+            "zipWidenedSelf" to ("Int" to "sequenceOf($foreign, this).zip(sequenceOf($numbers), CLASS::step)"),
+            "zipWidenedForeign" to ("CLASS" to "sequenceOf($foreign).zip(sequenceOf($aliases), CLASS::step)"),
+            "zipUnknown" to ("Int" to "(sequenceOf(CLASS()) + input).zip(sequenceOf(1, 2), CLASS::step)"),
+            "zipLambda" to ("Int" to "sequenceOf(this).zip(sequenceOf(1)) { self, item -> self.step(item) }"),
+        )
+        val setup = "class Registry<T, H>(var handler: T? = null, var hook: H? = null)"
+        val fixtures = cases.entries.joinToString("\n") { (callback, case) ->
+            val type = "Hook" + callback.replaceFirstChar { it.uppercase() }
+            val (parameter, expression) = case
+            val itemType = parameter.replace("CLASS", type)
+            val body = expression.replace("CLASS", type)
+            """
+            open class $type {
+                protected open fun step(item: $itemType): Int = 0
+                fun enter(input: Sequence<$type>) { $body.toList() }
+            }
+            fun example$callback() = Registry<(MutableList<Int>) -> Unit, $type>().apply {
+                hook = object : $type() {
+                    override fun step(item: $itemType): Int {
+                        handler = { $callback: MutableList<Int> -> $callback.clear() }
+                        return 0
+                    }
+                }
+            }
+            """.trimIndent()
+        }
+        val forwarded = """
+            open class ZipForwarder {
+                protected open fun perform() {}
+                private fun forward(item: ZipForwarder) { item.perform() }
+                fun enter() { sequenceOf(this).zip(sequenceOf(this), ZipForwarder::forward).toList() }
+            }
+            fun exampleForwarded() = Registry<(MutableList<Int>) -> Unit, ZipForwarder>().apply {
+                hook = object : ZipForwarder() {
+                    override fun perform() { handler = { zipForwarded: MutableList<Int> -> zipForwarded.clear() } }
+                }
+            }
+        """.trimIndent()
+        names("$setup\n$fixtures\n$forwarded") shouldBe listOf(
+            "zipSelf", "zipWidenedSelf", "zipUnknown", "zipLambda", "zipForwarded",
+        )
+    }
+
+    @Test
     fun `tracks adapted reference defaults and replaces recursive default aliases`() {
         val cases = linkedMapOf(
             "eager" to "run(this::eager)",

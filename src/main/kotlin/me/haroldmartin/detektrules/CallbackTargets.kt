@@ -83,12 +83,15 @@ internal fun ResolvedCall<*>.referenceDefaultIndexes(): List<Int> = referenceAda
 
 internal fun CallbackTarget.input(slot: Int, context: BindingContext): CallbackInput? {
     val parameter = parameter(slot, context)
+    val hasUnboundMemberReceiver = slot == 0 && hasUnboundDispatchReceiver(context)
+    return if (parameter != null || hasUnboundMemberReceiver) CallbackInput(parameter) else null
+}
+
+internal fun CallbackTarget.hasUnboundDispatchReceiver(context: BindingContext): Boolean {
     val reference = origin?.reference
     val lhs = reference?.receiverExpression?.let { context[BindingContext.DOUBLE_COLON_LHS, it] }
     val resolved = reference?.run { callableReference.getResolvedCall(context) }
-    val hasUnboundMemberReceiver = slot == 0 && lhs is DoubleColonLHS.Type &&
-        resolved?.run { resultingDescriptor.dispatchReceiverParameter } != null
-    return if (parameter != null || hasUnboundMemberReceiver) CallbackInput(parameter) else null
+    return lhs is DoubleColonLHS.Type && resolved?.run { resultingDescriptor.dispatchReceiverParameter } != null
 }
 
 internal data class CallbackTargets(val targets: Set<CallbackTarget>, val hasUnknown: Boolean) {
