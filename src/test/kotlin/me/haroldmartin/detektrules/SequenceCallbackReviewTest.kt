@@ -1594,6 +1594,114 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         return compile(fixture, collect = true).schedule.traces()
     }
 
+    @Test
+    fun `zip buffering can emit either projected member first`() {
+        val result = compile(
+            "val stage = sequenceOf(1, 2).zip(sequenceOf(7, 8)) { _, right -> right }.shuffled().take(1)",
+            collect = true,
+        )
+        result.materialized.expressions.map { it.text }.toSet() shouldBe setOf("7", "8")
+    }
+
+    @Test
+    fun `zip terminals stop at the matching pair and availability does not project a pair`() {
+        val terminals = mapOf(
+            "predicateFirst" to "first { it == 7 }",
+            "predicateLast" to "firstOrNull { it == 8 }",
+            "predicateAny" to "any { true }",
+            "iterableFirst" to "asIterable().first()",
+            "availability" to "any()",
+            "exhaustive" to "forEach { }",
+        )
+        val fixtures = terminals.entries.joinToString("\n") { (name, terminal) ->
+            """
+            fun ${name}Test() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = { _: List<Int> -> }
+                val first = sequenceOf(1).onEach {
+                    current = { ${name}Early: MutableList<Int> -> ${name}Early.clear() }
+                }
+                val last = sequenceOf(2).onEach {
+                    current = { ${name}Late: MutableList<Int> -> ${name}Late.clear() }
+                }
+                (first + last).zip(sequenceOf(7, 8)) { _, right -> right }.$terminal
+                handler = current
+            }
+            """.trimIndent()
+        }
+        names(fixtures) shouldBe listOf("predicateFirstEarly", "predicateLastLate", "predicateAnyEarly",
+            "iterableFirstEarly", "exhaustiveLate")
+    }
+
+    @Test
+    fun `uses the first running reduction element only as the seed`() {
+        val fixture = """
+            fun regular() = Registry<(MutableList<Int>) -> Unit>().apply {
+                sequenceOf(1, 2).runningReduce { acc, item ->
+                    handler = { regular: MutableList<Int> -> regular.clear() }
+                    acc + item
+                }.toList()
+            }
+            fun indexed() = Registry<(MutableList<Int>) -> Unit>().apply {
+                sequenceOf(1, 2).runningReduceIndexed { _, acc, item ->
+                    handler = { indexed: MutableList<Int> -> indexed.clear() }
+                    acc + item
+                }.toList()
+            }
+            fun singleton() = Registry<(MutableList<Int>) -> Unit>().apply {
+                sequenceOf(1).runningReduce { acc, item ->
+                    handler = { impossible: MutableList<Int> -> impossible.clear() }
+                    acc + item
+                }.toList()
+            }
+            fun empty() = Registry<(MutableList<Int>) -> Unit>().apply {
+                emptySequence<Int>().runningReduce { acc, item ->
+                    handler = { empty: MutableList<Int> -> empty.clear() }
+                    acc + item
+                }.toList()
+            }
+        """
+        names(fixture) shouldBe listOf("regular", "indexed")
+        val result = compile("val stage = sequenceOf(1).runningReduce { a, b -> a + b }.take(1)", collect = true)
+        result.materialized.expressions.map { it.text } shouldBe listOf("1")
+        val withOperation = compile(
+            """
+            fun add(acc: Int, item: Int) = acc + item
+            val stage = sequenceOf(1, 2).runningReduce(::add)
+            """,
+            collect = true,
+        )
+        val invocations = withOperation.schedule.invocations()
+        invocations.map { it.input?.expression?.text } shouldBe listOf("2")
+    }
+
+    @Test
+    fun `continues through staged appended and nested right heads after the exact check budget`() {
+        val rejected = List(4_200) { 1 }.joinToString()
+        val heads = listOf(
+            "sequenceOf(7, 8).onEach(::observe).map { it }.take(2)",
+            "sequenceOf(7) + sequenceOf(8)",
+            "sequenceOf(7, 8).zip(sequenceOf(0, 1)) { value, _ -> value }",
+        )
+        val fixture = """
+            fun accepts(value: Int) = value == 2
+            fun observe(value: Int) = Unit
+            val left = sequenceOf($rejected, 2, 2).filter(::accepts)
+        """.trimIndent()
+        val variants = heads.flatMap { right ->
+            (1..2).map { limit -> "left.zip($right) { _, value -> value }.take($limit)" }
+        }
+        val declarations = variants.mapIndexed { index, expression -> "val result$index = $expression" }
+        withSequence(fixture + "\n" + declarations.joinToString("\n")) { file, _, sequence ->
+            val results = file.declarations.filterIsInstance<KtProperty>().filter { it.name != "left" }
+            results.forEachIndexed { index, result ->
+                val values = sequence.analyzeCollection(checkNotNull(result.initializer), null)
+                val expected = if (index % 2 == 0) setOf("7") else setOf("7", "8")
+                values.materialized.expressions.map { it.text }.toSet() shouldBe expected
+                (values.peakZipProbes <= MAX_TRACKED_POSITIONS) shouldBe true
+            }
+        }
+    }
+
     private fun zipIterator(
         context: BindingContext,
         schedules: CallbackSchedules<KtFunction>,

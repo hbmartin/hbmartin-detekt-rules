@@ -11,12 +11,14 @@ import org.jetbrains.kotlin.builtins.jvm.JavaToKotlinClassMap
 import org.jetbrains.kotlin.descriptors.TypeParameterDescriptor
 import org.jetbrains.kotlin.descriptors.ValueParameterDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
+import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtClassLiteralExpression
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
+import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtIfExpression
@@ -71,6 +73,8 @@ internal class SequenceCallbacks(
 
     internal sealed interface Step {
         data class Action(val schedule: SequenceSchedule) : Step
+        data class Find(val schedule: SequenceSchedule, val predicate: Predicate) : Step
+        data class RunningReduce(val operation: Transform) : Step
         data class Preserve(
             val schedule: SequenceSchedule,
             val isFilter: Boolean,
@@ -144,6 +148,17 @@ internal class SequenceCallbacks(
         take = take,
         use = Read(use),
     ).schedule
+
+    fun consumeUntilMatch(expression: KtExpression, targets: CallbackTargets, use: KtExpression): SequenceSchedule {
+        val action = targets.schedule(schedules, context, slot = 0)
+        return compile(
+            expression = expression,
+            step = Step.Find(action, predicate(targets, inverted = false)),
+            mode = StreamIteration.EXHAUSTIVE,
+            take = null,
+            use = Read(use),
+        ).schedule
+    }
 
     fun collectedValues(
         expression: KtExpression,
@@ -276,6 +291,7 @@ internal class SequenceCallbacks(
         val requests: Int,
         val producerPlans: Int = 0,
         val peakZipProbes: Int = 0,
+        val pairs: List<ZipValue> = emptyList(),
     )
 
     fun analyze(expression: KtExpression): Compilation =
@@ -552,8 +568,10 @@ internal class SequenceCallbacks(
                 val paths = (upstream as? Producer.Alternatives)?.paths ?: listOf(upstream)
                 alternatives(paths.map { Producer.Buffer(it, action) })
             }
-            name in TRANSFORM || name in FLAT_MAP -> {
-                Producer.Stage(upstream, mapper(targets, name))
+            name in MAPPING_STAGES -> {
+                val operation = mapper(targets, name)
+                val step = if (name in RUNNING_REDUCTIONS) Step.RunningReduce(operation) else operation
+                Producer.Stage(upstream, step)
             }
             name in GROUPING -> {
                 grouped(call, upstream, targets)
@@ -691,10 +709,13 @@ internal class SequenceCallbacks(
     }
 }
 
-internal fun Step.Predicate.accepts(value: KtExpression?, context: BindingContext): Boolean? =
-    results.map { it.matches(value, context) }.distinct().singleOrNull()?.let { it != isInverted }
+internal fun Step.Predicate.accepts(
+    value: KtExpression?,
+    context: BindingContext,
+    pair: List<ZipValue> = emptyList(),
+): Boolean? = results.map { it.matches(value, context, pair) }.distinct().singleOrNull()?.let { it != isInverted }
 
-private fun PredicateResult.matches(value: KtExpression?, context: BindingContext): Boolean? {
+private fun PredicateResult.matches(value: KtExpression?, context: BindingContext, pair: List<ZipValue>): Boolean? {
     val isConstant = expression.sequenceKey(context)?.value as? Boolean
     val parameter = input
     if (isConstant != null || parameter == null) return isConstant
@@ -703,7 +724,43 @@ private fun PredicateResult.matches(value: KtExpression?, context: BindingContex
         value?.sequenceKey(context)?.value as? Boolean
     } else {
         value?.integerValue(context)?.let { expression.compareElement(parameter, it, context) }
+            ?: pairMatch(parameter, context, pair)
     }
+}
+
+private fun PredicateResult.pairMatch(
+    parameter: VariableDescriptor,
+    context: BindingContext,
+    pair: List<ZipValue>,
+): Boolean? {
+    val comparison = (expression as? KtBinaryExpression)?.takeIf { pair.isNotEmpty() } ?: return null
+    val left = comparison.left.pairInteger(parameter, context, pair)
+    val right = comparison.right.pairInteger(parameter, context, pair)
+    return when {
+        left == null || right == null -> null
+        comparison.operationToken == KtTokens.EQEQ -> left == right
+        comparison.operationToken == KtTokens.EXCLEQ -> left != right
+        else -> null
+    }
+}
+
+private fun KtExpression?.pairInteger(
+    parameter: VariableDescriptor,
+    context: BindingContext,
+    pair: List<ZipValue>,
+): Int? {
+    val operand = KtPsiUtil.deparenthesize(this)
+    val access = operand as? KtDotQualifiedExpression ?: return operand?.integerValue(context)
+    val receiver = access.receiverExpression as? KtNameReferenceExpression
+    val selector = access.selectorExpression as? KtNameReferenceExpression
+    val property = selector?.referencedVariable(context)?.run { fqNameSafe.asString() }
+    val position = when (property) {
+        "kotlin.Pair.first" -> 0
+        "kotlin.Pair.second" -> 1
+        else -> null
+    }
+    return position?.let { pair.getOrNull(it)?.expression?.integerValue(context) }
+        .takeIf { receiver?.referencedVariable(context)?.original == parameter.original }
 }
 
 private fun destinationOrder(step: Step, order: List<KtExpression>, context: BindingContext): List<KtExpression>? {
@@ -713,7 +770,7 @@ private fun destinationOrder(step: Step, order: List<KtExpression>, context: Bin
             is Step.FilterType -> selected(step.accepts(value, context), value)
             is Step.Predicate -> selected(step.accepts(value, context), value)
             is Step.Action, Step.Collect, is Step.Distinct, Step.Flatten, is Step.Group, is Step.Minus,
-            is Step.Preserve, is Step.Take, Step.WithIndex, is Step.ZipTransform,
+            is Step.Preserve, is Step.Take, Step.WithIndex, is Step.ZipTransform, is Step.Find, is Step.RunningReduce,
             -> Output.Unknown
         }
     }
@@ -867,7 +924,7 @@ private fun KotlinType.arrayComponentMatches(target: KotlinType): Boolean? {
     }
 }
 
-internal enum class StreamIteration { SINGLE, LOOP, MAY_STOP, EXHAUSTIVE }
+internal enum class StreamIteration { CHECK_ONLY, SINGLE, LOOP, MAY_STOP, EXHAUSTIVE }
 
 internal data class MaterializedSequenceValues(
     val expressions: Set<KtExpression>,
@@ -900,7 +957,7 @@ internal fun Producer.hasEquivalentPositions(context: BindingContext): Boolean {
 private fun Step.preservesValues(): Boolean = when (this) {
     is Step.Take, is Step.Preserve, is Step.Distinct, is Step.Minus, is Step.Predicate, is Step.FilterType -> true
     is Step.Action, is Step.Transform, is Step.Group, Step.Flatten, Step.WithIndex,
-    is Step.ZipTransform, Step.Collect,
+    is Step.ZipTransform, Step.Collect, is Step.Find, is Step.RunningReduce,
     -> false
 }
 
@@ -1049,6 +1106,8 @@ private val BUFFERED = sequenceNames(
     "shuffled",
 )
 private val GROUPING = sequenceNames("chunked", "windowed", "zipWithNext")
+private val RUNNING_REDUCTIONS = sequenceNames("runningReduce", "runningReduceIndexed")
+private val MAPPING_STAGES = TRANSFORM + FLAT_MAP + RUNNING_REDUCTIONS
 private const val SEQUENCE_MINUS = "kotlin.sequences.minus"
 private val MINUS_OPERANDS = setOf(SEQUENCE, ARRAY_TYPE, "kotlin.collections.Iterable")
 private val PREDICATE_FILTERS = sequenceNames("filter", "filterNot", "filterIndexed")

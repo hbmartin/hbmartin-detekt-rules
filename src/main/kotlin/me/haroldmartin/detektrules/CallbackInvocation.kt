@@ -278,44 +278,50 @@ internal class CallbackSources(
         element: KtElement,
         ignoredArguments: Set<KtExpression> = emptySet(),
     ): CallbackSchedule<KtFunction> {
-        val use = element as? KtExpression
         val range = call.loopConsumption(element, bindingContext)
+        val stages = if (range != null) {
+            sequences.consume(range, CallbackSchedule.Skip, range.loopIteration())
+        } else {
+            terminalSchedule(call, element as? KtExpression, call.argumentTargets(ignoredArguments))
+        }
+        return schedules.chain(directSchedule(call), stages)
+    }
+
+    private fun terminalSchedule(
+        call: ResolvedCall<*>,
+        use: KtExpression?,
+        callbacks: CallbackTargets,
+    ): SequenceSchedule {
         val consumed = call.consumedStreams(bindingContext)
-        val mode = if (call.isExhaustiveSequenceConsumption) StreamIteration.EXHAUSTIVE else StreamIteration.MAY_STOP
-        val perElement = consumed.singleOrNull()?.takeIf { call.callbackName in PER_ELEMENT_TERMINALS }
-        val callbacks = call.argumentTargets(ignoredArguments)
-        val slot = perElement?.let { call.callbackName.substringAfterLast('.').elementSlot() }
-        val body = callbacks.schedule(schedules, bindingContext, slot)
-        val arguments = argumentSchedule(call, body)
-        val stages = when {
-            range != null -> {
-                sequences.consume(range, CallbackSchedule.Skip, range.loopIteration())
+        val input = consumed.singleOrNull()
+        val name = call.callbackName
+        val hasArguments = call.resultingDescriptor.valueParameters.isNotEmpty()
+        val mode = call.streamIteration()
+        return when {
+            input != null && name in SEARCH_TERMINALS && hasArguments -> {
+                sequences.consumeUntilMatch(input, callbacks, use ?: input)
             }
-            perElement != null -> {
-                sequences.consume(
-                    expression = perElement,
-                    action = body,
-                    mode = mode,
-                    use = use ?: perElement,
-                )
+            input != null && name in PER_ELEMENT_TERMINALS -> {
+                val slot = name.substringAfterLast('.').elementSlot()
+                val body = callbacks.schedule(schedules, bindingContext, slot)
+                sequences.consume(expression = input, action = body, mode = mode, use = use ?: input)
             }
             else -> {
-                val isFirstElementTerminal = call.callbackName in FIRST_SEQUENCE_TERMINALS &&
-                    call.resultingDescriptor.valueParameters.isEmpty()
-                val limit = if (isFirstElementTerminal) 1 else call.takeLimit(bindingContext)
-                val upstream = consumed.map { input ->
+                val limit = if (name in FIRST_ELEMENT_TERMINALS && !hasArguments) 1 else call.takeLimit(bindingContext)
+                val upstream = consumed.map { source ->
                     sequences.consume(
-                        expression = input,
+                        expression = source,
                         action = CallbackSchedule.Skip,
                         mode = mode,
                         take = limit,
-                        use = use ?: input,
+                        use = use ?: source,
                     )
                 }
+                val body = callbacks.schedule(schedules, bindingContext)
+                val arguments = argumentSchedule(call, body)
                 schedules.chain(upstream.reduceOrNull(schedules::chain) ?: CallbackSchedule.Skip, arguments)
             }
         }
-        return schedules.chain(directSchedule(call), stages)
     }
 
     private fun argumentSchedule(
@@ -679,7 +685,16 @@ internal fun String.elementSlot(): Int = when (this) {
     else -> 0
 }
 
-private val FIRST_SEQUENCE_TERMINALS = setOf("kotlin.sequences.first", "kotlin.sequences.firstOrNull")
+private val FIRST_ELEMENT_TERMINALS = setOf("first", "firstOrNull")
+    .flatMap { listOf("kotlin.sequences.$it", "kotlin.collections.$it") }
+    .toSet()
+private val ANY_TERMINALS = setOf("kotlin.sequences.any", "kotlin.collections.any")
+private val SEARCH_TERMINALS = FIRST_ELEMENT_TERMINALS + ANY_TERMINALS
+private fun ResolvedCall<*>.streamIteration(): StreamIteration = when {
+    callbackName in ANY_TERMINALS && resultingDescriptor.valueParameters.isEmpty() -> StreamIteration.CHECK_ONLY
+    isExhaustiveSequenceConsumption -> StreamIteration.EXHAUSTIVE
+    else -> StreamIteration.MAY_STOP
+}
 
 private val PER_ELEMENT_TERMINALS = setOf("forEach", "forEachIndexed", "fold", "foldIndexed")
     .flatMap { listOf("kotlin.collections.$it", "kotlin.sequences.$it") }
