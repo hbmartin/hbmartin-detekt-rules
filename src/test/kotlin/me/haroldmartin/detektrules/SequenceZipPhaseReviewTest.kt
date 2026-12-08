@@ -125,6 +125,32 @@ internal class SequenceZipPhaseReviewTest(private val env: KotlinCoreEnvironment
     }
 
     @Test
+    @Timeout(45)
+    fun `bounds work for advancing take counts on large reordered zips`() {
+        listOf(4_096, Int.MAX_VALUE).forEach { count ->
+            val result = compile(
+                "unknown().take($count).zip(unknown()).shuffled().take($count).onEach(::observe)",
+            )
+            result.schedule.maximumObservations() shouldBe count.toLong()
+            (result.requests < 10_000) shouldBe true
+            (result.replayEmissions in 1..10_000) shouldBe true
+        }
+    }
+
+    @Test
+    @Timeout(45)
+    fun `summarized replay honors a small take while retaining earlier pair effects`() {
+        val count = Int.MAX_VALUE
+        val result = compile(
+            "unknown().take($count).zip(unknown()).shuffled().take($count).onEach(::before)" +
+                ".filter { kotlin.random.Random.nextBoolean() }.take(2).onEach(::observe)",
+        )
+        result.schedule.maximumObservations("before") shouldBe count.toLong()
+        result.schedule.maximumObservations() shouldBe 2L
+        (result.replayEmissions in 1..10_000) shouldBe true
+    }
+
+    @Test
     fun `keeps finite replay effects separate from the invocation index`() {
         val schedules = CallbackSchedules<String>()
         val observe = schedules.invoke("observe")
@@ -240,6 +266,7 @@ internal class SequenceZipPhaseReviewTest(private val env: KotlinCoreEnvironment
             fun upstream(item: Int) = Unit
             fun reduce(acc: Int, item: Int) = acc + item
             fun reduceIndexed(index: Int, acc: Int, item: Int) = index + acc + item
+            fun before(item: Any) = Unit
             fun observe(item: Any) = Unit
             fun unknown(): Sequence<Int> = error("opaque")
             val first = sequenceOf(1)
@@ -278,10 +305,10 @@ internal class SequenceZipPhaseReviewTest(private val env: KotlinCoreEnvironment
         repeat = { error("a finite reduction test cannot repeat a schedule") },
     )
 
-    private fun SequenceSchedule.maximumObservations(): Long = fold(
+    private fun SequenceSchedule.maximumObservations(name: String = "observe"): Long = fold(
         skip = 0L,
         pending = 0L,
-        invoke = { if (it.body.name == "observe") 1L else 0L },
+        invoke = { if (it.body.name == name) 1L else 0L },
         choice = { it.maxOrNull() ?: 0L },
         chain = { before, after ->
             if (before == Long.MAX_VALUE || after == Long.MAX_VALUE) Long.MAX_VALUE else before + after
