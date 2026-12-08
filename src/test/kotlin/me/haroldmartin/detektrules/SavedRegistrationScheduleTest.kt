@@ -49,4 +49,87 @@ internal class SavedRegistrationScheduleTest(private val env: KotlinCoreEnvironm
         }
         parameters shouldBe listOf(setOf("first"), setOf("second"))
     }
+
+    @Test
+    fun `public aliases leave aggregate saved reads open`() {
+        assertSavedAliases(
+            declarations = """
+                private val direct: Registry.() -> Unit = { writer(1) }
+                val directExport = direct
+                private val transitive: Registry.() -> Unit = { writer(2) }
+                private val intermediate = (transitive)
+                internal val indirectExport = intermediate
+                private val hidden: Registry.() -> Unit = { writer(3) }
+                private val hiddenAlias = hidden
+                fun configure() = Registry().apply {
+                    writer = { known -> println(known) }
+                    apply(direct)
+                    apply(transitive)
+                    apply(hidden)
+                }
+            """.trimIndent(),
+            expected = mapOf(
+                "writer(1)" to AliasExpectation("apply(direct)", "known", hasUnknown = true),
+                "writer(2)" to AliasExpectation("apply(transitive)", "known", hasUnknown = true),
+                "writer(3)" to AliasExpectation("apply(hidden)", "known", hasUnknown = false),
+            ),
+        )
+    }
+
+    @Test
+    fun `qualified aliases can expose a block from a private owner`() {
+        assertSavedAliases(
+            declarations = """
+                private object Exported {
+                    private val block: Registry.() -> Unit = { writer(1) }
+                    val alias = block
+                    fun configure() = Registry().apply {
+                        writer = { exportedWriter -> println(exportedWriter) }
+                        apply(alias)
+                    }
+                }
+                val publicAlias = Exported.alias
+
+                private object Hidden {
+                    private val block: Registry.() -> Unit = { writer(2) }
+                    val alias = block
+                    fun configure() = Registry().apply {
+                        writer = { hiddenWriter -> println(hiddenWriter) }
+                        apply(block)
+                    }
+                }
+            """.trimIndent(),
+            expected = mapOf(
+                "writer(1)" to AliasExpectation("apply(alias)", "exportedWriter", hasUnknown = true),
+                "writer(2)" to AliasExpectation("apply(block)", "hiddenWriter", hasUnknown = false),
+            ),
+        )
+    }
+
+    private data class AliasExpectation(val call: String, val writer: String, val hasUnknown: Boolean)
+
+    private fun assertSavedAliases(declarations: String, expected: Map<String, AliasExpectation>) {
+        val file = compileContentForTest("class Registry(var writer: (Int) -> Unit = {})\n" + declarations)
+        val context = env.getContextForPaths(listOf(file))
+        val flow = LocalControlFlow(context, env.configuration.languageVersionSettings)
+        val calls = file.collectDescendantsOfType<KtCallExpression>()
+        val sources = CallbackSources(
+            bindingContext = context,
+            schedules = CallbackSchedules(),
+            definitions = { flow.registrationRead(it)?.values },
+            hasUnknownDefinition = { flow.registrationRead(it)?.hasUnknown == true },
+        )
+        expected.forEach { (reader, expectedCall) ->
+            val (selectedCall, writer, hasUnknown) = expectedCall
+            val read = checkNotNull(calls.single { it.text == reader }.calleeExpression as? KtNameReferenceExpression)
+            val aggregate = checkNotNull(flow.registrationRead(read))
+            aggregate.hasUnknown shouldBe hasUnknown
+            aggregate.values.single().collectDescendantsOfType<KtParameter>().single().name shouldBe writer
+            sources.targets(read).hasUnknown shouldBe hasUnknown
+
+            val selected = checkNotNull(flow.registrationRead(read, calls.single { it.text == selectedCall }))
+            selected.hasUnknown shouldBe false
+            selected.values shouldBe aggregate.values
+        }
+    }
 }

@@ -13,8 +13,10 @@ import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.SubroutineEnterI
 import org.jetbrains.kotlin.config.LanguageVersionSettings
 import org.jetbrains.kotlin.contracts.description.EventOccurrencesRange
 import org.jetbrains.kotlin.descriptors.CallableDescriptor
+import org.jetbrains.kotlin.descriptors.EffectiveVisibility
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
+import org.jetbrains.kotlin.descriptors.effectiveVisibility
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtAnonymousInitializer
 import org.jetbrains.kotlin.psi.KtBinaryExpression
@@ -22,6 +24,7 @@ import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
+import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
@@ -39,6 +42,7 @@ import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
+import org.jetbrains.kotlin.resolve.descriptorUtil.overriddenTreeAsSequence
 import java.util.IdentityHashMap
 
 // Build K1's control flow only when a mutable reference or a conditional check needs it.
@@ -54,6 +58,9 @@ internal class LocalControlFlow(
 
     @Suppress("AvoidMutableCollections")
     private val savedCalls = IdentityHashMap<KtFile, Map<KtFunctionLiteral, List<KtCallExpression>>>()
+
+    @Suppress("AvoidMutableCollections")
+    private val exportedSavedBlocks = IdentityHashMap<KtFile, Set<KtFunctionLiteral>>()
 
     fun reachingWrites(reference: KtNameReferenceExpression, variable: VariableDescriptor): Set<KtExpression> =
         referenceWrites.getOrPut(reference) {
@@ -91,14 +98,20 @@ internal class LocalControlFlow(
         }[receiver].orEmpty()
         val values = calls.take(MAX_REGISTRATION_RECEIVER_CONTEXTS)
             .mapNotNull { bodyFor(it)?.registrationRead(read, it) }
-        val property = receiver.parent?.parent as? KtProperty
-        val isExposed = property != null && !property.isLocal && !property.hasModifier(KtTokens.PRIVATE_KEYWORD)
         return values.takeIf { it.isNotEmpty() }?.let { reads ->
             RegistrationRead(
                 values = reads.flatMap { it.values }.toSet(),
-                hasUnknown = isExposed || reads.size != calls.size || reads.any { it.hasUnknown },
+                hasUnknown = reads.size != calls.size || reads.any { it.hasUnknown } || isExported(receiver),
             )
         }
+    }
+
+    private fun isExported(receiver: KtFunctionLiteral): Boolean {
+        val property = receiver.parent?.parent as? KtProperty
+        val isPublicInitializer = property != null &&
+            !property.isLocal && !property.hasModifier(KtTokens.PRIVATE_KEYWORD)
+        val file = receiver.containingKtFile
+        return isPublicInitializer || receiver in exportedSavedBlocks.getOrPut(file) { file.exportedBlocks(context) }
     }
 
     fun evaluatesBefore(check: KtElement, use: KtElement, elvis: KtBinaryExpression): Boolean =
@@ -330,3 +343,37 @@ internal fun ResolvedCall<*>.savedReceiverBlock(context: BindingContext): KtFunc
     val block = KtPsiUtil.deparenthesize(value?.stableOrigin(context)) as? KtLambdaExpression
     return block?.functionLiteral
 }
+
+// Start at visible properties and visit each initializer once, including private aliases on the way to the block.
+private fun KtFile.exportedBlocks(context: BindingContext): Set<KtFunctionLiteral> {
+    val initializers = collectDescendantsOfType<KtProperty>()
+        .filter { it.getter == null && it.isVisibleAlias(context) }
+        .mapNotNull { it.initializer }
+    val origins = buildSet {
+        val visit = DeepRecursiveFunction<KtExpression, Unit> { initializer ->
+            val value = KtPsiUtil.deparenthesize(initializer) ?: initializer
+            if (add(value)) value.aliasInitializer(context)?.let { callRecursive(it) }
+        }
+        initializers.forEach { visit(it) }
+    }
+    return origins.filterIsInstance<KtLambdaExpression>().map { it.functionLiteral }.toSet()
+}
+
+private fun KtExpression.aliasInitializer(context: BindingContext): KtExpression? {
+    val value = KtPsiUtil.deparenthesize(this)
+    val reference = if (value is KtDotQualifiedExpression) value.selectorExpression else value
+    return reference?.stableInitializer(context)
+}
+
+private fun KtProperty.isVisibleAlias(context: BindingContext): Boolean {
+    val descriptor = context[BindingContext.DECLARATION_TO_DESCRIPTOR, this] as? PropertyDescriptor ?: return false
+    return descriptor.overriddenTreeAsSequence(useOriginal = false).filterIsInstance<PropertyDescriptor>()
+        .any { it.effectiveVisibility() !in PRIVATE_ALIAS_VISIBILITIES }
+}
+
+private val PRIVATE_ALIAS_VISIBILITIES = setOf(
+    EffectiveVisibility.PrivateInClass,
+    EffectiveVisibility.PrivateInFile,
+    EffectiveVisibility.Local,
+    EffectiveVisibility.Unknown,
+)
