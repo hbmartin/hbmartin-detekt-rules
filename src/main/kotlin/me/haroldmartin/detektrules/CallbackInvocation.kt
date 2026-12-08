@@ -117,7 +117,7 @@ internal fun ResolvedCall<*>.destinationInput(context: BindingContext): KtExpres
 
 private const val MAX_HOOK_ORIGIN_LOOKUPS = 256
 
-private val IMPLICIT_RECEIVER_SCOPES = setOf("kotlin.apply", "kotlin.run")
+internal val IMPLICIT_RECEIVER_SCOPES = setOf("kotlin.apply", "kotlin.run", "kotlin.runCatching")
 
 // A missing definition model means some target is unknown. An empty reaching set can still grow as calls resolve.
 @Suppress("TooManyFunctions")
@@ -278,8 +278,7 @@ internal class CallbackSources(
         val callbacks = call.argumentTargets(ignoredArguments)
         val slot = perElement?.let { call.callbackName.substringAfterLast('.').elementSlot() }
         val body = callbacks.schedule(schedules, bindingContext, slot)
-        val optional = schedules.choice(listOf(CallbackSchedule.Skip, body))
-        val arguments = if (call.canRepeatCallback(bindingContext)) schedules.repeat(optional) else optional
+        val arguments = argumentSchedule(call, body)
         val stages = when {
             range != null -> {
                 sequences.consume(range, CallbackSchedule.Skip, range.loopIteration())
@@ -309,6 +308,15 @@ internal class CallbackSources(
             }
         }
         return schedules.chain(directSchedule(call), stages)
+    }
+
+    private fun argumentSchedule(
+        call: ResolvedCall<*>,
+        body: CallbackSchedule<KtFunction>,
+    ): CallbackSchedule<KtFunction> {
+        if (call.callbackName in EXACT_SCOPE_CALLS) return body
+        val optional = schedules.choice(listOf(CallbackSchedule.Skip, body))
+        return if (call.canRepeatCallback(bindingContext)) schedules.repeat(optional) else optional
     }
 
     fun iteration(range: KtExpression): CallbackSchedule<KtFunction> =
@@ -586,6 +594,7 @@ private val SYNCHRONOUS_CALLS = setOf(
     "kotlin.Array.<init>", "kotlin.also", "kotlin.apply", "kotlin.let", REPEAT, "kotlin.run",
     "kotlin.runCatching", "kotlin.synchronized", "kotlin.with",
 )
+internal val EXACT_SCOPE_CALLS = IMPLICIT_RECEIVER_SCOPES + setOf("kotlin.also", "kotlin.let", "kotlin.with")
 private val SINGLE_INVOCATION_CALLS = setOf(
     "kotlin.collections.elementAtOrElse",
     "kotlin.collections.getOrElse",
