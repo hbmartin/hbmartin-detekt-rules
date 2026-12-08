@@ -295,6 +295,7 @@ internal class SequenceCallbacks(
         val producerPlans: Int = 0,
         val peakZipProbes: Int = 0,
         val pairs: List<ZipValue> = emptyList(),
+        val replayEmissions: Int = 0,
     )
 
     fun analyze(expression: KtExpression): Compilation =

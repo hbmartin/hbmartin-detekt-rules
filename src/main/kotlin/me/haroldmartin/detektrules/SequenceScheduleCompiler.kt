@@ -28,6 +28,7 @@ private data class Demand(
     val removed: Set<Consumer> = emptySet(),
     val mayHaveRemoved: Set<Consumer> = emptySet(),
     val reductionSeeds: Map<Consumer, Boolean> = emptyMap(),
+    val replayWidened: Set<Consumer> = emptySet(),
 ) {
     val isSatisfied get() = exhausted.isNotEmpty()
 }
@@ -123,7 +124,12 @@ private sealed interface Request {
         val demand: Demand,
     ) : Request
 
-    data class Replay(val request: Repeated, val count: Int, val steps: ReplaySteps?) : Request
+    data class Replay(
+        val request: Repeated,
+        val count: Int,
+        val steps: ReplaySteps?,
+        val isSummarized: Boolean = false,
+    ) : Request
 
     data class RepeatFrontier(val request: Repeated, val live: Paths, val finished: Paths) : Request
 
@@ -141,14 +147,27 @@ private sealed interface Request {
 }
 
 @Suppress("AvoidMutableCollections")
-private class ReplaySteps {
+private class ReplaySteps(private val hasBudget: Boolean) {
     val iterations = linkedSetOf<SequenceSchedule>()
+
+    @Suppress("AvoidVarsExceptWithDelegate")
+    private var remainingExact = MAX_EXACT_REPLAY_EMISSIONS
+
+    fun spend(count: Int): Boolean {
+        if (!hasBudget) return true
+        val isAvailable = count <= remainingExact
+        remainingExact = if (isAvailable) remainingExact - count else 0
+        return isAvailable
+    }
 }
+
+private fun Request.Replay.spend(count: Int): Boolean = isSummarized || steps?.spend(count) != false
 
 // Paths with the same demand share future iteration.
 private typealias Paths = Map<Demand, SequenceSchedule>
 
 private const val MAX_EXACT_UNKNOWN_COUNT = 32
+private const val MAX_EXACT_REPLAY_EMISSIONS = 1_024
 private const val UNKNOWN_REMAINING = -1
 private const val MAX_DEMAND_STATES = 64
 
@@ -180,6 +199,9 @@ internal class SequenceScheduleCompiler private constructor(
     private var requests = 0
 
     @Suppress("AvoidVarsExceptWithDelegate")
+    private var replayEmissions = 0
+
+    @Suppress("AvoidVarsExceptWithDelegate")
     private var peakZipProbes = 0
 
     constructor(
@@ -209,6 +231,7 @@ internal class SequenceScheduleCompiler private constructor(
             schedule = schedules.choice(checks),
             materialized = MaterializedSequenceValues(emptySet(), hasUnresolvedInput = false),
             requests = requests + iterator.requests,
+            replayEmissions = replayEmissions,
             peakZipProbes = maxOf(peakZipProbes, iterator.peakProbes),
         )
     }
@@ -249,6 +272,7 @@ internal class SequenceScheduleCompiler private constructor(
             schedule = schedules.choice(result.values),
             materialized = materialized,
             requests = requests,
+            replayEmissions = replayEmissions,
             peakZipProbes = peakZipProbes,
             pairs = collectedPairs?.values().orEmpty(),
         )
@@ -671,6 +695,7 @@ internal class SequenceScheduleCompiler private constructor(
                     collectedPairs = PairCollector().takeIf { producer is Producer.Zipped && !effects },
                 ).compile(bounded, Step.Collect, StreamIteration.EXHAUSTIVE)
                 requests += summary.requests
+                replayEmissions += summary.replayEmissions
                 peakZipProbes = maxOf(peakZipProbes, summary.peakZipProbes)
                 if (before == zipSummaries.cutoffs) zipSummaries.completed[key] = summary else cutoffs++
                 summary
@@ -789,7 +814,11 @@ internal class SequenceScheduleCompiler private constructor(
         request: Request.Repeated,
         maximum: Int,
     ): Paths {
-        val steps = if (maximum > MAX_EXACT_UNKNOWN_COUNT) ReplaySteps() else null
+        val steps = if (maximum > MAX_EXACT_UNKNOWN_COUNT) {
+            ReplaySteps(hasBudget = maximum > MAX_TRACKED_POSITIONS)
+        } else {
+            null
+        }
         val paths = callRecursive(Request.Replay(request, maximum, steps))
         if (steps == null) return paths
         val one = schedules.choice(steps.iterations)
@@ -811,8 +840,22 @@ internal class SequenceScheduleCompiler private constructor(
     private suspend fun DeepRecursiveScope<Request, Paths>.replay(request: Request.Replay): Paths {
         val (repeated, count) = request
         val demand = repeated.demand
-        if (count == 0 || demand.isSatisfied || repeated.pairs.isEmpty()) return pass(demand)
-        val one = replayEmission(repeated, request.steps)
+        return when {
+            count == 0 || demand.isSatisfied || repeated.pairs.isEmpty() -> {
+                pass(demand)
+            }
+            !request.spend(1) -> {
+                summarizeReplay(request)
+            }
+            else -> {
+                replaySegment(request, replayEmission(repeated, request.steps))
+            }
+        }
+    }
+
+    private suspend fun DeepRecursiveScope<Request, Paths>.replaySegment(request: Request.Replay, one: Paths): Paths {
+        val (repeated, count) = request
+        val demand = repeated.demand
         return when {
             one.keys.all { it == demand } -> {
                 val stationary = one[demand] ?: CallbackSchedule.Skip
@@ -840,8 +883,11 @@ internal class SequenceScheduleCompiler private constructor(
     ): Paths {
         val (repeated, count, steps) = request
         var frontier = merge(listOf(pass(repeated.demand), first), joinUnorderedWindows = true)
-        repeat(count - 1) {
-            val advanced = frontier.filterKeys { demand -> !demand.isSatisfied }.map { (demand, before) ->
+        for (position in 1 until count) {
+            val live = frontier.filterKeys { demand -> !demand.isSatisfied }
+            if (live.isEmpty()) break
+            if (!request.spend(live.size)) return summarizeReplayFrontier(request, frontier, count - position)
+            val advanced = live.map { (demand, before) ->
                 replayEmission(repeated.copy(demand = demand), steps).prepend(before)
             }
             frontier = merge(listOf(frontier) + advanced, joinUnorderedWindows = true)
@@ -849,10 +895,42 @@ internal class SequenceScheduleCompiler private constructor(
         return frontier
     }
 
+    private suspend fun DeepRecursiveScope<Request, Paths>.summarizeReplayFrontier(
+        request: Request.Replay,
+        frontier: Paths,
+        remaining: Int,
+    ): Paths {
+        val paths = frontier.map { (demand, before) ->
+            if (demand.isSatisfied) {
+                mapOf(demand to before)
+            } else {
+                val tail = request.copy(request = request.request.copy(demand = demand), count = remaining)
+                summarizeReplay(tail).prepend(before)
+            }
+        }
+        return merge(paths, joinUnorderedWindows = true)
+    }
+
+    // Keep the raw position count. Canonicalize large downstream counters so equal
+    // halves share work, with a possible stop only on a pair that reaches the cap.
+    private suspend fun DeepRecursiveScope<Request, Paths>.summarizeReplay(request: Request.Replay): Paths {
+        val repeated = request.request
+        val demand = repeated.demand
+        val large = demand.largeRemaining()
+        val widened = demand.copy(
+            remaining = demand.remaining + large.mapValues { Remaining.exact(UNKNOWN_REMAINING) },
+            replayWidened = demand.replayWidened + large.keys,
+        )
+        val summarized = request.copy(request = repeated.copy(demand = widened), isSummarized = true)
+        val paths = callRecursive(summarized)
+        return merge(paths.map { (after, schedule) -> mapOf(after.restoreReplayCounts(large) to schedule) })
+    }
+
     private suspend fun DeepRecursiveScope<Request, Paths>.replayEmission(
         request: Request.Repeated,
         steps: ReplaySteps?,
     ): Paths {
+        replayEmissions++
         val paths = repeatedEmissions(request)
         steps?.run { iterations.add(schedules.choice(paths.values)) }
         return paths
@@ -860,10 +938,7 @@ internal class SequenceScheduleCompiler private constructor(
 
     private suspend fun DeepRecursiveScope<Request, Paths>.repeat(request: Request.Repeated): Paths {
         val demand = request.demand
-        val large = demand.remaining.filterValues { count ->
-            val maximum = count.maximum
-            maximum != null && maximum > MAX_EXACT_UNKNOWN_COUNT
-        }
+        val large = demand.largeRemaining()
         return when {
             large.isNotEmpty() -> {
                 widen(request, large)
@@ -1525,6 +1600,21 @@ private fun Demand.hasLargeCountSpace(): Boolean {
     return finite.size > 1 && combinations >= bound
 }
 
+private fun Demand.largeRemaining(): Map<Consumer, Remaining> =
+    remaining.filterValues { count -> count.maximum?.let { it > MAX_EXACT_UNKNOWN_COUNT } == true }
+
+private fun Demand.restoreReplayCounts(large: Map<Consumer, Remaining>): Demand = if (large.isEmpty()) {
+    this
+} else {
+    copy(
+        remaining = remaining.mapValues { (consumer, count) ->
+            val originalMaximum = large[consumer]?.maximum
+            if (originalMaximum != null && count.maximum == null) count.copy(maximum = originalMaximum) else count
+        },
+        replayWidened = replayWidened - large.keys,
+    )
+}
+
 private fun Consumer?.needsCompletion(boundary: Consumer?): Boolean =
     generateSequence(this) { it.downstream }.takeWhile { it != boundary }.any {
         it.step is Step.Group || it.step is Step.Distinct || it.step is Step.Minus || it.step is Step.RunningReduce
@@ -1539,12 +1629,18 @@ private fun Demand.limit(consumer: Consumer, count: Int): Demand = if (count == 
 private fun Demand.afterEmission(consumer: Consumer): List<Demand> {
     val left = remaining.getValue(consumer)
     val maximum = left.maximum
-    return if (maximum == null) {
-        listOf(this)
-    } else {
-        val continuing = Remaining((left.minimum - 1).coerceAtLeast(1), maximum - 1)
-        val next = copy(remaining = remaining + (consumer to continuing))
-        listOfNotNull(next.takeIf { maximum > 1 }, stop(consumer).takeIf { left.minimum <= 1 })
+    return when {
+        maximum == null && consumer in replayWidened -> {
+            listOf(this, stop(consumer))
+        }
+        maximum == null -> {
+            listOf(this)
+        }
+        else -> {
+            val continuing = Remaining((left.minimum - 1).coerceAtLeast(1), maximum - 1)
+            val next = copy(remaining = remaining + (consumer to continuing))
+            listOfNotNull(next.takeIf { maximum > 1 }, stop(consumer).takeIf { left.minimum <= 1 })
+        }
     }
 }
 
@@ -1556,7 +1652,11 @@ private fun Demand.stop(consumer: Consumer): Demand =
 // A widened stopped state guarantees that some cap in exhausted is zero. Releasing one of
 // those caps can permit progress, but only when every remaining cap also admits a positive count.
 private fun Demand.release(consumer: Consumer): List<Demand> {
-    val state = copy(remaining = remaining - consumer, exhausted = exhausted - consumer)
+    val state = copy(
+        remaining = remaining - consumer,
+        exhausted = exhausted - consumer,
+        replayWidened = replayWidened - consumer,
+    )
     return if (consumer !in exhausted || state.exhausted.isEmpty()) {
         listOf(state)
     } else {
@@ -1635,5 +1735,6 @@ private fun joinDemands(demands: List<Demand>): Demand {
         reductionSeeds = demands.flatMap { it.reductionSeeds.keys }.toSet().associateWith { consumer ->
             demands.all { it.reductionSeeds[consumer] == true }
         },
+        replayWidened = demands.flatMap { it.replayWidened }.toSet(),
     )
 }

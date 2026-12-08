@@ -54,9 +54,16 @@ internal data class RegistrationPublication(
     val site: Instruction,
     val invocation: LocalInvocation?,
     val receivers: RegistrationReceivers,
+    val isDetached: Boolean = false,
 ) {
     val input get() = invocation?.input
 }
+
+internal data class RegistrationContinuation(
+    val call: LocalInvocation,
+    val receivers: RegistrationReceivers,
+    val enclosing: LocalInvocation?,
+)
 
 internal data class RegistrationRead(val values: Set<KtExpression>, val hasUnknown: Boolean)
 
@@ -140,6 +147,7 @@ internal class CallbackRegistrations(
         val boundReceivers: RegistrationReceivers = emptyMap(),
         val startsAfter: Instruction? = null,
         val publicationCaller: LocalInvocation? = null,
+        val hasDetachedPublication: Boolean = false,
     )
     private val visibility = LocalFlowWorklist<Survival, Boolean>(false, ::survives)
     private val reaching = LocalFlowWorklist<TargetRead, WriteEffect>(UNREACHABLE, ::reachingValues)
@@ -570,6 +578,9 @@ internal class CallbackRegistrations(
             point.startsAfter != null -> {
                 UNREACHABLE
             }
+            point.hasDetachedPublication -> {
+                detachedEntry(point, sites, fact)
+            }
             point.isRelative || callers.isEmpty() && sites.isEmpty() -> {
                 PASS
             }
@@ -609,7 +620,14 @@ internal class CallbackRegistrations(
                 listOf(RegistrationPublication(site, call, receivers))
             }
         }
-        return contexts.ifEmpty { listOf(RegistrationPublication(site, null, receivers)) }
+        val detached = RegistrationPublication(
+            site = site,
+            invocation = null,
+            receivers = receivers - listOfNotNull(literal),
+            isDetached = true,
+        ).takeIf { escapes[site.owner].orEmpty().isNotEmpty() }
+        val viable = contexts + listOfNotNull(detached)
+        return viable.ifEmpty { listOf(RegistrationPublication(site, null, receivers)) }
             .filter { canPublish(it.site, it.receivers) }
     }
 
@@ -624,42 +642,124 @@ internal class CallbackRegistrations(
             input = publication.input,
             boundReceivers = publication.receivers,
             publicationCaller = publication.invocation,
+            hasDetachedPublication = publication.isDetached,
         )
         val available = before(atPublication, fact)
         return if (!available.isReachable) {
             UNREACHABLE
         } else {
-            val isRetained = slotAt(site, publication.receivers)?.owner == point.slot.owner &&
-                site.owner.correspondingElement == point.slot.owner
-            val seed = if (isRetained) {
-                val suffix = fact[atPublication.copy(instruction = site.owner.exitInstruction, startsAfter = site)]
-                fact[atPublication].followedBy(suffix)
+            val continuations = retainedContinuations(publication, point.slot.owner)
+            if (continuations != null) {
+                retainedEffect(
+                    point = atPublication,
+                    publication = publication,
+                    continuations = continuations,
+                    fact = fact,
+                )
             } else {
-                available
+                available + WriteEffect(laterWrites(publication, point.slot), false)
             }
-            seed + WriteEffect(laterWrites(publication, point.slot, isRetained), false)
         }
     }
 
-    private fun laterWrites(
+    private fun retainedContinuations(
         publication: RegistrationPublication,
-        slot: CallbackSlot,
-        isRetained: Boolean,
-    ): Set<KtExpression> {
-        val earlier = earlier(slot)
-        if (isRetained) {
-            // The slot becomes externally callable when its owning scope returns.
-            return earlier?.retainedAtExit(publication).orEmpty()
+        owner: KtFunctionLiteral,
+    ): List<RegistrationContinuation>? =
+        if (!publication.isDetached && slotAt(publication.site, publication.receivers)?.owner == owner) {
+            continuationsToOwner(
+                body = publication.site.owner,
+                selected = publication.invocation,
+                receivers = publication.receivers,
+                owner = owner,
+                depth = 0,
+            )
+        } else {
+            null
         }
+
+    // A private assignment may live in a different pseudocode body. Unresolved or deep caller chains use the
+    // conservative publication path when we cannot reach the owner through the tracked frames.
+    private fun continuationsToOwner(
+        body: Pseudocode,
+        selected: LocalInvocation?,
+        receivers: RegistrationReceivers,
+        owner: KtFunctionLiteral,
+        depth: Int,
+    ): List<RegistrationContinuation>? = when {
+        body.correspondingElement == owner -> {
+            emptyList()
+        }
+        depth >= MAX_ALIAS_STEPS -> {
+            null
+        }
+        else -> {
+            val literal = body.correspondingElement as? KtFunctionLiteral
+            val bound = literal?.let(receivers::get)
+            val call = selected ?: entries[body].orEmpty().singleOrNull { bound == null || it.site == bound.invocation }
+            val outer = receivers - listOfNotNull(literal)
+            call?.let { invocation ->
+                continuationFrom(
+                    call = invocation,
+                    receivers = outer,
+                    owner = owner,
+                    depth = depth,
+                )
+            }
+        }
+    }
+
+    private fun continuationFrom(
+        call: LocalInvocation,
+        receivers: RegistrationReceivers,
+        owner: KtFunctionLiteral,
+        depth: Int,
+    ): List<RegistrationContinuation>? {
+        val rest = continuationsToOwner(
+            body = call.site.owner,
+            selected = null,
+            receivers = receivers,
+            owner = owner,
+            depth = depth + 1,
+        ) ?: return null
+        return listOf(RegistrationContinuation(call, receivers, rest.firstOrNull()?.call)) + rest
+    }
+
+    private fun retainedEffect(
+        point: TargetRead,
+        publication: RegistrationPublication,
+        continuations: List<RegistrationContinuation>,
+        fact: FlowFacts<TargetRead, WriteEffect>,
+    ): WriteEffect {
+        val after = fact[point].followedBy(throughExit(point, fact))
+        val completed = continuations.fold(after) { incoming, continuation ->
+            val resumed = point.copy(
+                instruction = continuation.call.site,
+                input = continuation.enclosing?.input,
+                boundReceivers = continuation.receivers,
+                publicationCaller = continuation.enclosing,
+            )
+            val suffix = callEffect(continuation.call.after, resumed, fact).followedBy(throughExit(resumed, fact))
+            incoming.followedBy(suffix)
+        }
+        val pending = earlier(point.slot)?.retainedAtExit(publication, continuations).orEmpty()
+        return completed + WriteEffect(pending, false)
+    }
+
+    private fun throughExit(point: TargetRead, fact: FlowFacts<TargetRead, WriteEffect>): WriteEffect =
+        fact[point.copy(instruction = point.instruction.owner.exitInstruction, startsAfter = point.instruction)]
+
+    private fun laterWrites(publication: RegistrationPublication, slot: CallbackSlot): Set<KtExpression> {
         val (site, caller, receivers) = publication
         val next = site.localSuccessors().map {
             Later.Before(instruction = it, slot = slot, input = publication.input, boundReceivers = receivers)
         }
         val continuation = Later.Continuation(body = site.owner, slot = slot, caller = caller, receivers = receivers)
-        val facts = future.resolve(next + continuation)
-        val withinBody = facts.dropLast(1).fold(UNREACHABLE, WriteEffect::plus)
-        val later = collectWrites(withinBody, facts.lastOrNull() ?: UNREACHABLE)
-        return later.writes + earlier?.before(publication).orEmpty()
+            .takeUnless { publication.isDetached }
+        val facts = future.resolve(next + listOfNotNull(continuation))
+        val withinBody = facts.take(next.size).fold(UNREACHABLE, WriteEffect::plus)
+        val later = collectWrites(withinBody, facts.getOrNull(next.size) ?: UNREACHABLE)
+        return later.writes + earlier(slot)?.before(publication).orEmpty()
     }
 
     private fun earlier(slot: CallbackSlot): EarlierCallbackWrites? =
@@ -764,6 +864,7 @@ internal class CallbackRegistrations(
                 boundReceivers = receivers,
                 startsAfter = null,
                 publicationCaller = null,
+                hasDetachedPublication = false,
             )
             fact[exit]
         },
