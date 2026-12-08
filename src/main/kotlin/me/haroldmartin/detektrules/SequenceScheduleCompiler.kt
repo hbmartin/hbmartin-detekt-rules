@@ -849,6 +849,8 @@ internal class SequenceScheduleCompiler private constructor(
 
     // Divide the available positions into reusable segments. Even a rejected pair spends
     // one position, so its callbacks cannot repeat after the buffered input is exhausted.
+    // Without a large counter, summarizing cannot simplify anything, so an exhausted budget
+    // keeps the exact replay under the same key and reuses its memoized segments.
     private suspend fun DeepRecursiveScope<Request, Paths>.replay(request: Request.Replay): Paths {
         val (repeated, count) = request
         val demand = repeated.demand
@@ -856,7 +858,7 @@ internal class SequenceScheduleCompiler private constructor(
             count == 0 || demand.isSatisfied || repeated.pairs.isEmpty() -> {
                 pass(demand)
             }
-            !request.spend(1) -> {
+            !request.spend(1) && demand.hasLargeRemaining() -> {
                 summarizeReplay(request)
             }
             else -> {
@@ -888,6 +890,8 @@ internal class SequenceScheduleCompiler private constructor(
         }
     }
 
+    // Live states advance together in one shared frontier. Once the budget is spent, only a state
+    // with a large counter leaves it for a summarized tail; the others keep their exact replay.
     @Suppress("AvoidVarsExceptWithDelegate")
     private suspend fun DeepRecursiveScope<Request, Paths>.replayFrontier(
         request: Request.Replay,
@@ -895,33 +899,27 @@ internal class SequenceScheduleCompiler private constructor(
     ): Paths {
         val (repeated, count, steps) = request
         var frontier = merge(listOf(pass(repeated.demand), first), joinUnorderedWindows = true)
+        var tails = emptyList<Paths>()
         for (position in 1 until count) {
             val live = frontier.filterKeys { demand -> !demand.isSatisfied }
             if (live.isEmpty()) break
-            if (!request.spend(live.size)) return summarizeReplayFrontier(request, frontier, count - position)
-            val advanced = live.map { (demand, before) ->
+            val summarized = if (request.spend(live.size)) emptyMap() else live.filterKeys { it.hasLargeRemaining() }
+            tails = tails + summarized.map { (demand, before) ->
+                summarizeReplayTail(request, demand, count - position).prepend(before)
+            }
+            val advanced = (live - summarized.keys).map { (demand, before) ->
                 replayEmission(repeated.copy(demand = demand), steps).prepend(before)
             }
-            frontier = merge(listOf(frontier) + advanced, joinUnorderedWindows = true)
+            frontier = merge(listOf(frontier - summarized.keys) + advanced, joinUnorderedWindows = true)
         }
-        return frontier
+        return merge(listOf(frontier) + tails, joinUnorderedWindows = true)
     }
 
-    private suspend fun DeepRecursiveScope<Request, Paths>.summarizeReplayFrontier(
+    private suspend fun DeepRecursiveScope<Request, Paths>.summarizeReplayTail(
         request: Request.Replay,
-        frontier: Paths,
+        demand: Demand,
         remaining: Int,
-    ): Paths {
-        val paths = frontier.map { (demand, before) ->
-            if (demand.isSatisfied) {
-                mapOf(demand to before)
-            } else {
-                val tail = request.copy(request = request.request.copy(demand = demand), count = remaining)
-                summarizeReplay(tail).prepend(before)
-            }
-        }
-        return merge(paths, joinUnorderedWindows = true)
-    }
+    ): Paths = summarizeReplay(request.copy(request = request.request.copy(demand = demand), count = remaining))
 
     // Keep the raw position count. Canonicalize large downstream counters so equal
     // halves share work, with a possible stop only on a pair that reaches the cap.
@@ -1621,6 +1619,8 @@ private fun Demand.hasLargeCountSpace(): Boolean {
 
 private fun Demand.largeRemaining(): Map<Consumer, Remaining> =
     remaining.filterValues { count -> count.maximum?.let { it > MAX_EXACT_UNKNOWN_COUNT } == true }
+
+private fun Demand.hasLargeRemaining(): Boolean = largeRemaining().isNotEmpty()
 
 private fun Demand.restoreReplayCounts(large: Map<Consumer, Remaining>): Demand = if (large.isEmpty()) {
     this

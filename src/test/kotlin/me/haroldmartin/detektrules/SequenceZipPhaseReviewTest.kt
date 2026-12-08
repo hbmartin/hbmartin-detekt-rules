@@ -150,6 +150,27 @@ internal class SequenceZipPhaseReviewTest(private val env: KotlinCoreEnvironment
         (result.replayEmissions in 1..10_000) shouldBe true
     }
 
+    // Only a small take remains after the replay budget is spent, so nothing can be summarized. The exact replay
+    // keeps its memo key and one shared frontier. This bounds the cost near the exact replay, not the budget.
+    @Test
+    @Timeout(45)
+    fun `keeps exact replay shared when only a small take outlasts the budget`() {
+        mapOf(1_000 to 50_000, Int.MAX_VALUE to 28_000).forEach { (count, bound) ->
+            val result = compile(
+                "unknown().take($count).zip(unknown()).shuffled()" +
+                    ".filter { kotlin.random.Random.nextBoolean() }.take(30).onEach(::observe)",
+            )
+            result.schedule.maximumObservations() shouldBe 30L
+            (result.replayEmissions in 1..bound) shouldBe true
+        }
+        val mixed = compile(
+            "unknown().take(1000).zip(unknown()).shuffled().take(1000).onEach(::before)" +
+                ".filter { kotlin.random.Random.nextBoolean() }.take(30).onEach(::observe)",
+        )
+        mixed.schedule.maximumObservations("before") shouldBe 1_000L
+        mixed.schedule.maximumObservations() shouldBe 30L
+    }
+
     @Test
     fun `keeps finite replay effects separate from the invocation index`() {
         val schedules = CallbackSchedules<String>()
