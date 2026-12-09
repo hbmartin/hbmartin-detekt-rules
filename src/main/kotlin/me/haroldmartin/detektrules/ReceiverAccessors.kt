@@ -168,9 +168,15 @@ internal class ReceiverAccessors(private val bindingContext: BindingContext) {
         }
 
         // Function values and scope blocks are followed where this body reads them, so a call adds only what it
-        // does with the receiver.
-        private fun ResolvedCall<*>.effects(): Sequence<Effect> =
-            sequenceOf(Effect.Exposes).filter { isAccessorBody && functionValue() == null && usesReceiver() }
+        // does with the receiver. A function value given the receiver as its own `this` can do anything with it.
+        private fun ResolvedCall<*>.effects(): Sequence<Effect> {
+            val isPassed = if (functionValue() == null) {
+                isAccessorBody && usesReceiver()
+            } else {
+                extensionReceiver.isTracked()
+            }
+            return sequenceOf(Effect.Exposes).filter { isPassed }
+        }
 
         fun delegateEffects(property: KtProperty): Sequence<Effect> {
             val call = property.standardLazyDelegate(bindingContext)?.valueCall()

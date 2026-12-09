@@ -745,6 +745,9 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "setterCalled" to "val ref = ::backdoor; ref.setter.call(1)",
             "getterCalled" to "val ref = ::callsStored; ref.getter.call()",
             "getterInvoked" to "val ref = ::backdoor; ref.getter()",
+            "receiverFunctionInGetter" to "println(publishesSelf)",
+            "receiverFunctionInStored" to "callsPublishSelf()",
+            "plainFunctionInGetter" to "println(callsHarmless)",
         )
         val fixtures = cases.entries.joinToString("\n") { (name, prefix) ->
             """
@@ -780,6 +783,14 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
                         return 1
                     }
                 val callsStored: Int get() = publish()
+                val callsHarmless: Int get() = harmless()
+                private val publishSelf: Registry.() -> Unit = { escapedOuter = this }
+                val publishesSelf: Int
+                    get() {
+                        publishSelf()
+                        return 1
+                    }
+                val callsPublishSelf = { publishSelf() }
                 val callsExplicitly: Int get() = publish.invoke()
                 val returnsStored: () -> Int get() = publish
                 val publishingLazy: Int by lazy(publish)
@@ -860,6 +871,9 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "setterCalled" to published,
             "getterCalled" to published,
             "getterInvoked" to initial,
+            "receiverFunctionInGetter" to published,
+            "receiverFunctionInStored" to published,
+            "plainFunctionInGetter" to initial,
         )
     }
 
