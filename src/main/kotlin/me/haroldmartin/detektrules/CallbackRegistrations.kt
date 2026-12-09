@@ -95,6 +95,7 @@ internal class CallbackRegistrations(
 ) {
     private data class Scope(val constructor: ResolvedCall<*>?)
 
+    private val receiverAccessors = ReceiverAccessors(bindingContext)
     private val localBodies = instructions.map { it.owner.correspondingElement }.toSet()
 
     @Suppress("AvoidMutableCollections")
@@ -999,55 +1000,10 @@ internal class CallbackRegistrations(
         val isLeakedByCall = resolvedCalls.any { call ->
             val dispatch = call.dispatchReceiver?.scopeLiteral(bindingContext)?.registrationScope()
             val extension = call.extensionReceiver?.scopeLiteral(bindingContext)?.registrationScope()
-            dispatch == this || call.invokesCapturedInitializer(this) ||
-                extension == this && call.exposesScopeReceiver(seen)
+            dispatch == this || extension == this && call.exposesScopeReceiver(seen)
         }
-        val isLeakedByThis = bodyExpression?.collectDescendantsOfType<KtThisExpression>().orEmpty().any { value ->
-            val target = bindingContext[BindingContext.THIS_REFERENCE_TARGET, value.instanceReference]
-            val owner = target?.run { DescriptorToSourceUtils.descriptorToDeclaration(containingDeclaration) }
-            (owner as? KtFunctionLiteral)?.registrationScope() == this && !value.isQualifiedReceiver()
-        }
-        return isLeakedByCall || isLeakedByThis ||
-            bodyExpression?.collectDescendantsOfType<KtNameReferenceExpression>().orEmpty().any { reference ->
-                exposesViaAccessor(reference)
-            }
+        return isLeakedByCall || receiverAccessors.exposesReceiver(this)
     }
-
-    // Reading or writing a property of the receiver runs its accessors, which can publish that receiver.
-    private fun KtFunctionLiteral.exposesViaAccessor(reference: KtNameReferenceExpression): Boolean {
-        val access = reference.propertyAccess(bindingContext)
-        val property = access?.resultingDescriptor as? PropertyDescriptor
-        val owners = listOfNotNull(access?.dispatchReceiver, access?.extensionReceiver).map { receiver ->
-            receiver.scopeLiteral(bindingContext)?.registrationScope()
-        }
-        return property != null && this in owners &&
-            reference.usedAccessors(property).any { it.mayExposeReceiver(bindingContext) }
-    }
-
-    private fun ResolvedCall<*>.invokesCapturedInitializer(owner: KtFunctionLiteral): Boolean {
-        val scopeBlocks = if (callbackName in EXACT_SCOPE_CALLS) callbackArguments(bindingContext) else emptyList()
-        val invoked = listOfNotNull(functionValue()) + scopeBlocks
-        return invoked.any { it.capturesInitializerOf(owner) }
-    }
-
-    private fun KtExpression.capturesInitializerOf(owner: KtFunctionLiteral): Boolean =
-        generateSequence(KtPsiUtil.deparenthesize(this)) { value ->
-            KtPsiUtil.deparenthesize(value.stableInitializer(bindingContext))
-        }.take(MAX_ALIAS_STEPS).any { value ->
-            val selector = (value as? KtQualifiedExpression)?.selectorExpression ?: value
-            val reference = selector as? KtNameReferenceExpression
-            val access = reference?.propertyAccess(bindingContext)
-            val property = access?.resultingDescriptor as? PropertyDescriptor
-            val receiver = access?.dispatchReceiver?.scopeLiteral(bindingContext)?.registrationScope()
-            val initializer = reference?.stableOrigin(bindingContext)
-            property?.isVar == false && receiver == owner &&
-                (initializer !is KtLambdaExpression || initializer.capturesPropertyReceiver())
-        }
-
-    private fun KtLambdaExpression.capturesPropertyReceiver(): Boolean =
-        usesReceiver(bindingContext) || collectDescendantsOfType<KtNameReferenceExpression>().any {
-            it.propertyAccess(bindingContext)?.dispatchReceiver is ImplicitReceiver
-        }
 
     private fun ResolvedCall<*>.exposesScopeReceiver(visited: Set<KtFunctionLiteral>): Boolean {
         if (callbackName !in IMPLICIT_RECEIVER_SCOPES) return true
@@ -1097,9 +1053,9 @@ internal fun ReceiverValue.scopeLiteral(bindingContext: BindingContext): KtFunct
         DescriptorToSourceUtils.descriptorToDeclaration(declarationDescriptor) as? KtFunctionLiteral
     }
     is ExpressionReceiver -> {
-        val reference = (expression as? KtThisExpression)?.instanceReference
-        val target = reference?.let { bindingContext[BindingContext.THIS_REFERENCE_TARGET, it] }
-        target?.run { DescriptorToSourceUtils.descriptorToDeclaration(containingDeclaration) } as? KtFunctionLiteral
+        val value = KtPsiUtil.deparenthesize(expression) as? KtThisExpression
+        val owner = value?.receiverOwner(bindingContext)
+        owner?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtFunctionLiteral
     }
     else -> {
         null

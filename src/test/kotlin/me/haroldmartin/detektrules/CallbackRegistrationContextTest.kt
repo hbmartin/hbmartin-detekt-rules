@@ -710,6 +710,180 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
     }
 
     @Test
+    fun `distinguishes receiver roles and follows the uses of callable values`() {
+        val cases = linkedMapOf(
+            "invokesStored" to "println(callsStored)",
+            "invokesExplicitly" to "println(callsExplicitly)",
+            "returnsStored" to "saved = returnsStored",
+            "setterInvokesStored" to "viaSetter = 1",
+            "publishingLazy" to "println(publishingLazy)",
+            "harmlessLazy" to "println(harmlessLazy)",
+            "inPlace" to "counter += 1",
+            "writeBack" to "backdoor += 1",
+            "dispatchOnly" to "escapedHost = hostOnly",
+            "chainedDispatchOnly" to "escapedHost = hostAlias",
+            "dispatchOnlySetter" to "hostSetter = 1",
+            "extensionOnly" to "escapedOuter = registryOnly",
+            "chainedExtensionOnly" to "escapedOuter = registryAlias",
+            "virtualDispatch" to "println(wrappedVirtual)",
+            "virtualExtension" to "println(virtual)",
+            "parenthesized" to "println(parenthesized)",
+            "discardedReference" to "val unused = ::extSelf",
+            "discardedExplicitReference" to "val unused = (this@outer)::extSelf",
+            "getterReference" to "val ref = ::backdoor; ref.get()",
+            "setterReference" to "val ref = ::backdoor; ref.set(1)",
+            "retainedReference" to "val ref = ::backdoor; val alias = ref; savedReference = alias",
+        )
+        val fixtures = cases.entries.joinToString("\n") { (name, prefix) ->
+            """
+            fun $name(host: Host) = with(host) {
+                Registry().apply outer@{
+                    $prefix
+                    escaped = Registry().apply {
+                        reader = { writer(0) }
+                        this@outer.handler = { writer = { later -> println(later) } }
+                    }
+                    error("stop")
+                }
+            }
+            """.trimIndent()
+        }
+        val code = """
+            class Counter {
+                operator fun plusAssign(amount: Int) {}
+            }
+            class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                var reader: () -> Unit = {}
+                var handler: () -> Unit = {}
+                val plain: Int get() = 1
+                private val dynamicHost: Host = LeakyHost()
+                val wrappedVirtual: Int get() = with(dynamicHost) { virtual }
+                private val publish: () -> Int = { escapedOuter = this; 1 }
+                private val harmless: () -> Int = { 1 }
+                val callsStored: Int get() = publish()
+                val callsExplicitly: Int get() = publish.invoke()
+                val returnsStored: () -> Int get() = publish
+                val publishingLazy: Int by lazy(publish)
+                val harmlessLazy: Int by lazy(harmless)
+                var viaSetter: Int
+                    get() = 0
+                    set(value) { publish() }
+                var counter = Counter()
+                    set(value) {
+                        escapedOuter = this
+                        field = value
+                    }
+                var backdoor = 0
+                    get() = field
+                    set(value) {
+                        escapedOuter = this
+                        field = value
+                    }
+            }
+            open class Host {
+                val Registry.hostOnly: Host get() = this@Host
+                val Registry.hostAlias: Host get() = hostOnly
+                var Registry.hostSetter: Int
+                    get() = 0
+                    set(value) { escapedHost = this@Host }
+                val Registry.registryOnly: Registry get() = this
+                val Registry.registryAlias: Registry get() = registryOnly
+                open val Registry.virtual: Int get() = 1
+            }
+            class LeakyHost : Host() {
+                override val Registry.virtual: Int
+                    get() {
+                        escapedOuter = this
+                        return 1
+                    }
+            }
+            val Registry.extSelf: Registry get() = this
+            val Registry.parenthesized: Int get() = (this).plain
+            var escaped: Registry? = null
+            var escapedOuter: Registry? = null
+            var escapedHost: Host? = null
+            var saved: () -> Int = { 0 }
+            var savedReference: kotlin.reflect.KMutableProperty0<Int>? = null
+            $fixtures
+        """.trimIndent()
+        val initial = setOf("initial")
+        val published = setOf("initial", "later")
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "invokesStored" to published,
+            "invokesExplicitly" to published,
+            "returnsStored" to published,
+            "setterInvokesStored" to published,
+            "publishingLazy" to published,
+            "harmlessLazy" to initial,
+            "inPlace" to initial,
+            "writeBack" to published,
+            "dispatchOnly" to initial,
+            "chainedDispatchOnly" to initial,
+            "dispatchOnlySetter" to initial,
+            "extensionOnly" to published,
+            "chainedExtensionOnly" to published,
+            "virtualDispatch" to published,
+            "virtualExtension" to published,
+            "parenthesized" to initial,
+            "discardedReference" to initial,
+            "discardedExplicitReference" to initial,
+            "getterReference" to initial,
+            "setterReference" to published,
+            "retainedReference" to published,
+        )
+    }
+
+    @Test
+    fun `bounds distinct accessor visits and follows publishing edges in cycles`() {
+        val shared = (0..7).joinToString("\n") { level ->
+            val reads = List(5) { "shared${level + 1}" }.joinToString(" + ")
+            "val shared$level: Int get() = $reads"
+        }
+        val deep = (0..64).joinToString("\n") { level ->
+            "val deep$level: Int get() = deep${level + 1}"
+        }
+        val fixtures = mapOf("shared" to "shared0", "deep" to "deep0", "cycle" to "cycle0")
+            .entries.joinToString("\n") { (name, property) ->
+                """
+                fun $name() = Registry().apply outer@{
+                    println($property)
+                    escaped = Registry().apply {
+                        reader = { writer(0) }
+                        this@outer.handler = { writer = { later -> println(later) } }
+                    }
+                    error("stop")
+                }
+                """.trimIndent()
+            }
+        val code = """
+            class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                var reader: () -> Unit = {}
+                var handler: () -> Unit = {}
+                $shared
+                val shared8 = 0
+                $deep
+                val deep65 = 0
+                val cycle0: Int get() = cycle1
+                val cycle1: Int get() = if (flag) cycle0 else leaky
+                val leaky: Int
+                    get() {
+                        escapedOuter = this
+                        return 1
+                    }
+            }
+            val flag = false
+            var escaped: Registry? = null
+            var escapedOuter: Registry? = null
+            $fixtures
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "shared" to setOf("initial"),
+            "deep" to setOf("initial", "later"),
+            "cycle" to setOf("initial", "later"),
+        )
+    }
+
+    @Test
     fun `applies the publications of the call a retained reader resumes through`() {
         val code = """
             class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
