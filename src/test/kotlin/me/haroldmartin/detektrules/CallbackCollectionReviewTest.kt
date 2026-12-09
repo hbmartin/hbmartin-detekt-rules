@@ -524,6 +524,25 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
                 actions = q
                 reader = { handler = cb }
             }
+            fun clearedBare(next: () -> (() -> Unit)?) = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = {}
+                val write = { cb = { clearedBareWriter: MutableList<Int> -> clearedBareWriter.clear() } }
+                val q = mutableListOf<() -> Unit>(write)
+                q.clear()
+                q.addAll(generateSequence(next))
+                actions = q
+                reader = { handler = cb }
+            }
+            fun clearedLocal(next: () -> (() -> Unit)?) = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = {}
+                val write = { cb = { clearedLocalWriter: MutableList<Int> -> clearedLocalWriter.clear() } }
+                val q = mutableListOf<() -> Unit>(write)
+                q.clear()
+                val generated = generateSequence(next).take(1)
+                q.addAll(generated)
+                actions = q
+                reader = { handler = cb }
+            }
             fun retained(next: () -> (() -> Unit)?) = Registry<(MutableList<Int>) -> Unit>().apply {
                 var cb: (MutableList<Int>) -> Unit = {}
                 val write = { cb = { knownWriter: MutableList<Int> -> knownWriter.clear() } }
@@ -534,6 +553,37 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
             }
         """.trimIndent()
         names(code) shouldBe listOf("knownWriter")
+    }
+
+    @Test
+    fun `keeps callbacks with no recorded origin in call results and destinations`() {
+        val code = """
+            class Registry<T>(var handler: T? = null, var actions: List<() -> Unit> = emptyList())
+            fun destination() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val add = { handler = { copiedInto: MutableList<Int> -> copiedInto.clear() } }
+                fun List<() -> Unit>.copyInto(d: MutableList<() -> Unit>) { mapTo(d) { it } }
+                val q = mutableListOf<() -> Unit>()
+                listOf(add).copyInto(q)
+                actions = q
+            }
+            fun unpublishedDestination() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val add = { handler = { keptLocal: MutableList<Int> -> keptLocal.clear() } }
+                fun List<() -> Unit>.copyInto(d: MutableList<() -> Unit>) { mapTo(d) { it } }
+                val q = mutableListOf<() -> Unit>()
+                listOf(add).copyInto(q)
+            }
+            fun result() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val add = { handler = { returnedResult: MutableList<Int> -> returnedResult.clear() } }
+                fun List<() -> Unit>.firstTwo() = asSequence().take(2).toList()
+                actions = listOf(add).firstTwo()
+            }
+            fun discardedResult() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val add = { handler = { discarded: MutableList<Int> -> discarded.clear() } }
+                fun List<() -> Unit>.firstTwo() = asSequence().take(2).toList()
+                listOf(add).firstTwo()
+            }
+        """.trimIndent()
+        names(code) shouldBe listOf("copiedInto", "returnedResult")
     }
 
     @Test

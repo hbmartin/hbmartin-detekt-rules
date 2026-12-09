@@ -829,8 +829,11 @@ internal class CallbackRegistrations(
                 val unbound = escapeBodies.keys.associateWith { escapedWrites(it, slot, emptyMap()) }
                     .filterValues { it.isNotEmpty() }
                 // A body run as a saved block reaches its registry only through the receivers bound at the site.
-                val hasWrites = unbound.isNotEmpty() || slot.property in dynamicallyWritten
-                val writes = EscapedWrites(hasWrites) { site, receivers, hasPublicationTracking ->
+                val isDynamic = slot.property in dynamicallyWritten
+                val hasWrites = unbound.isNotEmpty() || isDynamic
+                // Without publication tracking, an unbound write counts only where the site can publish it.
+                val hasPublishableWrites = isDynamic || unbound.keys.any { canPublish(it) }
+                val writes = EscapedWrites(hasWrites, hasPublishableWrites) { site, receivers, hasPublicationTracking ->
                     val candidates = if (receivers.isEmpty()) {
                         unbound[site].orEmpty()
                     } else {

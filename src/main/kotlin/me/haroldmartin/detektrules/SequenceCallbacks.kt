@@ -1256,7 +1256,7 @@ private fun CollectionContents.producer(): SequenceCallbacks.Producer.Values {
 
 internal typealias SequenceSchedule = CallbackSchedule<KtFunction>
 
-internal const val GENERATE_SEQUENCE = "kotlin.sequences.generateSequence"
+private const val GENERATE_SEQUENCE = "kotlin.sequences.generateSequence"
 internal val SET_RESULT_TYPES = setOf("kotlin.collections.Set")
 private const val COLLECTION_PLUS = "kotlin.collections.plus"
 private const val SEQUENCE_ZIP = "kotlin.sequences.zip"

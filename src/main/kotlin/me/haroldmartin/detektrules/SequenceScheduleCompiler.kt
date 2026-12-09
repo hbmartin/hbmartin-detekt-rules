@@ -118,6 +118,9 @@ private sealed interface Request {
         val isUnresolvedInput: Boolean = true,
         val members: GroupMembers? = null,
         val origins: SequenceOrigins = SequenceOrigins.EMPTY,
+        // An opaque value whose origins already record its possible sources: an unknown mapper's output (see
+        // asOpaqueOutput) or a re-read of stored contents.
+        val hasRecordedSources: Boolean = false,
     ) : Request
 
     data class Finish(
@@ -657,6 +660,7 @@ internal class SequenceScheduleCompiler private constructor(
         isUnresolvedInput = value.isUnresolved,
         members = value.group().takeIf { value.nested.isNotEmpty() || value.pair.isNotEmpty() },
         origins = value.origins,
+        hasRecordedSources = value.hasRecordedSources,
     )
 
     private fun zipIterator(isExhaustive: Boolean): SequenceZipIterator = SequenceZipIterator(
@@ -1184,7 +1188,8 @@ internal class SequenceScheduleCompiler private constructor(
         unresolvedMembers.addAll(origins.unresolvedMembers)
         hasUnrecordedInputs = hasUnrecordedInputs || origins.hasUnrecordedInputs
         val isOpaque = request.value == null && !request.isUnresolvedInput
-        val isUnlocated = isOpaque && members.isEmpty() && origins.unresolvedMembers.isEmpty()
+        val isUnlocated = isOpaque && !request.hasRecordedSources && members.isEmpty() &&
+            origins.unresolvedMembers.isEmpty()
         hasUnrecordedMembers = hasUnrecordedMembers || origins.hasUnrecordedMembers || isUnlocated
         if (hasElementOrigins) {
             val retained = members + origins.unresolvedInputs + origins.unresolvedMembers
@@ -1282,8 +1287,8 @@ internal class SequenceScheduleCompiler private constructor(
         val origins = pair.pair.fold(SequenceOrigins.EMPTY) { sources, value ->
             sources + value.opaqueOutputOrigins(context, step.hasCallbackOutput)
         }
-        val unknown = ZipValue(isUnresolved = false, origins = origins) to CallbackSchedule.Skip
-        return alternatives + unknown
+        val unknown = ZipValue(isUnresolved = false, origins = origins, hasRecordedSources = true)
+        return alternatives + (unknown to CallbackSchedule.Skip)
     }
 
     private fun ZipTransformation.zipResults(pair: List<ZipValue>): List<ZipValue> = results.flatMap { result ->
@@ -1370,6 +1375,7 @@ internal class SequenceScheduleCompiler private constructor(
                 isUnresolvedInput = false,
                 members = null,
                 origins = next.recordedOrigins().asOpaqueOutput(inputs, context, step.hasCallbackOutput),
+                hasRecordedSources = true,
             )
             nullableEmission(opaque, step.isNullDropping)
         }
@@ -1642,7 +1648,11 @@ private fun Element.sourceOrigins(): SequenceOrigins =
 private fun Request.Emit.withOpaqueMembers(known: Set<KtExpression>?): Request.Emit = if (known == null) {
     this
 } else {
-    copy(members = GroupMembers(known.map { GroupMember(it) }, isExact = false), isUnresolvedInput = false)
+    copy(
+        members = GroupMembers(known.map { GroupMember(it) }, isExact = false),
+        isUnresolvedInput = false,
+        hasRecordedSources = true,
+    )
 }
 
 private fun Request.Consume.mayRepeat(): Boolean =

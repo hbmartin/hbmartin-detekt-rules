@@ -7,9 +7,11 @@ import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.psi.KtExpression
 
 // The writes that bodies published at a site can make to one value when they run later, under the receivers active at
-// that site. hasWrites is false only when no site can write the value under any receivers.
+// that site. hasWrites is false only when no site can write the value under any receivers. hasPublishableWrites is
+// false when every such write waits for publication tracking, so a query without tracking can see none of them.
 internal class EscapedWrites(
     val hasWrites: Boolean,
+    val hasPublishableWrites: Boolean = hasWrites,
     private val writes: (Instruction, RegistrationReceivers, Boolean) -> Set<KtExpression>,
 ) {
     fun writtenAt(
@@ -20,7 +22,7 @@ internal class EscapedWrites(
 
     companion object {
         fun fromMap(writes: Map<Instruction, Set<KtExpression>>): EscapedWrites =
-            EscapedWrites(writes.isNotEmpty()) { site, _, _ -> writes[site].orEmpty() }
+            EscapedWrites(hasWrites = writes.isNotEmpty()) { site, _, _ -> writes[site].orEmpty() }
     }
 }
 
@@ -186,11 +188,14 @@ internal class EarlierCallbackWrites(
         caller = enclosing,
     )
 
-    private fun reachingBefore(point: Point.After): Reaching = if (!writes.hasWrites) {
+    private fun reachingBefore(point: Point.After): Reaching = if (!point.mayReachWrites()) {
         BOTTOM
     } else {
         facts.resolve(predecessors(point)).fold(BOTTOM) { joined, next -> joined.join(next) }
     }
+
+    private fun Point.After.mayReachWrites(): Boolean =
+        if (hasPublicationTracking) writes.hasWrites else writes.hasPublishableWrites
 
     private fun evaluate(point: Point, fact: FlowFacts<Point, Reaching>): Reaching = when (point) {
         is Point.Entry -> {
