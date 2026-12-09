@@ -113,13 +113,15 @@ internal fun KtExpression.boundValue(): KtExpression? = when (this) {
     }
 }
 
+// The expression an assignment, `+=`, `++`, or `--` writes.
+internal fun KtExpression.writtenTarget(): KtExpression? = when (this) {
+    is KtBinaryExpression -> left.takeIf { operationToken in KtTokens.ALL_ASSIGNMENTS }
+    is KtUnaryExpression -> baseExpression.takeIf { operationToken in UPDATES }
+    else -> null
+}
+
 private fun KtExpression.writtenLocal(bindingContext: BindingContext): VariableDescriptor? {
-    val target = when (this) {
-        is KtBinaryExpression -> left.takeIf { operationToken in KtTokens.ALL_ASSIGNMENTS }
-        is KtUnaryExpression -> baseExpression.takeIf { operationToken in UPDATES }
-        else -> null
-    }
-    val reference = KtPsiUtil.deparenthesize(target) as? KtNameReferenceExpression
+    val reference = KtPsiUtil.deparenthesize(writtenTarget()) as? KtNameReferenceExpression
     return reference?.referencedVariable(bindingContext)?.takeIf { it.isVar && it !is PropertyDescriptor }
 }
 

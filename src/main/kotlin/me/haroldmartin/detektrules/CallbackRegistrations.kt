@@ -1008,25 +1008,20 @@ internal class CallbackRegistrations(
             (owner as? KtFunctionLiteral)?.registrationScope() == this && !value.isQualifiedReceiver()
         }
         return isLeakedByCall || isLeakedByThis ||
-            bodyExpression?.collectDescendantsOfType<KtNameReferenceExpression>().orEmpty().any { read ->
-                read.customGetterReceiver() == this
+            bodyExpression?.collectDescendantsOfType<KtNameReferenceExpression>().orEmpty().any { reference ->
+                exposesViaAccessor(reference)
             }
     }
 
-    private fun KtNameReferenceExpression.customGetterReceiver(): KtFunctionLiteral? {
-        val access = propertyAccess(bindingContext) ?: return null
-        val getter = (access.resultingDescriptor as? PropertyDescriptor)?.getter
-        return if (getter?.isDefault == false && !isSetterOnly()) {
-            access.dispatchReceiver?.scopeLiteral(bindingContext)?.registrationScope()
-        } else {
-            null
+    // Reading or writing a property of the receiver runs its accessors, which can publish that receiver.
+    private fun KtFunctionLiteral.exposesViaAccessor(reference: KtNameReferenceExpression): Boolean {
+        val access = reference.propertyAccess(bindingContext)
+        val property = access?.resultingDescriptor as? PropertyDescriptor
+        val owners = listOfNotNull(access?.dispatchReceiver, access?.extensionReceiver).map { receiver ->
+            receiver.scopeLiteral(bindingContext)?.registrationScope()
         }
-    }
-
-    private fun KtNameReferenceExpression.isSetterOnly(): Boolean {
-        val property = generateSequence<KtExpression>(this, KtExpression::outerValueWrapper).lastOrNull()
-        val assignment = property?.parent as? KtBinaryExpression
-        return assignment?.operationToken == KtTokens.EQ && assignment.left == property
+        return property != null && this in owners &&
+            reference.usedAccessors(property).any { it.mayExposeReceiver(bindingContext) }
     }
 
     private fun ResolvedCall<*>.invokesCapturedInitializer(owner: KtFunctionLiteral): Boolean {
@@ -1068,8 +1063,6 @@ internal tailrec fun KtFunctionLiteral.registrationScope(context: BindingContext
         ?.run { extensionReceiver?.scopeLiteral(context) }
     return if (outer == null || outer == this) this else outer.registrationScope(context)
 }
-
-private fun KtExpression.isQualifiedReceiver(): Boolean = (parent as? KtQualifiedExpression)?.receiverExpression == this
 
 internal fun Instruction.localSuccessors(): List<Instruction> = nextInstructions.filter { it.owner == owner }
 

@@ -1200,10 +1200,10 @@ internal class SequenceScheduleCompiler private constructor(
                 receiverReads.getOrPut(value, ::linkedSetOf).addAll(request.origins.receiverReads[value] ?: setOf(null))
             }
         }
-        if (request.value != null || request.isUnresolvedInput) {
-            values.add(request.value)
-        } else {
+        if (isOpaque) {
             hasUnknownOutput = true
+        } else {
+            values.add(request.value)
         }
     }
 
