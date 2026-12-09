@@ -16,7 +16,9 @@ import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Test
+import java.time.Duration
 
 @KotlinCoreEnvironmentTest
 internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnvironment) {
@@ -714,7 +716,8 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
         val cases = linkedMapOf(
             "invokesStored" to "println(callsStored)",
             "invokesExplicitly" to "println(callsExplicitly)",
-            "returnsStored" to "saved = returnsStored",
+            "returnsStored" to "println(returnsStored)",
+            "returnsHarmless" to "println(returnsHarmless)",
             "setterInvokesStored" to "viaSetter = 1",
             "publishingLazy" to "println(publishingLazy)",
             "harmlessLazy" to "println(harmlessLazy)",
@@ -733,6 +736,25 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "getterReference" to "val ref = ::backdoor; ref.get()",
             "setterReference" to "val ref = ::backdoor; ref.set(1)",
             "retainedReference" to "val ref = ::backdoor; val alias = ref; savedReference = alias",
+            "retainedDefaultReference" to "savedHandler = this::handler",
+            "discardedDefaultReference" to "val unused = this::handler",
+            "referenceReceiverGetter" to "val unused = leakyAny::toString",
+            "referenceReceiverStored" to "saved = publishing::invoke",
+            "referenceReceiverHarmless" to "saved = harmlessPublic::invoke",
+            "setterInvoked" to "val ref = ::backdoor; ref.setter(1)",
+            "setterInvokedExplicitly" to "val ref = ::backdoor; ref.setter.invoke(1)",
+            "setterCalled" to "val ref = ::backdoor; ref.setter.call(1)",
+            "getterCalled" to "val ref = ::callsStored; ref.getter.call()",
+            "getterInvoked" to "val ref = ::backdoor; ref.getter()",
+            "receiverFunctionInGetter" to "println(publishesSelf)",
+            "receiverFunctionInStored" to "callsPublishSelf()",
+            "plainFunctionInGetter" to "println(callsHarmless)",
+            "unaryOperator" to "+\"x\"",
+            "infixCall" to "1 on 2",
+            "indexedRead" to "println(1[0])",
+            "indexedWrite" to "1[0] = 2",
+            "operatorInGetter" to "println(viaOperator)",
+            "plainOperator" to "println(1 + 1)",
         )
         val fixtures = cases.entries.joinToString("\n") { (name, prefix) ->
             """
@@ -760,9 +782,43 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
                 val wrappedVirtual: Int get() = with(dynamicHost) { virtual }
                 private val publish: () -> Int = { escapedOuter = this; 1 }
                 private val harmless: () -> Int = { 1 }
+                val publishing: () -> Int = { escapedOuter = this; 1 }
+                val harmlessPublic: () -> Int = { 1 }
+                val leakyAny: Any
+                    get() {
+                        escapedOuter = this
+                        return 1
+                    }
                 val callsStored: Int get() = publish()
+                val callsHarmless: Int get() = harmless()
+                private val publishSelf: Registry.() -> Unit = { escapedOuter = this }
+                val publishesSelf: Int
+                    get() {
+                        publishSelf()
+                        return 1
+                    }
+                val callsPublishSelf = { publishSelf() }
+                operator fun String.unaryPlus() {
+                    escapedOuter = this@Registry
+                }
+                infix fun Int.on(other: Int) {
+                    escapedOuter = this@Registry
+                }
+                operator fun Int.get(index: Int): Int {
+                    escapedOuter = this@Registry
+                    return index
+                }
+                operator fun Int.set(index: Int, value: Int) {
+                    escapedOuter = this@Registry
+                }
+                val viaOperator: Int
+                    get() {
+                        +"x"
+                        return 1
+                    }
                 val callsExplicitly: Int get() = publish.invoke()
-                val returnsStored: () -> Int get() = publish
+                val returnsStored: Any get() = publish
+                val returnsHarmless: Any get() = harmless
                 val publishingLazy: Int by lazy(publish)
                 val harmlessLazy: Int by lazy(harmless)
                 var viaSetter: Int
@@ -804,6 +860,7 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             var escapedHost: Host? = null
             var saved: () -> Int = { 0 }
             var savedReference: kotlin.reflect.KMutableProperty0<Int>? = null
+            var savedHandler: kotlin.reflect.KMutableProperty0<() -> Unit>? = null
             $fixtures
         """.trimIndent()
         val initial = setOf("initial")
@@ -812,6 +869,7 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "invokesStored" to published,
             "invokesExplicitly" to published,
             "returnsStored" to published,
+            "returnsHarmless" to initial,
             "setterInvokesStored" to published,
             "publishingLazy" to published,
             "harmlessLazy" to initial,
@@ -830,11 +888,30 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "getterReference" to initial,
             "setterReference" to published,
             "retainedReference" to published,
+            "retainedDefaultReference" to published,
+            "discardedDefaultReference" to initial,
+            "referenceReceiverGetter" to published,
+            "referenceReceiverStored" to published,
+            "referenceReceiverHarmless" to initial,
+            "setterInvoked" to published,
+            "setterInvokedExplicitly" to published,
+            "setterCalled" to published,
+            "getterCalled" to published,
+            "getterInvoked" to initial,
+            "receiverFunctionInGetter" to published,
+            "receiverFunctionInStored" to published,
+            "plainFunctionInGetter" to initial,
+            "unaryOperator" to published,
+            "infixCall" to published,
+            "indexedRead" to published,
+            "indexedWrite" to published,
+            "operatorInGetter" to published,
+            "plainOperator" to initial,
         )
     }
 
     @Test
-    fun `bounds distinct accessor visits and follows publishing edges in cycles`() {
+    fun `bounds distinct accessor and stored function visits and follows publishing edges in cycles`() {
         val shared = (0..7).joinToString("\n") { level ->
             val reads = List(5) { "shared${level + 1}" }.joinToString(" + ")
             "val shared$level: Int get() = $reads"
@@ -842,19 +919,35 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
         val deep = (0..64).joinToString("\n") { level ->
             "val deep$level: Int get() = deep${level + 1}"
         }
-        val fixtures = mapOf("shared" to "shared0", "deep" to "deep0", "cycle" to "cycle0")
-            .entries.joinToString("\n") { (name, property) ->
-                """
-                fun $name() = Registry().apply outer@{
-                    println($property)
-                    escaped = Registry().apply {
-                        reader = { writer(0) }
-                        this@outer.handler = { writer = { later -> println(later) } }
-                    }
-                    error("stop")
+        val fanOut = (0..6).joinToString("\n") { level ->
+            val calls = List(4) { "fan${level + 1}()" }.joinToString(" + ")
+            "val fan$level: () -> Int = { $calls }"
+        }
+        val chain = (0..64).joinToString("\n") { level ->
+            "val chain$level: () -> Int = { chain${level + 1}() }"
+        }
+        val nested = List(24) { "$it.let {" }.joinToString(" ") + " println(it) " + "}".repeat(24)
+        val prefixes = mapOf(
+            "shared" to "println(shared0)",
+            "deep" to "println(deep0)",
+            "cycle" to "println(cycle0)",
+            "nestedScopes" to nested,
+            "storedFanOut" to "println(fan0())",
+            "storedDeep" to "println(chain0())",
+            "storedCycle" to "println(loop0())",
+        )
+        val fixtures = prefixes.entries.joinToString("\n") { (name, prefix) ->
+            """
+            fun $name() = Registry().apply outer@{
+                $prefix
+                escaped = Registry().apply {
+                    reader = { writer(0) }
+                    this@outer.handler = { writer = { later -> println(later) } }
                 }
-                """.trimIndent()
+                error("stop")
             }
+            """.trimIndent()
+        }
         val code = """
             class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
                 var reader: () -> Unit = {}
@@ -870,17 +963,30 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
                         escapedOuter = this
                         return 1
                     }
+                $fanOut
+                val fan7: () -> Int = { 0 }
+                $chain
+                val chain65: () -> Int = { 0 }
+                val loop0: () -> Int = { loop1() }
+                val loop1: () -> Int = { if (flag) loop0() else leakyStored() }
+                val leakyStored: () -> Int = { escapedOuter = this; 1 }
             }
             val flag = false
             var escaped: Registry? = null
             var escapedOuter: Registry? = null
             $fixtures
         """.trimIndent()
-        registrationParameters(code, "writer") shouldBe mapOf(
-            "shared" to setOf("initial"),
-            "deep" to setOf("initial", "later"),
-            "cycle" to setOf("initial", "later"),
-        )
+        assertTimeoutPreemptively(Duration.ofSeconds(10)) {
+            registrationParameters(code, "writer") shouldBe mapOf(
+                "shared" to setOf("initial"),
+                "deep" to setOf("initial", "later"),
+                "cycle" to setOf("initial", "later"),
+                "nestedScopes" to setOf("initial"),
+                "storedFanOut" to setOf("initial"),
+                "storedDeep" to setOf("initial", "later"),
+                "storedCycle" to setOf("initial", "later"),
+            )
+        }
     }
 
     @Test
@@ -989,6 +1095,68 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "elvis" to null,
             "param" to null,
             "fixed" to setOf("fromFirst"),
+        )
+    }
+
+    @Test
+    fun `leaves a registry untracked when code outside its scope rewrites a slot`() {
+        val cases = linkedMapOf(
+            "storedLambda" to "resetter()",
+            "storedViaRun" to "resetsViaRun()",
+            "storedViaCall" to "resetsViaCall()",
+            "storedViaIf" to "resetsViaIf()",
+            "storedAnonymous" to "resetsAnonymously()",
+            "getter" to "println(resetting)",
+            "reflection" to "val ref = ::writer; ref.set { reset -> println(reset) }",
+            "harmlessLambda" to "noop()",
+            "harmlessViaCall" to "noopViaCall()",
+            "plainFieldGetter" to "println(counting)",
+        )
+        val fixtures = cases.entries.joinToString("\n") { (name, step) ->
+            """
+            fun $name() = Registry().apply {
+                writer = { replaced -> println(replaced) }
+                $step
+                writer(0)
+            }
+            """.trimIndent()
+        }
+        val code = """
+            class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                var count = 0
+                val resetter = { writer = { reset -> println(reset) } }
+                val resetsViaRun: () -> Unit = run { { writer = { reset -> println(reset) } } }
+                val resetsViaCall: () -> Unit = make { { writer = { reset -> println(reset) } } }
+                val resetsViaIf: () -> Unit = if (flag) { { writer = { reset -> println(reset) } } } else { {} }
+                val resetsAnonymously = fun() { writer = { reset -> println(reset) } }
+                val resetting: Int
+                    get() {
+                        writer = { reset -> println(reset) }
+                        return 1
+                    }
+                val counting: Int
+                    get() {
+                        count += 1
+                        return count
+                    }
+                val noop = { println(1) }
+                val noopViaCall: () -> Unit = make { { println(1) } }
+            }
+            fun <T> make(block: () -> T): T = block()
+            val flag = false
+            $fixtures
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "storedLambda" to null,
+            "storedViaRun" to null,
+            "storedViaCall" to null,
+            "storedViaIf" to null,
+            "storedAnonymous" to null,
+            "getter" to null,
+            "reflection" to null,
+            "harmlessLambda" to setOf("replaced"),
+            "harmlessViaCall" to setOf("replaced"),
+            "plainFieldGetter" to setOf("replaced"),
         )
     }
 

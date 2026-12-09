@@ -222,6 +222,37 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
         names(code) shouldBe listOf("retained")
     }
 
+    @Test
+    fun `accounts for a stored function that clears a callback without publishing its receiver`() {
+        val code = """
+            class Registry<T>(var handler: T? = null, var writer: (() -> Unit)? = null) {
+                val resetter = { writer = null }
+                val published: Unit get() = resetter()
+            }
+            fun viaGetter() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = {}
+                writer = { current = { viaGetter: MutableList<Int> -> viaGetter.clear() } }
+                published
+                writer?.invoke()
+                handler = current
+            }
+            fun direct() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = {}
+                writer = { current = { direct: MutableList<Int> -> direct.clear() } }
+                resetter()
+                writer?.invoke()
+                handler = current
+            }
+            fun retained() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = {}
+                writer = { current = { retained: MutableList<Int> -> retained.clear() } }
+                writer?.invoke()
+                handler = current
+            }
+        """.trimIndent()
+        names(code) shouldBe listOf("retained")
+    }
+
     private fun names(code: String): List<String?> =
         AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true")).compileAndLintWithContext(env, code)
             .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }
