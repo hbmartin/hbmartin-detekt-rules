@@ -735,6 +735,16 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "getterReference" to "val ref = ::backdoor; ref.get()",
             "setterReference" to "val ref = ::backdoor; ref.set(1)",
             "retainedReference" to "val ref = ::backdoor; val alias = ref; savedReference = alias",
+            "retainedDefaultReference" to "savedHandler = this::handler",
+            "discardedDefaultReference" to "val unused = this::handler",
+            "referenceReceiverGetter" to "val unused = leakyAny::toString",
+            "referenceReceiverStored" to "saved = publishing::invoke",
+            "referenceReceiverHarmless" to "saved = harmlessPublic::invoke",
+            "setterInvoked" to "val ref = ::backdoor; ref.setter(1)",
+            "setterInvokedExplicitly" to "val ref = ::backdoor; ref.setter.invoke(1)",
+            "setterCalled" to "val ref = ::backdoor; ref.setter.call(1)",
+            "getterCalled" to "val ref = ::callsStored; ref.getter.call()",
+            "getterInvoked" to "val ref = ::backdoor; ref.getter()",
         )
         val fixtures = cases.entries.joinToString("\n") { (name, prefix) ->
             """
@@ -762,6 +772,13 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
                 val wrappedVirtual: Int get() = with(dynamicHost) { virtual }
                 private val publish: () -> Int = { escapedOuter = this; 1 }
                 private val harmless: () -> Int = { 1 }
+                val publishing: () -> Int = { escapedOuter = this; 1 }
+                val harmlessPublic: () -> Int = { 1 }
+                val leakyAny: Any
+                    get() {
+                        escapedOuter = this
+                        return 1
+                    }
                 val callsStored: Int get() = publish()
                 val callsExplicitly: Int get() = publish.invoke()
                 val returnsStored: () -> Int get() = publish
@@ -806,6 +823,7 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             var escapedHost: Host? = null
             var saved: () -> Int = { 0 }
             var savedReference: kotlin.reflect.KMutableProperty0<Int>? = null
+            var savedHandler: kotlin.reflect.KMutableProperty0<() -> Unit>? = null
             $fixtures
         """.trimIndent()
         val initial = setOf("initial")
@@ -832,6 +850,16 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "getterReference" to initial,
             "setterReference" to published,
             "retainedReference" to published,
+            "retainedDefaultReference" to published,
+            "discardedDefaultReference" to initial,
+            "referenceReceiverGetter" to published,
+            "referenceReceiverStored" to published,
+            "referenceReceiverHarmless" to initial,
+            "setterInvoked" to published,
+            "setterInvokedExplicitly" to published,
+            "setterCalled" to published,
+            "getterCalled" to published,
+            "getterInvoked" to initial,
         )
     }
 

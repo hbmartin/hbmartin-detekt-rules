@@ -27,6 +27,7 @@ import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 import org.jetbrains.kotlin.resolve.DescriptorUtils
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
+import org.jetbrains.kotlin.resolve.calls.model.VariableAsFunctionResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getType
 import org.jetbrains.kotlin.resolve.scopes.receivers.ExpressionReceiver
@@ -148,8 +149,9 @@ internal class ReceiverAccessors(private val bindingContext: BindingContext) {
             if (hasBareThis) {
                 yield(Effect.Exposes)
             }
+            // The callable of a reference is handled with the reference; its receiver is an ordinary read.
             val properties = body.collectDescendantsOfType<KtNameReferenceExpression> {
-                it.parent !is KtCallableReferenceExpression
+                (it.parent as? KtCallableReferenceExpression)?.callableReference != it
             }
             for (reference in properties) {
                 yieldAll(reference.accessorEffects())
@@ -259,14 +261,12 @@ internal class ReceiverAccessors(private val bindingContext: BindingContext) {
             val call = callableReference.getResolvedCall(bindingContext)?.takeUnless { lhs is DoubleColonLHS.Type }
                 ?: return emptySequence()
             val property = call.resultingDescriptor as? PropertyDescriptor
-            return if (property == null) {
+            // A kept bound reference can later run any accessor of its receiver, or hand the receiver back.
+            return if (property == null || use == Use.RETAINED) {
                 sequenceOf(Effect.Exposes).filter { call.usesReceiver() }
             } else {
-                val accessors = listOfNotNull(
-                    property.getter.takeUnless { use == Use.WRITE },
-                    property.setter.takeUnless { use == Use.READ },
-                )
-                propertyEffects(call, accessors, isModeled = false)
+                val accessor = if (use == Use.WRITE) property.setter else property.getter
+                propertyEffects(call, listOfNotNull(accessor), isModeled = false)
             }
         }
     }
@@ -288,18 +288,24 @@ private fun KtExpression.valueUse(bindingContext: BindingContext): Use? {
     }
 }
 
+// A reflective selector says which accessor of the referenced property can run; `ref.setter(v)` is named by the
+// `setter` property it invokes.
 private fun KtQualifiedExpression.receiverUse(value: KtExpression, bindingContext: BindingContext): Use? {
     if (receiverExpression != value) return Use.RETAINED
     val call = selectorExpression.getResolvedCall(bindingContext)
-    val name = call?.callbackName.orEmpty()
+    val name = ((call as? VariableAsFunctionResolvedCall)?.variableCall ?: call)?.callbackName.orEmpty()
     val isReflect = name.startsWith("kotlin.reflect.")
+    val member = name.substringAfterLast('.')
     return when {
-        isReflect && name.endsWith(".set") -> Use.WRITE
-        isReflect && name.endsWith(".get") || call?.functionValue() != null -> Use.READ
-        selectorExpression is KtCallExpression -> Use.RETAINED
+        isReflect && member in REFLECTIVE_WRITES -> Use.WRITE
+        isReflect && member in REFLECTIVE_READS || call?.functionValue() != null -> Use.READ
+        isReflect || selectorExpression is KtCallExpression -> Use.RETAINED
         else -> null
     }
 }
+
+private val REFLECTIVE_WRITES = setOf("set", "setter")
+private val REFLECTIVE_READS = setOf("call", "callBy", "get", "getter", "invoke")
 
 private const val MAX_STATES = 64
 
