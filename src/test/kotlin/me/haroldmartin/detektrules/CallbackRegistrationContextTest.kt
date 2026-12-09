@@ -16,7 +16,9 @@ import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Test
+import java.time.Duration
 
 @KotlinCoreEnvironmentTest
 internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnvironment) {
@@ -834,7 +836,7 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
     }
 
     @Test
-    fun `bounds distinct accessor visits and follows publishing edges in cycles`() {
+    fun `bounds distinct accessor and stored function visits and follows publishing edges in cycles`() {
         val shared = (0..7).joinToString("\n") { level ->
             val reads = List(5) { "shared${level + 1}" }.joinToString(" + ")
             "val shared$level: Int get() = $reads"
@@ -842,19 +844,35 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
         val deep = (0..64).joinToString("\n") { level ->
             "val deep$level: Int get() = deep${level + 1}"
         }
-        val fixtures = mapOf("shared" to "shared0", "deep" to "deep0", "cycle" to "cycle0")
-            .entries.joinToString("\n") { (name, property) ->
-                """
-                fun $name() = Registry().apply outer@{
-                    println($property)
-                    escaped = Registry().apply {
-                        reader = { writer(0) }
-                        this@outer.handler = { writer = { later -> println(later) } }
-                    }
-                    error("stop")
+        val fanOut = (0..6).joinToString("\n") { level ->
+            val calls = List(4) { "fan${level + 1}()" }.joinToString(" + ")
+            "val fan$level: () -> Int = { $calls }"
+        }
+        val chain = (0..64).joinToString("\n") { level ->
+            "val chain$level: () -> Int = { chain${level + 1}() }"
+        }
+        val nested = List(24) { "$it.let {" }.joinToString(" ") + " println(it) " + "}".repeat(24)
+        val prefixes = mapOf(
+            "shared" to "println(shared0)",
+            "deep" to "println(deep0)",
+            "cycle" to "println(cycle0)",
+            "nestedScopes" to nested,
+            "storedFanOut" to "println(fan0())",
+            "storedDeep" to "println(chain0())",
+            "storedCycle" to "println(loop0())",
+        )
+        val fixtures = prefixes.entries.joinToString("\n") { (name, prefix) ->
+            """
+            fun $name() = Registry().apply outer@{
+                $prefix
+                escaped = Registry().apply {
+                    reader = { writer(0) }
+                    this@outer.handler = { writer = { later -> println(later) } }
                 }
-                """.trimIndent()
+                error("stop")
             }
+            """.trimIndent()
+        }
         val code = """
             class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
                 var reader: () -> Unit = {}
@@ -870,17 +888,30 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
                         escapedOuter = this
                         return 1
                     }
+                $fanOut
+                val fan7: () -> Int = { 0 }
+                $chain
+                val chain65: () -> Int = { 0 }
+                val loop0: () -> Int = { loop1() }
+                val loop1: () -> Int = { if (flag) loop0() else leakyStored() }
+                val leakyStored: () -> Int = { escapedOuter = this; 1 }
             }
             val flag = false
             var escaped: Registry? = null
             var escapedOuter: Registry? = null
             $fixtures
         """.trimIndent()
-        registrationParameters(code, "writer") shouldBe mapOf(
-            "shared" to setOf("initial"),
-            "deep" to setOf("initial", "later"),
-            "cycle" to setOf("initial", "later"),
-        )
+        assertTimeoutPreemptively(Duration.ofSeconds(10)) {
+            registrationParameters(code, "writer") shouldBe mapOf(
+                "shared" to setOf("initial"),
+                "deep" to setOf("initial", "later"),
+                "cycle" to setOf("initial", "later"),
+                "nestedScopes" to setOf("initial"),
+                "storedFanOut" to setOf("initial"),
+                "storedDeep" to setOf("initial", "later"),
+                "storedCycle" to setOf("initial", "later"),
+            )
+        }
     }
 
     @Test
