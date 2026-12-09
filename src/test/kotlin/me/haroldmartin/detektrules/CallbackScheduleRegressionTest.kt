@@ -193,6 +193,31 @@ internal class CallbackScheduleRegressionTest(private val env: KotlinCoreEnviron
     }
 
     @Test
+    fun `does not treat a revisited exact alias as an unknown callback`() {
+        val code = """
+        class Registry<T>(var handler: T? = null)
+
+        fun loopAlias(flag: Boolean) = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { loopStale: MutableList<Int> -> loopStale.clear() }
+            val next = { loopNext: MutableList<Int> -> loopNext.clear() }
+            var action: () -> Unit = { cb = next }
+            for (i in 1..2) { action = if (flag) action else ({ cb = next }) }
+            action()
+            handler = cb
+        }
+        fun loopOpaque(flag: Boolean, unknown: () -> Unit) = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { opaqueStale: MutableList<Int> -> opaqueStale.clear() }
+            val next = { opaqueNext: MutableList<Int> -> opaqueNext.clear() }
+            var action: () -> Unit = { cb = next }
+            for (i in 1..2) { action = if (flag) action else unknown }
+            action()
+            handler = cb
+        }
+        """
+        names(code) shouldBe listOf("loopNext", "opaqueStale", "opaqueNext")
+    }
+
+    @Test
     fun `projects map values and resolves the effective enum entry getter`() {
         val code = """
         enum class Mode {

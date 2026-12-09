@@ -74,9 +74,12 @@ private fun GroupMember.capture(read: KtNameReferenceExpression): GroupMember {
 
 private fun GroupMember.asElement(groupOrigins: SequenceOrigins): Element {
     val value = expression
-    val source = origins ?: value?.let(groupOrigins::forValue)
-        ?: SequenceOrigins(unresolvedInputs = groupOrigins.unresolvedMembers)
-    return Element(value, isSpread = value == null, origins = source)
+    val source = origins ?: value?.let(groupOrigins::forValue) ?: SequenceOrigins(
+        unresolvedInputs = groupOrigins.unresolvedMembers,
+        hasUnrecordedInputs = groupOrigins.hasUnrecordedMembers,
+    )
+    // Each member is one element, even when its value is unknown.
+    return Element(value, isSpread = false, origins = source)
 }
 
 private data class GroupMembers(
@@ -193,6 +196,12 @@ internal class SequenceScheduleCompiler private constructor(
     private var hasUnknownOutput = false
 
     @Suppress("AvoidVarsExceptWithDelegate")
+    private var hasUnrecordedInputs = false
+
+    @Suppress("AvoidVarsExceptWithDelegate")
+    private var hasUnrecordedMembers = false
+
+    @Suppress("AvoidVarsExceptWithDelegate")
     private var cutoffs = 0
 
     @Suppress("AvoidVarsExceptWithDelegate")
@@ -263,9 +272,12 @@ internal class SequenceScheduleCompiler private constructor(
             hasUnknownOutput = hasUnknownOutput,
             nestedExpressions = nestedValues.toSet(),
             origins = SequenceOrigins(
-                unresolvedInputs.toSet(),
-                unresolvedMembers.toSet(),
-                receiverReads.filterValues { reads -> reads.any { it != null } }.mapValues { it.value.toSet() },
+                unresolvedInputs = unresolvedInputs.toSet(),
+                unresolvedMembers = unresolvedMembers.toSet(),
+                receiverReads = receiverReads.filterValues { reads -> reads.any { it != null } }
+                    .mapValues { it.value.toSet() },
+                hasUnrecordedInputs = hasUnrecordedInputs,
+                hasUnrecordedMembers = hasUnrecordedMembers,
             ),
         )
         return Compilation(
@@ -837,6 +849,8 @@ internal class SequenceScheduleCompiler private constructor(
 
     // Divide the available positions into reusable segments. Even a rejected pair spends
     // one position, so its callbacks cannot repeat after the buffered input is exhausted.
+    // Without a large counter, summarizing cannot simplify anything, so an exhausted budget
+    // keeps the exact replay under the same key and reuses its memoized segments.
     private suspend fun DeepRecursiveScope<Request, Paths>.replay(request: Request.Replay): Paths {
         val (repeated, count) = request
         val demand = repeated.demand
@@ -844,7 +858,7 @@ internal class SequenceScheduleCompiler private constructor(
             count == 0 || demand.isSatisfied || repeated.pairs.isEmpty() -> {
                 pass(demand)
             }
-            !request.spend(1) -> {
+            !request.spend(1) && demand.hasLargeRemaining() -> {
                 summarizeReplay(request)
             }
             else -> {
@@ -876,6 +890,8 @@ internal class SequenceScheduleCompiler private constructor(
         }
     }
 
+    // Live states advance together in one shared frontier. Once the budget is spent, only a state
+    // with a large counter leaves it for a summarized tail; the others keep their exact replay.
     @Suppress("AvoidVarsExceptWithDelegate")
     private suspend fun DeepRecursiveScope<Request, Paths>.replayFrontier(
         request: Request.Replay,
@@ -883,33 +899,27 @@ internal class SequenceScheduleCompiler private constructor(
     ): Paths {
         val (repeated, count, steps) = request
         var frontier = merge(listOf(pass(repeated.demand), first), joinUnorderedWindows = true)
+        var tails = emptyList<Paths>()
         for (position in 1 until count) {
             val live = frontier.filterKeys { demand -> !demand.isSatisfied }
             if (live.isEmpty()) break
-            if (!request.spend(live.size)) return summarizeReplayFrontier(request, frontier, count - position)
-            val advanced = live.map { (demand, before) ->
+            val summarized = if (request.spend(live.size)) emptyMap() else live.filterKeys { it.hasLargeRemaining() }
+            tails = tails + summarized.map { (demand, before) ->
+                summarizeReplayTail(request, demand, count - position).prepend(before)
+            }
+            val advanced = (live - summarized.keys).map { (demand, before) ->
                 replayEmission(repeated.copy(demand = demand), steps).prepend(before)
             }
-            frontier = merge(listOf(frontier) + advanced, joinUnorderedWindows = true)
+            frontier = merge(listOf(frontier - summarized.keys) + advanced, joinUnorderedWindows = true)
         }
-        return frontier
+        return merge(listOf(frontier) + tails, joinUnorderedWindows = true)
     }
 
-    private suspend fun DeepRecursiveScope<Request, Paths>.summarizeReplayFrontier(
+    private suspend fun DeepRecursiveScope<Request, Paths>.summarizeReplayTail(
         request: Request.Replay,
-        frontier: Paths,
+        demand: Demand,
         remaining: Int,
-    ): Paths {
-        val paths = frontier.map { (demand, before) ->
-            if (demand.isSatisfied) {
-                mapOf(demand to before)
-            } else {
-                val tail = request.copy(request = request.request.copy(demand = demand), count = remaining)
-                summarizeReplay(tail).prepend(before)
-            }
-        }
-        return merge(paths, joinUnorderedWindows = true)
-    }
+    ): Paths = summarizeReplay(request.copy(request = request.request.copy(demand = demand), count = remaining))
 
     // Keep the raw position count. Canonicalize large downstream counters so equal
     // halves share work, with a possible stop only on a pair that reaches the cap.
@@ -956,7 +966,7 @@ internal class SequenceScheduleCompiler private constructor(
         val candidates = request.candidates.map { callRecursive(request.emitting(it)) }
         val opaque = request.opaqueMembers?.let { members ->
             val value = request.emitting(null).withOpaqueMembers(members)
-            callRecursive(value.copy(origins = value.origins.copy(unresolvedInputs = emptySet())))
+            callRecursive(value.copy(origins = value.origins.withoutInputs()))
         }
         val pairs = request.pairs.map { callRecursive(request.emitting(null).withZipValue(it)) }
         val alternatives = candidates + pairs + listOfNotNull(opaque)
@@ -1099,7 +1109,7 @@ internal class SequenceScheduleCompiler private constructor(
 
     private fun Request.Emit.indexed(): Request.Emit {
         val group = members ?: GroupMembers(listOf(GroupMember(value)), isExact = true)
-        return withGroup(group, demand).copy(origins = origins.asMembers())
+        return withGroup(group, demand).copy(origins = recordedOrigins().asMembers())
     }
 
     private fun Request.Emit.withCapture(read: KtNameReferenceExpression): Request.Emit {
@@ -1141,8 +1151,11 @@ internal class SequenceScheduleCompiler private constructor(
         request.members?.zipValue?.takeIf { it.pair.isNotEmpty() }?.let { collectedPairs?.add(it) }
         val members = request.members?.expressions.orEmpty()
         nestedValues.addAll(members)
-        unresolvedInputs.addAll(request.origins.unresolvedInputs)
-        unresolvedMembers.addAll(request.origins.unresolvedMembers)
+        val origins = request.recordedOrigins()
+        unresolvedInputs.addAll(origins.unresolvedInputs)
+        unresolvedMembers.addAll(origins.unresolvedMembers)
+        hasUnrecordedInputs = hasUnrecordedInputs || origins.hasUnrecordedInputs
+        hasUnrecordedMembers = hasUnrecordedMembers || origins.hasUnrecordedMembers
         if (hasElementOrigins) {
             (members + listOfNotNull(request.value)).forEach { value ->
                 receiverReads.getOrPut(value, ::linkedSetOf).addAll(request.origins.receiverReads[value] ?: setOf(null))
@@ -1252,11 +1265,8 @@ internal class SequenceScheduleCompiler private constructor(
         val remainder = copy(candidates = emptySet())
         val alternatives = when {
             isUnresolved && isOpaque -> {
-                val unresolved = ZipValue(origins = SequenceOrigins(unresolvedInputs = origins.unresolvedInputs))
-                val opaque = remainder.copy(
-                    isUnresolved = false,
-                    origins = origins.copy(unresolvedInputs = emptySet()),
-                )
+                val unresolved = ZipValue(origins = origins.inputsOnly())
+                val opaque = remainder.copy(isUnresolved = false, origins = origins.withoutInputs())
                 listOf(unresolved, opaque)
             }
             candidates.isEmpty() || isOpaque || isUnresolved || nested.isNotEmpty() -> {
@@ -1395,7 +1405,11 @@ internal class SequenceScheduleCompiler private constructor(
         val expression = value
         val source = when {
             expression == null -> {
-                SequenceOrigins(unresolvedInputs = origins.unresolvedInputs + origins.unresolvedMembers)
+                val recorded = recordedOrigins()
+                SequenceOrigins(
+                    unresolvedInputs = recorded.unresolvedInputs + recorded.unresolvedMembers,
+                    hasUnrecordedInputs = recorded.hasUnrecordedInputs || recorded.hasUnrecordedMembers,
+                )
             }
             hasElementOrigins -> {
                 // Record a direct origin explicitly so joining it with a captured origin keeps both.
@@ -1581,6 +1595,9 @@ private fun Request.Repeated.emitting(value: KtExpression?): Request.Emit = Requ
     origins = value?.let(origins::forValue) ?: origins,
 )
 
+// An emitted unresolved value with no recorded source.
+private fun Request.Emit.recordedOrigins(): SequenceOrigins = origins.forUnresolved(value == null && isUnresolvedInput)
+
 private fun Element.sourceOrigins(): SequenceOrigins =
     if (isSpread && expression != null) origins + SequenceOrigins(unresolvedInputs = setOf(expression)) else origins
 
@@ -1602,6 +1619,8 @@ private fun Demand.hasLargeCountSpace(): Boolean {
 
 private fun Demand.largeRemaining(): Map<Consumer, Remaining> =
     remaining.filterValues { count -> count.maximum?.let { it > MAX_EXACT_UNKNOWN_COUNT } == true }
+
+private fun Demand.hasLargeRemaining(): Boolean = largeRemaining().isNotEmpty()
 
 private fun Demand.restoreReplayCounts(large: Map<Consumer, Remaining>): Demand = if (large.isEmpty()) {
     this

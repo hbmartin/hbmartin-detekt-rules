@@ -5,6 +5,7 @@ import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
 import io.gitlab.arturbosch.detekt.test.TestConfig
 import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
 import io.gitlab.arturbosch.detekt.test.getContextForPaths
+import io.kotest.assertions.assertSoftly
 import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.jetbrains.kotlin.psi.KtCallExpression
@@ -673,6 +674,27 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         cases.forEach { (operation, expected) ->
             val source = "val flag = kotlin.random.Random.nextBoolean()\nval stage = $operation"
             compile(source, collect = true).materialized.expressions.map { it.text }.toSet() shouldBe expected
+        }
+    }
+
+    @Test
+    fun `flattens an unresolved window member as one element`() {
+        val cases = mapOf(
+            "sequenceOf(1, 2).map(transform).chunked(2).flatten().take(1)" to setOf(1),
+            "sequenceOf(1, 2).map(transform).windowed(2).flatten().take(2)" to setOf(2),
+            "sequenceOf(1, 2).zip(sequenceOf(3, 4)).chunked(2).flatten().take(1)" to setOf(1),
+            "sequenceOf(1, 2).chunked(2).flatten().take(1)" to setOf(1),
+            "unknown.take(2).chunked(2).flatten().take(1)" to setOf(0, 1),
+        )
+        cases.forEach { (operation, expected) ->
+            val source = """
+                fun source(): Sequence<Int> = sequenceOf(1, 2, 3)
+                val unknown = source()
+                val transform: (Int) -> Int = { it }
+                fun observe(item: Any) = Unit
+                val stage = $operation.onEach(::observe)
+            """
+            compile(source).schedule.observations() shouldBe expected
         }
     }
 
@@ -1791,6 +1813,45 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
                 val expression = checkNotNull(declarations.getValue(name).initializer)
                 val call = checkNotNull(expression.getResolvedCall(context))
                 sources.retainedArguments(call).map { it.text } shouldBe listOf(operand)
+            }
+        }
+    }
+
+    @Test
+    fun `keeps an unresolved input without an origin next to a recorded operand`() {
+        val fixture = """
+            fun known() = Unit
+            fun generate(): (() -> Unit)? = null
+            fun mixed(extra: Sequence<() -> Unit>) {
+                val generated = generateSequence(::generate).toList()
+                val mixedCopy = generateSequence(::generate).plus(extra).toList()
+                val mutableMixed = generateSequence(::generate).plus(extra).toMutableList()
+                val mutableRecorded = extra.toMutableList()
+                val added = listOf<() -> Unit>(::known) + generateSequence(::generate).plus(extra)
+                val indexed = generateSequence(::generate).withIndex().toList()
+                val knownIndexed = sequenceOf(::known).withIndex().toList()
+            }
+            val stage = 0
+        """
+        withSequence(fixture) { file, context, _ ->
+            val sources = CallbackSources(context, CallbackSchedules(), collectionContents = { it.seed }) { read ->
+                read.stableInitializer(context)?.let(::listOf)
+            }
+            val declarations = file.collectDescendantsOfType<KtProperty>().associateBy { it.name }
+            fun initializer(name: String) = checkNotNull(declarations.getValue(name).initializer)
+            fun contained(name: String) = sources.containedFunctions(initializer(name)).map { it.name }
+            assertSoftly {
+                contained("generated") shouldBe listOf("generate")
+                contained("mixedCopy") shouldBe listOf("generate")
+                contained("indexed") shouldBe listOf("generate")
+                contained("knownIndexed") shouldBe listOf("known")
+                sources.retainedCopyElements(initializer("mutableMixed")) shouldBe null
+                sources.retainedCopyElements(initializer("mutableRecorded"))?.map { it.text } shouldBe listOf("extra")
+                val added = checkNotNull(initializer("added").getResolvedCall(context))
+                sources.retainedArguments(added).map { it.text }.toSet() shouldBe setOf(
+                    "extra",
+                    "generateSequence(::generate).plus(extra)",
+                )
             }
         }
     }

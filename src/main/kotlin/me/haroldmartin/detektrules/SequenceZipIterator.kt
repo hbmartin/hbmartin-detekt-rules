@@ -22,7 +22,7 @@ internal fun zippedValue(left: ZipValue, right: ZipValue): ZipValue = ZipValue(
     isUnresolved = false,
     nested = left.contained() + right.contained(),
     pair = listOf(left, right),
-    origins = (left.origins + right.origins).asMembers(),
+    origins = (left.recordedOrigins() + right.recordedOrigins()).asMembers(),
 )
 
 internal fun List<ZipValue>.summarizePairValues(): ZipValue {
@@ -36,8 +36,11 @@ internal fun List<ZipValue>.summarizeValues(): ZipValue = distinct().singleOrNul
     nested = flatMap { it.nested }.toSet(),
     candidates = flatMap { it.candidates + listOfNotNull(it.expression) }.toSet(),
     isOpaque = any(ZipValue::isOpaque),
-    origins = fold(SequenceOrigins.EMPTY) { result, value -> result + value.origins },
+    origins = fold(SequenceOrigins.EMPTY) { result, value -> result + value.recordedOrigins() },
 )
+
+// An unresolved value with no recorded source.
+internal fun ZipValue.recordedOrigins(): SequenceOrigins = origins.forUnresolved(isUnresolved && expression == null)
 
 private fun ZipValue.contained(): Set<KtExpression> = nested + candidates + listOfNotNull(expression)
 
@@ -409,14 +412,13 @@ internal class SequenceZipIterator(
         val all = summarize(producer, null, false).materialized
         val values = all.expressions.map { ZipValue(it, origins = all.origins.forValue(it)) } +
             listOfNotNull(
-                ZipValue(origins = SequenceOrigins(unresolvedInputs = all.origins.unresolvedInputs))
-                    .takeIf { all.hasUnresolvedInput },
+                ZipValue(origins = all.recordedOrigins.inputsOnly()).takeIf { all.hasUnresolvedInput },
             ) +
             listOfNotNull(
                 ZipValue(
                     isUnresolved = false,
                     nested = all.nestedExpressions,
-                    origins = all.origins.copy(unresolvedInputs = emptySet()),
+                    origins = all.origins.withoutInputs(),
                 ).takeIf {
                     all.hasUnknownOutput || all.nestedExpressions.isNotEmpty()
                 },
@@ -830,7 +832,7 @@ internal class SequenceZipIterator(
     }
 
     private fun ZipValue.indexed(): ZipValue =
-        ZipValue(isUnresolved = false, nested = contained(), origins = origins.asMembers())
+        ZipValue(isUnresolved = false, nested = contained(), origins = recordedOrigins().asMembers())
 
     private fun runningReduceOutcomes(
         cursor: Cursor.Staged,

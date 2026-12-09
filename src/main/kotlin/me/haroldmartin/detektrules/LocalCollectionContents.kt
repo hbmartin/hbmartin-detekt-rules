@@ -53,7 +53,9 @@ internal data class CollectionContents(
     }
 }
 
-internal fun CollectionContents.uncertain(): CollectionContents = copy(ordered = null, hasUnknown = true)
+// The unknown contents have no recorded source.
+internal fun CollectionContents.uncertain(): CollectionContents =
+    copy(ordered = null, hasUnknown = true, origins = origins.copy(hasUnrecordedInputs = true))
 
 private fun CollectionContents.join(other: CollectionContents): CollectionContents = if (this == other) {
     this
@@ -87,7 +89,7 @@ private fun CollectionContents.insert(
         hasUnknown = hasUnknown || values.hasUnresolvedInput,
         hasOpaqueOutput = hasOpaqueOutput || values.hasUnknownOutput,
         nestedElements = nestedElements + values.nestedExpressions,
-        origins = origins + values.origins,
+        origins = origins + values.recordedOrigins,
     )
 }
 
@@ -102,7 +104,7 @@ private fun CollectionContents.insertSet(
     val hasUnknownElements = hasUnknown || hasOpaqueOutput || values.hasUnknownElements
     return if (!hasUnknownElements && hasKnownKeys) {
         CollectionContents.ordered(candidates.orEmpty().distinctBy { it.sequenceKey(context) })
-            .copy(origins = origins + values.origins)
+            .copy(origins = origins + values.recordedOrigins)
     } else {
         insert(values.copy(ordered = null), index = null, isIndexed = false)
     }

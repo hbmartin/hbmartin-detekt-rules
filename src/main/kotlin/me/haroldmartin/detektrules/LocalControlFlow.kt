@@ -14,17 +14,16 @@ import org.jetbrains.kotlin.config.LanguageVersionSettings
 import org.jetbrains.kotlin.contracts.description.EventOccurrencesRange
 import org.jetbrains.kotlin.descriptors.CallableDescriptor
 import org.jetbrains.kotlin.descriptors.EffectiveVisibility
+import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.descriptors.effectiveVisibility
-import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtAnonymousInitializer
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
-import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
@@ -34,6 +33,7 @@ import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
+import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtSafeQualifiedExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
@@ -60,7 +60,10 @@ internal class LocalControlFlow(
     private val savedCalls = IdentityHashMap<KtFile, Map<KtFunctionLiteral, List<KtCallExpression>>>()
 
     @Suppress("AvoidMutableCollections")
-    private val exportedSavedBlocks = IdentityHashMap<KtFile, Set<KtFunctionLiteral>>()
+    private val propertyReferences = IdentityHashMap<KtFile, Map<CallableDescriptor, List<KtNameReferenceExpression>>>()
+
+    @Suppress("AvoidMutableCollections")
+    private val openSavedBlocks = IdentityHashMap<KtFunctionLiteral, Boolean>()
 
     fun reachingWrites(reference: KtNameReferenceExpression, variable: VariableDescriptor): Set<KtExpression> =
         referenceWrites.getOrPut(reference) {
@@ -101,18 +104,51 @@ internal class LocalControlFlow(
         return values.takeIf { it.isNotEmpty() }?.let { reads ->
             RegistrationRead(
                 values = reads.flatMap { it.values }.toSet(),
-                hasUnknown = reads.size != calls.size || reads.any { it.hasUnknown } || isExported(receiver),
+                hasUnknown = reads.size != calls.size || reads.any { it.hasUnknown } || isOpen(receiver, calls),
             )
         }
     }
 
-    private fun isExported(receiver: KtFunctionLiteral): Boolean {
-        val property = receiver.parent?.parent as? KtProperty
-        val isPublicInitializer = property != null &&
-            !property.isLocal && !property.hasModifier(KtTokens.PRIVATE_KEYWORD)
-        val file = receiver.containingKtFile
-        return isPublicInitializer || receiver in exportedSavedBlocks.getOrPut(file) { file.exportedBlocks(context) }
+    // A saved block is closed only when no code outside these runs can reach it: its property, followed through
+    // every alias, is a plain val private to this file, and each reference is a run here or another such alias.
+    private fun isOpen(receiver: KtFunctionLiteral, calls: List<KtCallExpression>): Boolean =
+        openSavedBlocks.getOrPut(receiver) {
+            val runs = calls.mapNotNull { call ->
+                call.getResolvedCall(context)?.argumentAt(0)?.let { KtPsiUtil.deparenthesize(it) }
+            }.toSet()
+            receiver.owningProperty()?.let { reachesOutside(it, runs) } != false
+        }
+
+    // Walk the aliases of one saved block. Revisiting a val in a cycle adds no new reference.
+    @Suppress("AvoidMutableCollections")
+    private fun reachesOutside(owner: KtProperty, runs: Set<KtExpression>): Boolean {
+        val visited = mutableSetOf<KtProperty>()
+        val file = owner.containingKtFile
+        val references = propertyReferences.getOrPut(file) { variableReferences(file) }
+        val walk = DeepRecursiveFunction<KtProperty, Boolean> { property ->
+            val descriptor = context[BindingContext.VARIABLE, property]
+            when {
+                !visited.add(property) -> {
+                    false
+                }
+                descriptor == null || !property.isClosedAlias(descriptor) -> {
+                    true
+                }
+                else -> {
+                    references[descriptor.original].orEmpty().any { reference ->
+                        val alias = reference.takeUnless { it in runs }?.aliasProperty()
+                        reference !in runs && (alias == null || callRecursive(alias))
+                    }
+                }
+            }
+        }
+        return walk(owner)
     }
+
+    private fun variableReferences(file: KtFile): Map<CallableDescriptor, List<KtNameReferenceExpression>> =
+        file.collectDescendantsOfType<KtNameReferenceExpression>()
+            .mapNotNull { reference -> reference.referencedVariable(context)?.let { it.original to reference } }
+            .groupBy({ it.first }, { it.second })
 
     fun evaluatesBefore(check: KtElement, use: KtElement, elvis: KtBinaryExpression): Boolean =
         bodyFor(check)?.evaluatesBefore(check, use, elvis) == true
@@ -344,36 +380,36 @@ internal fun ResolvedCall<*>.savedReceiverBlock(context: BindingContext): KtFunc
     return block?.functionLiteral
 }
 
-// Start at visible properties and visit each initializer once, including private aliases on the way to the block.
-private fun KtFile.exportedBlocks(context: BindingContext): Set<KtFunctionLiteral> {
-    val initializers = collectDescendantsOfType<KtProperty>()
-        .filter { it.getter == null && it.isVisibleAlias(context) }
-        .mapNotNull { it.initializer }
-    val origins = buildSet {
-        val visit = DeepRecursiveFunction<KtExpression, Unit> { initializer ->
-            val value = KtPsiUtil.deparenthesize(initializer) ?: initializer
-            if (add(value)) value.aliasInitializer(context)?.let { callRecursive(it) }
-        }
-        initializers.forEach { visit(it) }
-    }
-    return origins.filterIsInstance<KtLambdaExpression>().map { it.functionLiteral }.toSet()
+// The property this saved block initializes, through parentheses, labels and annotations.
+private fun KtFunctionLiteral.owningProperty(): KtProperty? {
+    val outer = generateSequence<KtExpression>(parent as? KtLambdaExpression) { it.wrappingExpression() }.lastOrNull()
+    return (outer?.parent as? KtProperty)?.takeIf { it.initializer == outer }
 }
 
-private fun KtExpression.aliasInitializer(context: BindingContext): KtExpression? {
-    val value = KtPsiUtil.deparenthesize(this)
-    val reference = if (value is KtDotQualifiedExpression) value.selectorExpression else value
-    return reference?.stableInitializer(context)
+// The property this reference initializes as an alias, through parentheses, labels, annotations and a qualifier.
+private fun KtNameReferenceExpression.aliasProperty(): KtProperty? {
+    val outer = generateSequence<KtExpression>(this) { current ->
+        val qualified = current.parent as? KtQualifiedExpression
+        qualified?.takeIf { it.selectorExpression == current } ?: current.wrappingExpression()
+    }.lastOrNull()
+    return (outer?.parent as? KtProperty)?.takeIf { it.initializer == outer }
 }
 
-private fun KtProperty.isVisibleAlias(context: BindingContext): Boolean {
-    val descriptor = context[BindingContext.DECLARATION_TO_DESCRIPTOR, this] as? PropertyDescriptor ?: return false
-    return descriptor.overriddenTreeAsSequence(useOriginal = false).filterIsInstance<PropertyDescriptor>()
-        .any { it.effectiveVisibility() !in PRIVATE_ALIAS_VISIBILITIES }
+private fun KtExpression.wrappingExpression(): KtExpression? =
+    (parent as? KtExpression)?.takeIf { KtPsiUtil.deparenthesizeOnce(it) == this }
+
+// A plain val that only this file can read.
+private fun KtProperty.isClosedAlias(descriptor: VariableDescriptor): Boolean {
+    val isPrivate = isLocal || descriptor is PropertyDescriptor &&
+        descriptor.overriddenTreeAsSequence(useOriginal = false).filterIsInstance<PropertyDescriptor>()
+            .all { it.effectiveVisibility() in CLOSED_ALIAS_VISIBILITIES }
+    val isFinal = descriptor !is PropertyDescriptor || descriptor.modality == Modality.FINAL
+    val isPlainVal = !isVar && getter == null && delegate == null
+    return isPrivate && isFinal && isPlainVal
 }
 
-private val PRIVATE_ALIAS_VISIBILITIES = setOf(
+private val CLOSED_ALIAS_VISIBILITIES = setOf(
     EffectiveVisibility.PrivateInClass,
     EffectiveVisibility.PrivateInFile,
     EffectiveVisibility.Local,
-    EffectiveVisibility.Unknown,
 )

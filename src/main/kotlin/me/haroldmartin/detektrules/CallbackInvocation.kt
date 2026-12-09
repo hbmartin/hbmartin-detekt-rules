@@ -222,7 +222,7 @@ internal class CallbackSources(
             ordered = values.firstOrNull()?.ordered?.takeIf { order -> values.all { it.ordered == order } },
             hasUnknownOutput = values.any { it.hasUnknownOutput },
             nestedExpressions = values.flatMap { it.nestedExpressions }.toSet(),
-            origins = values.fold(SequenceOrigins.EMPTY) { accumulated, value -> accumulated + value.origins },
+            origins = values.fold(SequenceOrigins.EMPTY) { accumulated, value -> accumulated + value.recordedOrigins },
         )
     }
 
@@ -231,9 +231,8 @@ internal class CallbackSources(
         if (roots.any { it.getResolvedCall(bindingContext)?.callbackName !in MUTABLE_COLLECTION_COPIES }) return null
         val values = roots.map { sequences.publishedValues(it, expression) }
         val hasMissingOrigin = values.any { value ->
-            val isUnresolved = value.hasUnresolvedInput && value.origins.unresolvedInputs.isEmpty()
             val isOpaqueOnly = value.hasUnknownOutput && value.containedExpressions.isEmpty()
-            isUnresolved || isOpaqueOnly && value.origins.unresolvedMembers.isEmpty()
+            value.hasUnrecordedOrigin || isOpaqueOnly && value.origins.unresolvedMembers.isEmpty()
         }
         return values.flatMap(MaterializedSequenceValues::retainedInputs).toSet().takeUnless { hasMissingOrigin }
     }
@@ -264,9 +263,7 @@ internal class CallbackSources(
             argument in call.eagerSequenceArguments() && call.retainsSequenceOperand() -> {
                 val use = call.call.callElement as? KtExpression ?: argument
                 val values = collectionValues(argument, use)
-                val fallback = argument.takeIf {
-                    values.hasUnresolvedInput && values.origins.unresolvedInputs.isEmpty()
-                }
+                val fallback = argument.takeIf { values.hasUnrecordedOrigin }
                 values.retainedInputs().toList() + listOfNotNull(fallback)
             }
             argument in call.eagerSequenceArguments() -> {
@@ -384,15 +381,20 @@ internal class CallbackSources(
         val found = this
         val visit = DeepRecursiveFunction<Lookup, Unit> { incoming ->
             val lookup = budget.normalize(incoming)
-            if (lookup in active) {
-                found.add(null)
-            } else if (visited.add(lookup)) {
-                active.add(lookup)
-                val step = lookup.step()
-                step.target?.let(found::add)
-                if (step.hasUnknown) found.add(null)
-                step.next.forEach { callRecursive(it) }
-                active.remove(lookup)
+            when {
+                lookup in active -> {
+                    // Revisiting an exact lookup adds nothing new. A widened summary has dropped the collection
+                    // history that would otherwise cut the cycle, so its revisit may stand for unseen values.
+                    if (lookup.uncertainOwners != null) found.add(null)
+                }
+                visited.add(lookup) -> {
+                    active.add(lookup)
+                    val step = lookup.step()
+                    step.target?.let(found::add)
+                    if (step.hasUnknown) found.add(null)
+                    step.next.forEach { callRecursive(it) }
+                    active.remove(lookup)
+                }
             }
         }
         visit(start)
@@ -627,19 +629,13 @@ internal class CallbackSources(
 
     private fun callOutputs(call: ResolvedCall<*>, isContained: Boolean): Collection<KtExpression>? {
         val emitted = if (isContained) collectedValues(call) else null
-        return when {
-            emitted == null -> {
-                val hasModeledReturn = isContained ||
-                    call.resultingDescriptor.returnType?.isOrExtendsAnyOf(COLLECTION_RESULT_TYPES) == true
-                call.calledFunction()?.takeIf { it.isLocal && hasModeledReturn }?.resultExpressions(bindingContext)
-            }
-            emitted.hasUnresolvedInput -> {
-                val fallback = call.streamReceiver(bindingContext).takeIf { emitted.origins.unresolvedInputs.isEmpty() }
-                emitted.retainedInputs() + listOfNotNull(fallback)
-            }
-            else -> {
-                emitted.retainedInputs()
-            }
+        return if (emitted == null) {
+            val hasModeledReturn = isContained ||
+                call.resultingDescriptor.returnType?.isOrExtendsAnyOf(COLLECTION_RESULT_TYPES) == true
+            call.calledFunction()?.takeIf { it.isLocal && hasModeledReturn }?.resultExpressions(bindingContext)
+        } else {
+            val fallback = call.streamReceiver(bindingContext).takeIf { emitted.hasUnrecordedOrigin }
+            emitted.retainedInputs() + listOfNotNull(fallback)
         }
     }
 }
@@ -656,7 +652,7 @@ private fun MaterializedSequenceValues.followedBy(next: MaterializedSequenceValu
         ordered = if (first != null && second != null) first + second else null,
         hasUnknownOutput = hasUnknownOutput || next.hasUnknownOutput,
         nestedExpressions = nestedExpressions + next.nestedExpressions,
-        origins = origins + next.origins,
+        origins = recordedOrigins + next.recordedOrigins,
     )
 }
 
