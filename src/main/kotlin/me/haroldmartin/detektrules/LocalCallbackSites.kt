@@ -114,13 +114,12 @@ internal class LocalCallbackSites(
     fun inputsFor(body: Pseudocode): Set<VariableDescriptor> =
         dependencies.resolve(listOf(body)).singleOrNull().orEmpty()
 
-    private fun earlierWrites(root: Pseudocode, writes: Map<Instruction, Set<KtExpression>>): EarlierCallbackWrites =
-        EarlierCallbackWrites(
-            root = root,
-            sites = this,
-            registrations = registrations,
-            writes = writes,
-        ) { _, _, _ -> emptyMap() }
+    private fun earlierWrites(root: Pseudocode, writes: EscapedWrites): EarlierCallbackWrites = EarlierCallbackWrites(
+        root = root,
+        sites = this,
+        registrations = registrations,
+        writes = writes,
+    ) { _, _, _ -> emptyMap() }
 
     private fun collectTargetReads(calls: List<CallInstruction>): Set<VariableDescriptor> = buildSet {
         val reader = CallbackSources(

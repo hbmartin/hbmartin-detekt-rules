@@ -6,13 +6,27 @@ import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.SubroutineEnterI
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.psi.KtExpression
 
+// The writes that bodies published at a site can make to one value when they run later, under the receivers active at
+// that site. hasWrites is false only when no site can write the value under any receivers.
+internal class EscapedWrites(
+    val hasWrites: Boolean,
+    private val writes: (Instruction, RegistrationReceivers) -> Set<KtExpression>,
+) {
+    fun writtenAt(site: Instruction, receivers: RegistrationReceivers): Set<KtExpression> = writes(site, receivers)
+
+    companion object {
+        fun fromMap(writes: Map<Instruction, Set<KtExpression>>): EscapedWrites =
+            EscapedWrites(writes.isNotEmpty()) { site, _ -> writes[site].orEmpty() }
+    }
+}
+
 // Project the graph onto callbacks that can write the value being read. Reuse the reaching facts across readers.
 @Suppress("LongParameterList", "TooManyFunctions")
 internal class EarlierCallbackWrites(
     private val root: Pseudocode,
     private val sites: LocalCallbackSites,
     private val registrations: CallbackRegistrations,
-    private val writes: Map<Instruction, Set<KtExpression>>,
+    private val writes: EscapedWrites,
     private val callBindings: (
         Instruction,
         Set<VariableDescriptor>,
@@ -67,16 +81,20 @@ internal class EarlierCallbackWrites(
     }
 
     // Seed only paths containing this publication and carry pending writers through its callers to the owning exit.
+    // A writer still pending there, such as one stored in an outer registry, counts if its storage outlives the exit.
     fun retainedAtExit(
         publication: RegistrationPublication,
         continuations: List<RegistrationContinuation>,
     ): Set<KtExpression> {
         val anchor = publication.point()
-        val state = throughExit(anchor, reachingBefore(anchor))
-        return continuations.fold(state) { previous, continuation ->
+        val start = anchor to throughExit(anchor, reachingBefore(anchor))
+        val (frame, state) = continuations.fold(start) { (_, previous), continuation ->
             val resumed = facts.resolve(listOf(Point.Resume(continuation, previous))).singleOrNull() ?: BOTTOM
-            throughExit(continuation.point(), resumed, isResumingAfterCall = true)
-        }.detached
+            continuation.point() to throughExit(continuation.point(), resumed, isResumingAfterCall = true)
+        }
+        val exit = frame.instruction.owner.exitInstruction
+        val surviving = state.pending.filterKeys { registrations.canPublishFrom(exit, it, frame.receivers) }
+        return state.detached + surviving.values.flatten()
     }
 
     private fun throughExit(anchor: Point.After, seed: Reaching, isResumingAfterCall: Boolean = false): Reaching {
@@ -107,7 +125,7 @@ internal class EarlierCallbackWrites(
         caller = enclosing,
     )
 
-    private fun reachingBefore(point: Point.After): Reaching = if (writes.isEmpty()) {
+    private fun reachingBefore(point: Point.After): Reaching = if (!writes.hasWrites) {
         BOTTOM
     } else {
         facts.resolve(predecessors(point)).fold(BOTTOM) { joined, next -> joined.join(next) }
@@ -227,7 +245,8 @@ internal class EarlierCallbackWrites(
         if (!incoming.isReachable) return incoming
         val instruction = point.instruction
         val copy = registrations.copyAt(instruction, point.receivers)
-        val stored = writes[instruction].orEmpty() + copy?.sources.orEmpty().flatMap { incoming.pending[it].orEmpty() }
+        val stored = writes.writtenAt(instruction, point.receivers) +
+            copy?.sources.orEmpty().flatMap { incoming.pending[it].orEmpty() }
         val exposed = registrations.publishedAt(instruction, point.receivers).flatMap { incoming.pending[it].orEmpty() }
         val detached = incoming.detached + exposed
         val state = if (copy == null) {

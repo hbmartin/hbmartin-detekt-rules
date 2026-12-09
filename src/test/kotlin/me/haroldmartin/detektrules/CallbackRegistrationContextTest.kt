@@ -46,11 +46,18 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
                 writer = { deferred -> println(deferred) }
                 delayed = publish
             }
+            fun sequential() = Registry().apply {
+                val publish: () -> Unit = { saved = { writer(0) } }
+                delayed = publish
+                writer = { afterEscape -> println(afterEscape) }
+                publish()
+            }
         """.trimIndent()
         registrationParameters(code, "writer") shouldBe mapOf(
             "mixed" to setOf("direct", "detached"),
             "synchronousOnly" to setOf("synchronous"),
             "detachedOnly" to setOf("deferred"),
+            "sequential" to setOf("initial", "afterEscape"),
         )
     }
 
@@ -339,6 +346,224 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
         )
     }
 
+    @Test
+    fun `sees a leak between saved blocks that fill and clear a slot`() {
+        val code = """
+            class Registry(var writer: (Int) -> Unit = {}) {
+                var action: (Int) -> Unit = {}
+            }
+            var escaped: (Int) -> Unit = {}
+            val clearWriter: Registry.() -> Unit = { writer = {} }
+            fun killed() = Registry().apply {
+                val change: Registry.() -> Unit = { writer = { action = { removed -> println(removed) } } }
+                apply(change)
+                apply(clearWriter)
+            }
+            fun leaked() = Registry().apply {
+                val change: Registry.() -> Unit = { writer = { action = { lost -> println(lost) } } }
+                apply(change)
+                escaped = writer
+                apply(clearWriter)
+            }
+            fun leakedDirect() = Registry().apply {
+                val change: Registry.() -> Unit = { writer = { action = { direct -> println(direct) } } }
+                action = {}
+                apply(change)
+                escaped = writer
+                apply(clearWriter)
+            }
+        """.trimIndent()
+        publishedWriters(code) shouldBe mapOf("killed" to false, "leaked" to true, "leakedDirect" to true)
+    }
+
+    @Test
+    fun `runs callbacks installed by an earlier stored callback inside a saved block`() {
+        val code = """
+            class Registry(var writer: (Int) -> Unit = {}) {
+                var action: (Int) -> Unit = { defaultAction -> println(defaultAction) }
+            }
+            var saved: () -> Unit = {}
+            fun throughSaved(): Registry {
+                val useWriter: Registry.() -> Unit = { writer(0) }
+                return Registry().apply {
+                    saved = { writer = { action = { viaSaved -> println(viaSaved) } } }
+                    apply(useWriter)
+                    action(0)
+                }
+            }
+            fun direct() = Registry().apply {
+                saved = { writer = { action = { viaDirect -> println(viaDirect) } } }
+                writer(0)
+                action(0)
+            }
+        """.trimIndent()
+        registrationParameters(code, "action") shouldBe mapOf(
+            "throughSaved" to setOf("defaultAction", "viaSaved"),
+            "direct" to setOf("defaultAction", "viaDirect"),
+        )
+    }
+
+    @Test
+    fun `links writes in callbacks declared inside a saved block to its registry`() {
+        val code = """
+            class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                var reader: () -> Unit = {}
+            }
+            var saved: () -> Unit = {}
+            fun laterInstall(): Registry {
+                val install: Registry.() -> Unit = { reader = { writer = { leakedLater -> println(leakedLater) } } }
+                return Registry().apply {
+                    saved = { writer(0) }
+                    apply(install)
+                }
+            }
+            fun earlierInstall(): Registry {
+                val install: Registry.() -> Unit = { reader = { writer = { leakedEarlier -> println(leakedEarlier) } } }
+                return Registry().apply {
+                    apply(install)
+                    saved = { writer(0) }
+                }
+            }
+            fun direct() = Registry().apply {
+                saved = { writer(0) }
+                reader = { writer = { directWriter -> println(directWriter) } }
+            }
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "laterInstall" to setOf("initial", "leakedLater"),
+            "earlierInstall" to setOf("initial", "leakedEarlier"),
+            "direct" to setOf("initial", "directWriter"),
+        )
+    }
+
+    @Test
+    fun `counts writers stored in an outer registry after a retained reader`() {
+        val code = """
+            class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                var reader: () -> Unit = {}
+                var handler: () -> Unit = {}
+            }
+            fun outerAfter() = Registry().apply outer@{
+                Registry().apply {
+                    reader = { writer(0) }
+                    this@outer.handler = { writer = { outerLater -> println(outerLater) } }
+                }
+            }
+            fun outerBefore() = Registry().apply outer@{
+                Registry().apply {
+                    this@outer.handler = { writer = { outerEarlier -> println(outerEarlier) } }
+                    reader = { writer(0) }
+                }
+            }
+            fun sameAfter() = Registry().apply {
+                reader = { writer(0) }
+                handler = { writer = { sameLater -> println(sameLater) } }
+            }
+            fun outerOverwritten() = Registry().apply outer@{
+                Registry().apply {
+                    reader = { writer(0) }
+                    this@outer.handler = { writer = { overwritten -> println(overwritten) } }
+                }
+                handler = {}
+            }
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "outerAfter" to setOf("initial", "outerLater"),
+            "outerBefore" to setOf("initial", "outerEarlier"),
+            "sameAfter" to setOf("initial", "sameLater"),
+            "outerOverwritten" to setOf("initial"),
+        )
+    }
+
+    @Test
+    fun `applies the publications of the call a retained reader resumes through`() {
+        val code = """
+            class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                var reader: () -> Unit = {}
+                var backup: () -> Unit = {}
+            }
+            fun execute(extra: () -> Unit, action: () -> Unit) { action() }
+            @OptIn(kotlin.contracts.ExperimentalContracts::class)
+            fun once(extra: () -> Unit, action: () -> Unit) {
+                kotlin.contracts.contract { callsInPlace(action, kotlin.contracts.InvocationKind.EXACTLY_ONCE) }
+                action()
+            }
+            fun publishedByRunner() = Registry().apply {
+                backup = { writer = { viaRunner -> println(viaRunner) } }
+                execute(backup) { reader = { writer(0) } }
+                backup = {}
+            }
+            fun publishedByContract() = Registry().apply {
+                backup = { writer = { viaContract -> println(viaContract) } }
+                once(backup) { reader = { writer(0) } }
+                backup = {}
+            }
+            fun publishedAtExit() = Registry().apply {
+                backup = { writer = { atExit -> println(atExit) } }
+                execute({}) { reader = { writer(0) } }
+            }
+            var kept: Any = Unit
+            @OptIn(kotlin.contracts.ExperimentalContracts::class)
+            fun storeOnce(extra: Any, action: () -> Unit) {
+                kotlin.contracts.contract { callsInPlace(action, kotlin.contracts.InvocationKind.EXACTLY_ONCE) }
+                kept = extra
+                action()
+            }
+            fun storedByRunner() = Registry().apply {
+                backup = { writer = { viaStore -> println(viaStore) } }
+                storeOnce(backup) { reader = { writer(0) } }
+                backup = {}
+            }
+            fun storedNothing() = Registry().apply {
+                backup = { writer = { notStored -> println(notStored) } }
+                storeOnce(Unit) { reader = { writer(0) } }
+                backup = {}
+            }
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "publishedByRunner" to setOf("initial", "viaRunner"),
+            "publishedByContract" to setOf("initial", "viaContract"),
+            "publishedAtExit" to setOf("initial", "atExit"),
+            "storedByRunner" to setOf("initial", "viaStore"),
+            "storedNothing" to setOf("initial"),
+        )
+    }
+
+    @Test
+    fun `leaves a registry untracked when its saved block is chosen at runtime`() {
+        val code = """
+            class Registry(var writer: (Int) -> Unit = { initial -> println(initial) })
+            val first: Registry.() -> Unit = { writer = { fromFirst -> println(fromFirst) } }
+            val second: Registry.() -> Unit = { writer = { fromSecond -> println(fromSecond) } }
+            fun chosen(flag: Boolean) = Registry().apply {
+                writer = { replaced -> println(replaced) }
+                apply(if (flag) first else second)
+                writer(0)
+            }
+            fun elvis(maybe: (Registry.() -> Unit)?) = Registry().apply {
+                writer = { replaced -> println(replaced) }
+                apply(maybe ?: first)
+                writer(0)
+            }
+            fun param(extra: Registry.() -> Unit) = Registry().apply {
+                writer = { replaced -> println(replaced) }
+                apply(extra)
+                writer(0)
+            }
+            fun fixed() = Registry().apply {
+                writer = { replaced -> println(replaced) }
+                apply(first)
+                writer(0)
+            }
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "chosen" to null,
+            "elvis" to null,
+            "param" to null,
+            "fixed" to setOf("fromFirst"),
+        )
+    }
+
     private fun publishedWriters(code: String): Map<String, Boolean> {
         val file = compileContentForTest(code)
         val context = env.getContextForPaths(listOf(file))
@@ -374,11 +599,15 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
         val file = compileContentForTest(code)
         val context = env.getContextForPaths(listOf(file))
         val flow = LocalControlFlow(context, env.configuration.languageVersionSettings)
-        return file.declarations.filterIsInstance<KtNamedFunction>().associate { function ->
-            val read = function.collectDescendantsOfType<KtCallExpression>().single { it.calleeExpression?.text == callee }
-                .calleeExpression as? KtNameReferenceExpression
-            checkNotNull(function.name) to flow.registrationRead(checkNotNull(read))?.parameters()
-        }
+        // Helper functions without a read of the callee are not cases.
+        return file.declarations.filterIsInstance<KtNamedFunction>().mapNotNull { function ->
+            val call = function.collectDescendantsOfType<KtCallExpression>()
+                .filter { it.calleeExpression?.text == callee }
+                .also { check(it.size <= 1) }
+                .singleOrNull()
+            val read = call?.calleeExpression as? KtNameReferenceExpression
+            read?.let { checkNotNull(function.name) to flow.registrationRead(it)?.parameters() }
+        }.toMap()
     }
 
     private fun RegistrationRead.parameters(): Set<String> = values.flatMap { expression ->

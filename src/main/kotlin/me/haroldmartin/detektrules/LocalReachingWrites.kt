@@ -242,7 +242,7 @@ internal class LocalReachingWrites(
                 root = root,
                 sites = sites,
                 registrations = sites.registrations,
-                writes = writers,
+                writes = EscapedWrites.fromMap(writers),
                 callBindings = synchronous::contextualBindings,
             )
         }.before(site)
