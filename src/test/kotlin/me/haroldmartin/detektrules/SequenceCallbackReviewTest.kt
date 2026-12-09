@@ -1863,6 +1863,47 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
     }
 
     @Test
+    fun `stands for elements without a recorded origin by their whole operand`() {
+        val fixture = """
+            fun known() = Unit
+            fun opaque(
+                next: () -> (() -> Unit)?,
+                transform: (() -> Unit) -> (() -> Unit),
+                extra: Sequence<() -> Unit>,
+            ) {
+                val generatedCopy = generateSequence(next).toMutableList()
+                val recordedCopy = extra.toMutableList()
+                val generatedAdded = listOf<() -> Unit>(::known) + generateSequence(next)
+                val mappedAdded = listOf<() -> Unit>(::known) + sequenceOf<() -> Unit>(::known).map(transform)
+                val recordedAdded = listOf<() -> Unit>(::known) + extra
+                val mappedList = sequenceOf<() -> Unit>(::known).map(transform).toList()
+                val keptList = sequenceOf<() -> Unit>(::known).map { it }.toList()
+            }
+            val stage = 0
+        """
+        withSequence(fixture) { file, context, _ ->
+            val sources = CallbackSources(context, CallbackSchedules(), collectionContents = { it.seed }) { read ->
+                read.stableInitializer(context)?.let(::listOf)
+            }
+            val declarations = file.collectDescendantsOfType<KtProperty>().associateBy { it.name }
+            fun initializer(name: String) = checkNotNull(declarations.getValue(name).initializer)
+            fun retained(name: String) = sources.retainedArguments(checkNotNull(initializer(name).getResolvedCall(context)))
+                .map { it.text }
+                .toSet()
+            fun contained(name: String) = sources.containedFunctions(initializer(name)).map { it.name }
+            assertSoftly {
+                sources.retainedCopyElements(initializer("generatedCopy")) shouldBe null
+                sources.retainedCopyElements(initializer("recordedCopy"))?.map { it.text } shouldBe listOf("extra")
+                retained("generatedAdded") shouldBe setOf("generateSequence(next)")
+                retained("mappedAdded") shouldBe setOf("sequenceOf<() -> Unit>(::known).map(transform)")
+                retained("recordedAdded") shouldBe setOf("extra")
+                contained("mappedList") shouldBe listOf("known")
+                contained("keptList") shouldBe listOf("known")
+            }
+        }
+    }
+
+    @Test
     fun `publishing a materialized sequence retains emitted callbacks and leaves observers consumed`() {
         val fixture = """
             fun generate(): (() -> Unit)? = if (kotlin.random.Random.nextBoolean()) ({}) else null
