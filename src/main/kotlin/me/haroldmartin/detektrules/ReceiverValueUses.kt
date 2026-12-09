@@ -106,7 +106,7 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
         return if (hasCallbackUse) ReceiverUse.READ_CALLBACK else ReceiverUse.READ
     }
 
-    private fun invocation(expression: KtExpression): KtExpression? {
+    fun invocation(expression: KtExpression): KtExpression? {
         val value = expression.wrappedValue()
         return when (val parent = value.parent) {
             is KtCallExpression -> parent.takeIf { it.calleeExpression == value }

@@ -9,7 +9,9 @@ import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyGetterDescriptor
 import org.jetbrains.kotlin.descriptors.PropertySetterDescriptor
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
+import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
@@ -31,10 +33,14 @@ import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
 import org.jetbrains.kotlin.resolve.scopes.receivers.ReceiverValue
 import org.jetbrains.kotlin.types.expressions.DoubleColonLHS
 
-internal class ReceiverAccessors(private val bindingContext: BindingContext) {
+internal class ReceiverAccessors(
+    private val bindingContext: BindingContext,
+    scheduledCalls: () -> Map<KtElement, Set<KtElement>>,
+) {
     private enum class Role { DISPATCH, EXTENSION }
 
     private val valueUses = ReceiverValueUses(bindingContext)
+    private val scheduledCalls by lazy(LazyThreadSafetyMode.NONE, scheduledCalls)
 
     // The receiver a scan tracks: that of a registration scope, or the declaration a `this` is bound by.
     private sealed interface Owner {
@@ -289,7 +295,7 @@ internal class ReceiverAccessors(private val bindingContext: BindingContext) {
                     isAccessorBody = memberOwner != null || isAccessorBody,
                     use = use,
                 )
-                sequenceOf(stored)
+                if (stored.isAccessorBody) sequenceOf(stored) else localFactoryEffects(stored, this)
             } else {
                 opaqueInitializerEffects(access, property, use)
             }
@@ -305,6 +311,32 @@ internal class ReceiverAccessors(private val bindingContext: BindingContext) {
             val isOpaque = access?.let { owner.isUsedBy(it) } == true && (isAccessorBody || property?.isVar == false)
             val isExposed = use == ReceiverUse.READ_RESULT || isOpaque && (use != ReceiverUse.RETAINED || isCallable)
             return sequenceOf(Effect.Exposes).filter { isExposed }
+        }
+
+        private fun localFactoryEffects(stored: Effect.Stored, reference: KtNameReferenceExpression): Sequence<Effect> {
+            val call = stored.value.valueCall()?.getResolvedCall(bindingContext) ?: return sequenceOf(stored)
+            val type = call.resultingDescriptor.returnType
+            val hasCallableResult = type?.isFunctionOrKFunctionTypeWithAnySuspendability == true
+            val factory = call.takeIf { hasCallableResult }?.callbackFactoryResult(bindingContext)
+            return when {
+                factory != null -> {
+                    val caller = valueUses.invocation(reference)?.valueCall()
+                    val supplier = factory.supplier
+                    val body = supplier?.bodyExpression
+                    val isSupplierModeled = scheduledCalls.includes(call.call.callElement, supplier)
+                    val produce = if (body == null) emptySequence() else Scan(owner, !isSupplierModeled).effects(body)
+                    produce + factory.results.asSequence().map { result ->
+                        val isModeled = scheduledCalls.includes(caller, result.functionValueDeclaration())
+                        stored.copy(value = result, isAccessorBody = !isModeled)
+                    }
+                }
+                hasCallableResult && call.callbackArguments(bindingContext).isNotEmpty() -> {
+                    sequenceOf(stored.copy(isAccessorBody = true))
+                }
+                else -> {
+                    sequenceOf(stored)
+                }
+            }
         }
 
         private fun KtCallableReferenceExpression.referenceEffects(use: ReceiverUse): Sequence<Effect> {
@@ -328,6 +360,9 @@ internal class ReceiverAccessors(private val bindingContext: BindingContext) {
         }
     }
 }
+
+private fun Map<KtElement, Set<KtElement>>.includes(call: KtElement?, function: KtFunction?): Boolean =
+    call != null && function != null && call in get(function).orEmpty()
 
 private const val MAX_STATES = 64
 

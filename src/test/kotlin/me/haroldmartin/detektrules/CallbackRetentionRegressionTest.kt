@@ -289,6 +289,20 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
         names(writerCases(cases)) shouldBe listOf("unusedResult", "harmlessResult", "retained")
     }
 
+    @Test
+    fun `accounts for implicit operators and local callback factories that clear the writer`() {
+        val cases = linkedMapOf(
+            "loop" to "for (item in LoopBox()) println(item)",
+            "component" to "val (item) = ComponentBox(); println(item)",
+            "delegate" to "val item by DelegateBox(); println(item)",
+            "identityFactory" to "val callback = identity { writer = null }; callback()",
+            "supplierFactory" to "val callback = make { { writer = null } }; callback()",
+            "harmlessFactory" to "val callback = make { { println(1) } }; callback()",
+            "retained" to "Unit",
+        )
+        names(writerCases(cases)) shouldBe listOf("harmlessFactory", "retained")
+    }
+
     private fun writerCases(cases: Map<String, String>): String {
         val functions = cases.entries.joinToString("\n") { (name, step) ->
             """
@@ -302,6 +316,11 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
             """.trimIndent()
         }
         return """
+            import kotlin.reflect.KProperty
+
+            class LoopBox
+            class ComponentBox
+            class DelegateBox
             class Registry<T>(var handler: T? = null, var writer: (() -> Unit)? = null) {
                 val leaky: Int get() { escaped = this; return 0 }
                 val reset = { writer = null }
@@ -322,9 +341,16 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
                 }
                 val noopWithAlias = { val unused = { writer = null }; val alias = unused; println(1) }
                 val runResetter = { val clear = { writer = null }; val alias = clear; alias() }
+                operator fun LoopBox.iterator(): Iterator<Int> { writer = null; return emptyList<Int>().iterator() }
+                operator fun ComponentBox.component1(): Int { writer = null; return 0 }
+                operator fun DelegateBox.getValue(owner: Any?, property: KProperty<*>): Int {
+                    writer = null
+                    return 0
+                }
             }
             var escaped: Registry<*>? = null
             val flag = false
+            fun <T> identity(value: T): T = value
             fun <T> make(block: () -> T): T = block()
             $functions
         """.trimIndent()
