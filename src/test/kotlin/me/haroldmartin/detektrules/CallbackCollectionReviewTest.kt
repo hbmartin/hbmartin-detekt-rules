@@ -524,6 +524,25 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
                 actions = q
                 reader = { handler = cb }
             }
+            fun clearedBare(next: () -> (() -> Unit)?) = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = {}
+                val write = { cb = { clearedBareWriter: MutableList<Int> -> clearedBareWriter.clear() } }
+                val q = mutableListOf<() -> Unit>(write)
+                q.clear()
+                q.addAll(generateSequence(next))
+                actions = q
+                reader = { handler = cb }
+            }
+            fun clearedLocal(next: () -> (() -> Unit)?) = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = {}
+                val write = { cb = { clearedLocalWriter: MutableList<Int> -> clearedLocalWriter.clear() } }
+                val q = mutableListOf<() -> Unit>(write)
+                q.clear()
+                val generated = generateSequence(next).take(1)
+                q.addAll(generated)
+                actions = q
+                reader = { handler = cb }
+            }
             fun retained(next: () -> (() -> Unit)?) = Registry<(MutableList<Int>) -> Unit>().apply {
                 var cb: (MutableList<Int>) -> Unit = {}
                 val write = { cb = { knownWriter: MutableList<Int> -> knownWriter.clear() } }
