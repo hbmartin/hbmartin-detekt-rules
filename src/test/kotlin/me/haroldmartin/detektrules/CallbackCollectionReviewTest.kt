@@ -556,6 +556,37 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
     }
 
     @Test
+    fun `keeps callbacks with no recorded origin in call results and destinations`() {
+        val code = """
+            class Registry<T>(var handler: T? = null, var actions: List<() -> Unit> = emptyList())
+            fun destination() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val add = { handler = { copiedInto: MutableList<Int> -> copiedInto.clear() } }
+                fun List<() -> Unit>.copyInto(d: MutableList<() -> Unit>) { mapTo(d) { it } }
+                val q = mutableListOf<() -> Unit>()
+                listOf(add).copyInto(q)
+                actions = q
+            }
+            fun unpublishedDestination() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val add = { handler = { keptLocal: MutableList<Int> -> keptLocal.clear() } }
+                fun List<() -> Unit>.copyInto(d: MutableList<() -> Unit>) { mapTo(d) { it } }
+                val q = mutableListOf<() -> Unit>()
+                listOf(add).copyInto(q)
+            }
+            fun result() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val add = { handler = { returnedResult: MutableList<Int> -> returnedResult.clear() } }
+                fun List<() -> Unit>.firstTwo() = asSequence().take(2).toList()
+                actions = listOf(add).firstTwo()
+            }
+            fun discardedResult() = Registry<(MutableList<Int>) -> Unit>().apply {
+                val add = { handler = { discarded: MutableList<Int> -> discarded.clear() } }
+                fun List<() -> Unit>.firstTwo() = asSequence().take(2).toList()
+                listOf(add).firstTwo()
+            }
+        """.trimIndent()
+        names(code) shouldBe listOf("copiedInto", "returnedResult")
+    }
+
+    @Test
     fun `keeps unique set positions through destination writes and removal`() {
         val code = """
             class Registry<T>(var handler: T? = null)

@@ -584,7 +584,16 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             }
             var saved: () -> Unit = {}
             var escaped: Registry? = null
+            var escapedOuter: Registry? = null
             $fixtures
+            fun outerPublishedBeforeThrow() = Registry().apply outer@{
+                escapedOuter = this
+                escaped = Registry().apply {
+                    reader = { writer(0) }
+                    this@outer.handler = { writer = { later -> println(later) } }
+                }
+                $stop
+            }
         """.trimIndent()
         registrationParameters(code, "writer") shouldBe mapOf(
             "throwsBeforePublication" to setOf("initial"),
@@ -594,6 +603,7 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "inlineClearBeforeThrow" to setOf("initial"),
             "publishesOnThrowingBranch" to setOf("initial", "later"),
             "publishesInsideThrowingHelper" to setOf("initial", "later"),
+            "outerPublishedBeforeThrow" to setOf("initial", "later"),
         )
     }
 
