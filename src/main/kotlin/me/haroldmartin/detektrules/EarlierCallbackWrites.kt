@@ -91,7 +91,7 @@ internal class EarlierCallbackWrites(
         val (frame, state) = continuations.fold(start) { (_, previous), continuation ->
             resume(continuation, previous)
         }
-        return publishedFromExit(frame, state, depth = 0)
+        return publishedFromExit(mapOf(frame to state), depth = 0)
     }
 
     private fun resume(continuation: RegistrationContinuation, state: Reaching): Pair<Point.After, Reaching> {
@@ -100,21 +100,37 @@ internal class EarlierCallbackWrites(
         return point to throughExit(point, resumed, isResumingAfterCall = true)
     }
 
-    private fun publishedFromExit(frame: Point.After, state: Reaching, depth: Int): Set<KtExpression> {
-        if (!state.isReachable || state.pending.isEmpty()) return state.detached
-        val owner = frame.instruction.owner
-        val callers = registrations.callsInto(owner, frame.receivers, frame.caller)
-        val pending = if (depth >= MAX_ALIAS_STEPS || callers.isEmpty() || frame.hasDetachedPublication) {
-            state.pending.filterKeys { registrations.canPublishFrom(owner.exitInstruction, it, frame.receivers) }
-                .values
-                .flatten()
-        } else {
-            callers.flatMap { (call, receivers) ->
-                val (outer, resumed) = resume(RegistrationContinuation(call, receivers, null), state)
-                publishedFromExit(outer, resumed, depth + 1)
-            }
+    // Carry pending writers out through callers one level at a time. States that resume at the same call are joined,
+    // so the work grows with the call sites at each level, not with the number of paths through them.
+    private fun publishedFromExit(level: Map<Point.After, Reaching>, depth: Int): Set<KtExpression> {
+        val steps = level.map { (frame, state) -> exitStep(frame, state, depth) }
+        val next = steps.flatMap { it.resumed }
+            .groupBy({ (outer, _) -> outer }, { (_, resumed) -> resumed })
+            .mapValues { (_, states) -> states.fold(BOTTOM) { joined, state -> joined.join(state) } }
+        val published = steps.flatMap { it.published }.toSet()
+        return if (next.isEmpty()) published else published + publishedFromExit(next, depth + 1)
+    }
+
+    private data class ExitStep(val published: Set<KtExpression>, val resumed: List<Pair<Point.After, Reaching>>)
+
+    // A caller that cannot return normally keeps the writers this frame could publish before the caller stopped.
+    private fun exitStep(frame: Point.After, state: Reaching, depth: Int): ExitStep {
+        if (!state.isReachable || state.pending.isEmpty()) return ExitStep(state.detached, emptyList())
+        val callers = registrations.callsInto(frame.instruction.owner, frame.receivers, frame.caller)
+        val isLast = depth >= MAX_ALIAS_STEPS || callers.isEmpty() || frame.hasDetachedPublication
+        val resumed = callers.takeUnless { isLast }.orEmpty().map { (call, receivers) ->
+            resume(RegistrationContinuation(call, receivers, null), state)
         }
-        return state.detached + pending
+        val reachable = resumed.filter { (_, after) -> after.isReachable }
+        val isSurvivalWalk = isLast || reachable.size < resumed.size
+        return ExitStep(if (isSurvivalWalk) survivingAt(frame, state) else state.detached, reachable)
+    }
+
+    // A writer still pending at the frame's exit counts if its storage can be published after that exit.
+    private fun survivingAt(frame: Point.After, state: Reaching): Set<KtExpression> {
+        val exit = frame.instruction.owner.exitInstruction
+        val surviving = state.pending.filterKeys { registrations.canPublishFrom(exit, it, frame.receivers) }
+        return state.detached + surviving.values.flatten()
     }
 
     private fun throughExit(anchor: Point.After, seed: Reaching, isResumingAfterCall: Boolean = false): Reaching {
