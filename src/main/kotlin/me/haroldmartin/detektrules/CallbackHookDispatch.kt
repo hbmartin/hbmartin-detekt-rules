@@ -361,15 +361,10 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
         val value = KtPsiUtil.deparenthesize(this)?.stableOrigin(context)
         val type = value?.getType(context) ?: fallbackType
         if (value is KtThisExpression) {
-            return value.receiverOwner()?.receiverMayAlias(caller, type) ?: receiver.isCompatibleWith(type)
+            return value.receiverOwner(context)?.receiverMayAlias(caller, type) ?: receiver.isCompatibleWith(type)
         }
-        val isDistinct = value is KtObjectLiteralExpression ||
-            value?.valueCall()?.getResolvedCall(context)?.resultingDescriptor is ClassConstructorDescriptor
-        return value.canAlias(caller) || !isDistinct && receiver.isCompatibleWith(type)
+        return value.canAlias(caller) || !value.isFreshCallbackReceiver(context) && receiver.isCompatibleWith(type)
     }
-
-    private fun KtThisExpression.receiverOwner(): DeclarationDescriptor? =
-        this@HookDispatch.context[BindingContext.THIS_REFERENCE_TARGET, instanceReference]?.containingDeclaration
 
     private fun ClassDescriptor.isCompatibleWith(type: KotlinType): Boolean =
         KotlinTypeChecker.DEFAULT.isSubtypeOf(defaultType, receiverTypes.safeSubstitute(type, Variance.INVARIANT))
@@ -384,7 +379,7 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
     private fun DeclarationDescriptor.scopeMayAlias(
         caller: Invocation,
         type: KotlinType,
-        scope: ResolvedCall<*>? = receiverScopeCall(),
+        scope: ResolvedCall<*>? = receiverScopeCall(context),
     ): Boolean {
         val explicit = scopeReceiver(context)
         return when {
@@ -432,8 +427,7 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
         return (argument?.let(scope::getArgumentMapping) as? ArgumentMatch)?.run { valueParameter.original }
     }
 
-    // A plain `block(receiver)` passes the receiver as its first argument. An implicit receiver counts only when it is
-    // the helper's own extension or dispatch receiver: one from a nested scope inside the helper is unknown.
+    // A plain call passes the receiver in slot zero. Receiver-style calls already have a receiver.
     private fun forwardedScopeReceiver(
         invocation: ResolvedCall<*>,
         helper: FunctionDescriptor,
@@ -447,9 +441,10 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
             null -> invocation.argumentAt(0)
             else -> null
         }
-        val value = KtPsiUtil.deparenthesize(expression)?.stableOrigin(context)
-        val owner = (forwarded as? ImplicitReceiver)?.declarationDescriptor
-            ?: (value as? KtThisExpression)?.receiverOwner()
+        val source = helperReceiver(expression, (forwarded as? ImplicitReceiver)?.declarationDescriptor, context)
+        val (value, owner) = generateSequence(source) { (_, declaration) ->
+            declaration?.nestedHelperReceiver(context)
+        }.take(MAX_ALIAS_STEPS + 1).lastOrNull() ?: source
         val parameter = (value as? KtNameReferenceExpression)?.referencedVariable(context)
             as? ValueParameterDescriptor
         val dispatchOwner = helper.containingDeclaration.takeIf { helper.dispatchReceiverParameter != null }
@@ -462,6 +457,9 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
             }
             parameter?.run { containingDeclaration.original } == helper.original -> {
                 scope.argumentAt(parameter.index)?.mayAlias(caller, type)
+            }
+            value.isFreshCallbackReceiver(context) -> {
+                false
             }
             else -> {
                 null
@@ -668,7 +666,7 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
     private fun KtExpression?.canAlias(caller: Invocation): Boolean =
         when (val value = KtPsiUtil.deparenthesize(this)?.stableOrigin(context)) {
             is KtThisExpression -> {
-                value.receiverOwner()?.canAlias(caller) == true
+                value.receiverOwner(context)?.canAlias(caller) == true
             }
             is KtNameReferenceExpression -> {
                 value.referencedVariable(context)?.original in caller.aliases
@@ -700,14 +698,9 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
     }
 
     private fun DeclarationDescriptor.isScopeAlias(caller: Invocation): Boolean {
-        val scope = receiverScopeCall() ?: return false
+        val scope = receiverScopeCall(context) ?: return false
         val type = (this as? FunctionDescriptor)?.extensionReceiverParameter?.type
         return type != null && scopeMayAlias(caller, type, scope)
-    }
-
-    private fun DeclarationDescriptor.receiverScopeCall(): ResolvedCall<*>? {
-        val function = DescriptorToSourceUtils.descriptorToDeclaration(this) as? KtFunctionLiteral
-        return (function?.parent as? KtLambdaExpression)?.argumentCall()?.run { first.getResolvedCall(context) }
     }
 }
 
@@ -720,3 +713,41 @@ private fun FunctionDescriptor.implementations(): List<FunctionDescriptor> = if 
 private val RECEIVER_SCOPE_CALLS = setOf("kotlin.apply", "kotlin.run", "kotlin.runCatching")
 private val REFERENCE_RECEIVER_SCOPES =
     RECEIVER_SCOPE_CALLS + setOf("kotlin.let", "kotlin.also", "kotlin.takeIf", "kotlin.takeUnless")
+
+internal fun KtExpression?.isFreshCallbackReceiver(context: BindingContext): Boolean =
+    this is KtObjectLiteralExpression || this?.valueCall()?.getResolvedCall(context)?.resultingDescriptor is
+        ClassConstructorDescriptor
+
+private fun helperReceiver(
+    expression: KtExpression?,
+    implicitOwner: DeclarationDescriptor?,
+    context: BindingContext,
+): Pair<KtExpression?, DeclarationDescriptor?> {
+    val value = KtPsiUtil.deparenthesize(expression)?.stableOrigin(context)
+    return value to (implicitOwner ?: (value as? KtThisExpression)?.receiverOwner(context))
+}
+
+private fun DeclarationDescriptor.nestedHelperReceiver(
+    context: BindingContext,
+): Pair<KtExpression?, DeclarationDescriptor?>? {
+    val explicit = scopeReceiver(context)
+    val implicit = if (explicit == null) {
+        receiverScopeCall(context)?.takeIf { it.callbackName in RECEIVER_SCOPE_CALLS }?.extensionReceiver
+            as? ImplicitReceiver
+    } else {
+        null
+    }
+    return if (explicit == null && implicit == null) {
+        null
+    } else {
+        helperReceiver(explicit, implicit?.declarationDescriptor, context)
+    }
+}
+
+private fun DeclarationDescriptor.receiverScopeCall(context: BindingContext): ResolvedCall<*>? {
+    val function = DescriptorToSourceUtils.descriptorToDeclaration(this) as? KtFunctionLiteral
+    return (function?.parent as? KtLambdaExpression)?.argumentCall()?.run { first.getResolvedCall(context) }
+}
+
+private fun KtThisExpression.receiverOwner(context: BindingContext): DeclarationDescriptor? =
+    context[BindingContext.THIS_REFERENCE_TARGET, instanceReference]?.containingDeclaration

@@ -776,7 +776,8 @@ internal class SequenceZipIterator(
             }
             is Step.Capture -> {
                 val value = next.value
-                val origins = value.origins.capture(step.read, value.contained())
+                val sources = value.contained() + value.origins.unresolvedInputs + value.origins.unresolvedMembers
+                val origins = value.origins.capture(step.read, sources)
                 sequenceOf(StageOutcome(next.copy(value = value.copy(origins = origins), after = following)))
             }
             is Step.RunningReduce -> {
@@ -841,10 +842,7 @@ internal class SequenceZipIterator(
     ): Sequence<StageOutcome> {
         val following = cursor.follow(next.after, isSeeded = true)
         val initial = step.initial
-        val accumulator = initial?.let { seed ->
-            val known = setOf(seed.expression).takeUnless { cursor.isSeeded }.orEmpty()
-            AccumulatorInput(seed.slot, CallbackReceiverInput(known, isUnknown = cursor.isSeeded))
-        }
+        val accumulator = initial?.accumulatorInput(true.takeIf { cursor.isSeeded })
         return if (cursor.isSeeded || initial != null) {
             transformOutcomes(
                 cursor = cursor,
@@ -868,7 +866,7 @@ internal class SequenceZipIterator(
         val invocation = action(transform.invoke, next.value.expression, cursor.hasEffects)
         val advance = schedules.chain(next.effects, schedules.withAccumulator(invocation, accumulator, context))
         transform.results.asSequence().map { output ->
-            val value = output.zipValue(next.value)
+            val value = output.zipValue(next.value, context, step.hasCallbackOutput)
             val result = next.copy(value = value, after = following, effects = advance)
             val isAccepted = if (step.isNullDropping) output.accepts(value) else true
             StageOutcome(result, step.isNullDropping, isAccepted)
@@ -1279,8 +1277,12 @@ private fun Element.zipValue(): ZipValue = ZipValue(
     },
 )
 
-private fun Output.zipValue(input: ZipValue): ZipValue = when (this) {
+internal fun ZipValue.opaqueOutputOrigins(context: BindingContext, hasCallbackOutput: Boolean): SequenceOrigins =
+    recordedOrigins().asOpaqueOutput(contained(), context, hasCallbackOutput)
+
+private fun Output.zipValue(input: ZipValue, context: BindingContext, hasCallbacks: Boolean): ZipValue = when (this) {
     Output.Input -> input
     is Output.Value -> ZipValue(expression)
-    Output.Dropped, Output.Unknown -> ZipValue(isUnresolved = false)
+    Output.Dropped -> ZipValue(isUnresolved = false)
+    Output.Unknown -> ZipValue(isUnresolved = false, origins = input.opaqueOutputOrigins(context, hasCallbacks))
 }

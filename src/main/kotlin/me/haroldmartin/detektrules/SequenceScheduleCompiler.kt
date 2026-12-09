@@ -1125,7 +1125,8 @@ internal class SequenceScheduleCompiler private constructor(
     }
 
     private fun Request.Emit.withCapture(read: KtNameReferenceExpression): Request.Emit {
-        val expressions = (members?.expressions.orEmpty() + listOfNotNull(value)).toSet()
+        val retained = members?.expressions.orEmpty() + origins.unresolvedInputs + origins.unresolvedMembers
+        val expressions = (retained + listOfNotNull(value)).toSet()
         val captured = members?.run { copy(positions = positions.map { it.capture(read) }) }
         return copy(members = captured, origins = origins.capture(read, expressions))
     }
@@ -1182,9 +1183,12 @@ internal class SequenceScheduleCompiler private constructor(
         unresolvedInputs.addAll(origins.unresolvedInputs)
         unresolvedMembers.addAll(origins.unresolvedMembers)
         hasUnrecordedInputs = hasUnrecordedInputs || origins.hasUnrecordedInputs
-        hasUnrecordedMembers = hasUnrecordedMembers || origins.hasUnrecordedMembers
+        val isOpaque = request.value == null && !request.isUnresolvedInput
+        val isUnlocated = isOpaque && members.isEmpty() && origins.unresolvedMembers.isEmpty()
+        hasUnrecordedMembers = hasUnrecordedMembers || origins.hasUnrecordedMembers || isUnlocated
         if (hasElementOrigins) {
-            (members + listOfNotNull(request.value)).forEach { value ->
+            val retained = members + origins.unresolvedInputs + origins.unresolvedMembers
+            (retained + listOfNotNull(request.value)).forEach { value ->
                 receiverReads.getOrPut(value, ::linkedSetOf).addAll(request.origins.receiverReads[value] ?: setOf(null))
             }
         }
@@ -1241,7 +1245,7 @@ internal class SequenceScheduleCompiler private constructor(
         val following = next.copy(consumer = downstream)
         val paths = step.alternatives.map { alternative ->
             val outputs = alternative.results.map { outcome ->
-                transformedOutput(outcome, following, step.isNullDropping)
+                transformedOutput(outcome, following, step)
             }
             val invoked = alternative.invoke.takeIf {
                 hasEffects
@@ -1274,8 +1278,12 @@ internal class SequenceScheduleCompiler private constructor(
             val schedule = if (effects) transform.zipCall(pair.pair) else CallbackSchedule.Skip
             transform.zipResults(pair.pair).map { it to schedule }
         }
-        val unknown = ZipValue(isUnresolved = false) to CallbackSchedule.Skip
-        return alternatives + listOfNotNull(unknown.takeIf { step.hasUnknown || alternatives.isEmpty() })
+        if (alternatives.isNotEmpty() && !step.hasUnknown) return alternatives
+        val origins = pair.pair.fold(SequenceOrigins.EMPTY) { sources, value ->
+            sources + value.opaqueOutputOrigins(context, step.hasCallbackOutput)
+        }
+        val unknown = ZipValue(isUnresolved = false, origins = origins) to CallbackSchedule.Skip
+        return alternatives + unknown
     }
 
     private fun ZipTransformation.zipResults(pair: List<ZipValue>): List<ZipValue> = results.flatMap { result ->
@@ -1347,26 +1355,27 @@ internal class SequenceScheduleCompiler private constructor(
     private suspend fun DeepRecursiveScope<Request, Paths>.transformedOutput(
         output: Output,
         next: Request.Emit,
-        isNullDropping: Boolean,
+        step: Step.Transform,
     ): Paths = when (output) {
         Output.Dropped -> {
             pass(next.demand)
         }
         Output.Input -> {
-            nullableEmission(next, isNullDropping)
+            nullableEmission(next, step.isNullDropping)
         }
         Output.Unknown -> {
+            val inputs = next.members?.expressions.orEmpty() + listOfNotNull(next.value)
             val opaque = next.copy(
                 value = null,
                 isUnresolvedInput = false,
                 members = null,
-                origins = SequenceOrigins.EMPTY,
+                origins = next.recordedOrigins().asOpaqueOutput(inputs, context, step.hasCallbackOutput),
             )
-            nullableEmission(opaque, isNullDropping)
+            nullableEmission(opaque, step.isNullDropping)
         }
         is Output.Value -> {
             val emitted = next.copy(value = output.expression, members = null, origins = SequenceOrigins.EMPTY)
-            nullableEmission(emitted, isNullDropping)
+            nullableEmission(emitted, step.isNullDropping)
         }
     }
 
@@ -1436,6 +1445,7 @@ internal class SequenceScheduleCompiler private constructor(
                 val recorded = recordedOrigins()
                 SequenceOrigins(
                     unresolvedInputs = recorded.unresolvedInputs + recorded.unresolvedMembers,
+                    receiverReads = recorded.receiverReads,
                     hasUnrecordedInputs = recorded.hasUnrecordedInputs || recorded.hasUnrecordedMembers,
                 )
             }
@@ -1641,11 +1651,8 @@ private fun Request.Consume.mayRepeat(): Boolean =
 private fun Demand.afterReduction(consumer: Consumer): Demand =
     copy(reductionSeeds = reductionSeeds + (consumer to true))
 
-private fun Demand.accumulatorInput(consumer: Consumer, initial: FoldSeed): AccumulatorInput {
-    val hasStarted = reductionSeeds[consumer]
-    val known = setOf(initial.expression).takeUnless { hasStarted == true }.orEmpty()
-    return AccumulatorInput(initial.slot, CallbackReceiverInput(known, isUnknown = hasStarted != null))
-}
+private fun Demand.accumulatorInput(consumer: Consumer, initial: FoldSeed): AccumulatorInput =
+    initial.accumulatorInput(reductionSeeds[consumer])
 
 private fun Demand.hasLargeCountSpace(): Boolean {
     val finite = remaining.values.mapNotNull { it.maximum }.filter { it > 0 }

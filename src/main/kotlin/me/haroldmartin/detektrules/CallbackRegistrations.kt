@@ -316,7 +316,10 @@ internal class CallbackRegistrations(
         val runs = escapedRuns(site, receivers).map { (body, bound) ->
             Later.Before(body.enterInstruction, slot, boundReceivers = bound)
         }
-        return if (runs.isEmpty() || !canPublish(site, receivers)) {
+        // Track a stored writer until the caller actually publishes or overwrites it. The visibility walk
+        // cannot see publications performed inside ordinary scheduled calls.
+        val hasTrackedStorage = copyAt(site, receivers) != null
+        return if (runs.isEmpty() || !hasTrackedStorage && !canPublish(site, receivers)) {
             emptySet()
         } else {
             future.resolve(runs).flatMap { it.writes }.toSet()
@@ -827,14 +830,17 @@ internal class CallbackRegistrations(
                     .filterValues { it.isNotEmpty() }
                 // A body run as a saved block reaches its registry only through the receivers bound at the site.
                 val hasWrites = unbound.isNotEmpty() || slot.property in dynamicallyWritten
-                val writes = EscapedWrites(hasWrites) { site, receivers ->
-                    if (receivers.isEmpty()) {
+                val writes = EscapedWrites(hasWrites) { site, receivers, hasPublicationTracking ->
+                    val candidates = if (receivers.isEmpty()) {
                         unbound[site].orEmpty()
                     } else {
                         boundEscapedWrites.getOrPut(Triple(slot, site, receivers)) {
                             escapedWrites(site, slot, receivers)
                         }
                     }
+                    candidates.takeIf {
+                        it.isEmpty() || hasPublicationTracking || canPublish(site, receivers)
+                    }.orEmpty()
                 }
                 earlierWrites.invoke(writes)
             }

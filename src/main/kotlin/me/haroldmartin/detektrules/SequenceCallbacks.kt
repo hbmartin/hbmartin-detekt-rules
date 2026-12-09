@@ -8,6 +8,7 @@ import me.haroldmartin.detektrules.SequenceCallbacks.PredicateResult
 import me.haroldmartin.detektrules.SequenceCallbacks.Producer
 import me.haroldmartin.detektrules.SequenceCallbacks.Step
 import org.jetbrains.kotlin.builtins.KotlinBuiltIns
+import org.jetbrains.kotlin.builtins.getReturnTypeFromFunctionType
 import org.jetbrains.kotlin.builtins.isBuiltinFunctionalType
 import org.jetbrains.kotlin.builtins.jvm.JavaToKotlinClassMap
 import org.jetbrains.kotlin.descriptors.TypeParameterDescriptor
@@ -93,11 +94,16 @@ internal class SequenceCallbacks(
             val alternatives: Set<Transformation>,
             val isFlattening: Boolean,
             val isNullDropping: Boolean,
+            val hasCallbackOutput: Boolean = true,
         ) : Step
         data class Take(val count: Int, val isStoppingPrefix: Boolean = false) : Step
         data object Flatten : Step
         data object WithIndex : Step
-        data class ZipTransform(val alternatives: Set<ZipTransformation>, val hasUnknown: Boolean) : Step
+        data class ZipTransform(
+            val alternatives: Set<ZipTransformation>,
+            val hasUnknown: Boolean,
+            val hasCallbackOutput: Boolean = true,
+        ) : Step
         data object Collect : Step
     }
 
@@ -215,7 +221,12 @@ internal class SequenceCallbacks(
 
     fun cutOffMaterialization(): MaterializedSequenceValues {
         materializationCutoffs++
-        return MaterializedSequenceValues(emptySet(), hasUnresolvedInput = false, hasUnknownOutput = true)
+        return MaterializedSequenceValues(
+            expressions = emptySet(),
+            hasUnresolvedInput = false,
+            hasUnknownOutput = true,
+            origins = SequenceOrigins(hasUnrecordedMembers = true),
+        )
     }
 
     private fun destinationOutput(call: ResolvedCall<*>, source: KtExpression, read: Read): MaterializedSequenceValues {
@@ -239,7 +250,7 @@ internal class SequenceCallbacks(
             ?.let(functions)
             ?: UNKNOWN_TARGET
         return when {
-            name in DESTINATION_MAPPERS -> mapper(targets, "kotlin.sequences." + name.removeSuffix("To"))
+            name in DESTINATION_MAPPERS -> mapper(targets, "kotlin.sequences." + name.removeSuffix("To"), call)
             name in DESTINATION_PREDICATES -> predicate(targets, name == "filterNotTo")
             name == "filterIsInstanceTo" -> call.typeFilter(classArgument = 1)
             else -> null
@@ -495,10 +506,10 @@ internal class SequenceCallbacks(
         val left = sources.firstOrNull() ?: Producer.Unknown
         val right = sources.getOrNull(1) ?: Producer.Unknown
         val zipped = Producer.Zipped(left, right)
-        return call.argumentAt(1)?.let { Producer.Stage(zipped, zipTransform(functions(it))) } ?: zipped
+        return call.argumentAt(1)?.let { Producer.Stage(zipped, zipTransform(functions(it), call)) } ?: zipped
     }
 
-    private fun zipTransform(targets: CallbackTargets): Step.ZipTransform {
+    private fun zipTransform(targets: CallbackTargets, call: ResolvedCall<*>): Step.ZipTransform {
         val alternatives = targets.targets.map { target ->
             val declaration = target.body as? KtDeclarationWithBody
             ZipTransformation(
@@ -508,7 +519,7 @@ internal class SequenceCallbacks(
                 hasUnboundDispatchReceiver = target.hasUnboundDispatchReceiver(context),
             )
         }
-        return Step.ZipTransform(alternatives.toSet(), targets.hasUnknown)
+        return Step.ZipTransform(alternatives.toSet(), targets.hasUnknown, call.mapperResultType().canCarryCallback())
     }
 
     private fun concatenate(call: ResolvedCall<*>, sources: List<Producer>): Producer {
@@ -615,7 +626,7 @@ internal class SequenceCallbacks(
         val name = call.callbackName
         val slot = name.substringAfterLast('.').elementSlot()
         val targets = call.argumentAt(1)?.let(functions) ?: UNKNOWN_TARGET
-        val operation = Step.RunningReduce(mapper(targets, name), FoldSeed(initial, slot - 1))
+        val operation = Step.RunningReduce(mapper(targets, name, call), targets.foldSeed(initial, slot - 1, context))
         return Producer.Concatenated(listOf(seed, Producer.Stage(alternatives(sources), operation)))
     }
 
@@ -635,7 +646,7 @@ internal class SequenceCallbacks(
                 alternatives(paths.map { Producer.Buffer(it, action) })
             }
             name in MAPPING_STAGES -> {
-                val operation = mapper(targets, name)
+                val operation = mapper(targets, name, call)
                 val step = if (name in RUNNING_REDUCTIONS) Step.RunningReduce(operation) else operation
                 Producer.Stage(upstream, step)
             }
@@ -670,7 +681,7 @@ internal class SequenceCallbacks(
         return if (call.callbackArguments(context).isEmpty()) {
             grouped
         } else {
-            Producer.Stage(grouped, mapper(targets, call.callbackName))
+            Producer.Stage(grouped, mapper(targets, call.callbackName, call))
         }
     }
 
@@ -681,12 +692,24 @@ internal class SequenceCallbacks(
         return Producer.Stage(upstream, Step.Distinct(targets.schedule(schedules, context, slot = 0), isIdentity))
     }
 
-    private fun mapper(targets: CallbackTargets, name: String): Step.Transform {
+    private fun mapper(targets: CallbackTargets, name: String, call: ResolvedCall<*>? = null): Step.Transform {
         val modeled = targets.targets.map { transform(it, name) }
         val unknown = Transformation(CallbackSchedule.Skip, setOf(Output.Unknown))
         val paths = modeled + listOfNotNull(unknown.takeIf { targets.hasUnknown || modeled.isEmpty() })
-        return Step.Transform(paths.toSet(), name in FLAT_MAP, name in NULL_DROPPING)
+        val result = call?.mapperResultType()
+        val isFlattening = name in FLAT_MAP
+        val element = if (isFlattening) result?.arguments?.singleOrNull()?.type else result
+        return Step.Transform(
+            alternatives = paths.toSet(),
+            isFlattening = isFlattening,
+            isNullDropping = name in NULL_DROPPING,
+            hasCallbackOutput = element.canCarryCallback(),
+        )
     }
+
+    private fun ResolvedCall<*>.mapperResultType(): KotlinType? =
+        resultingDescriptor.valueParameters.lastOrNull()?.type?.takeIf { it.isBuiltinFunctionalType }
+            ?.getReturnTypeFromFunctionType()
 
     private fun ResolvedCall<*>.grouping(): Step.Group {
         val isWindow = callbackName == "kotlin.sequences.windowed"
@@ -790,7 +813,7 @@ private fun generatedSequence(
     }
 }
 
-private fun outputExpressions(expression: KtExpression): List<KtExpression> {
+internal fun outputExpressions(expression: KtExpression): List<KtExpression> {
     val walk = DeepRecursiveFunction<KtExpression, List<KtExpression>> { source ->
         val value = KtPsiUtil.deparenthesize(source) ?: source
         val branches = when (value) {
@@ -1041,14 +1064,9 @@ internal data class MaterializedSequenceValues(
     // An unresolved input with no recorded source is marked, so merging it with a recorded one cannot hide it.
     val recordedOrigins get() = origins.forUnresolved(hasUnresolvedInput)
 
-    // Some unresolved input or member has no recorded source, so only the whole operand can stand for it.
+    // At least one unresolved input or member has no recorded source.
     val hasUnrecordedOrigin get() = hasUnresolvedInput && recordedOrigins.hasUnrecordedInputs ||
         origins.hasUnrecordedMembers
-
-    // Some element has no recorded source: an unrecorded input or member, or only opaque output such as an unknown
-    // mapper's result or a materialization cutoff. Only the whole operand can stand for it.
-    val hasMissingOrigin get() = hasUnrecordedOrigin ||
-        hasUnknownOutput && containedExpressions.isEmpty() && origins.unresolvedMembers.isEmpty()
 }
 
 // Keep unresolved stream sources separate from the opaque value that can enclose them. The flags record that some
@@ -1083,8 +1101,11 @@ internal operator fun SequenceOrigins.plus(other: SequenceOrigins): SequenceOrig
 internal fun SequenceOrigins.forUnresolved(isUnresolved: Boolean): SequenceOrigins =
     if (isUnresolved && unresolvedInputs.isEmpty() && !hasUnrecordedInputs) copy(hasUnrecordedInputs = true) else this
 
-internal fun SequenceOrigins.inputsOnly(): SequenceOrigins =
-    SequenceOrigins(unresolvedInputs = unresolvedInputs, hasUnrecordedInputs = hasUnrecordedInputs)
+internal fun SequenceOrigins.inputsOnly(): SequenceOrigins = SequenceOrigins(
+    unresolvedInputs = unresolvedInputs,
+    receiverReads = receiverReads.filterKeys { it in unresolvedInputs },
+    hasUnrecordedInputs = hasUnrecordedInputs,
+)
 
 internal fun SequenceOrigins.withoutInputs(): SequenceOrigins =
     copy(unresolvedInputs = emptySet(), hasUnrecordedInputs = false)
@@ -1101,6 +1122,18 @@ internal fun SequenceOrigins.asMembers(): SequenceOrigins = copy(
     hasUnrecordedInputs = false,
     hasUnrecordedMembers = hasUnrecordedInputs || hasUnrecordedMembers,
 )
+
+// A mapper's opaque output can contain its current input without making it an exact emission.
+internal fun SequenceOrigins.asOpaqueOutput(
+    inputs: Collection<KtExpression>,
+    context: BindingContext,
+    hasCallbackOutput: Boolean,
+): SequenceOrigins {
+    if (!hasCallbackOutput) return SequenceOrigins.EMPTY
+    val retained = asMembers()
+    val candidates = inputs.filter { it.getType(context).canCarryCallback() }.toSet()
+    return retained.copy(unresolvedMembers = retained.unresolvedMembers + candidates)
+}
 
 internal fun SequenceOrigins.forValue(expression: KtExpression): SequenceOrigins =
     SequenceOrigins(receiverReads = receiverReads[expression]?.let { mapOf(expression to it) }.orEmpty())
@@ -1223,7 +1256,7 @@ private fun CollectionContents.producer(): SequenceCallbacks.Producer.Values {
 
 internal typealias SequenceSchedule = CallbackSchedule<KtFunction>
 
-private const val GENERATE_SEQUENCE = "kotlin.sequences.generateSequence"
+internal const val GENERATE_SEQUENCE = "kotlin.sequences.generateSequence"
 internal val SET_RESULT_TYPES = setOf("kotlin.collections.Set")
 private const val COLLECTION_PLUS = "kotlin.collections.plus"
 private const val SEQUENCE_ZIP = "kotlin.sequences.zip"

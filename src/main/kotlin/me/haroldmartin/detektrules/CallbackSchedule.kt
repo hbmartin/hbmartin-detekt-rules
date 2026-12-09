@@ -1,8 +1,11 @@
 package me.haroldmartin.detektrules
 
+import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.ValueParameterDescriptor
+import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
+import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.resolve.BindingContext
 
 internal data class CallbackInput(
@@ -17,7 +20,49 @@ internal data class CallbackInput(
 
 internal data class CallbackReceiverInput(val expressions: Set<KtExpression>, val isUnknown: Boolean)
 
-internal data class FoldSeed(val expression: KtExpression, val slot: Int)
+internal data class FoldSeed(
+    val expression: KtExpression,
+    val slot: Int,
+    val subsequent: CallbackReceiverInput,
+)
+
+internal fun FoldSeed.accumulatorInput(hasStarted: Boolean?): AccumulatorInput {
+    val known = when (hasStarted) {
+        null -> setOf(expression)
+        true -> subsequent.expressions
+        false -> subsequent.expressions + expression
+    }
+    return AccumulatorInput(slot, CallbackReceiverInput(known, hasStarted != null && subsequent.isUnknown))
+}
+
+// An identity result keeps either the seed or a result already returned by another iteration.
+internal fun CallbackTargets.foldSeed(expression: KtExpression, slot: Int, context: BindingContext): FoldSeed {
+    val sources = targets.map { it.accumulatorResults(slot, context) }
+    val hasIdentityResult = sources.any { it?.hasIdentity == true }
+    val seed = expression.takeIf { hasIdentityResult }
+    val known = sources.filterNotNull().flatMap { it.fresh }.toSet() + listOfNotNull(seed)
+    val hasUnknownResult = hasUnknown || sources.isEmpty() || sources.any { it == null || it.hasUnknown }
+    return FoldSeed(expression, slot, CallbackReceiverInput(known, hasUnknownResult))
+}
+
+private data class AccumulatorResults(
+    val hasIdentity: Boolean,
+    val fresh: Set<KtExpression>,
+    val hasUnknown: Boolean,
+)
+
+private fun CallbackTarget.accumulatorResults(slot: Int, context: BindingContext): AccumulatorResults? {
+    val parameter = parameter(slot, context)
+    val isConcrete = origin?.reference == null || context[BindingContext.FUNCTION, body]?.modality == Modality.FINAL
+    val declaration = (body as? KtDeclarationWithBody)?.takeIf { isConcrete }
+    if (parameter == null || declaration == null) return null
+    val results = declaration.resultExpressions(context).flatMap(::outputExpressions).map { it.stableOrigin(context) }
+    val (identity, other) = results.partition {
+        (it as? KtNameReferenceExpression)?.referencedVariable(context)?.original == parameter.original
+    }
+    val fresh = other.filter { it.isFreshCallbackReceiver(context) }.toSet()
+    return AccumulatorResults(identity.isNotEmpty(), fresh, results.isEmpty() || other.any { it !in fresh })
+}
 internal data class AccumulatorInput(val slot: Int, val receiver: CallbackReceiverInput)
 
 internal fun CallbackSchedules<KtFunction>.withAccumulator(

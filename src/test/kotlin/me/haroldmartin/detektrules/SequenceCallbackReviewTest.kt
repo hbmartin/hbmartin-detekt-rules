@@ -1863,7 +1863,7 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
     }
 
     @Test
-    fun `stands for elements without a recorded origin by their whole operand`() {
+    fun `keeps recorded operands and stage inputs for unresolved elements`() {
         val fixture = """
             fun known() = Unit
             fun opaque(
@@ -1895,7 +1895,7 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
                 sources.retainedCopyElements(initializer("generatedCopy")) shouldBe null
                 sources.retainedCopyElements(initializer("recordedCopy"))?.map { it.text } shouldBe listOf("extra")
                 retained("generatedAdded") shouldBe setOf("generateSequence(next)")
-                retained("mappedAdded") shouldBe setOf("sequenceOf<() -> Unit>(::known).map(transform)")
+                retained("mappedAdded") shouldBe setOf("::known")
                 retained("recordedAdded") shouldBe setOf("extra")
                 contained("mappedList") shouldBe listOf("known")
                 contained("keptList") shouldBe listOf("known")

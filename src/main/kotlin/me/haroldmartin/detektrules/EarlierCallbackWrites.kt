@@ -10,13 +10,17 @@ import org.jetbrains.kotlin.psi.KtExpression
 // that site. hasWrites is false only when no site can write the value under any receivers.
 internal class EscapedWrites(
     val hasWrites: Boolean,
-    private val writes: (Instruction, RegistrationReceivers) -> Set<KtExpression>,
+    private val writes: (Instruction, RegistrationReceivers, Boolean) -> Set<KtExpression>,
 ) {
-    fun writtenAt(site: Instruction, receivers: RegistrationReceivers): Set<KtExpression> = writes(site, receivers)
+    fun writtenAt(
+        site: Instruction,
+        receivers: RegistrationReceivers,
+        hasPublicationTracking: Boolean,
+    ): Set<KtExpression> = writes(site, receivers, hasPublicationTracking)
 
     companion object {
         fun fromMap(writes: Map<Instruction, Set<KtExpression>>): EscapedWrites =
-            EscapedWrites(writes.isNotEmpty()) { site, _ -> writes[site].orEmpty() }
+            EscapedWrites(writes.isNotEmpty()) { site, _, _ -> writes[site].orEmpty() }
     }
 }
 
@@ -37,6 +41,7 @@ internal class EarlierCallbackWrites(
         val detached: Set<KtExpression> = emptySet(),
         val pending: Map<RegistrationStorage, Set<KtExpression>> = emptyMap(),
         val isReachable: Boolean = true,
+        val observedPublications: Set<KtExpression> = emptySet(),
     )
 
     private sealed interface Point {
@@ -45,6 +50,7 @@ internal class EarlierCallbackWrites(
             val receivers: RegistrationReceivers,
             val caller: LocalInvocation?,
             val hasDetachedPublication: Boolean,
+            val hasPublicationTracking: Boolean,
         ) : Point
 
         data class After(
@@ -57,7 +63,10 @@ internal class EarlierCallbackWrites(
             val startsAt: Instruction? = null,
             val hasDetachedPublication: Boolean = false,
             val isResumingAfterCall: Boolean = false,
+            val hasPublicationTracking: Boolean = false,
         ) : Point
+
+        data class Publications(val frame: After) : Point
 
         data class Resume(val continuation: RegistrationContinuation, val seed: Reaching) : Point
     }
@@ -86,8 +95,9 @@ internal class EarlierCallbackWrites(
         publication: RegistrationPublication,
         continuations: List<RegistrationContinuation>,
     ): Set<KtExpression> {
-        val anchor = publication.point()
-        val start = anchor to throughExit(anchor, reachingBefore(anchor))
+        val anchor = publication.point().copy(hasPublicationTracking = true)
+        val seed = reachingBefore(anchor).copy(observedPublications = emptySet())
+        val start = anchor to throughExit(anchor, seed)
         val (frame, state) = continuations.fold(start) { (_, previous), continuation ->
             resume(continuation, previous)
         }
@@ -96,12 +106,14 @@ internal class EarlierCallbackWrites(
 
     private fun resume(continuation: RegistrationContinuation, state: Reaching): Pair<Point.After, Reaching> {
         val point = continuation.point()
-        val resumed = facts.resolve(listOf(Point.Resume(continuation, state))).singleOrNull() ?: BOTTOM
-        return point to throughExit(point, resumed, isResumingAfterCall = true)
+        if (!state.isReachable) return point to state
+        val seed = state.copy(observedPublications = emptySet())
+        val resumed = facts.resolve(listOf(Point.Resume(continuation, seed))).singleOrNull() ?: BOTTOM
+        val outcome = throughExit(point, resumed, isResumingAfterCall = true)
+        return point to outcome.withPublications(state.observedPublications)
     }
 
-    // Carry pending writers out through callers one level at a time. States that resume at the same call are joined,
-    // so the work grows with the call sites at each level, not with the number of paths through them.
+    // Join the normal states that resume at the same call before walking the next level of callers.
     private fun publishedFromExit(level: Map<Point.After, Reaching>, depth: Int): Set<KtExpression> {
         val steps = level.map { (frame, state) -> exitStep(frame, state, depth) }
         val next = steps.flatMap { it.resumed }
@@ -113,24 +125,24 @@ internal class EarlierCallbackWrites(
 
     private data class ExitStep(val published: Set<KtExpression>, val resumed: List<Pair<Point.After, Reaching>>)
 
-    // A caller that cannot return normally keeps the writers this frame could publish before the caller stopped.
     private fun exitStep(frame: Point.After, state: Reaching, depth: Int): ExitStep {
-        if (!state.isReachable || state.pending.isEmpty()) return ExitStep(state.detached, emptyList())
+        val published = state.detached + state.observedPublications
+        if (!state.isReachable || state.pending.isEmpty()) return ExitStep(published, emptyList())
         val callers = registrations.callsInto(frame.instruction.owner, frame.receivers, frame.caller)
         val isLast = depth >= MAX_ALIAS_STEPS || callers.isEmpty() || frame.hasDetachedPublication
         val resumed = callers.takeUnless { isLast }.orEmpty().map { (call, receivers) ->
             resume(RegistrationContinuation(call, receivers, null), state)
         }
-        val reachable = resumed.filter { (_, after) -> after.isReachable }
-        val isSurvivalWalk = isLast || reachable.size < resumed.size
-        return ExitStep(if (isSurvivalWalk) survivingAt(frame, state) else state.detached, reachable)
+        val observed = resumed.flatMap { (_, after) -> after.observedPublications }
+        val surviving = if (isLast) survivingAt(frame, state) else emptySet()
+        return ExitStep(published + observed + surviving, resumed.filter { (_, after) -> after.isReachable })
     }
 
     // A writer still pending at the frame's exit counts if its storage can be published after that exit.
     private fun survivingAt(frame: Point.After, state: Reaching): Set<KtExpression> {
         val exit = frame.instruction.owner.exitInstruction
         val surviving = state.pending.filterKeys { registrations.canPublishFrom(exit, it, frame.receivers) }
-        return state.detached + surviving.values.flatten()
+        return surviving.values.flatten().toSet()
     }
 
     private fun throughExit(anchor: Point.After, seed: Reaching, isResumingAfterCall: Boolean = false): Reaching {
@@ -139,9 +151,22 @@ internal class EarlierCallbackWrites(
             seed = seed,
             startsAt = anchor.instruction,
             isResumingAfterCall = isResumingAfterCall,
+            hasPublicationTracking = true,
         )
-        return facts.resolve(listOf(exit)).singleOrNull() ?: BOTTOM
+        val (normal, publications) = facts.resolve(listOf(exit, Point.Publications(exit)))
+        return normal.withPublications(publications.observedPublications)
     }
+
+    // A publication can survive even if its path never reaches either exit, as with an infinite loop.
+    private fun publications(frame: Point.After, fact: FlowFacts<Point, Reaching>): Reaching = BOTTOM.withPublications(
+        buildSet {
+            frame.instruction.owner.instructions.forEach { instruction ->
+                val state = fact[frame.copy(instruction = instruction)]
+                addAll(state.detached)
+                addAll(state.observedPublications)
+            }
+        },
+    )
 
     fun activeBefore(site: Instruction, receivers: RegistrationReceivers = emptyMap()): Set<KtExpression> =
         reachingBefore(Point.After(site, receivers = receivers)).detached
@@ -174,9 +199,12 @@ internal class EarlierCallbackWrites(
         is Point.After -> {
             after(point, fact)
         }
+        is Point.Publications -> {
+            publications(point.frame, fact)
+        }
         is Point.Resume -> {
             val continuation = point.continuation
-            val caller = continuation.point()
+            val caller = continuation.point().copy(hasPublicationTracking = true)
             val after = apply(schedule = continuation.call.after, value = point.seed, caller = caller, fact = fact)
             transfer(caller, after)
         }
@@ -227,6 +255,7 @@ internal class EarlierCallbackWrites(
                 receivers = point.receivers,
                 caller = point.caller,
                 hasDetachedPublication = point.hasDetachedPublication,
+                hasPublicationTracking = point.hasPublicationTracking,
             )
             point.seed ?: fact[entry]
         }
@@ -234,7 +263,11 @@ internal class EarlierCallbackWrites(
 
     private fun entered(point: Point.Entry, fact: FlowFacts<Point, Reaching>): Reaching =
         registrations.callsInto(point.body, point.receivers, point.caller).fold(BOTTOM) { joined, entry ->
-            val call = Point.After(entry.invocation.site, receivers = entry.receivers)
+            val call = Point.After(
+                instruction = entry.invocation.site,
+                receivers = entry.receivers,
+                hasPublicationTracking = point.hasPublicationTracking,
+            )
             joined.join(
                 apply(schedule = entry.invocation.before, value = before(call, fact), caller = call, fact = fact),
             )
@@ -283,7 +316,7 @@ internal class EarlierCallbackWrites(
         if (!incoming.isReachable) return incoming
         val instruction = point.instruction
         val copy = registrations.copyAt(instruction, point.receivers)
-        val stored = writes.writtenAt(instruction, point.receivers) +
+        val stored = writes.writtenAt(instruction, point.receivers, point.hasPublicationTracking) +
             copy?.sources.orEmpty().flatMap { incoming.pending[it].orEmpty() }
         val exposed = registrations.publishedAt(instruction, point.receivers).flatMap { incoming.pending[it].orEmpty() }
         val detached = incoming.detached + exposed
@@ -294,7 +327,7 @@ internal class EarlierCallbackWrites(
             val previous = incoming.pending[target].orEmpty().takeUnless { copy.isOverwrite }.orEmpty()
             val kept = stored + previous
             val pending = if (kept.isEmpty()) incoming.pending - target else incoming.pending + (target to kept)
-            Reaching(detached = detached, pending = pending)
+            incoming.copy(detached = detached, pending = pending)
         }
         val published = state.pending.filterKeys {
             registrations.publishesOnExit(instruction, it, hasDetachedEntry = point.seed == null)
@@ -302,7 +335,7 @@ internal class EarlierCallbackWrites(
         return if (published.isEmpty()) {
             state
         } else {
-            Reaching(state.detached + published.values.flatten(), state.pending - published.keys)
+            state.copy(detached = state.detached + published.values.flatten(), pending = state.pending - published.keys)
         }
     }
 
@@ -320,23 +353,14 @@ internal class EarlierCallbackWrites(
                     state
                 }
                 CallbackSchedule.Pending -> {
-                    BOTTOM
+                    if (call.hasPublicationTracking) {
+                        BOTTOM.withPublications(state.detached + state.observedPublications)
+                    } else {
+                        BOTTOM
+                    }
                 }
                 is CallbackSchedule.Invoke -> {
-                    val bindings = callBindings(call.instruction, sites.inputsFor(node.body), call.bindings)
-                    val receivers = registrations.bindReceivers(
-                        call.instruction,
-                        node.body.correspondingElement,
-                        call.receivers,
-                    )
-                    val exit = Point.After(
-                        instruction = node.body.exitInstruction,
-                        seed = state,
-                        bindings = bindings,
-                        input = node.input,
-                        receivers = receivers,
-                    )
-                    fact[exit]
+                    invokeScheduled(invocation, node, fact)
                 }
                 is CallbackSchedule.Choice -> {
                     node.options.fold(BOTTOM) { joined, option ->
@@ -345,7 +369,7 @@ internal class EarlierCallbackWrites(
                 }
                 is CallbackSchedule.Chain -> {
                     val earlier = callRecursive(Invocation(node.before, state, call))
-                    if (earlier.isReachable) callRecursive(Invocation(node.after, earlier, call)) else BOTTOM
+                    if (earlier.isReachable) callRecursive(Invocation(node.after, earlier, call)) else earlier
                 }
                 is CallbackSchedule.Replay -> {
                     replayed.enable()
@@ -361,20 +385,51 @@ internal class EarlierCallbackWrites(
         return if (schedule == null || !value.isReachable) value else evaluate(Invocation(schedule, value, caller))
     }
 
-    private fun Reaching.join(other: Reaching): Reaching = when {
-        !isReachable -> {
-            other
-        }
-        !other.isReachable || this == other -> {
-            this
-        }
-        else -> {
-            val registrations = (pending.keys + other.pending.keys).associateWith {
-                pending[it].orEmpty() + other.pending[it].orEmpty()
-            }
-            Reaching(detached + other.detached, registrations)
+    private fun invokeScheduled(
+        invocation: Invocation,
+        node: CallbackSchedule.Invoke<Pseudocode>,
+        fact: FlowFacts<Point, Reaching>,
+    ): Reaching {
+        val (_, state, call) = invocation
+        val bindings = callBindings(call.instruction, sites.inputsFor(node.body), call.bindings)
+        val receivers = registrations.bindReceivers(call.instruction, node.body.correspondingElement, call.receivers)
+        val exit = Point.After(
+            instruction = node.body.exitInstruction,
+            seed = state.copy(observedPublications = emptySet()),
+            bindings = bindings,
+            input = node.input,
+            receivers = receivers,
+            hasPublicationTracking = call.hasPublicationTracking,
+        )
+        val normal = fact[exit]
+        return if (call.hasPublicationTracking) {
+            val publications = fact[Point.Publications(exit)].observedPublications
+            normal.withPublications(publications + state.observedPublications)
+        } else {
+            normal
         }
     }
+
+    private fun Reaching.join(other: Reaching): Reaching {
+        val normal = when {
+            !isReachable -> {
+                other
+            }
+            !other.isReachable || this == other -> {
+                this
+            }
+            else -> {
+                val registrations = (pending.keys + other.pending.keys).associateWith {
+                    pending[it].orEmpty() + other.pending[it].orEmpty()
+                }
+                copy(detached = detached + other.detached, pending = registrations)
+            }
+        }
+        return normal.withPublications(observedPublications + other.observedPublications)
+    }
+
+    private fun Reaching.withPublications(publications: Set<KtExpression>): Reaching =
+        if (publications.isEmpty()) this else copy(observedPublications = observedPublications + publications)
 
     private companion object {
         val BOTTOM = Reaching(isReachable = false)
