@@ -259,10 +259,7 @@ internal class CallbackSources(
         when {
             argument in call.eagerSequenceArguments() && call.retainsSequenceOperand() -> {
                 val use = call.call.callElement as? KtExpression ?: argument
-                val values = collectionValues(argument, use)
-                // Only the whole argument can stand for elements with no recorded origin.
-                val operand = argument.takeIf { values.hasUnrecordedOrigin }
-                (values.retainedInputs() + listOfNotNull(operand)).toList()
+                collectionValues(argument, use).retainedInputs().toList()
             }
             argument in call.eagerSequenceArguments() -> {
                 emptyList()

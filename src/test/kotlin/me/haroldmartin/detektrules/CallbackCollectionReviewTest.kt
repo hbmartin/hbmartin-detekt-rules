@@ -508,6 +508,56 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
     }
 
     @Test
+    fun `eager writes retain emitted callbacks and consume observers synchronously`() {
+        val code = """
+            class Registry<T>(var handler: T? = null) {
+                val callbacks = mutableListOf<() -> Unit>()
+                val entries = mutableMapOf<Int, T>()
+                var reader: (() -> Unit)? = null
+            }
+            val outsideCallbacks = mutableListOf<() -> Unit>()
+            val numbers = mutableListOf<Int>()
+            val pairs = mutableMapOf<Int, () -> Unit>()
+
+            fun addAllNumber(next: () -> Int?) = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = { synchronous: MutableList<Int> -> synchronous.clear() }
+                numbers.addAll(generateSequence(next).take(1).onEach { handler = cb })
+                cb = { lateNumber: MutableList<Int> -> lateNumber.clear() }
+            }
+            fun addAllAlias(next: () -> (() -> Unit)?) = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = {}
+                val pending = generateSequence(next).take(1).onEach { handler = cb }
+                outsideCallbacks.addAll(pending)
+                cb = { lateAlias: MutableList<Int> -> lateAlias.clear() }
+            }
+            fun plusAssign(next: () -> (() -> Unit)?) = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = {}
+                outsideCallbacks += generateSequence(next).take(1).onEach { handler = cb }
+                cb = { lateAssignment: MutableList<Int> -> lateAssignment.clear() }
+            }
+            fun putAll(next: () -> Pair<Int, () -> Unit>?) = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = {}
+                pairs.putAll(generateSequence(next).take(1).onEach { handler = cb })
+                cb = { lateMap: MutableList<Int> -> lateMap.clear() }
+            }
+            fun putAllValues(next: () -> Pair<Int, (MutableList<Int>) -> Unit>?) =
+                Registry<(MutableList<Int>) -> Unit>().apply {
+                    val write = { mapValue: MutableList<Int> -> mapValue.clear() }
+                    entries.putAll(sequenceOf(0 to write) + generateSequence(next).take(1))
+                }
+            fun mixed(next: () -> (() -> Unit)?) = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = {}
+                val discarded = { cb = { excluded: MutableList<Int> -> excluded.clear() } }
+                val write = { cb = { emitted: MutableList<Int> -> emitted.clear() } }
+                callbacks.addAll(sequenceOf(discarded).take(0) + generateSequence(next).take(1) +
+                    generateSequence { write }.take(1))
+                reader = { handler = cb }
+            }
+        """.trimIndent()
+        names(code) shouldBe listOf("synchronous", "mapValue", "emitted")
+    }
+
+    @Test
     fun `does not restore a cleared writer when an unknown element is added`() {
         val code = """
             class Registry<T>(

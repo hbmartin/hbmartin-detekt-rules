@@ -19,6 +19,7 @@ import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
+import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 
 internal data class LocalInvocation(
     val site: Instruction,
@@ -221,10 +222,10 @@ internal class LocalCallbackSites(
             is CallInstruction -> {
                 val call = resolvedCall
                 val assignment = element as? KtBinaryExpression
-                val retained = assignment?.escapingAssignmentOperand(context)
+                val retained = assignment?.escapingAssignmentInputs(context, sources)
                 when {
                     retained != null -> {
-                        sources.containedFunctions(retained)
+                        retained.flatMap(sources::containedFunctions)
                     }
                     // A local collection's elements escape only with the collection, which CONTAINED search follows.
                     call.resultingDescriptor.isRetainingOperation && !call.hasLocalReceiver(context) -> {
@@ -242,13 +243,27 @@ internal class LocalCallbackSites(
                 sources.containedFunctions(returnedValue.element as? KtExpression)
             }
             is WriteValueInstruction -> {
-                sources.containedFunctions((element as? KtBinaryExpression)?.escapingAssignmentOperand(context))
+                val retained = (element as? KtBinaryExpression)?.escapingAssignmentInputs(context, sources)
+                retained.orEmpty().flatMap(sources::containedFunctions)
             }
             else -> {
                 emptyList()
             }
         }
         return functions.mapNotNull(byFunction::get).distinct()
+    }
+}
+
+private fun KtBinaryExpression.escapingAssignmentInputs(
+    context: BindingContext,
+    sources: CallbackSources,
+): List<KtExpression>? {
+    val operand = escapingAssignmentOperand(context) ?: return null
+    val operator = operationReference.getResolvedCall(context)
+    return if (operator != null && operand in operator.eagerSequenceArguments()) {
+        sources.retainedArguments(operator)
+    } else {
+        listOf(operand)
     }
 }
 

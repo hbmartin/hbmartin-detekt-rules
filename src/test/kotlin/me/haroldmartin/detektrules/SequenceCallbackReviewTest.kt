@@ -1863,7 +1863,7 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
     }
 
     @Test
-    fun `keeps recorded operands and stage inputs for unresolved elements`() {
+    fun `keeps recorded operands for eager writes with unresolved elements`() {
         val fixture = """
             fun known() = Unit
             fun opaque(
@@ -1904,10 +1904,10 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
                 sources.retainedCopyElements(initializer("recordedCopy"))?.map { it.text } shouldBe listOf("extra")
                 sources.retainedCopyElements(initializer("mixedCopy"))?.map { it.text } shouldBe listOf("::known")
                 sources.retainedCopyElements(initializer("zippedCopy"))?.map { it.text } shouldBe listOf("::known")
-                retained("generatedAdded") shouldBe setOf("generateSequence(next)")
-                retained("generatedTaken") shouldBe setOf("generateSequence(next).take(1)")
-                retained("generatedLocal") shouldBe setOf("generated")
-                retained("generatedParenthesized") shouldBe setOf("(generateSequence(next))")
+                retained("generatedAdded") shouldBe emptySet()
+                retained("generatedTaken") shouldBe emptySet()
+                retained("generatedLocal") shouldBe emptySet()
+                retained("generatedParenthesized") shouldBe emptySet()
                 retained("mappedAdded") shouldBe setOf("::known")
                 retained("recordedAdded") shouldBe setOf("extra")
                 contained("mappedList") shouldBe listOf("known")
