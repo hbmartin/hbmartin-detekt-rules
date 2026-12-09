@@ -16,6 +16,9 @@ internal data class ZipValue(
     val candidates: Set<KtExpression> = emptySet(),
     val isOpaque: Boolean = expression == null && !isUnresolved,
     val origins: SequenceOrigins = SequenceOrigins.EMPTY,
+    // An opaque value whose origins already record its possible sources: an unknown mapper's output (see
+    // asOpaqueOutput) or a re-read of stored contents.
+    val hasRecordedSources: Boolean = false,
 )
 
 internal fun zippedValue(left: ZipValue, right: ZipValue): ZipValue = ZipValue(
@@ -1270,6 +1273,7 @@ private fun Element.zipValue(): ZipValue = ZipValue(
     expression = expression.takeUnless { isSpread },
     isUnresolved = expression == null && opaqueMembers == null || isSpread,
     nested = opaqueMembers.orEmpty(),
+    hasRecordedSources = opaqueMembers != null,
     origins = if (isSpread && expression != null) {
         origins + SequenceOrigins(unresolvedInputs = setOf(expression))
     } else {
@@ -1284,5 +1288,9 @@ private fun Output.zipValue(input: ZipValue, context: BindingContext, hasCallbac
     Output.Input -> input
     is Output.Value -> ZipValue(expression)
     Output.Dropped -> ZipValue(isUnresolved = false)
-    Output.Unknown -> ZipValue(isUnresolved = false, origins = input.opaqueOutputOrigins(context, hasCallbacks))
+    Output.Unknown -> ZipValue(
+        isUnresolved = false,
+        origins = input.opaqueOutputOrigins(context, hasCallbacks),
+        hasRecordedSources = true,
+    )
 }

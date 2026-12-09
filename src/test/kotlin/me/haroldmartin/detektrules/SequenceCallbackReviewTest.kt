@@ -1870,9 +1870,13 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
                 next: () -> (() -> Unit)?,
                 transform: (() -> Unit) -> (() -> Unit),
                 extra: Sequence<() -> Unit>,
+                intTransform: (Int) -> Int,
+                intPair: (Int, Int) -> Int,
             ) {
                 val generatedCopy = generateSequence(next).toMutableList()
                 val recordedCopy = extra.toMutableList()
+                val mixedCopy = (sequenceOf<Any>(::known) + sequenceOf(1).map(intTransform)).toMutableList()
+                val zippedCopy = (sequenceOf<Any>(::known) + sequenceOf(1).zip(sequenceOf(2), intPair)).toMutableList()
                 val generatedAdded = listOf<() -> Unit>(::known) + generateSequence(next)
                 val mappedAdded = listOf<() -> Unit>(::known) + sequenceOf<() -> Unit>(::known).map(transform)
                 val recordedAdded = listOf<() -> Unit>(::known) + extra
@@ -1894,6 +1898,8 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
             assertSoftly {
                 sources.retainedCopyElements(initializer("generatedCopy")) shouldBe null
                 sources.retainedCopyElements(initializer("recordedCopy"))?.map { it.text } shouldBe listOf("extra")
+                sources.retainedCopyElements(initializer("mixedCopy"))?.map { it.text } shouldBe listOf("::known")
+                sources.retainedCopyElements(initializer("zippedCopy"))?.map { it.text } shouldBe listOf("::known")
                 retained("generatedAdded") shouldBe setOf("generateSequence(next)")
                 retained("mappedAdded") shouldBe setOf("::known")
                 retained("recordedAdded") shouldBe setOf("extra")
