@@ -565,6 +565,8 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "inlineClearBeforeThrow" to "run { handler = {} }\nsaved = handler\n$stop",
             "publishesOnThrowingBranch" to "if (flag) { saved = handler; $stop }\nhandler = {}",
             "publishesInsideThrowingHelper" to "fun stop() { saved = handler; $stop }\nstop()\nhandler = {}",
+            "readsDefaultBeforeClear" to "println(this@outer.marker)\nhandler = {}\nsaved = handler\n$stop",
+            "callsSetterBeforeClear" to "this@outer.setterOnly = 1\nhandler = {}\nsaved = handler\n$stop",
         )
         val fixtures = cases.entries.joinToString("\n") { (name, suffix) ->
             """
@@ -581,6 +583,10 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
                 var reader: () -> Unit = {}
                 var handler: () -> Unit = {}
+                val self: Registry get() = this
+                val marker = 0
+                var setterOnly = 0
+                    get() = field
             }
             var saved: () -> Unit = {}
             var escaped: Registry? = null
@@ -588,6 +594,22 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             $fixtures
             fun outerPublishedBeforeThrow() = Registry().apply outer@{
                 escapedOuter = this
+                escaped = Registry().apply {
+                    reader = { writer(0) }
+                    this@outer.handler = { writer = { later -> println(later) } }
+                }
+                $stop
+            }
+            fun outerPublishedViaGetter() = Registry().apply outer@{
+                escapedOuter = this@outer.self
+                escaped = Registry().apply {
+                    reader = { writer(0) }
+                    this@outer.handler = { writer = { later -> println(later) } }
+                }
+                $stop
+            }
+            fun outerPublishedViaImplicitGetter() = Registry().apply outer@{
+                escapedOuter = self
                 escaped = Registry().apply {
                     reader = { writer(0) }
                     this@outer.handler = { writer = { later -> println(later) } }
@@ -603,7 +625,11 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "inlineClearBeforeThrow" to setOf("initial"),
             "publishesOnThrowingBranch" to setOf("initial", "later"),
             "publishesInsideThrowingHelper" to setOf("initial", "later"),
+            "readsDefaultBeforeClear" to setOf("initial"),
+            "callsSetterBeforeClear" to setOf("initial"),
             "outerPublishedBeforeThrow" to setOf("initial", "later"),
+            "outerPublishedViaGetter" to setOf("initial", "later"),
+            "outerPublishedViaImplicitGetter" to setOf("initial", "later"),
         )
     }
 

@@ -1007,7 +1007,26 @@ internal class CallbackRegistrations(
             val owner = target?.run { DescriptorToSourceUtils.descriptorToDeclaration(containingDeclaration) }
             (owner as? KtFunctionLiteral)?.registrationScope() == this && !value.isQualifiedReceiver()
         }
-        return isLeakedByCall || isLeakedByThis
+        return isLeakedByCall || isLeakedByThis ||
+            bodyExpression?.collectDescendantsOfType<KtNameReferenceExpression>().orEmpty().any { read ->
+                read.customGetterReceiver() == this
+            }
+    }
+
+    private fun KtNameReferenceExpression.customGetterReceiver(): KtFunctionLiteral? {
+        val access = propertyAccess(bindingContext) ?: return null
+        val getter = (access.resultingDescriptor as? PropertyDescriptor)?.getter
+        return if (getter?.isDefault == false && !isSetterOnly()) {
+            access.dispatchReceiver?.scopeLiteral(bindingContext)?.registrationScope()
+        } else {
+            null
+        }
+    }
+
+    private fun KtNameReferenceExpression.isSetterOnly(): Boolean {
+        val property = generateSequence<KtExpression>(this, KtExpression::outerValueWrapper).lastOrNull()
+        val assignment = property?.parent as? KtBinaryExpression
+        return assignment?.operationToken == KtTokens.EQ && assignment.left == property
     }
 
     private fun ResolvedCall<*>.invokesCapturedInitializer(owner: KtFunctionLiteral): Boolean {

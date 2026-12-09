@@ -16,8 +16,7 @@ internal data class ZipValue(
     val candidates: Set<KtExpression> = emptySet(),
     val isOpaque: Boolean = expression == null && !isUnresolved,
     val origins: SequenceOrigins = SequenceOrigins.EMPTY,
-    // An opaque value whose origins already record its possible sources: an unknown mapper's output (see
-    // asOpaqueOutput) or a re-read of stored contents.
+    // The origins of a synthetic value already account for its possible sources.
     val hasRecordedSources: Boolean = false,
 )
 
@@ -26,6 +25,7 @@ internal fun zippedValue(left: ZipValue, right: ZipValue): ZipValue = ZipValue(
     nested = left.contained() + right.contained(),
     pair = listOf(left, right),
     origins = (left.recordedOrigins() + right.recordedOrigins()).asMembers(),
+    hasRecordedSources = true,
 )
 
 internal fun List<ZipValue>.summarizePairValues(): ZipValue {
@@ -40,10 +40,14 @@ internal fun List<ZipValue>.summarizeValues(): ZipValue = distinct().singleOrNul
     candidates = flatMap { it.candidates + listOfNotNull(it.expression) }.toSet(),
     isOpaque = any(ZipValue::isOpaque),
     origins = fold(SequenceOrigins.EMPTY) { result, value -> result + value.recordedOrigins() },
+    hasRecordedSources = true,
 )
 
-// An unresolved value with no recorded source.
-internal fun ZipValue.recordedOrigins(): SequenceOrigins = origins.forUnresolved(isUnresolved && expression == null)
+internal fun ZipValue.recordedOrigins(): SequenceOrigins {
+    val recorded = origins.forUnresolved(isUnresolved && expression == null)
+    val isUnlocated = isOpaque && !hasRecordedSources && nested.isEmpty() && origins.unresolvedMembers.isEmpty()
+    return if (isUnlocated) recorded.copy(hasUnrecordedMembers = true) else recorded
+}
 
 private fun ZipValue.contained(): Set<KtExpression> = nested + candidates + listOfNotNull(expression)
 
@@ -422,6 +426,7 @@ internal class SequenceZipIterator(
                     isUnresolved = false,
                     nested = all.nestedExpressions,
                     origins = all.origins.withoutInputs(),
+                    hasRecordedSources = true,
                 ).takeIf {
                     all.hasUnknownOutput || all.nestedExpressions.isNotEmpty()
                 },
