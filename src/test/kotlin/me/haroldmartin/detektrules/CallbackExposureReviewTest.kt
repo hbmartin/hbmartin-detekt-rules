@@ -637,6 +637,12 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
             "runningZipSeedOnly" to "sequenceOf(1).zip(sequenceOf(1).runningFold(this, CLASS::step)).toList()",
             "runningZipSelf" to "sequenceOf(1).runningFold(this, CLASS::step).zip(sequenceOf(1, 2)).toList()",
             "foldLater" to "sequenceOf(1, 2).fold(CLASS(this), CLASS::step)",
+            "lambdaSelf" to "sequenceOf(1).fold(this) { acc, item -> acc.step(item) }",
+            "lambdaForeign" to "sequenceOf(1).fold(CLASS()) { acc, item -> acc.step(item) }",
+            "lambdaLater" to "sequenceOf(1, 2).fold(CLASS(this)) { acc, item -> acc.step(item) }",
+            "lambdaListLater" to "listOf(1, 2).fold(CLASS(this)) { acc, item -> acc.step(item) }",
+            "lambdaRunningLater" to
+                "sequenceOf(1, 2).runningFold(CLASS(this)) { acc, item -> acc.step(item) }.toList()",
         )
         val setup = "class Registry<T, H>(var handler: T? = null, var hook: H? = null)"
         val fixtures = cases.entries.joinToString("\n") { (callback, expression) ->
@@ -657,7 +663,10 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
             }
             """.trimIndent()
         }
-        names("$setup\n$fixtures") shouldBe listOf("foldSelf", "runningSelf", "foldListSelf", "runningZipSelf", "foldLater")
+        names("$setup\n$fixtures") shouldBe listOf(
+            "foldSelf", "runningSelf", "foldListSelf", "runningZipSelf", "foldLater",
+            "lambdaSelf", "lambdaLater", "lambdaListLater", "lambdaRunningLater",
+        )
     }
 
     @Test

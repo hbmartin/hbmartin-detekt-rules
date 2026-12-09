@@ -11,6 +11,8 @@ internal data class CallbackInput(
     val additionalExpressions: Map<ValueParameterDescriptor, KtExpression> = emptyMap(),
     val possibleExpressions: Map<ValueParameterDescriptor, Set<KtExpression>> = emptyMap(),
     val dispatchReceiver: CallbackReceiverInput? = null,
+    // Parameters that may hold a value nothing describes, e.g. a fold accumulator after its first call.
+    val unknownParameters: Set<ValueParameterDescriptor> = emptySet(),
 )
 
 internal data class CallbackReceiverInput(val expressions: Set<KtExpression>, val isUnknown: Boolean)
@@ -29,10 +31,14 @@ internal fun CallbackSchedules<KtFunction>.withAccumulator(
         val target = CallbackTarget(invocation.body, invocation.origin)
         val parameter = target.parameter(accumulator.slot, context)
         val input = invocation.input ?: CallbackInput(parameter = null)
+        val receiver = accumulator.receiver
         val bound = when {
-            parameter != null && accumulator.receiver.expressions.isNotEmpty() -> {
-                val possible = input.possibleExpressions + (parameter to accumulator.receiver.expressions)
-                input.copy(possibleExpressions = possible)
+            parameter != null && (receiver.expressions.isNotEmpty() || receiver.isUnknown) -> {
+                val known = receiver.expressions.takeIf { it.isNotEmpty() }?.let { parameter to it }
+                input.copy(
+                    possibleExpressions = input.possibleExpressions + listOfNotNull(known),
+                    unknownParameters = input.unknownParameters + setOfNotNull(parameter.takeIf { receiver.isUnknown }),
+                )
             }
             accumulator.slot == 0 && target.hasUnboundDispatchReceiver(context) -> {
                 input.copy(dispatchReceiver = accumulator.receiver)
