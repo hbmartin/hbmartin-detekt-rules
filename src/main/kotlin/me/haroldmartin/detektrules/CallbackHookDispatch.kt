@@ -748,6 +748,3 @@ private fun DeclarationDescriptor.receiverScopeCall(context: BindingContext): Re
     val function = DescriptorToSourceUtils.descriptorToDeclaration(this) as? KtFunctionLiteral
     return (function?.parent as? KtLambdaExpression)?.argumentCall()?.run { first.getResolvedCall(context) }
 }
-
-private fun KtThisExpression.receiverOwner(context: BindingContext): DeclarationDescriptor? =
-    context[BindingContext.THIS_REFERENCE_TARGET, instanceReference]?.containingDeclaration
