@@ -599,7 +599,11 @@ internal class SequenceScheduleCompiler private constructor(
         if (input.demand.isSatisfied || value == null) {
             return finishRepeatedZip(paths = initial, cap = cap, stopped = tail.firstStop, exhausted = tail.exhausted)
         }
-        val repeat = input.repeating(listOf(null)).copy(members = value.group(), beforeEach = tail.repeated)
+        val repeat = input.repeating(listOf(null)).copy(
+            members = value.group(),
+            beforeEach = tail.repeated,
+            origins = value.origins,
+        )
         return if (tail.first == tail.repeated && tail.firstStop == tail.repeatedStop) {
             val result = callRecursive(repeat)
             finishRepeatedZip(paths = result, cap = cap, stopped = tail.repeatedStop, exhausted = tail.exhausted)
@@ -1028,7 +1032,7 @@ internal class SequenceScheduleCompiler private constructor(
 
     @Suppress("CyclomaticComplexMethod")
     private suspend fun DeepRecursiveScope<Request, Paths>.emit(request: Request.Emit): Paths {
-        val (value, consumer, iteration) = request
+        val (value, consumer) = request
         val next = request.copy(consumer = consumer?.downstream)
         return when (val step = consumer?.step) {
             null -> {
@@ -1039,7 +1043,7 @@ internal class SequenceScheduleCompiler private constructor(
                 pass(request.demand)
             }
             is Step.Action -> {
-                mapOf(request.demand to step.schedule.forElement(value, iteration.isExhaustive))
+                terminalAction(step, consumer, request)
             }
             is Step.Capture -> {
                 callRecursive(next.withCapture(step.read))
@@ -1085,6 +1089,14 @@ internal class SequenceScheduleCompiler private constructor(
                 flatten(value = value, consumer = consumer, next = next)
             }
         }
+    }
+
+    private fun terminalAction(step: Step.Action, consumer: Consumer, request: Request.Emit): Paths {
+        val seed = step.initialAccumulator
+        val action = step.schedule.forElement(request.value, request.iteration.isExhaustive)
+        val bound = seed?.let { request.demand.accumulatorInput(consumer, it) }
+        val demand = if (seed == null) request.demand else request.demand.afterReduction(consumer)
+        return mapOf(demand to schedules.withAccumulator(action, bound, context))
     }
 
     private suspend fun DeepRecursiveScope<Request, Paths>.preserve(
@@ -1139,11 +1151,26 @@ internal class SequenceScheduleCompiler private constructor(
     ): Paths {
         val demand = next.demand
         val isSeeded = demand.reductionSeeds[consumer]
-        val following = next.copy(demand = demand.copy(reductionSeeds = demand.reductionSeeds + (consumer to true)))
-        return when (isSeeded) {
-            true -> transform(step.operation, request, following)
-            null -> callRecursive(following)
-            false -> merge(listOf(callRecursive(following), transform(step.operation, request, following)))
+        val following = next.copy(demand = demand.afterReduction(consumer))
+        val initial = step.initial
+        return when {
+            initial != null -> {
+                transform(
+                    step = step.operation,
+                    request = request,
+                    next = following,
+                    accumulator = demand.accumulatorInput(consumer, initial),
+                )
+            }
+            isSeeded == true -> {
+                transform(step.operation, request, following)
+            }
+            isSeeded == null -> {
+                callRecursive(following)
+            }
+            else -> {
+                merge(listOf(callRecursive(following), transform(step.operation, request, following)))
+            }
         }
     }
 
@@ -1207,6 +1234,7 @@ internal class SequenceScheduleCompiler private constructor(
         step: Step.Transform,
         request: Request.Emit,
         next: Request.Emit,
+        accumulator: AccumulatorInput? = null,
     ): Paths {
         val hasEffects = request.consumer?.hasEffects == true
         val downstream = if (step.isFlattening) consumer(Step.Flatten, next.consumer, hasEffects) else next.consumer
@@ -1218,7 +1246,7 @@ internal class SequenceScheduleCompiler private constructor(
             val invoked = alternative.invoke.takeIf {
                 hasEffects
             }?.forElement(request.value, request.iteration.isExhaustive)
-            merge(outputs).prepend(invoked ?: CallbackSchedule.Skip)
+            merge(outputs).prepend(schedules.withAccumulator(invoked ?: CallbackSchedule.Skip, accumulator, context))
         }
         return merge(paths)
     }
@@ -1610,6 +1638,15 @@ private fun Request.Emit.withOpaqueMembers(known: Set<KtExpression>?): Request.E
 private fun Request.Consume.mayRepeat(): Boolean =
     demand.remaining.isEmpty() && !iteration.isExhaustive && !consumer.needsCompletion(null)
 
+private fun Demand.afterReduction(consumer: Consumer): Demand =
+    copy(reductionSeeds = reductionSeeds + (consumer to true))
+
+private fun Demand.accumulatorInput(consumer: Consumer, initial: FoldSeed): AccumulatorInput {
+    val hasStarted = reductionSeeds[consumer]
+    val known = setOf(initial.expression).takeUnless { hasStarted == true }.orEmpty()
+    return AccumulatorInput(initial.slot, CallbackReceiverInput(known, isUnknown = hasStarted != null))
+}
+
 private fun Demand.hasLargeCountSpace(): Boolean {
     val finite = remaining.values.mapNotNull { it.maximum }.filter { it > 0 }
     val bound = MAX_DEMAND_STATES.toLong() + 1
@@ -1635,8 +1672,9 @@ private fun Demand.restoreReplayCounts(large: Map<Consumer, Remaining>): Demand 
 }
 
 private fun Consumer?.needsCompletion(boundary: Consumer?): Boolean =
-    generateSequence(this) { it.downstream }.takeWhile { it != boundary }.any {
-        it.step is Step.Group || it.step is Step.Distinct || it.step is Step.Minus || it.step is Step.RunningReduce
+    generateSequence(this) { it.downstream }.takeWhile { it != boundary }.any { consumer ->
+        consumer.step is Step.Group || consumer.step is Step.Distinct || consumer.step is Step.Minus ||
+            consumer.step is Step.RunningReduce
     }
 
 private fun Demand.limit(consumer: Consumer, count: Int): Demand = if (count == 0) {

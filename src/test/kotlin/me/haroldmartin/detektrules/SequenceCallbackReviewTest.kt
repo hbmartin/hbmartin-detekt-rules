@@ -1785,7 +1785,8 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
         val fixture = """
             fun known() = Unit
             fun unknown(): Sequence<() -> Unit> = error("opaque stream")
-            fun generate(): (() -> Unit)? = null
+            fun implicitCallback() = Unit
+            fun generate(): (() -> Unit)? = if (kotlin.random.Random.nextBoolean()) ::implicitCallback else null
             fun implicitReceiver() = with(generateSequence(::generate)) {
                 val implicitCopy = toList()
                 implicitCopy
@@ -1808,7 +1809,7 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
             emitted.expressions.map { it.text } shouldBe listOf("::known")
             emitted.origins.unresolvedInputs.map { it.text } shouldBe listOf("unknown()")
             val implicit = checkNotNull(declarations.getValue("implicitCopy").initializer)
-            sources.containedFunctions(implicit).map { it.name } shouldBe listOf("generate")
+            sources.containedFunctions(implicit).map { it.name } shouldBe listOf("implicitCallback")
             listOf("added" to "extra", "mapped" to "pairs").forEach { (name, operand) ->
                 val expression = checkNotNull(declarations.getValue(name).initializer)
                 val call = checkNotNull(expression.getResolvedCall(context))
@@ -1818,17 +1819,20 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
     }
 
     @Test
-    fun `keeps an unresolved input without an origin next to a recorded operand`() {
+    fun `keeps emitted callbacks through wrappers and mutable aliases`() {
         val fixture = """
             fun known() = Unit
-            fun generate(): (() -> Unit)? = null
+            fun generatedCallback() = Unit
+            fun generate(): (() -> Unit)? = if (kotlin.random.Random.nextBoolean()) ::generatedCallback else null
+            fun observe(value: () -> Unit) { value() }
             fun mixed(extra: Sequence<() -> Unit>) {
                 val generated = generateSequence(::generate).toList()
                 val mixedCopy = generateSequence(::generate).plus(extra).toList()
                 val mutableMixed = generateSequence(::generate).plus(extra).toMutableList()
+                val alias = mutableMixed
                 val mutableRecorded = extra.toMutableList()
                 val added = listOf<() -> Unit>(::known) + generateSequence(::generate).plus(extra)
-                val indexed = generateSequence(::generate).withIndex().toList()
+                val indexed = generateSequence(::generate).onEach(::observe).withIndex().toList()
                 val knownIndexed = sequenceOf(::known).withIndex().toList()
             }
             val stage = 0
@@ -1841,19 +1845,57 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
             fun initializer(name: String) = checkNotNull(declarations.getValue(name).initializer)
             fun contained(name: String) = sources.containedFunctions(initializer(name)).map { it.name }
             assertSoftly {
-                contained("generated") shouldBe listOf("generate")
-                contained("mixedCopy") shouldBe listOf("generate")
-                contained("indexed") shouldBe listOf("generate")
+                contained("generated") shouldBe listOf("generatedCallback")
+                contained("mixedCopy") shouldBe listOf("generatedCallback")
+                contained("indexed") shouldBe listOf("generatedCallback")
+                contained("alias") shouldBe listOf("generatedCallback")
                 contained("knownIndexed") shouldBe listOf("known")
-                sources.retainedCopyElements(initializer("mutableMixed")) shouldBe null
+                sources.retainedCopyElements(initializer("mutableMixed"))?.map { it.text }?.toSet() shouldBe
+                    setOf("::generatedCallback", "extra")
                 sources.retainedCopyElements(initializer("mutableRecorded"))?.map { it.text } shouldBe listOf("extra")
                 val added = checkNotNull(initializer("added").getResolvedCall(context))
                 sources.retainedArguments(added).map { it.text }.toSet() shouldBe setOf(
                     "extra",
-                    "generateSequence(::generate).plus(extra)",
+                    "::generatedCallback",
                 )
             }
         }
+    }
+
+    @Test
+    fun `publishing a materialized sequence retains emitted callbacks and leaves observers consumed`() {
+        val fixture = """
+            fun generate(): (() -> Unit)? = if (kotlin.random.Random.nextBoolean()) ({}) else null
+            fun create(extra: Sequence<() -> Unit>) = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = { _: List<Int> -> }
+                val result = generateSequence(::generate).onEach { handler = current }.plus(extra).toList()
+                deferred = result
+                current = { late: MutableList<Int> -> late.clear() }
+            }
+            fun emitted() = Registry<(MutableList<Int>) -> Unit>().apply {
+                fun generate(): (() -> Unit)? = { handler = { retained: MutableList<Int> -> retained.clear() } }
+                deferred = generateSequence(::generate).take(1).toList()
+            }
+        """.trimIndent()
+        names(fixture) shouldBe listOf("retained")
+    }
+
+    @Test
+    fun `carries recorded and unrecorded origins through a widened zip tail`() {
+        val callbacks = List(80) { "::known" }.joinToString()
+        val integers = (1..81).joinToString()
+        fun materialize(tail: String) = compile(
+            """
+            fun known() = Unit
+            fun extraSource(): Sequence<() -> Unit> = emptySequence()
+            fun generatorSource(): () -> (() -> Unit)? = { null }
+            val extra = extraSource()
+            val stage = (sequenceOf($callbacks) + $tail).zip(sequenceOf($integers))
+            """,
+            collect = true,
+        ).materialized
+        materialize("extra").origins.unresolvedMembers.map { it.text }.toSet() shouldBe setOf("extraSource()")
+        materialize("generateSequence(generatorSource())").hasUnrecordedOrigin shouldBe true
     }
 
     private fun zipIterator(

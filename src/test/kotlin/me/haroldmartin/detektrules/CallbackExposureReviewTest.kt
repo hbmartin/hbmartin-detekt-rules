@@ -333,9 +333,18 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
             "foreignDirectScope" to "CLASS().within { perform() }",
             "foreignPropertyScope" to "CLASS().within { action(Unit) }",
             "selfDirectScope" to "this.within { perform() }",
+            "redirected" to "CLASS().within(this) { perform() }",
+            "redirectedForeign" to "this.within(CLASS()) { perform() }",
+            "eitherReceiver" to "CLASS().either(this) { perform() }",
+            "directInvoke" to "CLASS().explicit(this) { perform() }",
         )
         val setup = """
             fun <T> T.within(block: T.() -> Unit) { block() }
+            fun <T> T.within(other: T, block: T.() -> Unit) { other.block() }
+            fun <T> T.either(other: T, block: T.() -> Unit) {
+                if (kotlin.random.Random.nextBoolean()) block() else other.block()
+            }
+            fun <T> T.explicit(other: T, block: T.() -> Unit) { block(other) }
             class Registry<T, H>(var handler: T? = null, var hook: H? = null)
         """.trimIndent()
         val fixtures = cases.entries.joinToString("\n") { (callback, expression) ->
@@ -356,6 +365,7 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
         }
         names("$setup\n$fixtures") shouldBe listOf(
             "extensionScope", "directExtensionScope", "caughtSelf", "explicitUnknown", "selfDirectScope",
+            "redirected", "eitherReceiver", "directInvoke",
         )
     }
 
@@ -591,14 +601,22 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
             "foldEmpty" to "emptySequence<Int>().fold(this, CLASS::step)",
             "runningSelf" to "sequenceOf(1).runningFold(this, CLASS::step).toList()",
             "foldListSelf" to "listOf(1).fold(this, CLASS::step)",
+            "foldForeign" to "sequenceOf(1).fold(CLASS(), CLASS::step)",
+            "foldListForeign" to "listOf(1).fold(CLASS(), CLASS::step)",
+            "runningForeign" to "sequenceOf(1).runningFold(CLASS(), CLASS::step).toList()",
+            "scanForeign" to "sequenceOf(1).scan(CLASS(), CLASS::step).toList()",
+            "runningSeedOnly" to "sequenceOf(1).runningFold(this, CLASS::step).take(1).toList()",
+            "runningZipSeedOnly" to "sequenceOf(1).zip(sequenceOf(1).runningFold(this, CLASS::step)).toList()",
+            "runningZipSelf" to "sequenceOf(1).runningFold(this, CLASS::step).zip(sequenceOf(1, 2)).toList()",
+            "foldLater" to "sequenceOf(1, 2).fold(CLASS(this), CLASS::step)",
         )
         val setup = "class Registry<T, H>(var handler: T? = null, var hook: H? = null)"
         val fixtures = cases.entries.joinToString("\n") { (callback, expression) ->
             val type = "Hook" + callback.replaceFirstChar { it.uppercase() }
             val body = expression.replace("CLASS", type)
             """
-            open class $type {
-                protected open fun step(item: Int): $type = this
+            open class $type(private val next: $type? = null) {
+                protected open fun step(item: Int): $type = next ?: this
                 fun enter() { $body }
             }
             fun example$callback() = Registry<(MutableList<Int>) -> Unit, $type>().apply {
@@ -611,7 +629,7 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
             }
             """.trimIndent()
         }
-        names("$setup\n$fixtures") shouldBe listOf("foldSelf", "runningSelf", "foldListSelf")
+        names("$setup\n$fixtures") shouldBe listOf("foldSelf", "runningSelf", "foldListSelf", "runningZipSelf", "foldLater")
     }
 
     @Test

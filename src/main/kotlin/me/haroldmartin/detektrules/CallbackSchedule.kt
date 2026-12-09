@@ -2,6 +2,8 @@ package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.descriptors.ValueParameterDescriptor
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtFunction
+import org.jetbrains.kotlin.resolve.BindingContext
 
 internal data class CallbackInput(
     val parameter: ValueParameterDescriptor?,
@@ -12,6 +14,41 @@ internal data class CallbackInput(
 )
 
 internal data class CallbackReceiverInput(val expressions: Set<KtExpression>, val isUnknown: Boolean)
+
+internal data class FoldSeed(val expression: KtExpression, val slot: Int)
+internal data class AccumulatorInput(val slot: Int, val receiver: CallbackReceiverInput)
+
+internal fun CallbackSchedules<KtFunction>.withAccumulator(
+    schedule: SequenceSchedule,
+    accumulator: AccumulatorInput?,
+    context: BindingContext,
+): SequenceSchedule = if (accumulator == null) {
+    schedule
+} else {
+    map(schedule) { invocation ->
+        val target = CallbackTarget(invocation.body, invocation.origin)
+        val parameter = target.parameter(accumulator.slot, context)
+        val input = invocation.input ?: CallbackInput(parameter = null)
+        val bound = when {
+            parameter != null && accumulator.receiver.expressions.isNotEmpty() -> {
+                val possible = input.possibleExpressions + (parameter to accumulator.receiver.expressions)
+                input.copy(possibleExpressions = possible)
+            }
+            accumulator.slot == 0 && target.hasUnboundDispatchReceiver(context) -> {
+                input.copy(dispatchReceiver = accumulator.receiver)
+            }
+            else -> {
+                invocation.input
+            }
+        }
+        invoke(
+            body = invocation.body,
+            isConsumedResult = invocation.isConsumedResult,
+            input = bound,
+            origin = invocation.origin,
+        )
+    }
+}
 
 // Interned nodes compare by identity. Child references in the table's keys never trigger recursive hashing.
 @Suppress("UseDataClass")

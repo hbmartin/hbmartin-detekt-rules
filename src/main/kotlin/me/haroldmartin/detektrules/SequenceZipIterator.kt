@@ -780,7 +780,7 @@ internal class SequenceZipIterator(
                 sequenceOf(StageOutcome(next.copy(value = value.copy(origins = origins), after = following)))
             }
             is Step.RunningReduce -> {
-                runningReduceOutcomes(cursor = cursor, next = next, following = following, step = step.operation)
+                runningReduceOutcomes(cursor = cursor, next = next, step = step)
             }
             is Step.FilterType -> {
                 sequenceOf(StageOutcome(next.copy(after = following), true, step.accepts(expression, context)))
@@ -837,14 +837,25 @@ internal class SequenceZipIterator(
     private fun runningReduceOutcomes(
         cursor: Cursor.Staged,
         next: Ready,
-        following: Cursor.Staged,
-        step: Step.Transform,
-    ): Sequence<StageOutcome> = if (cursor.isSeeded) {
-        transformOutcomes(cursor = cursor, next = next, following = following, step = step)
-            .map { it.copy(isLookahead = true) }
-    } else {
-        val seed = next.copy(after = cursor.follow(next.after, isSeeded = true))
-        sequenceOf(StageOutcome(seed, isLookahead = true))
+        step: Step.RunningReduce,
+    ): Sequence<StageOutcome> {
+        val following = cursor.follow(next.after, isSeeded = true)
+        val initial = step.initial
+        val accumulator = initial?.let { seed ->
+            val known = setOf(seed.expression).takeUnless { cursor.isSeeded }.orEmpty()
+            AccumulatorInput(seed.slot, CallbackReceiverInput(known, isUnknown = cursor.isSeeded))
+        }
+        return if (cursor.isSeeded || initial != null) {
+            transformOutcomes(
+                cursor = cursor,
+                next = next,
+                following = following,
+                step = step.operation,
+                accumulator = accumulator,
+            ).map { it.copy(isLookahead = true) }
+        } else {
+            sequenceOf(StageOutcome(next.copy(after = following), isLookahead = true))
+        }
     }
 
     private fun transformOutcomes(
@@ -852,9 +863,10 @@ internal class SequenceZipIterator(
         next: Ready,
         following: Cursor.Staged,
         step: Step.Transform,
+        accumulator: AccumulatorInput? = null,
     ): Sequence<StageOutcome> = step.alternatives.asSequence().flatMap { transform ->
         val invocation = action(transform.invoke, next.value.expression, cursor.hasEffects)
-        val advance = schedules.chain(next.effects, invocation)
+        val advance = schedules.chain(next.effects, schedules.withAccumulator(invocation, accumulator, context))
         transform.results.asSequence().map { output ->
             val value = output.zipValue(next.value)
             val result = next.copy(value = value, after = following, effects = advance)

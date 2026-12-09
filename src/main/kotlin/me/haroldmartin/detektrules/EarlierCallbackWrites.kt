@@ -89,12 +89,32 @@ internal class EarlierCallbackWrites(
         val anchor = publication.point()
         val start = anchor to throughExit(anchor, reachingBefore(anchor))
         val (frame, state) = continuations.fold(start) { (_, previous), continuation ->
-            val resumed = facts.resolve(listOf(Point.Resume(continuation, previous))).singleOrNull() ?: BOTTOM
-            continuation.point() to throughExit(continuation.point(), resumed, isResumingAfterCall = true)
+            resume(continuation, previous)
         }
-        val exit = frame.instruction.owner.exitInstruction
-        val surviving = state.pending.filterKeys { registrations.canPublishFrom(exit, it, frame.receivers) }
-        return state.detached + surviving.values.flatten()
+        return publishedFromExit(frame, state, depth = 0)
+    }
+
+    private fun resume(continuation: RegistrationContinuation, state: Reaching): Pair<Point.After, Reaching> {
+        val point = continuation.point()
+        val resumed = facts.resolve(listOf(Point.Resume(continuation, state))).singleOrNull() ?: BOTTOM
+        return point to throughExit(point, resumed, isResumingAfterCall = true)
+    }
+
+    private fun publishedFromExit(frame: Point.After, state: Reaching, depth: Int): Set<KtExpression> {
+        if (!state.isReachable || state.pending.isEmpty()) return state.detached
+        val owner = frame.instruction.owner
+        val callers = registrations.callsInto(owner, frame.receivers, frame.caller)
+        val pending = if (depth >= MAX_ALIAS_STEPS || callers.isEmpty() || frame.hasDetachedPublication) {
+            state.pending.filterKeys { registrations.canPublishFrom(owner.exitInstruction, it, frame.receivers) }
+                .values
+                .flatten()
+        } else {
+            callers.flatMap { (call, receivers) ->
+                val (outer, resumed) = resume(RegistrationContinuation(call, receivers, null), state)
+                publishedFromExit(outer, resumed, depth + 1)
+            }
+        }
+        return state.detached + pending
     }
 
     private fun throughExit(anchor: Point.After, seed: Reaching, isResumingAfterCall: Boolean = false): Reaching {
@@ -140,7 +160,9 @@ internal class EarlierCallbackWrites(
         }
         is Point.Resume -> {
             val continuation = point.continuation
-            apply(schedule = continuation.call.after, value = point.seed, caller = continuation.point(), fact = fact)
+            val caller = continuation.point()
+            val after = apply(schedule = continuation.call.after, value = point.seed, caller = caller, fact = fact)
+            transfer(caller, after)
         }
     }
 
