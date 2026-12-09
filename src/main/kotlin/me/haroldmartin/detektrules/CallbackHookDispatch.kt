@@ -429,6 +429,8 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
         return (argument?.let(scope::getArgumentMapping) as? ArgumentMatch)?.run { valueParameter.original }
     }
 
+    // A plain `block(receiver)` passes the receiver as its first argument. An implicit receiver counts only when it is
+    // the helper's own extension or dispatch receiver: one from a nested scope inside the helper is unknown.
     private fun forwardedScopeReceiver(
         invocation: ResolvedCall<*>,
         helper: FunctionDescriptor,
@@ -437,15 +439,23 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
         type: KotlinType,
     ): Boolean? {
         val forwarded = invocation.extensionReceiver
-        val expression = (forwarded as? ExpressionReceiver)?.expression ?: invocation.argumentAt(0)
+        val expression = when (forwarded) {
+            is ExpressionReceiver -> forwarded.expression
+            null -> invocation.argumentAt(0)
+            else -> null
+        }
         val value = KtPsiUtil.deparenthesize(expression)?.stableOrigin(context)
         val owner = (forwarded as? ImplicitReceiver)?.declarationDescriptor
             ?: (value as? KtThisExpression)?.receiverOwner()
         val parameter = (value as? KtNameReferenceExpression)?.referencedVariable(context)
             as? ValueParameterDescriptor
+        val dispatchOwner = helper.containingDeclaration.takeIf { helper.dispatchReceiverParameter != null }
         return when {
             helper.extensionReceiverParameter != null && owner?.original == helper.original -> {
                 scope.extensionReceiver.mayAlias(caller, type)
+            }
+            dispatchOwner != null && owner?.original == dispatchOwner.original -> {
+                scope.dispatchReceiver.mayAlias(caller, type)
             }
             parameter?.run { containingDeclaration.original } == helper.original -> {
                 scope.argumentAt(parameter.index)?.mayAlias(caller, type)

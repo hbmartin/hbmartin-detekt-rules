@@ -337,6 +337,7 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
             "redirectedForeign" to "this.within(CLASS()) { perform() }",
             "eitherReceiver" to "CLASS().either(this) { perform() }",
             "directInvoke" to "CLASS().explicit(this) { perform() }",
+            "nestedSelf" to "this.swap(CLASS()) { perform() }",
         )
         val setup = """
             fun <T> T.within(block: T.() -> Unit) { block() }
@@ -345,6 +346,7 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
                 if (kotlin.random.Random.nextBoolean()) block() else other.block()
             }
             fun <T> T.explicit(other: T, block: T.() -> Unit) { block(other) }
+            fun <T> T.swap(other: T, block: T.(T) -> Unit) { with(this) { block(other) } }
             class Registry<T, H>(var handler: T? = null, var hook: H? = null)
         """.trimIndent()
         val fixtures = cases.entries.joinToString("\n") { (callback, expression) ->
@@ -365,8 +367,34 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
         }
         names("$setup\n$fixtures") shouldBe listOf(
             "extensionScope", "directExtensionScope", "caughtSelf", "explicitUnknown", "selfDirectScope",
-            "redirected", "eitherReceiver", "directInvoke",
+            "redirected", "eitherReceiver", "directInvoke", "nestedSelf",
         )
+    }
+
+    @Test
+    fun `runs a member scope helper's block on the helper's own receiver`() {
+        val cases = linkedMapOf(
+            "memberSelf" to "this.visit(CLASS()) { perform() }",
+            "memberForeign" to "CLASS().visit(this) { perform() }",
+        )
+        val setup = "class Registry<T, H>(var handler: T? = null, var hook: H? = null)"
+        val fixtures = cases.entries.joinToString("\n") { (callback, expression) ->
+            val type = "Hook" + callback.replaceFirstChar { it.uppercase() }
+            val body = expression.replace("CLASS", type)
+            """
+            open class $type {
+                protected open fun perform() {}
+                fun visit(other: $type, block: $type.($type) -> Unit) { block(other) }
+                fun enter() { $body }
+            }
+            fun example$callback() = Registry<(MutableList<Int>) -> Unit, $type>().apply {
+                hook = object : $type() {
+                    override fun perform() { handler = { $callback: MutableList<Int> -> $callback.clear() } }
+                }
+            }
+            """.trimIndent()
+        }
+        names("$setup\n$fixtures") shouldBe listOf("memberSelf")
     }
 
     @Test
