@@ -400,7 +400,9 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
         }
     }
 
-    // Narrow the receiver only when every use of the parameter is a direct, understood invocation.
+    // Narrow the receiver only when every use of the parameter is a direct, understood invocation. A helper without a
+    // source body keeps the type check on purpose: `fun <T> T.within(other: T, block: T.() -> Unit)` has the same
+    // block type as an `applyIf`-style helper but runs the block on `other`, so the signature cannot say which value.
     private fun DeclarationDescriptor.customScopeMayAlias(
         scope: ResolvedCall<*>,
         caller: Invocation,

@@ -154,6 +154,8 @@ internal class SequenceCallbacks(
         use = Read(use),
     ).schedule
 
+    // Unlike forEach, walk each known element in order instead of summarizing repeated emissions. A summary merges the
+    // first call, whose accumulator is the seed, with later calls, whose accumulator may be any earlier result.
     fun consumeFold(
         expression: KtExpression,
         action: SequenceSchedule,
