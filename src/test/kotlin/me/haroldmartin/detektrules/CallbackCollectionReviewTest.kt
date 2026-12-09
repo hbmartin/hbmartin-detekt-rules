@@ -455,6 +455,88 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
     }
 
     @Test
+    fun `retains only the opaque mapper's reachable inputs`() {
+        val code = """
+            class Registry<T>(
+                var handler: T? = null,
+                var actions: List<() -> Unit> = emptyList(),
+                var numbers: List<Int> = emptyList(),
+            )
+            fun incompatible(transform: (() -> Unit) -> Int) = Registry<(MutableList<Int>) -> Unit>().apply {
+                val add = { handler = { scalar: MutableList<Int> -> scalar.clear() } }
+                numbers = sequenceOf(add).mapTo(mutableListOf(), transform)
+            }
+            fun droppedDestination(transform: (Int) -> (() -> Unit)) = Registry<(MutableList<Int>) -> Unit>().apply {
+                val q = mutableListOf<() -> Unit>()
+                val add = { handler = { discardedDestination: MutableList<Int> -> discardedDestination.clear() } }
+                sequenceOf(add).map { 0 }.mapTo(q, transform)
+                actions = q
+            }
+            fun droppedArgument(transform: (Int) -> (() -> Unit)) = Registry<(MutableList<Int>) -> Unit>().apply {
+                val q = mutableListOf<() -> Unit>()
+                val add = { handler = { discardedArgument: MutableList<Int> -> discardedArgument.clear() } }
+                q.addAll(sequenceOf(add).map { 0 }.map(transform))
+                actions = q
+            }
+            fun filtered(transform: (Int) -> (() -> Unit)) = Registry<(MutableList<Int>) -> Unit>().apply {
+                val add = { handler = { discardedResult: MutableList<Int> -> discardedResult.clear() } }
+                actions = sequenceOf<Any>(add, 1).filterIsInstance<Int>().map(transform).toList()
+            }
+            fun zipped(transform: (() -> Unit) -> (() -> Unit)) = Registry<(MutableList<Int>) -> Unit>().apply {
+                val add = { handler = { retainedZip: MutableList<Int> -> retainedZip.clear() } }
+                actions = sequenceOf(add).map(transform).zip(sequenceOf(1)) { callback, _ -> callback }.toList()
+            }
+            fun mixed(flag: Boolean, transform: (() -> Unit) -> (() -> Unit)) =
+                Registry<(MutableList<Int>) -> Unit>().apply {
+                    val add = { handler = { mixedResult: MutableList<Int> -> mixedResult.clear() } }
+                    val replacement: (() -> Unit) -> (() -> Unit) = { _ -> {} }
+                    val mapper = if (flag) transform else replacement
+                    actions = sequenceOf(add).map(mapper).toList()
+                }
+            fun nonEmptyDestination(transform: (() -> Unit) -> (() -> Unit)) =
+                Registry<(MutableList<Int>) -> Unit>().apply {
+                    val q = mutableListOf<() -> Unit>({})
+                    val add = { handler = { retainedDestination: MutableList<Int> -> retainedDestination.clear() } }
+                    actions = sequenceOf(add).mapTo(q, transform)
+                }
+            fun plus(transform: (() -> Unit) -> (() -> Unit)) = Registry<(MutableList<Int>) -> Unit>().apply {
+                val add = { handler = { retainedRight: MutableList<Int> -> retainedRight.clear() } }
+                actions = listOf<() -> Unit>({}) + sequenceOf(add).map(transform)
+            }
+        """.trimIndent()
+        names(code) shouldBe listOf("retainedZip", "mixedResult", "retainedDestination", "retainedRight")
+    }
+
+    @Test
+    fun `does not restore a cleared writer when an unknown element is added`() {
+        val code = """
+            class Registry<T>(
+                var handler: T? = null,
+                var actions: List<() -> Unit> = emptyList(),
+                var reader: (() -> Unit)? = null,
+            )
+            fun cleared(next: () -> (() -> Unit)?) = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = {}
+                val write = { cb = { clearedWriter: MutableList<Int> -> clearedWriter.clear() } }
+                val q = mutableListOf<() -> Unit>(write)
+                q.clear()
+                q.addAll(generateSequence(next).take(1))
+                actions = q
+                reader = { handler = cb }
+            }
+            fun retained(next: () -> (() -> Unit)?) = Registry<(MutableList<Int>) -> Unit>().apply {
+                var cb: (MutableList<Int>) -> Unit = {}
+                val write = { cb = { knownWriter: MutableList<Int> -> knownWriter.clear() } }
+                val q = mutableListOf<() -> Unit>(write)
+                q.addAll(generateSequence(next).take(1))
+                actions = q
+                reader = { handler = cb }
+            }
+        """.trimIndent()
+        names(code) shouldBe listOf("knownWriter")
+    }
+
+    @Test
     fun `keeps unique set positions through destination writes and removal`() {
         val code = """
             class Registry<T>(var handler: T? = null)

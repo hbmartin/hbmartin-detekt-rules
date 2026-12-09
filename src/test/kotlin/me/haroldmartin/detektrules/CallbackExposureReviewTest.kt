@@ -376,6 +376,9 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
         val cases = linkedMapOf(
             "memberSelf" to "this.visit(CLASS()) { perform() }",
             "memberForeign" to "CLASS().visit(this) { perform() }",
+            "nestedSelf" to "this.visitSelf(CLASS()) { perform() }",
+            "nestedParameter" to "CLASS().visitOther(this, CLASS()) { perform() }",
+            "nestedFresh" to "this.visitFresh(CLASS()) { perform() }",
         )
         val setup = "class Registry<T, H>(var handler: T? = null, var hook: H? = null)"
         val fixtures = cases.entries.joinToString("\n") { (callback, expression) ->
@@ -385,6 +388,15 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
             open class $type {
                 protected open fun perform() {}
                 fun visit(other: $type, block: $type.($type) -> Unit) { block(other) }
+                fun visitSelf(other: $type, block: $type.($type) -> Unit) {
+                    with(this) { run { block(other) } }
+                }
+                fun visitOther(other: $type, value: $type, block: $type.($type) -> Unit) {
+                    with(other) { block(value) }
+                }
+                fun visitFresh(other: $type, block: $type.($type) -> Unit) {
+                    with($type()) { block(other) }
+                }
                 fun enter() { $body }
             }
             fun example$callback() = Registry<(MutableList<Int>) -> Unit, $type>().apply {
@@ -394,7 +406,7 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
             }
             """.trimIndent()
         }
-        names("$setup\n$fixtures") shouldBe listOf("memberSelf")
+        names("$setup\n$fixtures") shouldBe listOf("memberSelf", "nestedSelf", "nestedParameter")
     }
 
     @Test
@@ -643,6 +655,13 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
             "lambdaListLater" to "listOf(1, 2).fold(CLASS(this)) { acc, item -> acc.step(item) }",
             "lambdaRunningLater" to
                 "sequenceOf(1, 2).runningFold(CLASS(this)) { acc, item -> acc.step(item) }.toList()",
+            "identityForeign" to "sequenceOf(1, 2).fold(CLASS()) { acc, item -> acc.step(item); acc }",
+            "freshForeign" to "listOf(1, 2).fold(CLASS()) { acc, item -> acc.step(item); CLASS() }",
+            "freshIndexed" to "sequenceOf(1, 2).foldIndexed(CLASS()) { _, acc, item -> acc.step(item); CLASS() }",
+            "identityRunningZip" to "sequenceOf(1, 2).runningFold(CLASS()) { acc, item -> acc.step(item); acc }" +
+                ".zip(sequenceOf(1, 2, 3)).toList()",
+            "firstOnly" to "sequenceOf(1).fold(CLASS()) { acc, item -> acc.step(item); this }",
+            "returnsSelf" to "sequenceOf(1, 2).fold(CLASS()) { acc, item -> acc.step(item); this }",
         )
         val setup = "class Registry<T, H>(var handler: T? = null, var hook: H? = null)"
         val fixtures = cases.entries.joinToString("\n") { (callback, expression) ->
@@ -665,7 +684,7 @@ internal class CallbackExposureReviewTest(private val env: KotlinCoreEnvironment
         }
         names("$setup\n$fixtures") shouldBe listOf(
             "foldSelf", "runningSelf", "foldListSelf", "runningZipSelf", "foldLater",
-            "lambdaSelf", "lambdaLater", "lambdaListLater", "lambdaRunningLater",
+            "lambdaSelf", "lambdaLater", "lambdaListLater", "lambdaRunningLater", "returnsSelf",
         )
     }
 

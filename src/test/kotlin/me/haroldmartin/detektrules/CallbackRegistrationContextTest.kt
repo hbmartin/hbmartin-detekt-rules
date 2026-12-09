@@ -555,6 +555,49 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
     }
 
     @Test
+    fun `collects only actual publications on stopping caller paths`() {
+        val stop = "error(\"stop\")"
+        val cases = linkedMapOf(
+            "throwsBeforePublication" to stop,
+            "loopsBeforePublication" to "while (true) {}",
+            "publishesBeforeLoop" to "saved = handler\nwhile (true) {}",
+            "localClearBeforeThrow" to "fun clear() { handler = {} }\nclear()\nsaved = handler\n$stop",
+            "inlineClearBeforeThrow" to "run { handler = {} }\nsaved = handler\n$stop",
+            "publishesOnThrowingBranch" to "if (flag) { saved = handler; $stop }\nhandler = {}",
+            "publishesInsideThrowingHelper" to "fun stop() { saved = handler; $stop }\nstop()\nhandler = {}",
+        )
+        val fixtures = cases.entries.joinToString("\n") { (name, suffix) ->
+            """
+            fun $name(flag: Boolean) = Registry().apply outer@{
+                escaped = Registry().apply {
+                    reader = { writer(0) }
+                    this@outer.handler = { writer = { later -> println(later) } }
+                }
+                $suffix
+            }
+            """.trimIndent()
+        }
+        val code = """
+            class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                var reader: () -> Unit = {}
+                var handler: () -> Unit = {}
+            }
+            var saved: () -> Unit = {}
+            var escaped: Registry? = null
+            $fixtures
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "throwsBeforePublication" to setOf("initial"),
+            "loopsBeforePublication" to setOf("initial"),
+            "publishesBeforeLoop" to setOf("initial", "later"),
+            "localClearBeforeThrow" to setOf("initial"),
+            "inlineClearBeforeThrow" to setOf("initial"),
+            "publishesOnThrowingBranch" to setOf("initial", "later"),
+            "publishesInsideThrowingHelper" to setOf("initial", "later"),
+        )
+    }
+
+    @Test
     fun `applies the publications of the call a retained reader resumes through`() {
         val code = """
             class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
@@ -582,6 +625,7 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
                 execute({}) { reader = { writer(0) } }
             }
             var kept: Any = Unit
+            var keptReader: () -> Unit = {}
             @OptIn(kotlin.contracts.ExperimentalContracts::class)
             fun storeOnce(extra: Any, action: () -> Unit) {
                 kotlin.contracts.contract { callsInPlace(action, kotlin.contracts.InvocationKind.EXACTLY_ONCE) }
@@ -604,6 +648,17 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
                 kept = backup
                 error("stop")
             }
+            fun explicitResume(flag: Boolean) = Registry().apply {
+                val install: Registry.() -> Unit = { reader = { writer(0) } }
+                backup = { writer = { duringResume -> println(duringResume) } }
+                apply(install)
+                keptReader = reader
+                if (flag) {
+                    kept = backup
+                    error("stop")
+                }
+                backup = {}
+            }
         """.trimIndent()
         registrationParameters(code, "writer") shouldBe mapOf(
             "publishedByRunner" to setOf("initial", "viaRunner"),
@@ -612,6 +667,7 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "storedByRunner" to setOf("initial", "viaStore"),
             "storedNothing" to setOf("initial"),
             "storedBeforeThrow" to setOf("initial", "beforeThrow"),
+            "explicitResume" to setOf("initial", "duringResume"),
         )
     }
 
