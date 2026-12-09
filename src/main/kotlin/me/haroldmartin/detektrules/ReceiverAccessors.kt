@@ -284,14 +284,24 @@ private enum class Use { READ, WRITE, RETAINED }
 private fun KtExpression.valueUse(bindingContext: BindingContext): Use? {
     val value = generateSequence(this, KtExpression::outerValueWrapper).lastOrNull() ?: return null
     return when (val parent = value.parent) {
-        is KtProperty -> Use.RETAINED.takeIf {
-            !parent.isLocal || parent.isVar || parent.initializer != value
+        is KtProperty -> {
+            Use.RETAINED.takeIf { !parent.isLocal || parent.isVar || parent.initializer != value }
         }
-        is KtBlockExpression -> Use.RETAINED.takeIf { bindingContext[BindingContext.USED_AS_EXPRESSION, value] == true }
-        is KtQualifiedExpression -> parent.receiverUse(value, bindingContext)
-        is KtBinaryExpression -> Use.RETAINED.takeUnless { parent.writtenTarget() == value }
-        is KtCallExpression -> if (parent.calleeExpression == value) Use.READ else Use.RETAINED
-        else -> Use.RETAINED
+        is KtBlockExpression -> {
+            Use.RETAINED.takeIf { bindingContext[BindingContext.USED_AS_EXPRESSION, value] == true }
+        }
+        is KtQualifiedExpression -> {
+            parent.receiverUse(value, bindingContext)
+        }
+        is KtBinaryExpression -> {
+            Use.RETAINED.takeUnless { parent.writtenTarget() == value }
+        }
+        is KtCallExpression -> {
+            if (parent.calleeExpression == value) Use.READ else Use.RETAINED
+        }
+        else -> {
+            Use.RETAINED
+        }
     }
 }
 
@@ -333,10 +343,16 @@ private fun KtNameReferenceExpression.usedAccessors(
     val write = operation?.takeIf { it.writtenTarget() == reference }
     val isAssignment = (write as? KtBinaryExpression)?.operationToken == KtTokens.EQ
     val isWriteBack = when (write) {
-        null -> false
-        is KtBinaryExpression -> isAssignment || bindingContext[BindingContext.VARIABLE_REASSIGNMENT, write] == true ||
-            write.operationReference.getResolvedCall(bindingContext) == null
-        else -> true
+        null -> {
+            false
+        }
+        is KtBinaryExpression -> {
+            isAssignment || bindingContext[BindingContext.VARIABLE_REASSIGNMENT, write] == true ||
+                write.operationReference.getResolvedCall(bindingContext) == null
+        }
+        else -> {
+            true
+        }
     }
     return listOfNotNull(property.getter.takeUnless { isAssignment }, property.setter.takeIf { isWriteBack })
 }

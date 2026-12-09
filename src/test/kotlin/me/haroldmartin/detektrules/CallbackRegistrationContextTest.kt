@@ -716,7 +716,8 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
         val cases = linkedMapOf(
             "invokesStored" to "println(callsStored)",
             "invokesExplicitly" to "println(callsExplicitly)",
-            "returnsStored" to "saved = returnsStored",
+            "returnsStored" to "println(returnsStored)",
+            "returnsHarmless" to "println(returnsHarmless)",
             "setterInvokesStored" to "viaSetter = 1",
             "publishingLazy" to "println(publishingLazy)",
             "harmlessLazy" to "println(harmlessLazy)",
@@ -816,7 +817,8 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
                         return 1
                     }
                 val callsExplicitly: Int get() = publish.invoke()
-                val returnsStored: () -> Int get() = publish
+                val returnsStored: Any get() = publish
+                val returnsHarmless: Any get() = harmless
                 val publishingLazy: Int by lazy(publish)
                 val harmlessLazy: Int by lazy(harmless)
                 var viaSetter: Int
@@ -867,6 +869,7 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "invokesStored" to published,
             "invokesExplicitly" to published,
             "returnsStored" to published,
+            "returnsHarmless" to initial,
             "setterInvokesStored" to published,
             "publishingLazy" to published,
             "harmlessLazy" to initial,
