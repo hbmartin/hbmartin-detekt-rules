@@ -1023,6 +1023,68 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
         )
     }
 
+    @Test
+    fun `leaves a registry untracked when code outside its scope rewrites a slot`() {
+        val cases = linkedMapOf(
+            "storedLambda" to "resetter()",
+            "storedViaRun" to "resetsViaRun()",
+            "storedViaCall" to "resetsViaCall()",
+            "storedViaIf" to "resetsViaIf()",
+            "storedAnonymous" to "resetsAnonymously()",
+            "getter" to "println(resetting)",
+            "reflection" to "val ref = ::writer; ref.set { reset -> println(reset) }",
+            "harmlessLambda" to "noop()",
+            "harmlessViaCall" to "noopViaCall()",
+            "plainFieldGetter" to "println(counting)",
+        )
+        val fixtures = cases.entries.joinToString("\n") { (name, step) ->
+            """
+            fun $name() = Registry().apply {
+                writer = { replaced -> println(replaced) }
+                $step
+                writer(0)
+            }
+            """.trimIndent()
+        }
+        val code = """
+            class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                var count = 0
+                val resetter = { writer = { reset -> println(reset) } }
+                val resetsViaRun: () -> Unit = run { { writer = { reset -> println(reset) } } }
+                val resetsViaCall: () -> Unit = make { { writer = { reset -> println(reset) } } }
+                val resetsViaIf: () -> Unit = if (flag) { { writer = { reset -> println(reset) } } } else { {} }
+                val resetsAnonymously = fun() { writer = { reset -> println(reset) } }
+                val resetting: Int
+                    get() {
+                        writer = { reset -> println(reset) }
+                        return 1
+                    }
+                val counting: Int
+                    get() {
+                        count += 1
+                        return count
+                    }
+                val noop = { println(1) }
+                val noopViaCall: () -> Unit = make { { println(1) } }
+            }
+            fun <T> make(block: () -> T): T = block()
+            val flag = false
+            $fixtures
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "storedLambda" to null,
+            "storedViaRun" to null,
+            "storedViaCall" to null,
+            "storedViaIf" to null,
+            "storedAnonymous" to null,
+            "getter" to null,
+            "reflection" to null,
+            "harmlessLambda" to setOf("replaced"),
+            "harmlessViaCall" to setOf("replaced"),
+            "plainFieldGetter" to setOf("replaced"),
+        )
+    }
+
     private fun publishedWriters(code: String): Map<String, Boolean> {
         val file = compileContentForTest(code)
         val context = env.getContextForPaths(listOf(file))
