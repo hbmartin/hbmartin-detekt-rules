@@ -634,6 +634,82 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
     }
 
     @Test
+    fun `property accessors expose the registry only when they can pass on their receiver`() {
+        val cases = linkedMapOf(
+            "readsLazyValue" to "println(lazyValue)",
+            "readsConstantGetter" to "println(isIdle)",
+            "readsGetterThroughThis" to "println(count)",
+            "readsGetterWithLambdaReceiver" to "println(shifted)",
+            "readsExtensionGetter" to "println(extCount)",
+            "publishesViaExtensionGetter" to "escapedOuter = extSelf",
+            "publishesViaQualifiedExtensionGetter" to "escapedOuter = this@outer.extSelf",
+            "publishesViaChainedGetter" to "escapedOuter = selfAlias",
+            "publishesViaGetterCall" to "escapedOuter = viaCall",
+            "publishesViaSetter" to "leaky = 1",
+            "publishesViaCompoundSetter" to "leaky += 1",
+            "publishesViaIncrement" to "leaky++",
+            "publishesViaExtensionSetter" to "extLeaky = 1",
+        )
+        val fixtures = cases.entries.joinToString("\n") { (name, prefix) ->
+            """
+            fun $name() = Registry().apply outer@{
+                $prefix
+                escaped = Registry().apply {
+                    reader = { writer(0) }
+                    this@outer.handler = { writer = { later -> println(later) } }
+                }
+                error("stop")
+            }
+            """.trimIndent()
+        }
+        val code = """
+            class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                var reader: () -> Unit = {}
+                var handler: () -> Unit = {}
+                val self: Registry get() = this
+                val selfAlias: Registry get() = self
+                val viaCall: Registry get() = identity()
+                val lazyValue by lazy { 1 }
+                val isIdle: Boolean get() = true
+                val count: Int get() = this.marker + 1
+                val shifted: Int get() = with(marker) { plus(1) }
+                val marker = 0
+                var leaky = 0
+                    set(value) {
+                        escapedOuter = this
+                        field = value
+                    }
+                fun identity() = this
+            }
+            val Registry.extSelf: Registry get() = this
+            val Registry.extCount: Int get() = marker
+            var Registry.extLeaky: Int
+                get() = 0
+                set(value) {
+                    escapedOuter = this
+                }
+            var escaped: Registry? = null
+            var escapedOuter: Registry? = null
+            $fixtures
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "readsLazyValue" to setOf("initial"),
+            "readsConstantGetter" to setOf("initial"),
+            "readsGetterThroughThis" to setOf("initial"),
+            "readsGetterWithLambdaReceiver" to setOf("initial"),
+            "readsExtensionGetter" to setOf("initial"),
+            "publishesViaExtensionGetter" to setOf("initial", "later"),
+            "publishesViaQualifiedExtensionGetter" to setOf("initial", "later"),
+            "publishesViaChainedGetter" to setOf("initial", "later"),
+            "publishesViaGetterCall" to setOf("initial", "later"),
+            "publishesViaSetter" to setOf("initial", "later"),
+            "publishesViaCompoundSetter" to setOf("initial", "later"),
+            "publishesViaIncrement" to setOf("initial", "later"),
+            "publishesViaExtensionSetter" to setOf("initial", "later"),
+        )
+    }
+
+    @Test
     fun `applies the publications of the call a retained reader resumes through`() {
         val code = """
             class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
