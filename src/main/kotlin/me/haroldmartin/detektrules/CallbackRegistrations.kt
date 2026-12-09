@@ -995,9 +995,7 @@ internal class CallbackRegistrations(
     }
 
     private fun KtFunctionLiteral.bodyExposesReceiver(seen: Set<KtFunctionLiteral>): Boolean {
-        val resolvedCalls = bodyExpression?.collectDescendantsOfType<KtCallExpression>().orEmpty()
-            .mapNotNull { it.getResolvedCall(bindingContext) }
-        val isLeakedByCall = resolvedCalls.any { call ->
+        val isLeakedByCall = bodyExpression?.receiverCalls(bindingContext).orEmpty().any { call ->
             val dispatch = call.dispatchReceiver?.scopeLiteral(bindingContext)?.registrationScope()
             val extension = call.extensionReceiver?.scopeLiteral(bindingContext)?.registrationScope()
             dispatch == this || extension == this && call.exposesScopeReceiver(seen)

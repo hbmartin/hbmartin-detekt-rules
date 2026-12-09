@@ -748,6 +748,12 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "receiverFunctionInGetter" to "println(publishesSelf)",
             "receiverFunctionInStored" to "callsPublishSelf()",
             "plainFunctionInGetter" to "println(callsHarmless)",
+            "unaryOperator" to "+\"x\"",
+            "infixCall" to "1 on 2",
+            "indexedRead" to "println(1[0])",
+            "indexedWrite" to "1[0] = 2",
+            "operatorInGetter" to "println(viaOperator)",
+            "plainOperator" to "println(1 + 1)",
         )
         val fixtures = cases.entries.joinToString("\n") { (name, prefix) ->
             """
@@ -791,6 +797,24 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
                         return 1
                     }
                 val callsPublishSelf = { publishSelf() }
+                operator fun String.unaryPlus() {
+                    escapedOuter = this@Registry
+                }
+                infix fun Int.on(other: Int) {
+                    escapedOuter = this@Registry
+                }
+                operator fun Int.get(index: Int): Int {
+                    escapedOuter = this@Registry
+                    return index
+                }
+                operator fun Int.set(index: Int, value: Int) {
+                    escapedOuter = this@Registry
+                }
+                val viaOperator: Int
+                    get() {
+                        +"x"
+                        return 1
+                    }
                 val callsExplicitly: Int get() = publish.invoke()
                 val returnsStored: () -> Int get() = publish
                 val publishingLazy: Int by lazy(publish)
@@ -874,6 +898,12 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "receiverFunctionInGetter" to published,
             "receiverFunctionInStored" to published,
             "plainFunctionInGetter" to initial,
+            "unaryOperator" to published,
+            "infixCall" to published,
+            "indexedRead" to published,
+            "indexedWrite" to published,
+            "operatorInGetter" to published,
+            "plainOperator" to initial,
         )
     }
 

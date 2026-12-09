@@ -9,14 +9,17 @@ import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyGetterDescriptor
 import org.jetbrains.kotlin.descriptors.PropertySetterDescriptor
 import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.psi.KtArrayAccessExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
+import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtOperationReferenceExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
@@ -162,9 +165,7 @@ internal class ReceiverAccessors(private val bindingContext: BindingContext) {
             for (reference in body.collectDescendantsOfType<KtCallableReferenceExpression>()) {
                 reference.valueUse(bindingContext)?.let { yieldAll(callableEffects(reference, it)) }
             }
-            val calls = body.collectDescendantsOfType<KtCallExpression>()
-                .mapNotNull { it.getResolvedCall(bindingContext) }
-            for (call in calls) yieldAll(call.effects())
+            for (call in body.receiverCalls(bindingContext)) yieldAll(call.effects())
         }
 
         // Function values and scope blocks are followed where this body reads them, so a call adds only what it
@@ -338,6 +339,20 @@ private fun KtNameReferenceExpression.usedAccessors(
         else -> true
     }
     return listOfNotNull(property.getter.takeUnless { isAssignment }, property.setter.takeIf { isWriteBack })
+}
+
+// The calls an element makes: ordinary calls, and the operator, infix, and indexing calls that conventions run,
+// any of which can be a member extension called on an implicit receiver.
+internal fun KtElement.receiverCalls(bindingContext: BindingContext): List<ResolvedCall<*>> {
+    val calls = collectDescendantsOfType<KtCallExpression>() +
+        collectDescendantsOfType<KtOperationReferenceExpression>()
+    val indexed = collectDescendantsOfType<KtArrayAccessExpression>().flatMap { access ->
+        listOfNotNull(
+            bindingContext[BindingContext.INDEXED_LVALUE_GET, access],
+            bindingContext[BindingContext.INDEXED_LVALUE_SET, access],
+        )
+    }
+    return calls.mapNotNull { it.getResolvedCall(bindingContext) } + indexed
 }
 
 internal fun KtThisExpression.receiverOwner(bindingContext: BindingContext): DeclarationDescriptor? =
