@@ -482,6 +482,7 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "inlineClear" to "run { handler = {} }",
             "conditionalClear" to "if (flag) run { handler = {} }",
             "publishedBeforeClear" to "saved = handler\nrun { handler = {} }",
+            "publishedBeforeThrow" to "saved = handler\nerror(\"stop\")",
             "kept" to "Unit",
         )
         val fixtures = cases.entries.joinToString("\n") { (name, clear) ->
@@ -514,14 +515,42 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
                     handler = {}
                 }
             }
+            fun fanOutKept() = Registry().apply outer@{
+                fun install() {
+                    nested = Registry().apply {
+                        reader = { writer(0) }
+                        this@outer.handler = { writer = { later -> println(later) } }
+                    }
+                }
+                fun twice() { install(); install() }
+                fun again() { twice(); twice(); twice() }
+                fun more() { again(); again(); again() }
+                more(); more(); more()
+            }
+            fun fanOutClear() = Registry().apply outer@{
+                fun install() {
+                    nested = Registry().apply {
+                        reader = { writer(0) }
+                        this@outer.handler = { writer = { later -> println(later) } }
+                    }
+                }
+                fun twice() { install(); install() }
+                fun again() { twice(); twice(); twice() }
+                fun more() { again(); again(); again() }
+                more(); more(); more()
+                handler = {}
+            }
         """.trimIndent()
         registrationParameters(code, "writer") shouldBe mapOf(
             "localClear" to setOf("initial"),
             "inlineClear" to setOf("initial"),
             "conditionalClear" to setOf("initial", "later"),
             "publishedBeforeClear" to setOf("initial", "later"),
+            "publishedBeforeThrow" to setOf("initial", "later"),
             "kept" to setOf("initial", "later"),
             "sequenceClear" to setOf("initial"),
+            "fanOutKept" to setOf("initial", "later"),
+            "fanOutClear" to setOf("initial"),
         )
     }
 
@@ -569,6 +598,12 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
                 storeOnce(Unit) { reader = { writer(0) } }
                 backup = {}
             }
+            fun storedBeforeThrow() = Registry().apply {
+                backup = { writer = { beforeThrow -> println(beforeThrow) } }
+                execute({}) { reader = { writer(0) } }
+                kept = backup
+                error("stop")
+            }
         """.trimIndent()
         registrationParameters(code, "writer") shouldBe mapOf(
             "publishedByRunner" to setOf("initial", "viaRunner"),
@@ -576,6 +611,7 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "publishedAtExit" to setOf("initial", "atExit"),
             "storedByRunner" to setOf("initial", "viaStore"),
             "storedNothing" to setOf("initial"),
+            "storedBeforeThrow" to setOf("initial", "beforeThrow"),
         )
     }
 

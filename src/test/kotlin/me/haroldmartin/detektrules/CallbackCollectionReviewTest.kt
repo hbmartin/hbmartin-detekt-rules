@@ -430,6 +430,31 @@ internal class CallbackCollectionReviewTest(private val env: KotlinCoreEnvironme
     }
 
     @Test
+    fun `keeps a destination's source callbacks through an unknown mapper`() {
+        val code = """
+            class Registry<T>(var handler: T? = null, var deferred: List<() -> Unit> = emptyList())
+            fun published(transform: (() -> Unit) -> (() -> Unit)) = Registry<(MutableList<Int>) -> Unit>().apply {
+                val q = mutableListOf<() -> Unit>()
+                val add = { handler = { publishedList: MutableList<Int> -> publishedList.clear() } }
+                listOf(add).mapTo(q, transform)
+                deferred = q
+            }
+            fun kept(transform: (() -> Unit) -> (() -> Unit)) = Registry<(MutableList<Int>) -> Unit>().apply {
+                val q = mutableListOf<() -> Unit>()
+                val add = { handler = { keptLocal: MutableList<Int> -> keptLocal.clear() } }
+                listOf(add).mapTo(q, transform)
+            }
+            fun sequence(transform: (() -> Unit) -> (() -> Unit)) = Registry<(MutableList<Int>) -> Unit>().apply {
+                val q = mutableListOf<() -> Unit>()
+                val add = { handler = { publishedSequence: MutableList<Int> -> publishedSequence.clear() } }
+                sequenceOf(add).mapTo(q, transform)
+                deferred = q
+            }
+        """
+        names(code) shouldBe listOf("publishedList", "publishedSequence")
+    }
+
+    @Test
     fun `keeps unique set positions through destination writes and removal`() {
         val code = """
             class Registry<T>(var handler: T? = null)

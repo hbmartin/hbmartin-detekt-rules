@@ -230,10 +230,7 @@ internal class CallbackSources(
         val roots = collectionRoots(expression)
         if (roots.any { it.getResolvedCall(bindingContext)?.callbackName !in MUTABLE_COLLECTION_COPIES }) return null
         val values = roots.map { sequences.publishedValues(it, expression) }
-        val hasMissingOrigin = values.any { value ->
-            val isOpaqueOnly = value.hasUnknownOutput && value.containedExpressions.isEmpty()
-            value.hasUnrecordedOrigin || isOpaqueOnly && value.origins.unresolvedMembers.isEmpty()
-        }
+        val hasMissingOrigin = values.any { it.hasMissingOrigin }
         return values.flatMap(MaterializedSequenceValues::retainedInputs).toSet().takeUnless { hasMissingOrigin }
     }
 
@@ -262,8 +259,7 @@ internal class CallbackSources(
         when {
             argument in call.eagerSequenceArguments() && call.retainsSequenceOperand() -> {
                 val use = call.call.callElement as? KtExpression ?: argument
-                val values = collectionValues(argument, use)
-                values.retainedInputs().toList()
+                collectionValues(argument, use).retainedInputs(operand = argument).toList()
             }
             argument in call.eagerSequenceArguments() -> {
                 emptyList()
@@ -565,12 +561,21 @@ internal class CallbackSources(
         val function = expression.callbackFunction(bindingContext)
         if (function != null) return LookupStep(target = CallbackTarget(function, origin()))
         val materialized = expression.takeIf { search == Search.CONTAINED }?.retainedCollectionValues()
-        val inputs = expression.takeIf { materialized == null }?.sourceInputs(search)
         return if (materialized != null) {
-            expandElements(materialized, excluding = expression)
+            val elements = expandElements(materialized, excluding = expression)
+            val operands = expression.takeIf { materialized.hasMissingOrigin }?.wholeOperands().orEmpty()
+            elements.copy(next = elements.next + operands.map { withExpression(it) })
         } else {
+            val inputs = expression.sourceInputs(search)
             LookupStep(next = inputs.orEmpty().map { withExpression(it) }, hasUnknown = inputs == null)
         }
+    }
+
+    // What stands for elements with no recorded origin: a name's definitions, or the stream a call consumes.
+    private fun KtExpression.wholeOperands(): Collection<KtExpression> = if (this is KtNameReferenceExpression) {
+        definitions(this).orEmpty()
+    } else {
+        listOfNotNull(valueResolvedCall()?.streamReceiver(bindingContext))
     }
 
     private fun Lookup.collectionMembers(): LookupStep {
@@ -659,6 +664,10 @@ internal class CallbackSources(
 
 internal fun MaterializedSequenceValues.retainedInputs(): Set<KtExpression> =
     containedExpressions + origins.unresolvedInputs + origins.unresolvedMembers
+
+// The retained elements, plus the whole operand when some element has no recorded origin.
+internal fun MaterializedSequenceValues.retainedInputs(operand: KtExpression): Set<KtExpression> =
+    retainedInputs() + setOfNotNull(operand.takeIf { hasMissingOrigin })
 
 private fun MaterializedSequenceValues.followedBy(next: MaterializedSequenceValues): MaterializedSequenceValues {
     val first = ordered

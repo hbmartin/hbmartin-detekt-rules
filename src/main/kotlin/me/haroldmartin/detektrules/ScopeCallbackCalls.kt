@@ -87,9 +87,11 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
         } else {
             emptySequence()
         }
-        val candidates = output.retainedInputs()
+        // An unknown mapper may return its input, so elements with no recorded origin stand for the whole source.
+        val fallback = receiver.takeIf { output.hasMissingOrigin }.orEmpty()
+        val candidates = output.retainedInputs().map(values::node) + fallback
         return bind(target, values.node(expression)) + bindings +
-            candidates.asSequence().flatMap { store(values.node(it), target, null) }
+            candidates.asSequence().flatMap { store(it, target, null) }
     }
 
     private fun mapperBindings(
@@ -176,7 +178,9 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
         val hasLocalReturn = call.calledFunction()?.isLocal == true && descriptor.returnType.canCarryCallback()
         val returned = when {
             emitted != null -> {
-                emitted.retainedInputs().map(values::node)
+                // A mutable copy with a missing origin is unknown to retainedCopyElements instead.
+                val isOperandFallback = emitted.hasMissingOrigin && name !in MUTABLE_COLLECTION_COPIES
+                emitted.retainedInputs().map(values::node) + receiver.takeIf { isOperandFallback }.orEmpty()
             }
             hasLocalReturn -> {
                 inputs + sources.containedFunctions(expression).map { values.node(it.valueExpression) }

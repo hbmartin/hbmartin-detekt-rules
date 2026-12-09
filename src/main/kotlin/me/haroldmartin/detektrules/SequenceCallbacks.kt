@@ -154,6 +154,8 @@ internal class SequenceCallbacks(
         use = Read(use),
     ).schedule
 
+    // Unlike forEach, walk each known element in order instead of summarizing repeated emissions. A summary merges the
+    // first call, whose accumulator is the seed, with later calls, whose accumulator may be any earlier result.
     fun consumeFold(
         expression: KtExpression,
         action: SequenceSchedule,
@@ -1042,6 +1044,11 @@ internal data class MaterializedSequenceValues(
     // Some unresolved input or member has no recorded source, so only the whole operand can stand for it.
     val hasUnrecordedOrigin get() = hasUnresolvedInput && recordedOrigins.hasUnrecordedInputs ||
         origins.hasUnrecordedMembers
+
+    // Some element has no recorded source: an unrecorded input or member, or only opaque output such as an unknown
+    // mapper's result or a materialization cutoff. Only the whole operand can stand for it.
+    val hasMissingOrigin get() = hasUnrecordedOrigin ||
+        hasUnknownOutput && containedExpressions.isEmpty() && origins.unresolvedMembers.isEmpty()
 }
 
 // Keep unresolved stream sources separate from the opaque value that can enclose them. The flags record that some
