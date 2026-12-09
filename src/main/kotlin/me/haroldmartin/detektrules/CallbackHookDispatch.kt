@@ -1,7 +1,5 @@
 package me.haroldmartin.detektrules
 
-import org.jetbrains.kotlin.builtins.getReceiverTypeFromFunctionType
-import org.jetbrains.kotlin.builtins.isExtensionFunctionType
 import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
 import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
@@ -392,25 +390,70 @@ private class HookDispatch(private val receiver: ClassDescriptor, private val co
             explicit != null -> {
                 explicit.mayAlias(caller, type)
             }
-            scope != null && (scope.callbackName in RECEIVER_SCOPE_CALLS || runsOnScopeReceiver(scope)) -> {
+            scope != null && scope.callbackName in RECEIVER_SCOPE_CALLS -> {
                 scope.extensionReceiver.mayAlias(caller, type)
             }
             else -> {
-                receiver.isCompatibleWith(type)
+                scope?.let { customScopeMayAlias(it, caller, type) } ?: receiver.isCompatibleWith(type)
             }
         }
     }
 
-    // A helper such as `fun <T> T.within(block: T.() -> Unit)` passes its own receiver to this lambda.
-    private fun DeclarationDescriptor.runsOnScopeReceiver(scope: ResolvedCall<*>): Boolean {
-        val function = DescriptorToSourceUtils.descriptorToDeclaration(this) as? KtFunctionLiteral
-        val argument = (function?.parent as? KtLambdaExpression)?.argumentCall()?.second
-        val match = argument?.let { scope.getArgumentMapping(it) as? ArgumentMatch }
-        val blockType = match?.run { valueParameter.original.type.takeIf { it.isExtensionFunctionType } }
-        val blockReceiver = blockType?.getReceiverTypeFromFunctionType()
-        val scopeReceiver = scope.resultingDescriptor.original.extensionReceiverParameter?.type
-        return blockReceiver != null && scopeReceiver != null &&
-            KotlinTypeChecker.DEFAULT.equalTypes(blockReceiver, scopeReceiver)
+    // Narrow the receiver only when every use of the parameter is a direct, understood invocation.
+    private fun DeclarationDescriptor.customScopeMayAlias(
+        scope: ResolvedCall<*>,
+        caller: Invocation,
+        type: KotlinType,
+    ): Boolean? {
+        val target = scope.resultingDescriptor.original as? FunctionDescriptor
+        val body = scope.calledFunction()?.bodyExpression
+        if (target?.modality != Modality.FINAL || body == null) return null
+        val parameter = scopeCallbackParameter(scope)
+        val references = body.collectDescendantsOfType<KtNameReferenceExpression> {
+            parameter != null && it.referencedVariable(context)?.original == parameter
+        }
+        val receivers = references.map { reference ->
+            val invocation = (reference.parent as? KtCallExpression)
+                ?.takeIf { it.calleeExpression == reference }
+                ?.getResolvedCall(context)
+            invocation?.takeIf { it.functionValue() == reference }?.let {
+                forwardedScopeReceiver(invocation = it, helper = target, scope = scope, caller = caller, type = type)
+            }
+        }
+        return receivers.takeIf { it.isNotEmpty() && null !in it }?.any { it == true }
+    }
+
+    private fun DeclarationDescriptor.scopeCallbackParameter(scope: ResolvedCall<*>): ValueParameterDescriptor? {
+        val literal = DescriptorToSourceUtils.descriptorToDeclaration(this) as? KtFunctionLiteral
+        val argument = (literal?.parent as? KtLambdaExpression)?.argumentCall()?.second
+        return (argument?.let(scope::getArgumentMapping) as? ArgumentMatch)?.run { valueParameter.original }
+    }
+
+    private fun forwardedScopeReceiver(
+        invocation: ResolvedCall<*>,
+        helper: FunctionDescriptor,
+        scope: ResolvedCall<*>,
+        caller: Invocation,
+        type: KotlinType,
+    ): Boolean? {
+        val forwarded = invocation.extensionReceiver
+        val expression = (forwarded as? ExpressionReceiver)?.expression ?: invocation.argumentAt(0)
+        val value = KtPsiUtil.deparenthesize(expression)?.stableOrigin(context)
+        val owner = (forwarded as? ImplicitReceiver)?.declarationDescriptor
+            ?: (value as? KtThisExpression)?.receiverOwner()
+        val parameter = (value as? KtNameReferenceExpression)?.referencedVariable(context)
+            as? ValueParameterDescriptor
+        return when {
+            helper.extensionReceiverParameter != null && owner?.original == helper.original -> {
+                scope.extensionReceiver.mayAlias(caller, type)
+            }
+            parameter?.run { containingDeclaration.original } == helper.original -> {
+                scope.argumentAt(parameter.index)?.mayAlias(caller, type)
+            }
+            else -> {
+                null
+            }
+        }
     }
 
     private fun Invocation.ignoredCallbackArguments(call: ResolvedCall<*>): Set<KtExpression> {

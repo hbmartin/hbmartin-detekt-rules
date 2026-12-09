@@ -169,6 +169,7 @@ internal class SequenceZipPhaseReviewTest(private val env: KotlinCoreEnvironment
         )
         mixed.schedule.maximumObservations("before") shouldBe 1_000L
         mixed.schedule.maximumObservations() shouldBe 30L
+        (mixed.replayEmissions in 1..64_000) shouldBe true
     }
 
     @Test

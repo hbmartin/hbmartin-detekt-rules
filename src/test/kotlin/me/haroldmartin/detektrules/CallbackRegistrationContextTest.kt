@@ -476,6 +476,56 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
     }
 
     @Test
+    fun `applies scheduled overwrites after the retained reader owner returns`() {
+        val cases = linkedMapOf(
+            "localClear" to "fun clearHandler() { handler = {} }\nclearHandler()",
+            "inlineClear" to "run { handler = {} }",
+            "conditionalClear" to "if (flag) run { handler = {} }",
+            "publishedBeforeClear" to "saved = handler\nrun { handler = {} }",
+            "kept" to "Unit",
+        )
+        val fixtures = cases.entries.joinToString("\n") { (name, clear) ->
+            """
+            fun $name(flag: Boolean) = Registry().apply outer@{
+                nested = Registry().apply {
+                    reader = { writer(0) }
+                    this@outer.handler = { writer = { later -> println(later) } }
+                }
+                $clear
+            }
+            """.trimIndent()
+        }
+        val code = """
+            class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                var reader: () -> Unit = {}
+                var handler: () -> Unit = {}
+                var nested: Registry? = null
+            }
+            var saved: () -> Unit = {}
+            $fixtures
+            fun sequenceClear() = Registry().apply outer@{
+                sequenceOf(0).map {
+                    Registry().apply {
+                        reader = { writer(0) }
+                        this@outer.handler = { writer = { later -> println(later) } }
+                    }
+                }.forEach {
+                    nested = it
+                    handler = {}
+                }
+            }
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "localClear" to setOf("initial"),
+            "inlineClear" to setOf("initial"),
+            "conditionalClear" to setOf("initial", "later"),
+            "publishedBeforeClear" to setOf("initial", "later"),
+            "kept" to setOf("initial", "later"),
+            "sequenceClear" to setOf("initial"),
+        )
+    }
+
+    @Test
     fun `applies the publications of the call a retained reader resumes through`() {
         val code = """
             class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {

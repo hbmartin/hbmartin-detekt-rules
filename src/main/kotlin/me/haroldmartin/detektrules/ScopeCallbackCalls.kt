@@ -87,10 +87,9 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
         } else {
             emptySequence()
         }
-        val candidates = (output.expressions + output.nestedExpressions).map(values::node)
-        val fallback = receiver.takeIf { output.hasUnknownElements }.orEmpty()
+        val candidates = output.retainedInputs()
         return bind(target, values.node(expression)) + bindings +
-            (candidates + fallback).asSequence().flatMap { store(it, target, null) }
+            candidates.asSequence().flatMap { store(values.node(it), target, null) }
     }
 
     private fun mapperBindings(
@@ -177,9 +176,7 @@ internal class ScopeCallbackCalls(flow: MutableValueFlow, private val values: Ca
         val hasLocalReturn = call.calledFunction()?.isLocal == true && descriptor.returnType.canCarryCallback()
         val returned = when {
             emitted != null -> {
-                val hasForwardedReceiver = emitted.hasUnrecordedOrigin && name !in MUTABLE_COLLECTION_COPIES
-                emitted.retainedInputs().map(values::node) +
-                    receiver.takeIf { hasForwardedReceiver }.orEmpty()
+                emitted.retainedInputs().map(values::node)
             }
             hasLocalReturn -> {
                 inputs + sources.containedFunctions(expression).map { values.node(it.valueExpression) }

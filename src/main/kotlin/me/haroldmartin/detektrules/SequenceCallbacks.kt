@@ -2,11 +2,13 @@
 
 package me.haroldmartin.detektrules
 
+import me.haroldmartin.detektrules.SequenceCallbacks.Element
 import me.haroldmartin.detektrules.SequenceCallbacks.Output
 import me.haroldmartin.detektrules.SequenceCallbacks.PredicateResult
 import me.haroldmartin.detektrules.SequenceCallbacks.Producer
 import me.haroldmartin.detektrules.SequenceCallbacks.Step
 import org.jetbrains.kotlin.builtins.KotlinBuiltIns
+import org.jetbrains.kotlin.builtins.isBuiltinFunctionalType
 import org.jetbrains.kotlin.builtins.jvm.JavaToKotlinClassMap
 import org.jetbrains.kotlin.descriptors.TypeParameterDescriptor
 import org.jetbrains.kotlin.descriptors.ValueParameterDescriptor
@@ -73,10 +75,10 @@ internal class SequenceCallbacks(
     )
 
     internal sealed interface Step {
-        data class Action(val schedule: SequenceSchedule) : Step
+        data class Action(val schedule: SequenceSchedule, val initialAccumulator: FoldSeed? = null) : Step
         data class Find(val schedule: SequenceSchedule, val predicate: Predicate) : Step
         data class Capture(val read: KtNameReferenceExpression) : Step
-        data class RunningReduce(val operation: Transform) : Step
+        data class RunningReduce(val operation: Transform, val initial: FoldSeed? = null) : Step
         data class Preserve(
             val schedule: SequenceSchedule,
             val isFilter: Boolean,
@@ -149,6 +151,19 @@ internal class SequenceCallbacks(
         step = Step.Action(action).takeUnless { action == CallbackSchedule.Skip },
         mode = mode,
         take = take,
+        use = Read(use),
+    ).schedule
+
+    fun consumeFold(
+        expression: KtExpression,
+        action: SequenceSchedule,
+        seed: FoldSeed,
+        use: KtExpression,
+    ): SequenceSchedule = compile(
+        expression = expression,
+        step = Step.Action(action, seed).takeUnless { action == CallbackSchedule.Skip },
+        mode = StreamIteration.EXHAUSTIVE,
+        take = null,
         use = Read(use),
     ).schedule
 
@@ -398,7 +413,8 @@ internal class SequenceCallbacks(
         receiver: KtExpression?,
         source: KtExpression,
     ): Collection<KtExpression> = when {
-        call.callbackName in STREAM_FACTORIES || call.callbackName in MUTABLE_COLLECTION_COPIES -> {
+        call.callbackName in STREAM_FACTORIES || call.callbackName in MUTABLE_COLLECTION_COPIES ||
+            call.callbackName == GENERATE_SEQUENCE -> {
             emptyList()
         }
         call.callbackName in STREAM_ADAPTERS || call.callbackName in COLLECTION_RECEIVER_RESULTS -> {
@@ -434,19 +450,43 @@ internal class SequenceCallbacks(
             in COLLECTION_CONCATENATIONS -> {
                 Producer.Snapshot(concatenate(call, sources))
             }
-            SEQUENCE_ZIP -> {
-                zip(call, sources)
-            }
-            "kotlin.sequences.withIndex" -> {
-                Producer.Stage(sources.firstOrNull() ?: Producer.Unknown, Step.WithIndex)
-            }
-            SEQUENCE_PLUS, "kotlin.sequences.plusElement" -> {
-                concatenate(call, sources)
-            }
             else -> {
-                if (call.isSequenceStage) attach(call, sources) else alternatives(sources)
+                if (call.isSequenceStage) lowerSequence(call, sources) else alternatives(sources)
             }
         }
+    }
+
+    private fun lowerSequence(call: ResolvedCall<*>, sources: List<Producer>): Producer = when (call.callbackName) {
+        GENERATE_SEQUENCE -> {
+            val next = call.argumentAt(call.resultingDescriptor.valueParameters.lastIndex)
+            val seed = call.generatorSeedCallback()?.let(::generatorOperation)
+            generatedSequence(call = call, context = context, next = generatorOperation(next), seed = seed)
+        }
+        SEQUENCE_ZIP -> {
+            zip(call, sources)
+        }
+        "kotlin.sequences.withIndex" -> {
+            Producer.Stage(sources.firstOrNull() ?: Producer.Unknown, Step.WithIndex)
+        }
+        SEQUENCE_PLUS, "kotlin.sequences.plusElement" -> {
+            concatenate(call, sources)
+        }
+        in RUNNING_FOLDS -> {
+            runningFold(call, sources)
+        }
+        else -> {
+            attach(call, sources)
+        }
+    }
+
+    // The callable is evaluated during iteration. Only its results supply materialized values.
+    private fun generatorOperation(argument: KtExpression?): Step.Transform {
+        val targets = argument?.let(functions) ?: UNKNOWN_TARGET
+        val mapped = mapper(targets, "kotlin.sequences.mapNotNull")
+        val outputs = mapped.alternatives.map { path ->
+            path.copy(results = path.results.map { if (it == Output.Unknown) Output.Input else it }.toSet())
+        }
+        return mapped.copy(alternatives = outputs.toSet())
     }
 
     private fun zip(call: ResolvedCall<*>, sources: List<Producer>): Producer {
@@ -565,6 +605,16 @@ internal class SequenceCallbacks(
             isPublication = use.isPublication,
         )
         return collectionContents(query)
+    }
+
+    private fun runningFold(call: ResolvedCall<*>, sources: List<Producer>): Producer {
+        val initial = call.argumentAt(0) ?: return Producer.Unknown
+        val seed = Producer.Values(listOf(Element(initial, isSpread = false)))
+        val name = call.callbackName
+        val slot = name.substringAfterLast('.').elementSlot()
+        val targets = call.argumentAt(1)?.let(functions) ?: UNKNOWN_TARGET
+        val operation = Step.RunningReduce(mapper(targets, name), FoldSeed(initial, slot - 1))
+        return Producer.Concatenated(listOf(seed, Producer.Stage(alternatives(sources), operation)))
     }
 
     private fun attach(call: ResolvedCall<*>, sources: List<Producer>): Producer {
@@ -702,25 +752,59 @@ internal class SequenceCallbacks(
             outputs.ifEmpty { listOf(Output.Unknown) }.toSet(),
         )
     }
+}
 
-    private fun outputExpressions(expression: KtExpression): List<KtExpression> {
-        val walk = DeepRecursiveFunction<KtExpression, List<KtExpression>> { source ->
-            val value = KtPsiUtil.deparenthesize(source) ?: source
-            val branches = when (value) {
-                is KtBlockExpression -> listOfNotNull(value.statements.lastOrNull())
-                is KtIfExpression -> listOfNotNull(value.then, value.`else`)
-                is KtWhenExpression -> value.entries.mapNotNull { it.expression }
-                else -> emptyList()
-            }
-            if (branches.isEmpty()) listOf(value) else branches.flatMap { callRecursive(it) }
+private fun ResolvedCall<*>.generatorSeedCallback(): KtExpression? {
+    val parameters = resultingDescriptor.original.valueParameters
+    val first = parameters.firstOrNull()
+    return argumentAt(0).takeIf { parameters.size > 1 && first?.run { type.isBuiltinFunctionalType } == true }
+}
+
+private fun generatedSequence(
+    call: ResolvedCall<*>,
+    context: BindingContext,
+    next: Step.Transform,
+    seed: Step.Transform?,
+): Producer {
+    val tail = Producer.Stage(Producer.Unknown, next)
+    val first = call.argumentAt(0)
+    return when {
+        call.resultingDescriptor.valueParameters.size == 1 || first == null -> {
+            tail
         }
-        return walk(expression)
+        seed != null -> {
+            val firstProducer = Producer.Stage(Producer.Values(listOf(Element(null, isSpread = false))), seed)
+            val hasNext = seed.alternatives.any { path -> path.results.any { it != Output.Dropped } }
+            if (hasNext) Producer.Concatenated(listOf(firstProducer, tail)) else firstProducer
+        }
+        first.isNullLiteral() -> {
+            Producer.Values(emptyList())
+        }
+        else -> {
+            val element = Element(first, isSpread = false, isOptional = first.mayBeNull(context))
+            val firstProducer = Producer.Values(listOf(element))
+            Producer.Concatenated(listOf(firstProducer, tail))
+        }
     }
+}
 
-    private fun alternatives(paths: List<Producer>): Producer {
-        val distinct = paths.distinct()
-        return distinct.singleOrNull() ?: if (distinct.isEmpty()) Producer.Unknown else Producer.Alternatives(distinct)
+private fun outputExpressions(expression: KtExpression): List<KtExpression> {
+    val walk = DeepRecursiveFunction<KtExpression, List<KtExpression>> { source ->
+        val value = KtPsiUtil.deparenthesize(source) ?: source
+        val branches = when (value) {
+            is KtBlockExpression -> listOfNotNull(value.statements.lastOrNull())
+            is KtIfExpression -> listOfNotNull(value.then, value.`else`)
+            is KtWhenExpression -> value.entries.mapNotNull { it.expression }
+            else -> emptyList()
+        }
+        if (branches.isEmpty()) listOf(value) else branches.flatMap { callRecursive(it) }
     }
+    return walk(expression)
+}
+
+private fun alternatives(paths: List<Producer>): Producer {
+    val distinct = paths.distinct()
+    return distinct.singleOrNull() ?: if (distinct.isEmpty()) Producer.Unknown else Producer.Alternatives(distinct)
 }
 
 internal fun Step.Predicate.accepts(
@@ -1132,6 +1216,7 @@ private fun CollectionContents.producer(): SequenceCallbacks.Producer.Values {
 
 internal typealias SequenceSchedule = CallbackSchedule<KtFunction>
 
+private const val GENERATE_SEQUENCE = "kotlin.sequences.generateSequence"
 internal val SET_RESULT_TYPES = setOf("kotlin.collections.Set")
 private const val COLLECTION_PLUS = "kotlin.collections.plus"
 private const val SEQUENCE_ZIP = "kotlin.sequences.zip"
@@ -1196,6 +1281,7 @@ private val BUFFERED = sequenceNames(
     "shuffled",
 )
 private val GROUPING = sequenceNames("chunked", "windowed", "zipWithNext")
+private val RUNNING_FOLDS = sequenceNames("runningFold", "runningFoldIndexed", "scan", "scanIndexed")
 private val RUNNING_REDUCTIONS = sequenceNames("runningReduce", "runningReduceIndexed")
 private val MAPPING_STAGES = TRANSFORM + FLAT_MAP + RUNNING_REDUCTIONS
 private const val SEQUENCE_MINUS = "kotlin.sequences.minus"
@@ -1203,7 +1289,7 @@ private val MINUS_OPERANDS = setOf(SEQUENCE, ARRAY_TYPE, "kotlin.collections.Ite
 private val PREDICATE_FILTERS = sequenceNames("filter", "filterNot", "filterIndexed")
 private val FILTERS = PREDICATE_FILTERS + sequenceNames("filterNotNull", "drop", "dropWhile")
 
-private fun sequenceNames(vararg names: String): Set<String> = names.map { "kotlin.sequences.$it" }.toSet()
+internal fun sequenceNames(vararg names: String): Set<String> = names.map { "kotlin.sequences.$it" }.toSet()
 
 // Resolved eager overloads determine which inputs get iterated and in what order.
 internal fun ResolvedCall<*>.consumedStreams(context: BindingContext): List<KtExpression> {
