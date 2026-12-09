@@ -1160,6 +1160,126 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
         )
     }
 
+    @Test
+    fun `distinguishes reflective accessor handles from invocations and follows their results`() {
+        val cases = linkedMapOf(
+            "unusedSetter" to "val ref = ::writer; val handle = ref.setter; val alias = handle",
+            "setterName" to "val ref = ::writer; val handle = ref.setter; println(handle.name)",
+            "getterName" to "val ref = ::leaky; println(ref.getter.name)",
+            "directSetter" to "val ref = ::writer; ref.setter { reset -> println(reset) }",
+            "aliasSetter" to "val ref = ::writer; val setter = ref.setter; val alias = setter; val reset: (Int) -> Unit = {}; alias.call(reset)",
+            "exportedSetter" to "val ref = ::writer; exported = ref.setter",
+            "usedGetter" to "val ref = ::reset; val getter = ref.getter; val callback = getter(); callback()",
+            "unusedResult" to "val ref = ::reset; val callback = ref()",
+            "clearFromGetter" to "val callback = (::resetFromGetter).callBy(emptyMap()); callback()",
+            "plain" to "println(1)",
+        )
+        val fixtures = cases.entries.joinToString("\n") { (name, step) ->
+            "fun $name() = Registry().apply { writer = { replaced -> println(replaced) }; $step; writer(0) }"
+        }
+        val code = """
+            class Registry(var writer: (Int) -> Unit = {}) {
+                val reset = { writer = { reset -> println(reset) } }
+                val resetFromGetter: () -> Unit get() = reset
+                val leaky: Int get() { escaped = this; return 0 }
+            }
+            var escaped: Registry? = null
+            var exported: Any? = null
+            $fixtures
+        """.trimIndent()
+        val tracked = setOf("replaced")
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "unusedSetter" to tracked,
+            "setterName" to tracked,
+            "getterName" to tracked,
+            "directSetter" to null,
+            "aliasSetter" to null,
+            "exportedSetter" to null,
+            "usedGetter" to null,
+            "unusedResult" to tracked,
+            "clearFromGetter" to null,
+            "plain" to tracked,
+        )
+    }
+
+    @Test
+    fun `sees implicit operator calls where they execute`() {
+        val cases = linkedMapOf(
+            "iterator" to "for (element in Iterated()) println(element)",
+            "hasNext" to "for (element in Checked()) println(element)",
+            "next" to "for (element in Advanced()) { println(element); break }",
+            "destructured" to "val (element) = Unpacked(); println(element)",
+            "getter" to "println(viaGetter)",
+            "localGetValue" to "val element by Read(); println(element)",
+            "unusedDelegateGetter" to "val element by Read()",
+            "localSetValue" to "var element by Written(); element = 1",
+            "localProvideDelegate" to "val element by Provided()",
+            "ordinary" to "for (element in listOf(1)) println(element)",
+        )
+        val fixtures = cases.entries.joinToString("\n") { (name, step) ->
+            "fun $name() = Registry().apply { writer = { replaced -> println(replaced) }; $step; writer(0) }"
+        }
+        val code = """
+            import kotlin.reflect.KProperty
+
+            class Iterated
+            class Checked
+            class Advanced
+            class Unpacked
+            class Read
+            class Written
+            class Provided
+            class Registry(var writer: (Int) -> Unit = {}) {
+                operator fun Iterated.iterator(): Iterator<Int> { writer = {}; return emptyList<Int>().iterator() }
+                operator fun Checked.iterator(): Checked = this
+                operator fun Checked.hasNext(): Boolean { writer = {}; return false }
+                operator fun Checked.next(): Int = 0
+                operator fun Advanced.iterator(): Advanced = this
+                operator fun Advanced.hasNext(): Boolean = true
+                operator fun Advanced.next(): Int { writer = {}; return 0 }
+                operator fun Unpacked.component1(): Int { writer = {}; return 0 }
+                val viaGetter: Int get() { val (element) = Unpacked(); return element }
+                operator fun Read.getValue(owner: Any?, property: KProperty<*>): Int { writer = {}; return 0 }
+                operator fun Written.getValue(owner: Any?, property: KProperty<*>): Int = 0
+                operator fun Written.setValue(owner: Any?, property: KProperty<*>, value: Int) { writer = {} }
+                operator fun Provided.provideDelegate(owner: Any?, property: KProperty<*>): Written {
+                    writer = {}
+                    return Written()
+                }
+            }
+            $fixtures
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe cases.keys.associateWith { name ->
+            setOf("replaced").takeIf { name == "ordinary" || name == "unusedDelegateGetter" }
+        }
+    }
+
+    @Test
+    fun `accounts for indexed calls nested in constructor initializers`() {
+        val code = """
+            class Box
+            class Indexed(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                operator fun Box.get(index: Int): Int { writer = {}; return index }
+                val values = listOf(Box()[0])
+            }
+            class Explicit(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                operator fun Box.get(index: Int): Int { writer = {}; return index }
+                val values = listOf(Box().get(0))
+            }
+            class Ordinary(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                val values = listOf(listOf(1)[0])
+            }
+            fun indexed() = Indexed().apply { writer(0) }
+            fun explicit() = Explicit().apply { writer(0) }
+            fun ordinary() = Ordinary().apply { writer(0) }
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "indexed" to null,
+            "explicit" to null,
+            "ordinary" to setOf("initial"),
+        )
+    }
+
     private fun publishedWriters(code: String): Map<String, Boolean> {
         val file = compileContentForTest(code)
         val context = env.getContextForPaths(listOf(file))

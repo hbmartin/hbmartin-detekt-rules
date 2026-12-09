@@ -95,7 +95,15 @@ internal class CallbackRegistrations(
 ) {
     private data class Scope(val constructor: ResolvedCall<*>?)
 
-    private val receiverAccessors = ReceiverAccessors(bindingContext)
+    private val receiverAccessors = ReceiverAccessors(
+        bindingContext,
+        scheduledCalls = {
+            entries.entries.associate { (body, invocations) ->
+                val sites = invocations.mapNotNull { (it.site as? KtElementInstruction)?.element }.toSet()
+                body.correspondingElement to sites
+            }
+        },
+    )
     private val localBodies = instructions.map { it.owner.correspondingElement }.toSet()
 
     @Suppress("AvoidMutableCollections")
@@ -1040,9 +1048,8 @@ private fun ClassConstructorDescriptor.isLocalConstruction(bindingContext: Bindi
 
 private fun KtExpression.usesReceiver(bindingContext: BindingContext): Boolean {
     val hasThis = this is KtThisExpression || collectDescendantsOfType<KtThisExpression>().isNotEmpty()
-    val hasReceiverCall = (listOf(this) + collectDescendantsOfType<KtCallExpression>()).any {
-        it.getResolvedCall(bindingContext)?.dispatchReceiver is ImplicitReceiver
-    }
+    val hasReceiverCall = getResolvedCall(bindingContext)?.dispatchReceiver is ImplicitReceiver ||
+        receiverCalls(bindingContext).any { it.dispatchReceiver is ImplicitReceiver }
     return hasThis || hasReceiverCall
 }
 
