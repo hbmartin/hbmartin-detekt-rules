@@ -8,18 +8,12 @@ import org.jetbrains.kotlin.descriptors.PropertyAccessorDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyGetterDescriptor
 import org.jetbrains.kotlin.descriptors.PropertySetterDescriptor
-import org.jetbrains.kotlin.lexer.KtTokens
-import org.jetbrains.kotlin.psi.KtArrayAccessExpression
-import org.jetbrains.kotlin.psi.KtBinaryExpression
-import org.jetbrains.kotlin.psi.KtBlockExpression
-import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
-import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
-import org.jetbrains.kotlin.psi.KtOperationReferenceExpression
+import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
@@ -30,7 +24,6 @@ import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 import org.jetbrains.kotlin.resolve.DescriptorUtils
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
-import org.jetbrains.kotlin.resolve.calls.model.VariableAsFunctionResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getType
 import org.jetbrains.kotlin.resolve.scopes.receivers.ExpressionReceiver
@@ -40,6 +33,8 @@ import org.jetbrains.kotlin.types.expressions.DoubleColonLHS
 
 internal class ReceiverAccessors(private val bindingContext: BindingContext) {
     private enum class Role { DISPATCH, EXTENSION }
+
+    private val valueUses = ReceiverValueUses(bindingContext)
 
     // The receiver a scan tracks: that of a registration scope, or the declaration a `this` is bound by.
     private sealed interface Owner {
@@ -52,10 +47,19 @@ internal class ReceiverAccessors(private val bindingContext: BindingContext) {
 
         sealed interface State : Effect
 
-        data class Accessor(val descriptor: PropertyAccessorDescriptor, val role: Role) : State
+        data class Accessor(
+            val descriptor: PropertyAccessorDescriptor,
+            val role: Role,
+            val hasResultUse: Boolean,
+        ) : State
 
         // A stored function value, scanned with the receiver its body is bound to when it runs.
-        data class Stored(val value: KtExpression, val owner: Owner, val isAccessorBody: Boolean, val use: Use) : State
+        data class Stored(
+            val value: KtExpression,
+            val owner: Owner,
+            val isAccessorBody: Boolean,
+            val use: ReceiverUse,
+        ) : State
     }
 
     @Suppress("AvoidMutableCollections")
@@ -99,18 +103,25 @@ internal class ReceiverAccessors(private val bindingContext: BindingContext) {
             Role.DISPATCH -> property.dispatchReceiverParameter
             Role.EXTENSION -> property.extensionReceiverParameter
         }?.run { containingDeclaration.receiverOwner() }
-        val scan = receiver?.let { Scan(Owner.Receiver(it)) }
-        return when {
-            declaration == null || scan == null -> {
-                sequenceOf(Effect.Exposes)
-            }
-            declaration.hasDelegate() -> {
-                scan.delegateEffects(declaration)
-            }
-            else -> {
-                val accessor = if (descriptor is PropertyGetterDescriptor) declaration.getter else declaration.setter
-                accessor?.bodyExpression?.let { scan.effects(it) } ?: sequenceOf(Effect.Exposes)
-            }
+        return if (declaration == null || receiver == null) {
+            sequenceOf(Effect.Exposes)
+        } else {
+            declarationEffects(declaration, Scan(Owner.Receiver(receiver)))
+        }
+    }
+
+    private fun Effect.Accessor.declarationEffects(declaration: KtProperty, scan: Scan): Sequence<Effect> = when {
+        declaration.hasDelegate() -> {
+            scan.delegateEffects(declaration) + sequenceOf(Effect.Exposes).filter { hasResultUse }
+        }
+        descriptor.isDefault -> {
+            scan.resultEffects(listOfNotNull(declaration.initializer.takeUnless { declaration.isVar }))
+        }
+        else -> {
+            val accessor = if (descriptor is PropertyGetterDescriptor) declaration.getter else declaration.setter
+            val effects = accessor?.bodyExpression?.let { scan.effects(it) } ?: sequenceOf(Effect.Exposes)
+            val results = accessor?.resultExpressions(bindingContext).orEmpty()
+            effects + if (hasResultUse) scan.resultEffects(results) else emptySequence()
         }
     }
 
@@ -130,6 +141,7 @@ internal class ReceiverAccessors(private val bindingContext: BindingContext) {
         call: ResolvedCall<*>,
         roles: List<Role>,
         isModeled: Boolean,
+        hasResultUse: Boolean,
     ): Sequence<Effect> {
         val property = correspondingProperty
         if (!property.hasKnownDispatch(call)) return sequenceOf(Effect.Exposes)
@@ -138,9 +150,26 @@ internal class ReceiverAccessors(private val bindingContext: BindingContext) {
         val isUnmodeledWrite = !isModeled && accessor is PropertySetterDescriptor && property.type.canCarryCallback()
         return when {
             accessor == null -> sequenceOf(Effect.Exposes)
-            accessor.isDefault -> sequenceOf(Effect.Exposes).filter { isUnmodeledWrite }
-            else -> roles.asSequence().map { Effect.Accessor(accessor.original, it) }
+            accessor.isDefault && !hasResultUse -> sequenceOf(Effect.Exposes).filter { isUnmodeledWrite }
+            else -> roles.asSequence().map { Effect.Accessor(accessor.original, it, hasResultUse) }
         }
+    }
+
+    private fun Owner.tracks(value: ReceiverValue?): Boolean =
+        value.receiverOwner(bindingContext)?.let { owns(it) } == true
+
+    private fun Owner.isUsedBy(call: ResolvedCall<*>): Boolean =
+        tracks(call.dispatchReceiver) || tracks(call.extensionReceiver)
+
+    // Function values and scope blocks are followed where this body reads them, so a call adds only what it
+    // does with the receiver. A function value given the receiver as its own `this` can do anything with it.
+    private fun ResolvedCall<*>.argumentEffects(owner: Owner, isAccessorBody: Boolean): Sequence<Effect> {
+        val isPassed = if (functionValue() == null) {
+            isAccessorBody && owner.isUsedBy(this)
+        } else {
+            owner.tracks(extensionReceiver)
+        }
+        return sequenceOf(Effect.Exposes).filter { isPassed }
     }
 
     private inner class Scan(private val owner: Owner, private val isAccessorBody: Boolean = true) {
@@ -157,47 +186,35 @@ internal class ReceiverAccessors(private val bindingContext: BindingContext) {
                 (it.parent as? KtCallableReferenceExpression)?.callableReference != it
             }
             for (reference in properties) {
-                yieldAll(reference.accessorEffects())
+                yieldAll(reference.accessorEffects(body))
                 if (reference.getType(bindingContext).canCarryCallback()) {
-                    reference.valueUse(bindingContext)?.let { yieldAll(callableEffects(reference, it)) }
+                    valueUses.use(reference)?.let { yieldAll(callableEffects(reference, it)) }
                 }
             }
             for (reference in body.collectDescendantsOfType<KtCallableReferenceExpression>()) {
-                reference.valueUse(bindingContext)?.let { yieldAll(callableEffects(reference, it)) }
+                valueUses.use(reference)?.let { yieldAll(callableEffects(reference, it)) }
             }
-            for (call in body.receiverCalls(bindingContext)) yieldAll(call.effects())
-        }
-
-        // Function values and scope blocks are followed where this body reads them, so a call adds only what it
-        // does with the receiver. A function value given the receiver as its own `this` can do anything with it.
-        private fun ResolvedCall<*>.effects(): Sequence<Effect> {
-            val isPassed = if (functionValue() == null) {
-                isAccessorBody && usesReceiver()
-            } else {
-                extensionReceiver.isTracked()
-            }
-            return sequenceOf(Effect.Exposes).filter { isPassed }
+            for (call in body.receiverCalls(bindingContext)) yieldAll(call.argumentEffects(owner, isAccessorBody))
         }
 
         fun delegateEffects(property: KtProperty): Sequence<Effect> {
             val call = property.standardLazyDelegate(bindingContext)?.valueCall()
             val initializer = call?.valueArguments?.singleOrNull { call.isLazyInitializer(it, bindingContext) }
                 ?.getArgumentExpression()
-            return initializer?.let { callableEffects(it, Use.READ) } ?: sequenceOf(Effect.Exposes)
+            return initializer?.let { callableEffects(it, ReceiverUse.READ) } ?: sequenceOf(Effect.Exposes)
         }
 
-        private fun ReceiverValue?.isTracked(): Boolean = receiverOwner(bindingContext)?.let { owner.owns(it) } == true
-
-        private fun ResolvedCall<*>.usesReceiver(): Boolean =
-            dispatchReceiver.isTracked() || extensionReceiver.isTracked()
-
-        private fun KtNameReferenceExpression.accessorEffects(): Sequence<Effect> {
+        private fun KtNameReferenceExpression.accessorEffects(body: KtExpression): Sequence<Effect> {
             val call = propertyAccess(bindingContext)
             val property = call?.resultingDescriptor as? PropertyDescriptor
             return if (call == null || property == null) {
                 emptySequence()
             } else {
-                propertyEffects(call, usedAccessors(property, bindingContext), isModeled = !isAccessorBody)
+                val accessors = usedAccessors(property.getter, property.setter, bindingContext)
+                val hasSetter = accessors.any { it is PropertySetterDescriptor }
+                val hasCallbackSetter = property.type.canCarryCallback() && hasSetter
+                val isModeled = !isAccessorBody || hasCallbackSetter && valueUses.isInDormantFunction(this, body)
+                propertyEffects(call, accessors, isModeled = isModeled)
             }
         }
 
@@ -205,31 +222,56 @@ internal class ReceiverAccessors(private val bindingContext: BindingContext) {
             call: ResolvedCall<*>,
             accessors: List<PropertyAccessorDescriptor>,
             isModeled: Boolean,
+            hasResultUse: Boolean = false,
         ): Sequence<Effect> = sequence {
             val roles = listOfNotNull(
-                Role.DISPATCH.takeIf { call.dispatchReceiver.isTracked() },
-                Role.EXTENSION.takeIf { call.extensionReceiver.isTracked() },
+                Role.DISPATCH.takeIf { owner.tracks(call.dispatchReceiver) },
+                Role.EXTENSION.takeIf { owner.tracks(call.extensionReceiver) },
             )
             for (accessor in accessors) {
-                if (roles.isNotEmpty()) yieldAll(accessor.effectsAt(call, roles, isModeled))
+                if (roles.isNotEmpty()) {
+                    yieldAll(
+                        accessor.effectsAt(
+                            call = call,
+                            roles = roles,
+                            isModeled = isModeled,
+                            hasResultUse = hasResultUse,
+                        ),
+                    )
+                }
             }
         }
 
-        fun callableEffects(expression: KtExpression, use: Use): Sequence<Effect> {
+        fun resultEffects(results: List<KtExpression>): Sequence<Effect> = if (results.isEmpty()) {
+            sequenceOf(Effect.Exposes)
+        } else {
+            results.asSequence().map { result ->
+                Effect.Stored(
+                    value = result,
+                    owner = owner,
+                    isAccessorBody = isAccessorBody,
+                    use = ReceiverUse.READ_RESULT,
+                )
+            }
+        }
+
+        fun callableEffects(expression: KtExpression, use: ReceiverUse): Sequence<Effect> {
             val value = KtPsiUtil.deparenthesize(expression)
             val selector = (value as? KtQualifiedExpression)?.selectorExpression
             return when {
                 value is KtCallableReferenceExpression -> value.referenceEffects(use)
                 value is KtLambdaExpression -> value.bodyExpression?.let { effects(it) }.orEmpty()
+                value is KtNamedFunction -> value.bodyExpression?.let { effects(it) }.orEmpty()
                 selector is KtNameReferenceExpression -> selector.initializerEffects(use)
                 value is KtNameReferenceExpression -> value.initializerEffects(use)
-                // A call, `if`, or anonymous function can produce a function whose body it contains.
+                use == ReceiverUse.READ_RESULT -> resultEffects(value?.resultParts().orEmpty())
+                // A call or conditional can produce a function whose body it contains.
                 else -> value?.let { effects(it) }.orEmpty()
             }
         }
 
         // A stored member lambda's lexical this is bound by the actual receiver of the property read.
-        private fun KtNameReferenceExpression.initializerEffects(use: Use): Sequence<Effect> {
+        private fun KtNameReferenceExpression.initializerEffects(use: ReceiverUse): Sequence<Effect> {
             val access = propertyAccess(bindingContext)
             val property = access?.resultingDescriptor as? PropertyDescriptor
             val dispatch = access?.dispatchReceiver
@@ -237,92 +279,55 @@ internal class ReceiverAccessors(private val bindingContext: BindingContext) {
             val memberOwner = property?.dispatchReceiverParameter?.run { containingDeclaration.receiverOwner() }
             val target = when {
                 memberOwner == null -> owner
-                dispatch.isTracked() -> Owner.Receiver(memberOwner)
+                owner.tracks(dispatch) -> Owner.Receiver(memberOwner)
                 else -> return emptySequence()
             }
-            val isCallable = getType(bindingContext)?.isFunctionOrKFunctionTypeWithAnySuspendability == true
-            // Registration flow already tracks mutable callback slots in the enclosing scope.
-            val isOpaque = access?.usesReceiver() == true && (isAccessorBody || property?.isVar == false)
-            return when {
-                initializer != null -> {
-                    val stored = Effect.Stored(
-                        value = initializer,
-                        owner = target,
-                        isAccessorBody = memberOwner != null || isAccessorBody,
-                        use = use,
-                    )
-                    sequenceOf(stored)
-                }
-                isOpaque && (use != Use.RETAINED || isCallable) -> {
-                    sequenceOf(Effect.Exposes)
-                }
-                else -> {
-                    emptySequence()
-                }
+            return if (initializer != null) {
+                val stored = Effect.Stored(
+                    value = initializer,
+                    owner = target,
+                    isAccessorBody = memberOwner != null || isAccessorBody,
+                    use = use,
+                )
+                sequenceOf(stored)
+            } else {
+                opaqueInitializerEffects(access, property, use)
             }
         }
 
-        private fun KtCallableReferenceExpression.referenceEffects(use: Use): Sequence<Effect> {
+        private fun KtNameReferenceExpression.opaqueInitializerEffects(
+            access: ResolvedCall<*>?,
+            property: PropertyDescriptor?,
+            use: ReceiverUse,
+        ): Sequence<Effect> {
+            val isCallable = getType(bindingContext)?.isFunctionOrKFunctionTypeWithAnySuspendability == true
+            // Registration flow already tracks mutable callback slots in the enclosing scope.
+            val isOpaque = access?.let { owner.isUsedBy(it) } == true && (isAccessorBody || property?.isVar == false)
+            val isExposed = use == ReceiverUse.READ_RESULT || isOpaque && (use != ReceiverUse.RETAINED || isCallable)
+            return sequenceOf(Effect.Exposes).filter { isExposed }
+        }
+
+        private fun KtCallableReferenceExpression.referenceEffects(use: ReceiverUse): Sequence<Effect> {
             val receiver = receiverExpression
             val lhs = receiver?.let { bindingContext[BindingContext.DOUBLE_COLON_LHS, it] }
             val call = callableReference.getResolvedCall(bindingContext)?.takeUnless { lhs is DoubleColonLHS.Type }
                 ?: return emptySequence()
             val property = call.resultingDescriptor as? PropertyDescriptor
             // A kept bound reference can later run any accessor of its receiver, or hand the receiver back.
-            return if (property == null || use == Use.RETAINED) {
-                sequenceOf(Effect.Exposes).filter { call.usesReceiver() }
+            return if (property == null || use == ReceiverUse.RETAINED) {
+                sequenceOf(Effect.Exposes).filter { owner.isUsedBy(call) }
             } else {
-                val accessor = if (use == Use.WRITE) property.setter else property.getter
-                propertyEffects(call, listOfNotNull(accessor), isModeled = false)
+                val accessor = if (use == ReceiverUse.WRITE) property.setter else property.getter
+                propertyEffects(
+                    call = call,
+                    accessors = listOfNotNull(accessor),
+                    isModeled = false,
+                    hasResultUse = use == ReceiverUse.READ_CALLBACK,
+                )
             }
         }
     }
 }
-
-private enum class Use { READ, WRITE, RETAINED }
-
-private fun KtExpression.valueUse(bindingContext: BindingContext): Use? {
-    val value = generateSequence(this, KtExpression::outerValueWrapper).lastOrNull() ?: return null
-    return when (val parent = value.parent) {
-        is KtProperty -> {
-            Use.RETAINED.takeIf { !parent.isLocal || parent.isVar || parent.initializer != value }
-        }
-        is KtBlockExpression -> {
-            Use.RETAINED.takeIf { bindingContext[BindingContext.USED_AS_EXPRESSION, value] == true }
-        }
-        is KtQualifiedExpression -> {
-            parent.receiverUse(value, bindingContext)
-        }
-        is KtBinaryExpression -> {
-            Use.RETAINED.takeUnless { parent.writtenTarget() == value }
-        }
-        is KtCallExpression -> {
-            if (parent.calleeExpression == value) Use.READ else Use.RETAINED
-        }
-        else -> {
-            Use.RETAINED
-        }
-    }
-}
-
-// A reflective selector says which accessor of the referenced property can run; `ref.setter(v)` is named by the
-// `setter` property it invokes.
-private fun KtQualifiedExpression.receiverUse(value: KtExpression, bindingContext: BindingContext): Use? {
-    if (receiverExpression != value) return Use.RETAINED
-    val call = selectorExpression.getResolvedCall(bindingContext)
-    val name = ((call as? VariableAsFunctionResolvedCall)?.variableCall ?: call)?.callbackName.orEmpty()
-    val isReflect = name.startsWith("kotlin.reflect.")
-    val member = name.substringAfterLast('.')
-    return when {
-        isReflect && member in REFLECTIVE_WRITES -> Use.WRITE
-        isReflect && member in REFLECTIVE_READS || call?.functionValue() != null -> Use.READ
-        isReflect || selectorExpression is KtCallExpression -> Use.RETAINED
-        else -> null
-    }
-}
-
-private val REFLECTIVE_WRITES = setOf("set", "setter")
-private val REFLECTIVE_READS = setOf("call", "callBy", "get", "getter", "invoke")
 
 private const val MAX_STATES = 64
 
@@ -332,43 +337,6 @@ private fun PropertyDescriptor.hasKnownDispatch(call: ResolvedCall<*>): Boolean 
     val explicit = (dispatch as? ExpressionReceiver)?.expression
     return modality == Modality.FINAL || dispatchReceiverParameter == null ||
         staticClass?.modality == Modality.FINAL || explicit is KtSuperExpression
-}
-
-private fun KtNameReferenceExpression.usedAccessors(
-    property: PropertyDescriptor,
-    bindingContext: BindingContext,
-): List<PropertyAccessorDescriptor> {
-    val reference = generateSequence<KtExpression>(this, KtExpression::outerValueWrapper).lastOrNull()
-    val operation = reference?.parent as? KtExpression
-    val write = operation?.takeIf { it.writtenTarget() == reference }
-    val isAssignment = (write as? KtBinaryExpression)?.operationToken == KtTokens.EQ
-    val isWriteBack = when (write) {
-        null -> {
-            false
-        }
-        is KtBinaryExpression -> {
-            isAssignment || bindingContext[BindingContext.VARIABLE_REASSIGNMENT, write] == true ||
-                write.operationReference.getResolvedCall(bindingContext) == null
-        }
-        else -> {
-            true
-        }
-    }
-    return listOfNotNull(property.getter.takeUnless { isAssignment }, property.setter.takeIf { isWriteBack })
-}
-
-// The calls an element makes: ordinary calls, and the operator, infix, and indexing calls that conventions run,
-// any of which can be a member extension called on an implicit receiver.
-internal fun KtElement.receiverCalls(bindingContext: BindingContext): List<ResolvedCall<*>> {
-    val calls = collectDescendantsOfType<KtCallExpression>() +
-        collectDescendantsOfType<KtOperationReferenceExpression>()
-    val indexed = collectDescendantsOfType<KtArrayAccessExpression>().flatMap { access ->
-        listOfNotNull(
-            bindingContext[BindingContext.INDEXED_LVALUE_GET, access],
-            bindingContext[BindingContext.INDEXED_LVALUE_SET, access],
-        )
-    }
-    return calls.mapNotNull { it.getResolvedCall(bindingContext) } + indexed
 }
 
 internal fun KtThisExpression.receiverOwner(bindingContext: BindingContext): DeclarationDescriptor? =

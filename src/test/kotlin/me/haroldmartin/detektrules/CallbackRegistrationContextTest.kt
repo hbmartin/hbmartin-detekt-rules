@@ -1160,6 +1160,48 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
         )
     }
 
+    @Test
+    fun `distinguishes reflective accessor handles from invocations and follows their results`() {
+        val cases = linkedMapOf(
+            "unusedSetter" to "val ref = ::writer; val handle = ref.setter; val alias = handle",
+            "setterName" to "val ref = ::writer; val handle = ref.setter; println(handle.name)",
+            "getterName" to "val ref = ::leaky; println(ref.getter.name)",
+            "directSetter" to "val ref = ::writer; ref.setter { reset -> println(reset) }",
+            "aliasSetter" to "val ref = ::writer; val setter = ref.setter; val alias = setter; val reset: (Int) -> Unit = {}; alias.call(reset)",
+            "exportedSetter" to "val ref = ::writer; exported = ref.setter",
+            "usedGetter" to "val ref = ::reset; val getter = ref.getter; val callback = getter(); callback()",
+            "unusedResult" to "val ref = ::reset; val callback = ref()",
+            "clearFromGetter" to "val callback = (::resetFromGetter).callBy(emptyMap()); callback()",
+            "plain" to "println(1)",
+        )
+        val fixtures = cases.entries.joinToString("\n") { (name, step) ->
+            "fun $name() = Registry().apply { writer = { replaced -> println(replaced) }; $step; writer(0) }"
+        }
+        val code = """
+            class Registry(var writer: (Int) -> Unit = {}) {
+                val reset = { writer = { reset -> println(reset) } }
+                val resetFromGetter: () -> Unit get() = reset
+                val leaky: Int get() { escaped = this; return 0 }
+            }
+            var escaped: Registry? = null
+            var exported: Any? = null
+            $fixtures
+        """.trimIndent()
+        val tracked = setOf("replaced")
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "unusedSetter" to tracked,
+            "setterName" to tracked,
+            "getterName" to tracked,
+            "directSetter" to null,
+            "aliasSetter" to null,
+            "exportedSetter" to null,
+            "usedGetter" to null,
+            "unusedResult" to tracked,
+            "clearFromGetter" to null,
+            "plain" to tracked,
+        )
+    }
+
     private fun publishedWriters(code: String): Map<String, Boolean> {
         val file = compileContentForTest(code)
         val context = env.getContextForPaths(listOf(file))

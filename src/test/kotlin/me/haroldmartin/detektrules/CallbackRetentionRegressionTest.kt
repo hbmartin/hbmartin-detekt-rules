@@ -253,6 +253,83 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
         names(code) shouldBe listOf("retained")
     }
 
+    @Test
+    fun `preserves live callbacks through reflection metadata and dormant closures`() {
+        val cases = linkedMapOf(
+            "propertyName" to "println((::writer).name)",
+            "setterName" to "val ref = ::writer; val setter = ref.setter; println(setter.name)",
+            "unusedGetter" to "val ref = ::leaky; val unused = ref.getter",
+            "unusedSetter" to "val ref = ::writer; val unused = ref.setter",
+            "dormant" to "noop()",
+            "dormantInConditional" to "noopConditional()",
+            "dormantInFactory" to "noopFromFactory()",
+            "aliasedDormant" to "noopWithAlias()",
+            "invokedNested" to "runResetter()",
+            "retained" to "Unit",
+        )
+        names(writerCases(cases)) shouldBe listOf(
+            "propertyName", "setterName", "unusedGetter", "unusedSetter", "dormant", "dormantInConditional",
+            "dormantInFactory", "aliasedDormant", "retained",
+        )
+    }
+
+    @Test
+    fun `accounts for invoking a callback returned by a reflective read`() {
+        val cases = linkedMapOf(
+            "directGet" to "val ref = ::reset; ref.get()()",
+            "boundInvoke" to "(::reset)()()",
+            "handleCall" to "val ref = ::reset; val get = ref.getter; get.call()()",
+            "directCall" to "val ref = ::mutableReset; ref.call()()",
+            "directCallBy" to "val ref = ::mutableReset; ref.callBy(emptyMap())()",
+            "getterReturn" to "val callback = (::resetFromGetter).get(); callback()",
+            "unusedResult" to "val callback = (::reset).get()",
+            "harmlessResult" to "val callback = (::harmless).get(); callback()",
+            "retained" to "Unit",
+        )
+        names(writerCases(cases)) shouldBe listOf("unusedResult", "harmlessResult", "retained")
+    }
+
+    private fun writerCases(cases: Map<String, String>): String {
+        val functions = cases.entries.joinToString("\n") { (name, step) ->
+            """
+            fun $name() = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = {}
+                writer = { current = { $name: MutableList<Int> -> $name.clear() } }
+                $step
+                writer?.invoke()
+                handler = current
+            }
+            """.trimIndent()
+        }
+        return """
+            class Registry<T>(var handler: T? = null, var writer: (() -> Unit)? = null) {
+                val leaky: Int get() { escaped = this; return 0 }
+                val reset = { writer = null }
+                val harmless = { println(1) }
+                val resetFromGetter: () -> Unit get() { val alias = reset; return alias }
+                var mutableReset: () -> Unit = { writer = null }
+                    set(value) { escaped = this; writer = null; field = value }
+                val noop = { val unused = { writer = null }; println(1) }
+                val noopConditional: () -> Unit = if (flag) {
+                    val unused = { writer = null }
+                    { println(1) }
+                } else {
+                    { println(2) }
+                }
+                val noopFromFactory: () -> Unit = make {
+                    val unused = { writer = null }
+                    { println(1) }
+                }
+                val noopWithAlias = { val unused = { writer = null }; val alias = unused; println(1) }
+                val runResetter = { val clear = { writer = null }; val alias = clear; alias() }
+            }
+            var escaped: Registry<*>? = null
+            val flag = false
+            fun <T> make(block: () -> T): T = block()
+            $functions
+        """.trimIndent()
+    }
+
     private fun names(code: String): List<String?> =
         AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true")).compileAndLintWithContext(env, code)
             .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }
