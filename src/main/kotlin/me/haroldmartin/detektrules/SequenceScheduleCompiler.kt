@@ -65,6 +65,7 @@ private data class GroupMember(
     val expression: KtExpression?,
     // Window members own their origins. Other wrappers retain origins on the request.
     val origins: SequenceOrigins? = null,
+    val isOpaque: Boolean = false,
 )
 
 private fun GroupMember.capture(read: KtNameReferenceExpression): GroupMember {
@@ -79,7 +80,12 @@ private fun GroupMember.asElement(groupOrigins: SequenceOrigins): Element {
         hasUnrecordedInputs = groupOrigins.hasUnrecordedMembers,
     )
     // Each member is one element, even when its value is unknown.
-    return Element(value, isSpread = false, origins = source)
+    return Element(
+        expression = value,
+        isSpread = false,
+        opaqueMembers = emptySet<KtExpression>().takeIf { isOpaque },
+        origins = source,
+    )
 }
 
 private data class GroupMembers(
@@ -118,8 +124,7 @@ private sealed interface Request {
         val isUnresolvedInput: Boolean = true,
         val members: GroupMembers? = null,
         val origins: SequenceOrigins = SequenceOrigins.EMPTY,
-        // An opaque value whose origins already record its possible sources: an unknown mapper's output (see
-        // asOpaqueOutput) or a re-read of stored contents.
+        // The origins of a synthetic value already account for its possible sources.
         val hasRecordedSources: Boolean = false,
     ) : Request
 
@@ -659,7 +664,7 @@ internal class SequenceScheduleCompiler private constructor(
         value = value.expression,
         isUnresolvedInput = value.isUnresolved,
         members = value.group().takeIf { value.nested.isNotEmpty() || value.pair.isNotEmpty() },
-        origins = value.origins,
+        origins = value.recordedOrigins(),
         hasRecordedSources = value.hasRecordedSources,
     )
 
@@ -1188,9 +1193,7 @@ internal class SequenceScheduleCompiler private constructor(
         unresolvedMembers.addAll(origins.unresolvedMembers)
         hasUnrecordedInputs = hasUnrecordedInputs || origins.hasUnrecordedInputs
         val isOpaque = request.value == null && !request.isUnresolvedInput
-        val isUnlocated = isOpaque && !request.hasRecordedSources && members.isEmpty() &&
-            origins.unresolvedMembers.isEmpty()
-        hasUnrecordedMembers = hasUnrecordedMembers || origins.hasUnrecordedMembers || isUnlocated
+        hasUnrecordedMembers = hasUnrecordedMembers || origins.hasUnrecordedMembers
         if (hasElementOrigins) {
             val retained = members + origins.unresolvedInputs + origins.unresolvedMembers
             (retained + listOfNotNull(request.value)).forEach { value ->
@@ -1446,7 +1449,12 @@ internal class SequenceScheduleCompiler private constructor(
 
     private fun Request.Emit.windowMember(): GroupMember {
         val expression = value
+        val isOpaque = expression == null && !isUnresolvedInput
         val source = when {
+            isOpaque -> {
+                val recorded = recordedOrigins().asMembers()
+                recorded.copy(unresolvedMembers = recorded.unresolvedMembers + members?.expressions.orEmpty())
+            }
             expression == null -> {
                 val recorded = recordedOrigins()
                 SequenceOrigins(
@@ -1464,14 +1472,14 @@ internal class SequenceScheduleCompiler private constructor(
                 SequenceOrigins.EMPTY
             }
         }
-        return GroupMember(expression, source)
+        return GroupMember(expression, source, isOpaque)
     }
 
     private fun Request.Emit.withWindow(group: GroupMembers, after: Demand): Request.Emit =
         withGroup(group, after).copy(origins = group.windowOrigins())
 
     private fun Request.Emit.withGroup(group: GroupMembers, after: Demand): Request.Emit =
-        copy(value = null, isUnresolvedInput = false, members = group, demand = after)
+        copy(value = null, isUnresolvedInput = false, members = group, demand = after, hasRecordedSources = true)
 
     private suspend fun DeepRecursiveScope<Request, Paths>.complete(paths: Paths, request: Request.Consume): Paths {
         if (!request.consumer.needsCompletion(request.boundary)) return paths
@@ -1637,10 +1645,15 @@ private fun Request.Repeated.emitting(value: KtExpression?): Request.Emit = Requ
     isUnresolvedInput = members == null,
     members = members,
     origins = value?.let(origins::forValue) ?: origins,
+    hasRecordedSources = members != null,
 )
 
-// An emitted unresolved value with no recorded source.
-private fun Request.Emit.recordedOrigins(): SequenceOrigins = origins.forUnresolved(value == null && isUnresolvedInput)
+private fun Request.Emit.recordedOrigins(): SequenceOrigins {
+    val recorded = origins.forUnresolved(value == null && isUnresolvedInput)
+    val isUnlocated = value == null && !isUnresolvedInput && !hasRecordedSources &&
+        members?.expressions.isNullOrEmpty() && origins.unresolvedMembers.isEmpty()
+    return if (isUnlocated) recorded.copy(hasUnrecordedMembers = true) else recorded
+}
 
 private fun Element.sourceOrigins(): SequenceOrigins =
     if (isSpread && expression != null) origins + SequenceOrigins(unresolvedInputs = setOf(expression)) else origins
@@ -1768,6 +1781,7 @@ private fun Request.Finish.pendingGroup(group: GroupMembers, consumer: Consumer?
             isUnresolvedInput = false,
             members = group,
             origins = group.windowOrigins(),
+            hasRecordedSources = true,
         )
     } else {
         Request.Repeated(

@@ -1886,6 +1886,11 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
                 val recordedAdded = listOf<() -> Unit>(::known) + extra
                 val mappedList = sequenceOf<() -> Unit>(::known).map(transform).toList()
                 val keptList = sequenceOf<() -> Unit>(::known).map { it }.toList()
+                val unrecordedWindow = (sequenceOf<Any>(::known) +
+                    generateSequence(next).take(1).windowed(2, partialWindows = true)).toMutableList()
+                val unrecordedZip = (sequenceOf<Any>(::known) +
+                    sequenceOf(generateSequence(next).take(1)).flatten()
+                        .zip(sequenceOf(2)) { left, _ -> left }).toMutableList()
             }
             val stage = 0
         """
@@ -1904,6 +1909,8 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
                 sources.retainedCopyElements(initializer("recordedCopy"))?.map { it.text } shouldBe listOf("extra")
                 sources.retainedCopyElements(initializer("mixedCopy"))?.map { it.text } shouldBe listOf("::known")
                 sources.retainedCopyElements(initializer("zippedCopy"))?.map { it.text } shouldBe listOf("::known")
+                sources.retainedCopyElements(initializer("unrecordedWindow")) shouldBe null
+                sources.retainedCopyElements(initializer("unrecordedZip")) shouldBe null
                 retained("generatedAdded") shouldBe emptySet()
                 retained("generatedTaken") shouldBe emptySet()
                 retained("generatedLocal") shouldBe emptySet()
@@ -1914,6 +1921,35 @@ internal class SequenceCallbackReviewTest(private val env: KotlinCoreEnvironment
                 contained("keptList") shouldBe listOf("known")
             }
         }
+    }
+
+    @Test
+    fun `publishes a cleared copy with opaque zip and window results`() {
+        val variants = mapOf(
+            "direct" to "sequenceOf(1).map(mapper)",
+            "zip" to "sequenceOf(sequenceOf(1).map(mapper)).flatten().zip(sequenceOf(2)) { left, _ -> left }",
+            "window" to "sequenceOf(1).map(mapper).windowed(2, partialWindows = true)",
+            "flattenedWindow" to "sequenceOf(1).map(mapper).windowed(2, partialWindows = true).flatten()",
+        )
+        val fixture = variants.entries.joinToString("\n") { (name, values) ->
+            """
+            fun ${name}(mapper: (Int) -> Int) = Registry<(MutableList<Int>) -> Unit>().apply {
+                val removed = { handler = { ${name}Removed: MutableList<Int> -> ${name}Removed.clear() } }
+                val kept = { handler = { ${name}Kept: MutableList<Int> -> ${name}Kept.clear() } }
+                val callbacks = sequenceOf<Any>(removed).toMutableList()
+                callbacks.clear()
+                callbacks.addAll(sequenceOf<Any>(kept) + $values)
+                actions = callbacks
+            }
+            """.trimIndent()
+        }
+        val code = """
+            class Registry<T>(var handler: T? = null, var actions: List<Any> = emptyList())
+            $fixture
+        """.trimIndent()
+        AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true")).compileAndLintWithContext(env, code)
+            .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
+            variants.keys.map { "${it}Kept" }
     }
 
     @Test
