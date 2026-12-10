@@ -439,9 +439,12 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
             "delegateGetter" to "println(reset.delegatedFire)",
             "nothingProperty" to "(::harmlessOrStop).get()()",
             "escapingStop" to "(::harmlessOrEscape).get()()",
+            "implicitPropertySetter" to "reset.fireOnWrite = Unit",
+            "memberSetter" to "val holder = Holder { writer = null }; holder.trigger = Unit",
+            "passiveMemberSetter" to "val holder = PassiveHolder { writer = null }; holder.trigger = Unit",
         )
         names(writerCases(cases)) shouldBe listOf(
-            "size", "isEmpty", "strings", "identity", "typeTest", "setter", "nothingProperty",
+            "size", "isEmpty", "strings", "identity", "typeTest", "setter", "nothingProperty", "passiveMemberSetter",
         )
     }
 
@@ -539,6 +542,19 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
             fun adaptLocal(callback: () -> Unit): (Int) -> Unit {
                 fun invokeCallback() = callback()
                 return { invokeCallback() }
+            }
+            var (() -> Unit).fireOnWrite: Unit
+                get() = Unit
+                set(value) { println(fire) }
+            class Holder(val callback: () -> Unit) {
+                var trigger: Unit
+                    get() = Unit
+                    set(value) { callback() }
+            }
+            class PassiveHolder(val callback: () -> Unit) {
+                var trigger: Unit
+                    get() = Unit
+                    set(value) {}
             }
             $functions
         """.trimIndent()

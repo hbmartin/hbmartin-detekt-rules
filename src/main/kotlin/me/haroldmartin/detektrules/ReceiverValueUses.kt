@@ -203,19 +203,22 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
     }
 }
 
+// An extension setter's receiver belongs to its property, and a member setter's to its class. Either can be used
+// through `this`, an implicit call, or an implicit property read such as `callback` in `set(value) { callback() }`.
 private fun PropertySetterDescriptor.canUseAssignedReceiver(context: BindingContext): Boolean {
     val property = correspondingProperty.original
     val declaration = DescriptorToSourceUtils.descriptorToDeclaration(property) as? KtProperty
     val body = declaration?.setter?.bodyExpression ?: return true
+    val memberOwner = property.containingDeclaration.original.takeIf { property.dispatchReceiverParameter != null }
+    val owners = setOfNotNull(property, original, memberOwner)
     val hasReceiverReference = (listOf(body) + body.collectDescendantsOfType<KtThisExpression>())
         .filterIsInstance<KtThisExpression>()
-        .any { expression ->
-            val owner = expression.receiverOwner(context)?.original
-            owner == property || owner == original
-        }
-    return hasReceiverReference || body.receiverCalls(context).any { call ->
-        val owners = listOf(call.dispatchReceiver, call.extensionReceiver).map { it.receiverOwner(context) }
-        property in owners
+        .any { it.receiverOwner(context)?.original in owners }
+    val propertyReads = body.collectDescendantsOfType<KtNameReferenceExpression>().mapNotNull {
+        it.propertyAccess(context)
+    }
+    return hasReceiverReference || (body.receiverCalls(context) + propertyReads).any { call ->
+        listOf(call.dispatchReceiver, call.extensionReceiver).any { it.receiverOwner(context) in owners }
     }
 }
 
