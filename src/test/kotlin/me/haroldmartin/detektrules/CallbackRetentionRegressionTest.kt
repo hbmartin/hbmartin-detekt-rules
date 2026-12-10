@@ -379,6 +379,21 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
     }
 
     @Test
+    fun `scans selected callbacks the flow cannot resolve as unmodeled`() {
+        val clearing = "val actions = listOf({ writer = null })"
+        val two = "val actions = listOf({ println(1) }, { writer = null })"
+        val cases = linkedMapOf(
+            "single" to "$clearing; val callback = actions.single(); callback()",
+            "random" to "$clearing; val callback = actions.random(); callback()",
+            "mapAsserted" to "val map = mapOf(1 to { writer = null }); val callback = map[1]!!; callback()",
+            "sequenceFirst" to "$clearing; val callback = actions.asSequence().first(); callback()",
+            "harmlessSingle" to "val actions = listOf({ println(1) }); val callback = actions.single(); callback()",
+            "onlyFirst" to "$two; val callback = actions.first(); callback()",
+        )
+        names(writerCases(cases)) shouldBe listOf("harmlessSingle", "onlyFirst")
+    }
+
+    @Test
     fun `matches inline suppliers aliases and captured callbacks to their uses`() {
         val map = "val map = mutableMapOf<Int, () -> Unit>()"
         val cases = linkedMapOf(

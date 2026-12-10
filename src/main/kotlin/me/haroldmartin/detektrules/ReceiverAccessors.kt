@@ -340,17 +340,21 @@ internal class ReceiverAccessors(
 
     // A local function value, made in the scope that reads it, as the registration flow sees it.
     private inner class LocalValues {
+        // The flow models a target's writes only where it schedules that target. When it cannot name every target of
+        // an invoked value, e.g. one picked by `single()`, the value's own expression is scanned as unmodeled.
         fun effects(stored: Effect.Stored, reference: KtNameReferenceExpression): Sequence<Effect> {
             val caller = valueUses.invocation(reference)?.valueCall()
-            val targets = caller?.let { sources.functions(reference) }.orEmpty()
-            val unscheduled = targets.asSequence().filterNot { scheduledCalls.includes(caller, it) }.map {
-                stored.copy(value = it.valueExpression, isAccessorBody = true)
-            }
+            val lookup = caller?.let { sources.targets(reference) }
+            val unscheduled = lookup?.functions.orEmpty().asSequence()
+                .filterNot { scheduledCalls.includes(caller, it) }
+                .map { stored.copy(value = it.valueExpression, isAccessorBody = true) }
+            val unresolved = sequenceOf(stored.copy(isAccessorBody = true)).filter { lookup?.hasUnknown == true }
             val resolvedInitializer = generateSequence(stored.value) { it.stableLocalInitializer(bindingContext) }
                 .take(MAX_ALIAS_STEPS)
                 .lastOrNull()
             val origin = resolvedInitializer ?: stored.value
-            return sequenceOf(stored.copy(value = origin)) + unscheduled + producedEffects(stored, origin, caller)
+            return sequenceOf(stored.copy(value = origin)) + unscheduled + unresolved +
+                producedEffects(stored, origin, caller)
         }
 
         // Inspect factory results through the same value wrappers and aliases that the flow follows.
