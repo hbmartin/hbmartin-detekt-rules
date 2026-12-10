@@ -1427,6 +1427,59 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
         )
     }
 
+    @Test
+    fun `sees local classes constructed through references and secondary constructors`() {
+        val cases = linkedMapOf(
+            "referenced" to "class Child : Local(); val make = ::Child; make()",
+            "secondary" to "class Child : Local { constructor() : super() }; Child()",
+            "implicitSecondary" to "class Child : Local { constructor() }; Child()",
+            "dormant" to "class Child : Local { constructor() : super() }",
+        )
+        val fixtures = cases.entries.joinToString("\n") { (name, step) ->
+            """
+            fun $name() = Registry().apply {
+                writer = { replaced -> println(replaced) }
+                open class Local : Registry.Inner()
+                $step
+                writer(0)
+            }
+            """.trimIndent()
+        }
+        val code = """
+            class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                open inner class Inner { init { writer = {} } }
+            }
+            $fixtures
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe cases.keys.associateWith { name ->
+            setOf("replaced").takeIf { name == "dormant" }
+        }
+    }
+
+    @Test
+    fun `sees delegate calls on members of generic local classes`() {
+        val cases = linkedMapOf(
+            "generic" to "class Box<T> { val element by Read() }; println(Box<Int>().element)",
+            "plain" to "class Box { val element by Read() }; println(Box().element)",
+            "ordinary" to "class Box { val element = 1 }; println(Box().element)",
+        )
+        val fixtures = cases.entries.joinToString("\n") { (name, step) ->
+            "fun $name() = Registry().apply { writer = { replaced -> println(replaced) }; $step; writer(0) }"
+        }
+        val code = """
+            import kotlin.reflect.KProperty
+
+            class Read
+            class Registry(var writer: (Int) -> Unit = {}) {
+                operator fun Read.getValue(owner: Any?, property: KProperty<*>): Int { writer = {}; return 0 }
+            }
+            $fixtures
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe cases.keys.associateWith { name ->
+            setOf("replaced").takeIf { name == "ordinary" }
+        }
+    }
+
     private fun publishedWriters(code: String): Map<String, Boolean> {
         val file = compileContentForTest(code)
         val context = env.getContextForPaths(listOf(file))

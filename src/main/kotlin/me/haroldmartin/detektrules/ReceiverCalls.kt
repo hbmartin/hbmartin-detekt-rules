@@ -73,6 +73,9 @@ private fun KtElement.receiverCallsAt(bindingContext: BindingContext, uses: Rece
     is KtObjectLiteralExpression -> {
         objectDeclaration.constructionCalls(bindingContext, uses, this)
     }
+    is KtCallableReferenceExpression -> {
+        callableReference.getResolvedCall(bindingContext).localConstruction(bindingContext, uses, this)
+    }
     is KtOperationReferenceExpression -> {
         listOfNotNull(getResolvedCall(bindingContext))
     }
@@ -162,8 +165,12 @@ private fun KtClassOrObject.constructionHierarchy(context: BindingContext): Set<
     walk(this@constructionHierarchy)
 }
 
-private fun KtClassOrObject.supertypeCalls(context: BindingContext): List<ResolvedCall<*>> =
-    superTypeListEntries.filterIsInstance<KtSuperTypeCallEntry>().mapNotNull { it.getResolvedCall(context) }
+// A secondary constructor delegates to a supertype constructor, explicitly or not, or to another of its own class.
+private fun KtClassOrObject.supertypeCalls(context: BindingContext): List<ResolvedCall<*>> {
+    val entries = superTypeListEntries.filterIsInstance<KtSuperTypeCallEntry>()
+    val delegations = secondaryConstructors.mapNotNull { it.getDelegationCallOrNull() }
+    return (entries + delegations).mapNotNull { it.getResolvedCall(context) }
+}
 
 private fun KtProperty.delegateAccessorCalls(context: BindingContext): List<ResolvedCall<*>> {
     val variable = delegateDescriptor(context)
@@ -172,7 +179,10 @@ private fun KtProperty.delegateAccessorCalls(context: BindingContext): List<Reso
 
 private fun KtNameReferenceExpression.delegateCallsAtUse(context: BindingContext): List<ResolvedCall<*>> {
     val variable = referencedVariable(context) as? VariableDescriptorWithAccessors
-    val descriptor = (variable as? PropertyDescriptor)?.let(DescriptorUtils::unwrapFakeOverride) ?: variable
+    // A read through a generic receiver, e.g. `Box<Int>().element`, resolves to a substituted copy. Delegate calls are
+    // recorded on the declaration's own accessors.
+    val descriptor = (variable as? PropertyDescriptor)?.let { DescriptorUtils.unwrapFakeOverride(it).original }
+        ?: variable
     val source = descriptor?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtProperty
     val isCallableReference = (parent as? KtCallableReferenceExpression)?.callableReference == this
     return if (descriptor == null || source?.hasDelegate() != true || isCallableReference) {
