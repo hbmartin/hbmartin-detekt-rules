@@ -1313,6 +1313,36 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
     }
 
     @Test
+    fun `treats initializers that publish this from a scope block as opaque construction`() {
+        val code = """
+            var escaped: Any? = null
+            class Other
+            class RunThis(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                val token = run { escaped = this; 1 }
+            }
+            class ApplyThis(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                val token = apply { escaped = this }
+            }
+            class CatchingThis(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                val token = runCatching { escaped = this }
+            }
+            class WithOther(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                val token = with(Other()) { println(this) }
+            }
+            fun runThis() = RunThis().apply { writer(0) }
+            fun applyThis() = ApplyThis().apply { writer(0) }
+            fun catchingThis() = CatchingThis().apply { writer(0) }
+            fun withOther() = WithOther().apply { writer(0) }
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "runThis" to null,
+            "applyThis" to null,
+            "catchingThis" to null,
+            "withOther" to setOf("initial"),
+        )
+    }
+
+    @Test
     fun `sees delegate and superclass constructor calls in object literals`() {
         val cases = linkedMapOf(
             "anonymousGetValue" to "println(object { val element by Read() }.element)",

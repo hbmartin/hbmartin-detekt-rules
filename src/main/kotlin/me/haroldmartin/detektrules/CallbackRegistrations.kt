@@ -1062,8 +1062,12 @@ private fun Instruction.callbackCallSite(): KtElement? {
 
 private fun KtExpression.usesReceiver(owner: ClassDescriptor, bindingContext: BindingContext): Boolean {
     val values = listOf(this) + collectDescendantsOfType<KtExpression>()
-    val hasThis = values.filterIsInstance<KtThisExpression>().any {
-        it.receiverOwner(bindingContext)?.original == owner.original
+    // A scope block's own `this`, as in `run { escaped = this }`, is the receiver its scope call was made on.
+    val hasThis = values.filterIsInstance<KtThisExpression>().any { value ->
+        val target = value.receiverOwner(bindingContext)
+        val literal = target?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtFunctionLiteral
+        val scopeReceiver = literal.scopeCallReceiver(bindingContext)
+        target?.original == owner.original || scopeReceiver.belongsTo(owner, bindingContext)
     }
     val hasReceiverCall = receiverCalls(bindingContext).any { call ->
         call.dispatchReceiver.belongsTo(owner, bindingContext) ||
@@ -1087,12 +1091,16 @@ private fun KtNameReferenceExpression.usesConstructionAccessor(
 }
 
 private fun ReceiverValue?.belongsTo(owner: ClassDescriptor, context: BindingContext): Boolean =
-    generateSequence(this) { value ->
-        val literal = value.scopeLiteral(context)
-        val argument = (literal?.parent as? KtLambdaExpression)?.argumentCall()
-        val call = argument?.run { first.getResolvedCall(context) }
-        call?.extensionReceiver.takeIf { call?.callbackName in IMPLICIT_RECEIVER_SCOPES }
-    }.take(MAX_ALIAS_STEPS).any { value -> value.receiverOwner(context) == owner.original }
+    generateSequence(this) { value -> value.scopeLiteral(context).scopeCallReceiver(context) }
+        .take(MAX_ALIAS_STEPS)
+        .any { value -> value.receiverOwner(context) == owner.original }
+
+// The receiver that `run`, `apply` or `runCatching` hands to the block this literal is written as.
+private fun KtFunctionLiteral?.scopeCallReceiver(context: BindingContext): ReceiverValue? {
+    val argument = (this?.parent as? KtLambdaExpression)?.argumentCall()
+    val call = argument?.run { first.getResolvedCall(context) }
+    return call?.extensionReceiver.takeIf { call?.callbackName in IMPLICIT_RECEIVER_SCOPES }
+}
 
 internal fun ReceiverValue.scopeLiteral(bindingContext: BindingContext): KtFunctionLiteral? = when (this) {
     is ImplicitReceiver -> {
