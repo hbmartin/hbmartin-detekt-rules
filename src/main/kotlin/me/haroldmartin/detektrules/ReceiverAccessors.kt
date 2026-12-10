@@ -340,12 +340,14 @@ internal class ReceiverAccessors(
 
     // A local function value, made in the scope that reads it, as the registration flow sees it.
     private inner class LocalValues {
+        // The flow models a target's writes only where it schedules that target. Effects of evaluating the stored
+        // initializer belong to its declaration site, including when target resolution is incomplete.
         fun effects(stored: Effect.Stored, reference: KtNameReferenceExpression): Sequence<Effect> {
             val caller = valueUses.invocation(reference)?.valueCall()
-            val targets = caller?.let { sources.functions(reference) }.orEmpty()
-            val unscheduled = targets.asSequence().filterNot { scheduledCalls.includes(caller, it) }.map {
-                stored.copy(value = it.valueExpression, isAccessorBody = true)
-            }
+            val lookup = caller?.let { sources.targets(reference) }
+            val unscheduled = lookup?.functions.orEmpty().asSequence()
+                .filterNot { scheduledCalls.includes(caller, it) }
+                .map { stored.copy(value = it.valueExpression, isAccessorBody = true) }
             val resolvedInitializer = generateSequence(stored.value) { it.stableLocalInitializer(bindingContext) }
                 .take(MAX_ALIAS_STEPS)
                 .lastOrNull()

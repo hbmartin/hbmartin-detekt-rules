@@ -1313,6 +1313,60 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
     }
 
     @Test
+    fun `treats initializers that publish this from a scope block as opaque construction`() {
+        val code = """
+            var escaped: Any? = null
+            class Other
+            class RunThis(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                val token = run { escaped = this; 1 }
+            }
+            class ApplyThis(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                val token = apply { escaped = this }
+            }
+            class CatchingThis(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                val token = runCatching { escaped = this }
+            }
+            class WithOther(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                val token = with(Other()) { println(this) }
+            }
+            fun runThis() = RunThis().apply { writer(0) }
+            fun applyThis() = ApplyThis().apply { writer(0) }
+            fun catchingThis() = CatchingThis().apply { writer(0) }
+            class Observation(var writer: (Int) -> Unit = { initial -> println(initial) }, val label: Int = 1) {
+                val token = run { println(this::class); println(this === this); this.label }
+            }
+            class Deferred(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                private val token by lazy { run { escaped = this; 1 } }
+                val regular = run { val unused = { escaped = this }; 1 }
+                private val stored = run { { escaped = this } }
+            }
+            class Forced(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                private val token by lazy { run { escaped = this; 1 } }
+                val forced = token
+            }
+            class ForcedClosure(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                private val token = run { { escaped = this } }
+                val forced = token()
+            }
+            fun withOther() = WithOther().apply { writer(0) }
+            fun observation() = Observation().apply { writer(0) }
+            fun deferred() = Deferred().apply { writer(0) }
+            fun forced() = Forced().apply { writer(0) }
+            fun forcedClosure() = ForcedClosure().apply { writer(0) }
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "runThis" to null,
+            "applyThis" to null,
+            "catchingThis" to null,
+            "withOther" to setOf("initial"),
+            "observation" to setOf("initial"),
+            "deferred" to setOf("initial"),
+            "forced" to null,
+            "forcedClosure" to null,
+        )
+    }
+
+    @Test
     fun `sees delegate and superclass constructor calls in object literals`() {
         val cases = linkedMapOf(
             "anonymousGetValue" to "println(object { val element by Read() }.element)",
@@ -1395,6 +1449,76 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "dormant" to setOf("replaced"),
             "constructed" to null,
         )
+    }
+
+    @Test
+    fun `sees local classes constructed through references and secondary constructors`() {
+        val cases = linkedMapOf(
+            "referenced" to "class Child : Local(); val make = ::Child; make()",
+            "secondary" to "class Child : Local { constructor() : super() }; Child()",
+            "implicitSecondary" to "class Child : Local { constructor() }; Child()",
+            "dormant" to "class Child : Local { constructor() : super() }",
+            "dormantReference" to "class Child : Local(); val make = ::Child",
+            "referenceName" to "class Child : Local(); println((::Child).name)",
+            "dormantContainer" to "class Child : Local(); val constructors = listOf(::Child)",
+        )
+        val fixtures = cases.entries.joinToString("\n") { (name, step) ->
+            """
+            fun $name() = Registry().apply {
+                writer = { replaced -> println(replaced) }
+                open class Local : Registry.Inner()
+                $step
+                writer(0)
+            }
+            """.trimIndent()
+        }
+        val code = """
+            class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                open inner class Inner { init { writer = {} } }
+            }
+            $fixtures
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe cases.keys.associateWith { name ->
+            setOf("replaced").takeIf { name in setOf("dormant", "dormantReference", "referenceName", "dormantContainer") }
+        }
+    }
+
+    @Test
+    fun `sees delegate calls on members of generic local classes`() {
+        val cases = linkedMapOf(
+            "generic" to "class Box<T> { val element by Read() }; println(Box<Int>().element)",
+            "plain" to "class Box { val element by Read() }; println(Box().element)",
+            "ordinary" to "class Box { val element = 1 }; println(Box().element)",
+            "dormantGeneric" to "class Box<T> { val element by Read() }; val unused = { Box<Int>().element }",
+            "invokedGeneric" to "class Box<T> { val element by Read() }; val read = { Box<Int>().element }; println(read())",
+            "genericSetter" to "class Box<T> { var element by Read() }; Box<Int>().element = 1",
+            "referenceDiscarded" to "class Box { val element by Read() }; val make = ::Box; make()",
+            "referenceOrdinary" to "class Box { val element by Read(); val ordinary = 1 }; val make = ::Box; println(make().ordinary)",
+            "referenceRead" to """
+                class Box { val element by Read() }
+                val make = ::Box
+                val alias = make
+                println(alias.invoke().element)
+            """.trimIndent(),
+            "referenceEscapes" to "class Box { val element by Read() }; val make = ::Box; escaped = make()",
+        )
+        val fixtures = cases.entries.joinToString("\n") { (name, step) ->
+            "fun $name() = Registry().apply { writer = { replaced -> println(replaced) }; $step; writer(0) }"
+        }
+        val code = """
+            import kotlin.reflect.KProperty
+
+            class Read
+            class Registry(var writer: (Int) -> Unit = {}) {
+                operator fun Read.getValue(owner: Any?, property: KProperty<*>): Int { writer = {}; return 0 }
+                operator fun Read.setValue(owner: Any?, property: KProperty<*>, value: Int) { writer = {} }
+            }
+            var escaped: Any? = null
+            $fixtures
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe cases.keys.associateWith { name ->
+            setOf("replaced").takeIf { name in setOf("ordinary", "dormantGeneric", "referenceDiscarded", "referenceOrdinary") }
+        }
     }
 
     private fun publishedWriters(code: String): Map<String, Boolean> {

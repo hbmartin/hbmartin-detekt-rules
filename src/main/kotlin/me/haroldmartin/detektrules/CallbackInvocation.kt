@@ -170,6 +170,7 @@ internal class CallbackSources(
 
     @Suppress("AvoidMutableCollections")
     private val readingSelections = mutableSetOf<KtExpression>()
+    private val mapUses by lazy(LazyThreadSafetyMode.NONE) { ReceiverValueUses(bindingContext) }
 
     fun functions(expression: KtExpression?): Set<KtFunction> =
         expression?.let { find(it, Search.VALUE).functions }.orEmpty()
@@ -565,7 +566,7 @@ internal class CallbackSources(
     private fun Lookup.valueStep(): LookupStep {
         val function = expression.callbackFunction(bindingContext)
         if (function != null) return LookupStep(target = CallbackTarget(function, origin()))
-        val materialized = expression.selectedCollectionValues()
+        val materialized = expression.selectedMapValues() ?: expression.selectedCollectionValues()
             ?: expression.takeIf { search == Search.CONTAINED }?.retainedCollectionValues()
         return if (materialized != null) {
             expandElements(materialized, excluding = expression)
@@ -575,12 +576,69 @@ internal class CallbackSources(
         }
     }
 
+    private fun KtExpression.selectedMapValues(): MaterializedSequenceValues? {
+        val access = selectionCall()?.takeIf { it.resultingDescriptor.matchesOrOverrides(CALLBACK_MAP_GET) }
+            ?: return null
+        val key = access.argumentAt(0)?.constantMapKey()
+        val entries = key?.let { access.expressionReceiver?.literalMapEntries() }
+        return entries?.let {
+            val value = entries.lastOrNull { entry -> entry.first == key }?.second
+            MaterializedSequenceValues(
+                expressions = setOfNotNull(value),
+                hasUnresolvedInput = false,
+                ordered = listOfNotNull(value),
+            )
+        }
+    }
+
+    // A literal read-only map provides precise keys while all aliases are used only for reads.
+    private fun KtExpression.literalMapEntries(): List<Pair<MapKey, KtExpression>>? {
+        val receiver = stableOrigin(bindingContext)
+        val call = receiver.valueCall()?.takeIf { it.valueArguments.all { arg -> arg.getSpreadElement() == null } }
+            ?.getResolvedCall(bindingContext)
+            ?.takeIf { it.callbackName == "kotlin.collections.mapOf" }
+            ?: return null
+        val isReadOnly = mapUses.terminals(receiver).all { value ->
+            value != null && (value.isMapLookupReceiver() || mapUses.use(value) == null)
+        }
+        val entries = call.arguments().map { it.constantMapEntry() }
+        return entries.filterNotNull().takeIf { isReadOnly && it.size == entries.size }
+    }
+
+    private fun KtExpression.constantMapEntry(): Pair<MapKey, KtExpression>? {
+        val pair = pairOperands(bindingContext).orEmpty()
+        val key = pair.getOrNull(0)?.constantMapKey() ?: return null
+        return pair.getOrNull(1)?.let { key to it }
+    }
+
+    private fun KtExpression.isMapLookupReceiver(): Boolean {
+        val access = when (val enclosing = parent) {
+            is KtArrayAccessExpression -> enclosing.takeIf { it.arrayExpression == this }
+            is KtQualifiedExpression -> enclosing.selectorExpression.takeIf { enclosing.receiverExpression == this }
+            else -> null
+        }
+        return access?.selectionCall()?.resultingDescriptor?.matchesOrOverrides(CALLBACK_MAP_GET) == true
+    }
+
+    private data class MapKey(val value: Any?)
+
+    private fun KtExpression.constantMapKey(): MapKey? {
+        val expression = KtPsiUtil.deparenthesize(this) ?: this
+        val type = expression.getType(bindingContext) ?: return null
+        return bindingContext[BindingContext.COMPILE_TIME_VALUE, expression]?.let { MapKey(it.getValue(type)) }
+    }
+
     // Reuse the collection summary at the selector's use site, including materializations and local writes.
     private fun KtExpression.selectedCollectionValues(): MaterializedSequenceValues? {
         val selection = collectionSelection()?.takeIf { getType(bindingContext).canCarryCallback() } ?: return null
         return if (readingSelections.add(this)) {
             try {
-                collectionValues(selection.receiver, this).select(selection)
+                val values = if (selection.isSequenceFirst) {
+                    sequences.collectedValues(selection.receiver, 1, this)
+                } else {
+                    collectionValues(selection.receiver, this)
+                }
+                values.select(selection)
             } finally {
                 readingSelections.remove(this)
             }
@@ -591,17 +649,23 @@ internal class CallbackSources(
 
     private fun MaterializedSequenceValues.select(selection: CollectionSelection): MaterializedSequenceValues {
         val positions = ordered.takeUnless { hasUnknownElements }
-        val position = selection.position ?: return this
-        return if (positions == null) {
-            this
-        } else {
-            val element = positions.getOrNull(if (selection.isFromEnd) positions.lastIndex else position)
-            MaterializedSequenceValues(
-                expressions = setOfNotNull(element),
-                hasUnresolvedInput = false,
-                ordered = listOfNotNull(element),
-                origins = SequenceOrigins(receiverReads = origins.receiverReads.filterKeys { it == element }),
-            )
+        val position = selection.position
+        return when {
+            selection.isSingle && positions != null && positions.size != 1 -> {
+                MaterializedSequenceValues(emptySet(), hasUnresolvedInput = false, ordered = emptyList())
+            }
+            positions == null || position == null -> {
+                this
+            }
+            else -> {
+                val element = positions.getOrNull(if (selection.isFromEnd) positions.lastIndex else position)
+                MaterializedSequenceValues(
+                    expressions = setOfNotNull(element),
+                    hasUnresolvedInput = false,
+                    ordered = listOfNotNull(element),
+                    origins = SequenceOrigins(receiverReads = origins.receiverReads.filterKeys { it == element }),
+                )
+            }
         }
     }
 
@@ -609,21 +673,34 @@ internal class CallbackSources(
         val receiver: KtExpression,
         val position: Int?,
         val isFromEnd: Boolean = false,
+        val isSequenceFirst: Boolean = false,
+        val isSingle: Boolean = false,
     )
 
+    private fun KtExpression.selectionCall(): ResolvedCall<*>? = when (this) {
+        is KtArrayAccessExpression -> bindingContext[BindingContext.INDEXED_LVALUE_GET, this]
+            ?: getResolvedCall(bindingContext)
+        is KtCallExpression -> getResolvedCall(bindingContext)
+        else -> null
+    }
+
     private fun KtExpression.collectionSelection(): CollectionSelection? {
-        val call = when (this) {
-            is KtArrayAccessExpression -> bindingContext[BindingContext.INDEXED_LVALUE_GET, this]
-                ?: getResolvedCall(bindingContext)
-            is KtCallExpression -> getResolvedCall(bindingContext)
-            else -> null
-        } ?: return null
+        val call = selectionCall() ?: return null
         return call.expressionReceiver?.let { call.collectionSelectionFor(it) }
     }
 
     private fun ResolvedCall<*>.collectionSelectionFor(receiver: KtExpression): CollectionSelection? = when {
         resultingDescriptor.matchesOrOverrides(POSITIONAL_GETS) || callbackName in INDEXED_SELECTORS -> {
             CollectionSelection(receiver, argumentAt(0)?.integerValue(bindingContext))
+        }
+        callbackName in FIRST_SEQUENCE_SELECTORS && arguments().isEmpty() -> {
+            CollectionSelection(receiver, 0, isSequenceFirst = true)
+        }
+        callbackName in SINGLE_ELEMENT_SELECTORS && arguments().isEmpty() -> {
+            CollectionSelection(receiver, 0, isSingle = true)
+        }
+        callbackName in RANDOM_ELEMENT_SELECTORS -> {
+            CollectionSelection(receiver, null)
         }
         callbackName in FIRST_SELECTORS -> {
             CollectionSelection(receiver, 0.takeIf { arguments().isEmpty() || hasTruePredicate() })
@@ -747,9 +824,15 @@ private fun MaterializedSequenceValues.followedBy(next: MaterializedSequenceValu
 
 private fun ResolvedCall<*>.retainsSequenceOperand(): Boolean = callbackName in SEQUENCE_STORING_CALLS
 
+private val CALLBACK_MAP_GET = setOf("kotlin.collections.Map.get")
+private const val FIRST = "first"
+private const val FIRST_OR_NULL = "firstOrNull"
+private val FIRST_SEQUENCE_SELECTORS = sequenceNames(FIRST, FIRST_OR_NULL)
+private val SINGLE_ELEMENT_SELECTORS = collectionNames("single", "singleOrNull")
+private val RANDOM_ELEMENT_SELECTORS = collectionNames("random", "randomOrNull")
 private val POSITIONAL_GETS = setOf("kotlin.collections.List.get", "kotlin.Array.get")
 private val INDEXED_SELECTORS = collectionNames("elementAt", "elementAtOrNull", "getOrNull")
-private val FIRST_COLLECTION_TERMINALS = collectionNames("first", "firstOrNull")
+private val FIRST_COLLECTION_TERMINALS = collectionNames(FIRST, FIRST_OR_NULL)
 private val FIRST_SELECTORS = FIRST_COLLECTION_TERMINALS + collectionNames("find")
 private val LAST_SELECTORS = collectionNames("last", "lastOrNull", "findLast")
 
@@ -826,7 +909,7 @@ internal fun String.elementSlot(): Int = when (this) {
     else -> 0
 }
 
-private val FIRST_ELEMENT_TERMINALS = sequenceNames("first", "firstOrNull") + FIRST_COLLECTION_TERMINALS
+private val FIRST_ELEMENT_TERMINALS = FIRST_SEQUENCE_SELECTORS + FIRST_COLLECTION_TERMINALS
 private val ANY_TERMINALS = sequenceNames("any") + collectionNames("any")
 private val SEARCH_TERMINALS = FIRST_ELEMENT_TERMINALS + ANY_TERMINALS
 private fun ResolvedCall<*>.streamIteration(): StreamIteration = when {
