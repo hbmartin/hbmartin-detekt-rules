@@ -1280,6 +1280,38 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
         )
     }
 
+    @Test
+    fun `treats initializers that publish through extensions or custom getters as opaque construction`() {
+        val code = """
+            var escaped: Any? = null
+            class Plain(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                val token = listOf(1)
+            }
+            class Derived(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                val base = 1
+                val token = listOf(base)
+            }
+            class Extension(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                val token = publish()
+            }
+            class Getter(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                val leaky: Int get() { escaped = this; return 0 }
+                val token = listOf(leaky)
+            }
+            fun Extension.publish(): Int { escaped = this; return 0 }
+            fun plain() = Plain().apply { writer(0) }
+            fun derived() = Derived().apply { writer(0) }
+            fun extension() = Extension().apply { writer(0) }
+            fun getter() = Getter().apply { writer(0) }
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "plain" to setOf("initial"),
+            "derived" to setOf("initial"),
+            "extension" to null,
+            "getter" to null,
+        )
+    }
+
     private fun publishedWriters(code: String): Map<String, Boolean> {
         val file = compileContentForTest(code)
         val context = env.getContextForPaths(listOf(file))
