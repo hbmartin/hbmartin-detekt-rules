@@ -1,35 +1,51 @@
 package me.haroldmartin.detektrules
 
+import org.jetbrains.kotlin.descriptors.CallableMemberDescriptor
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
+import org.jetbrains.kotlin.descriptors.PropertySetterDescriptor
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtIfExpression
+import org.jetbrains.kotlin.psi.KtIsExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtPostfixExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtTryExpression
 import org.jetbrains.kotlin.psi.KtWhenExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
+import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
+import org.jetbrains.kotlin.resolve.DescriptorUtils
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
 import org.jetbrains.kotlin.resolve.calls.model.VariableAsFunctionResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getType
+import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
+import org.jetbrains.kotlin.types.KotlinType
 
 internal enum class ReceiverUse { READ, READ_CALLBACK, READ_RESULT, WRITE, RETAINED }
 
 internal class ReceiverValueUses(private val bindingContext: BindingContext) {
+    @Suppress("AvoidMutableCollections")
+    private val scopeReads = mutableMapOf<KtElement, Map<String, List<KtNameReferenceExpression>>>()
+
+    @Suppress("AvoidMutableCollections")
+    private val aliasReads = mutableMapOf<DeclarationDescriptor, List<KtNameReferenceExpression>>()
+
     fun use(expression: KtExpression): ReceiverUse? {
         val value = expression.wrappedValue()
+        if (value.isObservation()) return null
         return when (val parent = value.parent) {
             is KtProperty -> {
                 ReceiverUse.RETAINED.takeIf { !parent.isLocal || parent.isVar || parent.initializer != value }
@@ -76,7 +92,7 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
                 "setter" -> handleUse(this, ReceiverUse.WRITE)
                 "getter" -> handleUse(this, ReceiverUse.READ)
                 "name" -> null
-                null -> ReceiverUse.RETAINED.takeIf { call.runsGetterCode() }
+                null -> ReceiverUse.RETAINED.takeIf { selectorRunsCode(call) }
                 else -> ReceiverUse.RETAINED
             }
         }
@@ -88,7 +104,7 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
             when {
                 value == null -> ReceiverUse.RETAINED
                 call != null -> if (accessor == ReceiverUse.WRITE) ReceiverUse.WRITE else read(call)
-                value.isReflectiveNameRead() || value.isDiscarded() -> null
+                value.isObservation() -> null
                 else -> ReceiverUse.RETAINED
             }
         }
@@ -96,14 +112,17 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
 
     // A kept result that can carry a callback, such as a list of them, may be invoked later.
     private fun read(result: KtExpression): ReceiverUse {
-        val hasCallbackUse = result.getType(bindingContext).canCarryCallback() && terminals(result).any { value ->
-            value == null || !value.isDiscarded() && !value.isReflectiveNameRead()
+        val isCallbackCarrier = result.getType(bindingContext).canCarryReflectedCallback()
+        val hasCallbackUse = isCallbackCarrier && terminals(result).any { value ->
+            value == null || !value.isObservation()
         }
         return if (hasCallbackUse) ReceiverUse.READ_CALLBACK else ReceiverUse.READ
     }
 
     fun invocation(expression: KtExpression): KtExpression? {
         val value = expression.wrappedValue()
+        val argument = value.argumentCall()?.first
+        if (argument?.getResolvedCall(bindingContext)?.callbackName in EXACT_SCOPE_CALLS) return argument
         return when (val parent = value.parent) {
             is KtCallExpression -> {
                 parent.takeIf { it.calleeExpression == value }
@@ -121,18 +140,41 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
         }
     }
 
-    private fun KtExpression.isReflectiveNameRead(): Boolean {
-        val parent = parent as? KtQualifiedExpression
-        return parent?.receiverExpression == this && parent.selectorExpression !is KtCallExpression &&
-            parent.selectorExpression.getResolvedCall(bindingContext).reflectiveMember() == "name"
+    private fun KtExpression.isObservation(): Boolean = when (val enclosing = parent) {
+        is KtIsExpression -> {
+            enclosing.leftHandSide == this
+        }
+        is KtBinaryExpression -> {
+            enclosing.operationToken in IDENTITY_TESTS
+        }
+        is KtBlockExpression -> {
+            bindingContext[BindingContext.USED_AS_EXPRESSION, this] != true
+        }
+        is KtQualifiedExpression -> {
+            val selector = enclosing.selectorExpression
+            val call = selector.getResolvedCall(bindingContext)
+            val isReferenceName = selector !is KtCallExpression && call.reflectiveMember() == "name"
+            enclosing.receiverExpression == this && (isReferenceName || call.isCollectionObservation())
+        }
+        else -> {
+            false
+        }
     }
 
-    private fun KtExpression.isDiscarded(): Boolean =
-        parent is KtBlockExpression && bindingContext[BindingContext.USED_AS_EXPRESSION, this] != true
+    private fun KtQualifiedExpression.selectorRunsCode(call: ResolvedCall<*>?): Boolean {
+        if (call == null) return true
+        val property = call.resultingDescriptor as? PropertyDescriptor
+        val selector = selectorExpression as? KtNameReferenceExpression
+        return property != null && selector != null && !call.callbackName.startsWith("kotlin.") &&
+            selector.usedAccessors(property.getter, property.setter, bindingContext).any { accessor ->
+                accessor.runsAccessorCode() &&
+                    (accessor !is PropertySetterDescriptor || accessor.canUseAssignedReceiver(bindingContext))
+            }
+    }
 
     // An immutable local only carries the original value to its reads. Null means the alias walk hit its bound.
     @Suppress("AvoidMutableCollections")
-    private fun terminals(expression: KtExpression): Sequence<KtExpression?> = sequence {
+    fun terminals(expression: KtExpression): Sequence<KtExpression?> = sequence {
         val pending = ArrayDeque(listOf(expression))
         val seen = mutableSetOf<KtExpression>()
         while (pending.isNotEmpty() && seen.size < MAX_ALIASES) {
@@ -149,32 +191,93 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
         if (pending.any { it.wrappedValue() !in seen }) yield(null)
     }
 
-    // A local is read only inside the block or expression that declares it.
+    // Index each declaring scope once. Resolve only names of immutable locals that may carry an alias.
     private fun KtProperty.readsOf(variable: DeclarationDescriptor): List<KtNameReferenceExpression> {
-        val name = name
-        return parent.collectDescendantsOfType<KtNameReferenceExpression> { reference ->
-            reference.getReferencedName() == name && reference.referencedVariable(bindingContext)?.original == variable
+        val scope = parent as? KtElement ?: return emptyList()
+        return aliasReads.getOrPut(variable) {
+            val byName = scopeReads.getOrPut(scope) {
+                scope.collectDescendantsOfType<KtNameReferenceExpression>().groupBy { it.getReferencedName() }
+            }
+            byName[name].orEmpty().filter { it.referencedVariable(bindingContext)?.original == variable }
         }
+    }
+}
+
+private fun PropertySetterDescriptor.canUseAssignedReceiver(context: BindingContext): Boolean {
+    val property = correspondingProperty.original
+    val declaration = DescriptorToSourceUtils.descriptorToDeclaration(property) as? KtProperty
+    val body = declaration?.setter?.bodyExpression ?: return true
+    val hasReceiverReference = (listOf(body) + body.collectDescendantsOfType<KtThisExpression>())
+        .filterIsInstance<KtThisExpression>()
+        .any { expression ->
+            val owner = expression.receiverOwner(context)?.original
+            owner == property || owner == original
+        }
+    return hasReceiverReference || body.receiverCalls(context).any { call ->
+        val owners = listOf(call.dispatchReceiver, call.extensionReceiver).map { it.receiverOwner(context) }
+        property in owners
     }
 }
 
 private fun KtExpression.immutableInitializerBinding(): KtProperty? =
     (parent as? KtProperty)?.takeIf { it.isLocal && !it.isVar && it.initializer == this }
 
-private fun KtExpression.wrappedValue(): KtExpression =
-    generateSequence(this, KtExpression::outerValueWrapper).lastOrNull() ?: this
+private fun KtExpression.wrappedValue(): KtExpression = generateSequence(this) { value ->
+    value.outerValueWrapper() ?: when (val enclosing = value.parent) {
+        is KtBinaryExpressionWithTypeRHS -> {
+            enclosing.takeIf { it.left == value }
+        }
+        is KtPostfixExpression -> {
+            enclosing.takeIf { it.baseExpression == value && it.operationToken == KtTokens.EXCLEXCL }
+        }
+        else -> {
+            null
+        }
+    }
+}.lastOrNull() ?: this
 
 private fun ResolvedCall<*>?.reflectiveMember(): String? {
     val name = ((this as? VariableAsFunctionResolvedCall)?.variableCall ?: this)?.callbackName.orEmpty()
     return name.takeIf { it.startsWith("kotlin.reflect.") }?.substringAfterLast('.')
 }
 
-// A property outside the standard library with its own getter, e.g. `val (() -> Unit).fire get() = this()`, runs code
-// with the value as its receiver. An unresolved selector might too.
-private fun ResolvedCall<*>?.runsGetterCode(): Boolean {
-    val property = this?.resultingDescriptor as? PropertyDescriptor
-    return this == null || property != null && !callbackName.startsWith("kotlin.") && property.getter?.isDefault != true
+// A known container can only carry callbacks through its element, key, or value types.
+private fun KotlinType?.canCarryReflectedCallback(depth: Int = MAX_ALIAS_STEPS): Boolean {
+    if (!canCarryCallback()) return false
+    return this == null || depth == 0 || fqNameString !in CALLBACK_CONTAINERS ||
+        arguments.any { it.isStarProjection || it.type.canCarryReflectedCallback(depth - 1) }
 }
+
+private val CALLBACK_CONTAINERS = setOf(
+    "kotlin.Array",
+    "kotlin.collections.Iterable",
+    "kotlin.collections.Collection",
+    "kotlin.collections.MutableCollection",
+    "kotlin.collections.List",
+    "kotlin.collections.MutableList",
+    "kotlin.collections.Set",
+    "kotlin.collections.MutableSet",
+    "kotlin.collections.Map",
+    "kotlin.collections.MutableMap",
+    "kotlin.sequences.Sequence",
+)
+
+private fun ResolvedCall<*>?.isCollectionObservation(): Boolean {
+    val descriptor = this?.resultingDescriptor as? CallableMemberDescriptor ?: return false
+    val implementation = DescriptorUtils.unwrapFakeOverride(descriptor)
+    return implementation.fqNameSafe.asString().startsWith("kotlin.") &&
+        descriptor.matchesOrOverrides(COLLECTION_OBSERVATIONS)
+}
+
+private val COLLECTION_OBSERVATIONS = setOf(
+    "kotlin.Array.size",
+    "kotlin.collections.Collection.size",
+    "kotlin.collections.Collection.isEmpty",
+    "kotlin.collections.Map.size",
+    "kotlin.collections.Map.isEmpty",
+)
+
+private val IDENTITY_TESTS = setOf(KtTokens.EQEQEQ, KtTokens.EXCLEQEQEQ)
 
 private val REFLECTIVE_READS = setOf("call", "callBy", "get", "invoke")
 

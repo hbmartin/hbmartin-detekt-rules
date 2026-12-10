@@ -1345,6 +1345,58 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
         }
     }
 
+    @Test
+    fun `separates constructed receivers and accessed delegate operations`() {
+        val code = """
+            import kotlin.reflect.KProperty
+
+            class Other { val label: Int get() = 1 }
+            fun Other.length(): Int = 1
+            class Delegate
+            class Registry(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                val unrelated = with(Other()) { listOf(length(), label) }
+                var value = 0
+                    get() = error("getter did not run")
+                val assignment = run { value = 1 }
+                val label = ::value.name
+                open inner class Inner { init { writer = {} } }
+                operator fun Delegate.getValue(owner: Any?, property: KProperty<*>): Int = 0
+                operator fun Delegate.setValue(owner: Any?, property: KProperty<*>, value: Int) { writer = {} }
+            }
+
+            fun fresh() = Registry().apply { writer(0) }
+            fun readOnly() = Registry().apply {
+                writer = { replaced -> println(replaced) }
+                println(object { var element by Delegate() }.element)
+                writer(0)
+            }
+            fun writeDelegate() = Registry().apply {
+                writer = { replaced -> println(replaced) }
+                object { var element by Delegate() }.element = 1
+                writer(0)
+            }
+            fun dormant() = Registry().apply {
+                writer = { replaced -> println(replaced) }
+                class Local : Registry.Inner()
+                writer(0)
+            }
+            fun constructed() = Registry().apply {
+                writer = { replaced -> println(replaced) }
+                open class Local : Registry.Inner()
+                class Child : Local()
+                Child()
+                writer(0)
+            }
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "fresh" to setOf("initial"),
+            "readOnly" to setOf("replaced"),
+            "writeDelegate" to null,
+            "dormant" to setOf("replaced"),
+            "constructed" to null,
+        )
+    }
+
     private fun publishedWriters(code: String): Map<String, Boolean> {
         val file = compileContentForTest(code)
         val context = env.getContextForPaths(listOf(file))

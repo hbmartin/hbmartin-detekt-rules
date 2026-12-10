@@ -6,6 +6,7 @@ import org.jetbrains.kotlin.builtins.isBuiltinFunctionalType
 import org.jetbrains.kotlin.builtins.isFunctionOrKFunctionTypeWithAnySuspendability
 import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
+import org.jetbrains.kotlin.psi.KtArrayAccessExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtBreakExpression
@@ -166,6 +167,9 @@ internal class CallbackSources(
 
     @Suppress("AvoidMutableCollections")
     private val readingDestinations = mutableSetOf<KtExpression>()
+
+    @Suppress("AvoidMutableCollections")
+    private val readingSelections = mutableSetOf<KtExpression>()
 
     fun functions(expression: KtExpression?): Set<KtFunction> =
         expression?.let { find(it, Search.VALUE).functions }.orEmpty()
@@ -561,13 +565,84 @@ internal class CallbackSources(
     private fun Lookup.valueStep(): LookupStep {
         val function = expression.callbackFunction(bindingContext)
         if (function != null) return LookupStep(target = CallbackTarget(function, origin()))
-        val materialized = expression.takeIf { search == Search.CONTAINED }?.retainedCollectionValues()
+        val materialized = expression.selectedCollectionValues()
+            ?: expression.takeIf { search == Search.CONTAINED }?.retainedCollectionValues()
         return if (materialized != null) {
             expandElements(materialized, excluding = expression)
         } else {
             val inputs = expression.sourceInputs(search)
             LookupStep(next = inputs.orEmpty().map { withExpression(it) }, hasUnknown = inputs == null)
         }
+    }
+
+    // Reuse the collection summary at the selector's use site, including materializations and local writes.
+    private fun KtExpression.selectedCollectionValues(): MaterializedSequenceValues? {
+        val selection = collectionSelection()?.takeIf { getType(bindingContext).canCarryCallback() } ?: return null
+        return if (readingSelections.add(this)) {
+            try {
+                collectionValues(selection.receiver, this).select(selection)
+            } finally {
+                readingSelections.remove(this)
+            }
+        } else {
+            null
+        }
+    }
+
+    private fun MaterializedSequenceValues.select(selection: CollectionSelection): MaterializedSequenceValues {
+        val positions = ordered.takeUnless { hasUnknownElements }
+        val position = selection.position ?: return this
+        return if (positions == null) {
+            this
+        } else {
+            val element = positions.getOrNull(if (selection.isFromEnd) positions.lastIndex else position)
+            MaterializedSequenceValues(
+                expressions = setOfNotNull(element),
+                hasUnresolvedInput = false,
+                ordered = listOfNotNull(element),
+                origins = SequenceOrigins(receiverReads = origins.receiverReads.filterKeys { it == element }),
+            )
+        }
+    }
+
+    private data class CollectionSelection(
+        val receiver: KtExpression,
+        val position: Int?,
+        val isFromEnd: Boolean = false,
+    )
+
+    private fun KtExpression.collectionSelection(): CollectionSelection? {
+        val call = when (this) {
+            is KtArrayAccessExpression -> bindingContext[BindingContext.INDEXED_LVALUE_GET, this]
+                ?: getResolvedCall(bindingContext)
+            is KtCallExpression -> getResolvedCall(bindingContext)
+            else -> null
+        } ?: return null
+        return call.expressionReceiver?.let { call.collectionSelectionFor(it) }
+    }
+
+    private fun ResolvedCall<*>.collectionSelectionFor(receiver: KtExpression): CollectionSelection? = when {
+        resultingDescriptor.matchesOrOverrides(POSITIONAL_GETS) || callbackName in INDEXED_SELECTORS -> {
+            CollectionSelection(receiver, argumentAt(0)?.integerValue(bindingContext))
+        }
+        callbackName in FIRST_SELECTORS -> {
+            CollectionSelection(receiver, 0.takeIf { arguments().isEmpty() || hasTruePredicate() })
+        }
+        callbackName in LAST_SELECTORS -> {
+            CollectionSelection(receiver, 0.takeIf { arguments().isEmpty() || hasTruePredicate() }, isFromEnd = true)
+        }
+        else -> {
+            null
+        }
+    }
+
+    private fun ResolvedCall<*>.hasTruePredicate(): Boolean {
+        val predicate = argumentAt(0)?.run { stableOrigin(bindingContext).callbackFunction(bindingContext) }
+        val returned = predicate?.run { resultExpressions(bindingContext).singleOrNull() }
+        val result = returned?.run { resultParts().singleOrNull() ?: this }
+        val type = result?.getType(bindingContext)
+        return result != null && type != null &&
+            bindingContext[BindingContext.COMPILE_TIME_VALUE, result]?.getValue(type) == true
     }
 
     private fun Lookup.collectionMembers(): LookupStep {
@@ -672,6 +747,12 @@ private fun MaterializedSequenceValues.followedBy(next: MaterializedSequenceValu
 
 private fun ResolvedCall<*>.retainsSequenceOperand(): Boolean = callbackName in SEQUENCE_STORING_CALLS
 
+private val POSITIONAL_GETS = setOf("kotlin.collections.List.get", "kotlin.Array.get")
+private val INDEXED_SELECTORS = collectionNames("elementAt", "elementAtOrNull", "getOrNull")
+private val FIRST_COLLECTION_TERMINALS = collectionNames("first", "firstOrNull")
+private val FIRST_SELECTORS = FIRST_COLLECTION_TERMINALS + collectionNames("find")
+private val LAST_SELECTORS = collectionNames("last", "lastOrNull", "findLast")
+
 private val SEQUENCE_STORING_CALLS = setOf(
     "kotlin.collections.addAll",
     "kotlin.collections.plus",
@@ -745,7 +826,7 @@ internal fun String.elementSlot(): Int = when (this) {
     else -> 0
 }
 
-private val FIRST_ELEMENT_TERMINALS = sequenceNames("first", "firstOrNull") + collectionNames("first", "firstOrNull")
+private val FIRST_ELEMENT_TERMINALS = sequenceNames("first", "firstOrNull") + FIRST_COLLECTION_TERMINALS
 private val ANY_TERMINALS = sequenceNames("any") + collectionNames("any")
 private val SEARCH_TERMINALS = FIRST_ELEMENT_TERMINALS + ANY_TERMINALS
 private fun ResolvedCall<*>.streamIteration(): StreamIteration = when {
