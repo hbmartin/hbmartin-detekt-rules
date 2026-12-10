@@ -1,23 +1,37 @@
+@file:Suppress("TooManyFunctions")
+
 package me.haroldmartin.detektrules
 
+import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
+import org.jetbrains.kotlin.descriptors.PropertyAccessorDescriptor
+import org.jetbrains.kotlin.descriptors.PropertyDescriptor
+import org.jetbrains.kotlin.descriptors.VariableAccessorDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptorWithAccessors
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtArrayAccessExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
+import org.jetbrains.kotlin.psi.KtClass
+import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtForExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtObjectLiteralExpression
 import org.jetbrains.kotlin.psi.KtOperationReferenceExpression
 import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtSuperTypeCallEntry
+import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
+import org.jetbrains.kotlin.resolve.DescriptorUtils
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
+import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
 
 internal fun <T> KtNameReferenceExpression.usedAccessors(
     getter: T?,
@@ -44,13 +58,22 @@ internal fun <T> KtNameReferenceExpression.usedAccessors(
 }
 
 // Resolve explicit calls and the compiler-inserted calls of Kotlin syntax at their execution sites.
-internal fun KtElement.receiverCalls(bindingContext: BindingContext): Set<ResolvedCall<*>> =
-    (sequenceOf(this) + collectDescendantsOfType<KtElement>().asSequence())
-        .flatMap { it.receiverCallsAt(bindingContext) }
+internal fun KtElement.receiverCalls(bindingContext: BindingContext): Set<ResolvedCall<*>> {
+    val uses = ReceiverValueUses(bindingContext)
+    return (sequenceOf(this) + collectDescendantsOfType<KtElement>().asSequence())
+        .flatMap { it.receiverCallsAt(bindingContext, uses) }
         .toSet()
+}
 
-private fun KtElement.receiverCallsAt(bindingContext: BindingContext): List<ResolvedCall<*>> = when (this) {
-    is KtCallExpression, is KtOperationReferenceExpression -> {
+private fun KtElement.receiverCallsAt(bindingContext: BindingContext, uses: ReceiverValueUses) = when (this) {
+    is KtCallExpression -> {
+        val call = getResolvedCall(bindingContext)
+        listOfNotNull(call) + call.localConstruction(bindingContext, uses, this)
+    }
+    is KtObjectLiteralExpression -> {
+        objectDeclaration.constructionCalls(bindingContext, uses, this)
+    }
+    is KtOperationReferenceExpression -> {
         listOfNotNull(getResolvedCall(bindingContext))
     }
     is KtArrayAccessExpression -> {
@@ -72,38 +95,106 @@ private fun KtElement.receiverCallsAt(bindingContext: BindingContext): List<Reso
         listOfNotNull(bindingContext[BindingContext.COMPONENT_RESOLVED_CALL, this])
     }
     is KtProperty -> {
-        delegateCalls(bindingContext)
-    }
-    is KtSuperTypeCallEntry -> {
-        listOfNotNull(getResolvedCall(bindingContext))
+        listOfNotNull(providedDelegate(bindingContext)).takeIf { isLocal }.orEmpty()
     }
     is KtNameReferenceExpression -> {
-        localDelegateCalls(bindingContext)
+        delegateCallsAtUse(bindingContext)
     }
     else -> {
         emptyList()
     }
 }
 
-// A delegate is provided where its property is declared. A local's accessors run at its reads, but those of a member of
-// an object literal or local class declared in the scanned code can run whenever that object is used.
-private fun KtProperty.delegateCalls(bindingContext: BindingContext): List<ResolvedCall<*>> {
-    val variable = (bindingContext[BindingContext.VARIABLE, this] as? VariableDescriptorWithAccessors)
-        ?.takeIf { hasDelegate() }
-    val accessors = variable?.takeUnless { isLocal }?.run { listOfNotNull(getter, setter) }.orEmpty()
-    val provide = variable?.let { bindingContext[BindingContext.PROVIDE_DELEGATE_RESOLVED_CALL, it] }
-    return listOfNotNull(provide) +
-        accessors.mapNotNull { bindingContext[BindingContext.DELEGATED_PROPERTY_RESOLVED_CALL, it] }
+internal fun PropertyAccessorDescriptor.runsAccessorCode(): Boolean =
+    !isDefault || (DescriptorToSourceUtils.descriptorToDeclaration(correspondingProperty) as? KtProperty)
+        ?.hasDelegate() == true
+
+private fun KtProperty.providedDelegate(bindingContext: BindingContext): ResolvedCall<*>? =
+    delegateDescriptor(bindingContext)?.run {
+        val call = bindingContext[BindingContext.PROVIDE_DELEGATE_RESOLVED_CALL, this]
+        call?.takeIf { it.delegateUsesReceiver(bindingContext) }
+    }
+
+private fun KtProperty.delegateDescriptor(bindingContext: BindingContext): VariableDescriptorWithAccessors? =
+    (bindingContext[BindingContext.VARIABLE, this] as? VariableDescriptorWithAccessors)?.takeIf { hasDelegate() }
+
+private fun ResolvedCall<*>?.localConstruction(
+    context: BindingContext,
+    uses: ReceiverValueUses,
+    expression: KtExpression,
+): List<ResolvedCall<*>> = localConstructorClass()?.constructionCalls(context, uses, expression).orEmpty()
+
+private fun ResolvedCall<*>?.localConstructorClass(): KtClass? {
+    val constructor = this?.resultingDescriptor as? ClassConstructorDescriptor
+    val source = constructor?.run { DescriptorToSourceUtils.descriptorToDeclaration(constructedClass) } as? KtClass
+    return source?.takeIf { it.isLocal }
 }
 
-private fun KtNameReferenceExpression.localDelegateCalls(bindingContext: BindingContext): List<ResolvedCall<*>> {
-    val variable = referencedVariable(bindingContext) as? VariableDescriptorWithAccessors
-    val local = variable?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtProperty
-    return if (variable == null || local?.isLocal != true || !local.hasDelegate()) {
-        emptyList()
-    } else {
-        usedAccessors(variable.getter, variable.setter, bindingContext).mapNotNull { accessor ->
-            bindingContext[BindingContext.DELEGATED_PROPERTY_RESOLVED_CALL, accessor]
+// Object literals are constructed in place. A local class's supertype and member delegates run when it is constructed.
+private fun KtClassOrObject.constructionCalls(
+    context: BindingContext,
+    uses: ReceiverValueUses,
+    expression: KtExpression,
+): List<ResolvedCall<*>> {
+    val isEscaping = uses.terminals(expression).any { use ->
+        use == null || !use.isMemberPropertyReceiver() && uses.use(use) != null
+    }
+    return constructionHierarchy(context).flatMap { declaration ->
+        val delegates = declaration.declarations.filterIsInstance<KtProperty>().flatMap { property ->
+            val provide = listOfNotNull(property.providedDelegate(context))
+            if (isEscaping) provide + property.delegateAccessorCalls(context) else provide
         }
+        declaration.supertypeCalls(context) + delegates
     }
 }
+
+private fun KtExpression.isMemberPropertyReceiver(): Boolean {
+    val access = parent as? KtQualifiedExpression
+    return access?.receiverExpression == this && access.selectorExpression is KtNameReferenceExpression
+}
+
+private fun KtClassOrObject.constructionHierarchy(context: BindingContext): Set<KtClassOrObject> = buildSet {
+    val walk = DeepRecursiveFunction<KtClassOrObject, Unit> { declaration ->
+        if (add(declaration)) {
+            declaration.supertypeCalls(context).mapNotNull { it.localConstructorClass() }.forEach { callRecursive(it) }
+        }
+    }
+    walk(this@constructionHierarchy)
+}
+
+private fun KtClassOrObject.supertypeCalls(context: BindingContext): List<ResolvedCall<*>> =
+    superTypeListEntries.filterIsInstance<KtSuperTypeCallEntry>().mapNotNull { it.getResolvedCall(context) }
+
+private fun KtProperty.delegateAccessorCalls(context: BindingContext): List<ResolvedCall<*>> {
+    val variable = delegateDescriptor(context)
+    return listOfNotNull(variable?.getter, variable?.setter).mapNotNull { it.delegateCall(context) }
+}
+
+private fun KtNameReferenceExpression.delegateCallsAtUse(context: BindingContext): List<ResolvedCall<*>> {
+    val variable = referencedVariable(context) as? VariableDescriptorWithAccessors
+    val descriptor = (variable as? PropertyDescriptor)?.let(DescriptorUtils::unwrapFakeOverride) ?: variable
+    val source = descriptor?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtProperty
+    val isCallableReference = (parent as? KtCallableReferenceExpression)?.callableReference == this
+    return if (descriptor == null || source?.hasDelegate() != true || isCallableReference) {
+        emptyList()
+    } else {
+        usedAccessors(descriptor.getter, descriptor.setter, context).mapNotNull { it.delegateCall(context) }
+    }
+}
+
+// An accessor with a source body that never uses either receiver cannot publish a registration receiver through it.
+private fun ResolvedCall<*>.delegateUsesReceiver(context: BindingContext): Boolean {
+    val function = calledFunction()
+    val body = function?.bodyExpression ?: return true
+    val instance = function.valueParameters.firstOrNull()?.let { context[BindingContext.VALUE_PARAMETER, it] }
+    return (sequenceOf(body) + body.collectDescendantsOfType<KtElement>().asSequence()).any { element ->
+        val reference = element as? KtNameReferenceExpression
+        val call = reference?.propertyAccess(context) ?: element.getResolvedCall(context)
+        element is KtThisExpression || (element as? KtProperty)?.hasDelegate() == true ||
+            instance != null && reference?.referencedVariable(context) == instance ||
+            call?.dispatchReceiver is ImplicitReceiver || call?.extensionReceiver is ImplicitReceiver
+    }
+}
+
+private fun VariableAccessorDescriptor.delegateCall(context: BindingContext): ResolvedCall<*>? =
+    context[BindingContext.DELEGATED_PROPERTY_RESOLVED_CALL, this]?.takeIf { it.delegateUsesReceiver(context) }

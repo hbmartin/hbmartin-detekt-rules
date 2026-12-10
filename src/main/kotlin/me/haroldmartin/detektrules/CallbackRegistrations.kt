@@ -10,6 +10,7 @@ import org.jetbrains.kotlin.cfg.pseudocode.instructions.jumps.ReturnValueInstruc
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.SubroutineEnterInstruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.SubroutineExitInstruction
 import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
+import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
@@ -18,6 +19,7 @@ import org.jetbrains.kotlin.psi.KtAnonymousInitializer
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
@@ -92,16 +94,20 @@ internal class CallbackRegistrations(
     private val calls: Map<KtElementInstruction, CallbackSchedule<Pseudocode>>,
     private val registrationSchedule: RegistrationSchedule? = null,
     private val earlierWrites: ((EscapedWrites) -> EarlierCallbackWrites)? = null,
+    sources: CallbackSources = CallbackSources(bindingContext, CallbackSchedules()) {
+        it.stableInitializer(bindingContext)?.let(::listOf)
+    },
 ) {
     private data class Scope(val constructor: ResolvedCall<*>?)
 
     private val receiverAccessors = ReceiverAccessors(
         bindingContext,
+        sources,
         // Several bodies, such as the copies of an inlined local function, can share one declaration.
         scheduledCalls = {
             entries.entries.groupBy(
                 { (body, _) -> body.correspondingElement },
-                { (_, invocations) -> invocations.mapNotNull { (it.site as? KtElementInstruction)?.element } },
+                { (_, invocations) -> invocations.mapNotNull { it.site.callbackCallSite() } },
             ).mapValues { (_, sites) -> sites.flatten().toSet() }
         },
     )
@@ -1037,33 +1043,56 @@ private fun ClassConstructorDescriptor.isLocalConstruction(bindingContext: Bindi
     val hasCustomInitializer = declaration.declarations.any { member ->
         member is KtAnonymousInitializer || (member as? KtProperty)?.run {
             val delegate = delegateExpression
-            val hasOpaqueDelegate = delegate != null &&
-                (standardLazyDelegate(bindingContext) == null || delegate.usesReceiver(bindingContext))
-            val value = KtPsiUtil.deparenthesize(initializer)
-            hasOpaqueDelegate || value != null && value !is KtLambdaExpression && value.usesReceiver(bindingContext)
+            val hasOpaqueDelegate = delegate != null && (
+                standardLazyDelegate(bindingContext) == null || delegate.usesReceiver(constructedClass, bindingContext)
+                )
+            val value = KtPsiUtil.deparenthesize(initializer)?.takeUnless { it is KtLambdaExpression }
+            hasOpaqueDelegate || value?.usesReceiver(constructedClass, bindingContext) == true
         } == true
     }
     val isPlainClass = declaration.superTypeListEntries.isEmpty() && !hasCustomInitializer
     return isPrimary && constructedClass.modality == Modality.FINAL && isPlainClass
 }
 
-// An implicit receiver can be the one being constructed, whether it dispatches a member, is passed to an extension, or
-// runs a property's own getter.
-private fun KtExpression.usesReceiver(bindingContext: BindingContext): Boolean {
-    val hasThis = this is KtThisExpression || collectDescendantsOfType<KtThisExpression>().isNotEmpty()
-    val hasReceiverCall = getResolvedCall(bindingContext)?.hasImplicitReceiver() == true ||
-        receiverCalls(bindingContext).any { it.hasImplicitReceiver() }
-    val hasGetterRead = collectDescendantsOfType<KtNameReferenceExpression>().any { reference ->
-        val call = reference.getResolvedCall(bindingContext)
-        val getter = (call?.resultingDescriptor as? PropertyDescriptor)?.getter
-        call != null && getter?.isDefault == false && call.hasImplicitReceiver()
-    }
-    return hasThis || hasReceiverCall || hasGetterRead
+private fun Instruction.callbackCallSite(): KtElement? {
+    val element = (this as? KtElementInstruction)?.element
+    val literal = element as? KtLambdaExpression ?: (element as? KtFunctionLiteral)?.parent as? KtLambdaExpression
+    return literal?.argumentCall()?.first ?: (element as? KtExpression)?.valueCall() ?: element
 }
 
-// `run { ... }` and the like only hand their receiver to a block, which is scanned with the rest.
-private fun ResolvedCall<*>.hasImplicitReceiver(): Boolean = dispatchReceiver is ImplicitReceiver ||
-    extensionReceiver is ImplicitReceiver && callbackName !in IMPLICIT_RECEIVER_SCOPES
+private fun KtExpression.usesReceiver(owner: ClassDescriptor, bindingContext: BindingContext): Boolean {
+    val values = listOf(this) + collectDescendantsOfType<KtExpression>()
+    val hasThis = values.filterIsInstance<KtThisExpression>().any {
+        it.receiverOwner(bindingContext)?.original == owner.original
+    }
+    val hasReceiverCall = receiverCalls(bindingContext).any { call ->
+        call.dispatchReceiver.belongsTo(owner, bindingContext) ||
+            call.extensionReceiver.belongsTo(owner, bindingContext) && call.callbackName !in IMPLICIT_RECEIVER_SCOPES
+    }
+    val hasAccessor = values.filterIsInstance<KtNameReferenceExpression>().any { reference ->
+        (reference.parent as? KtCallableReferenceExpression)?.callableReference != reference &&
+            reference.usesConstructionAccessor(owner, bindingContext)
+    }
+    return hasThis || hasReceiverCall || hasAccessor
+}
+
+private fun KtNameReferenceExpression.usesConstructionAccessor(
+    owner: ClassDescriptor,
+    context: BindingContext,
+): Boolean {
+    val call = propertyAccess(context)
+    val property = call?.resultingDescriptor as? PropertyDescriptor ?: return false
+    return usedAccessors(property.getter, property.setter, context).any { it.runsAccessorCode() } &&
+        (call.dispatchReceiver.belongsTo(owner, context) || call.extensionReceiver.belongsTo(owner, context))
+}
+
+private fun ReceiverValue?.belongsTo(owner: ClassDescriptor, context: BindingContext): Boolean =
+    generateSequence(this) { value ->
+        val literal = value.scopeLiteral(context)
+        val argument = (literal?.parent as? KtLambdaExpression)?.argumentCall()
+        val call = argument?.run { first.getResolvedCall(context) }
+        call?.extensionReceiver.takeIf { call?.callbackName in IMPLICIT_RECEIVER_SCOPES }
+    }.take(MAX_ALIAS_STEPS).any { value -> value.receiverOwner(context) == owner.original }
 
 internal fun ReceiverValue.scopeLiteral(bindingContext: BindingContext): KtFunctionLiteral? = when (this) {
     is ImplicitReceiver -> {

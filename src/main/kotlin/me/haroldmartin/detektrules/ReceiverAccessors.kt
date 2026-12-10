@@ -36,13 +36,13 @@ import org.jetbrains.kotlin.types.expressions.DoubleColonLHS
 
 internal class ReceiverAccessors(
     private val bindingContext: BindingContext,
+    private val sources: CallbackSources,
     scheduledCalls: () -> Map<KtElement, Set<KtElement>>,
 ) {
     private enum class Role { DISPATCH, EXTENSION }
 
     private val valueUses = ReceiverValueUses(bindingContext)
     private val scheduledCalls by lazy(LazyThreadSafetyMode.NONE, scheduledCalls)
-    private val scheduledSites by lazy(LazyThreadSafetyMode.NONE) { this.scheduledCalls.values.flatten().toSet() }
     private val localValues = LocalValues()
 
     // The receiver a scan tracks: that of a registration scope, or the declaration a `this` is bound by.
@@ -159,7 +159,7 @@ internal class ReceiverAccessors(
         val isUnmodeledWrite = !isModeled && accessor is PropertySetterDescriptor && property.type.canCarryCallback()
         return when {
             accessor == null -> sequenceOf(Effect.Exposes)
-            accessor.isDefault && !hasResultUse -> sequenceOf(Effect.Exposes).filter { isUnmodeledWrite }
+            !accessor.runsAccessorCode() && !hasResultUse -> sequenceOf(Effect.Exposes).filter { isUnmodeledWrite }
             else -> roles.asSequence().map { Effect.Accessor(accessor.original, it, hasResultUse) }
         }
     }
@@ -268,12 +268,12 @@ internal class ReceiverAccessors(
             val value = KtPsiUtil.deparenthesize(expression)
             val selector = (value as? KtQualifiedExpression)?.selectorExpression
             return when {
+                use == ReceiverUse.READ_RESULT && value.neverCompletes(bindingContext) -> emptySequence()
                 value is KtCallableReferenceExpression -> value.referenceEffects(use)
                 value is KtLambdaExpression -> value.bodyExpression?.let { effects(it) }.orEmpty()
                 value is KtNamedFunction -> value.bodyExpression?.let { effects(it) }.orEmpty()
                 selector is KtNameReferenceExpression -> selector.initializerEffects(use)
                 value is KtNameReferenceExpression -> value.initializerEffects(use)
-                use == ReceiverUse.READ_RESULT && value.neverCompletes(bindingContext) -> emptySequence()
                 use == ReceiverUse.READ_RESULT -> resultEffects(value?.resultParts().orEmpty())
                 // A call or conditional can produce a function whose body it contains.
                 else -> value?.let { effects(it) }.orEmpty()
@@ -340,36 +340,31 @@ internal class ReceiverAccessors(
 
     // A local function value, made in the scope that reads it, as the registration flow sees it.
     private inner class LocalValues {
-        // The flow models the writes of a local function value only where it schedules that value. If it schedules
-        // nothing where the value is invoked, e.g. an element read from a local collection, none of them are modeled.
-        // Otherwise a callback that a call in the value hands back is modeled only if the flow schedules it there.
         fun effects(stored: Effect.Stored, reference: KtNameReferenceExpression): Sequence<Effect> {
             val caller = valueUses.invocation(reference)?.valueCall()
-            return if (caller == null || caller in scheduledSites) {
-                sequenceOf(stored) + producedEffects(stored, stored.value, caller)
-            } else {
-                sequenceOf(stored.copy(isAccessorBody = true))
+            val targets = caller?.let { sources.functions(reference) }.orEmpty()
+            val unscheduled = targets.asSequence().filterNot { scheduledCalls.includes(caller, it) }.map {
+                stored.copy(value = it.valueExpression, isAccessorBody = true)
             }
+            val resolvedInitializer = generateSequence(stored.value) { it.stableLocalInitializer(bindingContext) }
+                .take(MAX_ALIAS_STEPS)
+                .lastOrNull()
+            val origin = resolvedInitializer ?: stored.value
+            return sequenceOf(stored.copy(value = origin)) + unscheduled + producedEffects(stored, origin, caller)
         }
 
-        // A conditional, cast, or `!!` passes the results of the calls in its branches through.
-        private fun producedEffects(stored: Effect.Stored, value: KtExpression, caller: KtElement?): Sequence<Effect> {
-            val expression = KtPsiUtil.deparenthesize(value) ?: value
-            val call = expression.valueCall()?.getResolvedCall(bindingContext)
-            return when {
-                call == null -> {
-                    expression.resultParts().asSequence().flatMap { producedEffects(stored, it, caller) }
-                }
-                call.resultingDescriptor.returnType.canCarryCallback() -> {
+        // Inspect factory results through the same value wrappers and aliases that the flow follows.
+        private fun producedEffects(stored: Effect.Stored, value: KtExpression, caller: KtElement?): Sequence<Effect> =
+            value.resultOrigins(bindingContext).flatMap { expression ->
+                val call = expression.valueCall()?.getResolvedCall(bindingContext)
+                if (call == null || !call.resultingDescriptor.returnType.canCarryCallback()) {
+                    emptySequence()
+                } else {
                     val factories = call.callbackFactoryResult(bindingContext)?.let(::listOf)
                         ?: call.argumentResults(bindingContext)
                     factories.asSequence().flatMap { stored.factoryEffects(call, it, caller) }
                 }
-                else -> {
-                    emptySequence()
-                }
             }
-        }
 
         private fun Effect.Stored.factoryEffects(
             call: ResolvedCall<*>,
@@ -380,8 +375,9 @@ internal class ReceiverAccessors(
             val body = supplier?.bodyExpression
             val isSupplierModeled = scheduledCalls.includes(call.call.callElement, supplier)
             val produce = if (body == null) emptySequence() else Scan(owner, !isSupplierModeled).effects(body)
-            return produce + factory.results.asSequence().map { result ->
-                val isModeled = scheduledCalls.includes(caller, result.functionValueDeclaration())
+            return produce + factory.results.asSequence().flatMap { it.resultOrigins(bindingContext) }.map { result ->
+                val target = result.callbackFunction(bindingContext)
+                val isModeled = scheduledCalls.includes(caller, target)
                 copy(value = result, isAccessorBody = !isModeled)
             }
         }
@@ -411,7 +407,7 @@ internal fun KtThisExpression.receiverOwner(bindingContext: BindingContext): Dec
 private fun DeclarationDescriptor.receiverOwner(): DeclarationDescriptor =
     (this as? PropertyAccessorDescriptor)?.run { correspondingProperty.original } ?: original
 
-private fun ReceiverValue?.receiverOwner(bindingContext: BindingContext): DeclarationDescriptor? = when (this) {
+internal fun ReceiverValue?.receiverOwner(bindingContext: BindingContext): DeclarationDescriptor? = when (this) {
     is ImplicitReceiver -> {
         declarationDescriptor.receiverOwner()
     }

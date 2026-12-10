@@ -86,6 +86,7 @@ internal class LocalCallbackSites(
         entries = entries,
         escapes = escapeSites,
         calls = calls,
+        sources = sources,
         registrationSchedule = { instruction, target, read ->
             contextualSchedule(
                 instruction = instruction,
