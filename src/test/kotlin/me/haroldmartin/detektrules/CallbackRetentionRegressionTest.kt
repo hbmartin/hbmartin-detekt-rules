@@ -406,6 +406,9 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
             "castCaller" to "val callback = run<Any> { { handler = null } }; (callback as () -> Unit)()",
             "adapterClears" to "val action = adapt { writer = null }; action.let { it(1) }",
             "harmlessAdapter" to "val action = adapt { println(1) }; action.let { it(1) }",
+            "aliasAdapter" to "val action = adaptAlias { writer = null }; action(1)",
+            "localFunctionAdapter" to "val action = adaptLocal { writer = null }; action(1)",
+            "harmlessAliasAdapter" to "val action = adaptAlias { println(1) }; action(1)",
             "inlineCopies" to """
                 try {
                     if (flag) return@apply
@@ -417,7 +420,7 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
         )
         names(writerCases(cases)) shouldBe listOf(
             "inlineSupplier", "aliasedSupplier", "conditionalSupplier", "aliasedResult", "scopeArgument",
-            "anyMap", "castCaller", "harmlessAdapter", "inlineCopies",
+            "anyMap", "castCaller", "harmlessAdapter", "harmlessAliasAdapter", "inlineCopies",
         )
     }
 
@@ -529,6 +532,14 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
             val marker = Any()
             val stop: Nothing get() = error("stop")
             fun adapt(callback: () -> Unit): (Int) -> Unit = { callback() }
+            fun adaptAlias(callback: () -> Unit): (Int) -> Unit {
+                val alias = callback
+                return { alias() }
+            }
+            fun adaptLocal(callback: () -> Unit): (Int) -> Unit {
+                fun invokeCallback() = callback()
+                return { invokeCallback() }
+            }
             $functions
         """.trimIndent()
     }

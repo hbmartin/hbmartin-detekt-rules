@@ -34,7 +34,9 @@ internal fun ResolvedCall<*>.callbackFactoryResult(bindingContext: BindingContex
             argument.stableOrigin(bindingContext).callbackFunction(bindingContext)?.supplierResult(bindingContext)
         }
         closure != null -> {
-            val captures = closure.bodyExpression?.collectDescendantsOfType<KtNameReferenceExpression>()
+            // The closure can reach a parameter through a local alias or a local function, so any parameter the
+            // factory's body reads may be among its results.
+            val captures = source?.bodyExpression?.collectDescendantsOfType<KtNameReferenceExpression>()
                 .orEmpty()
                 .mapNotNull { boundArgument(it, bindingContext) }
             FactoryResult((listOfNotNull(value) + captures).distinct())
