@@ -389,8 +389,40 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
             "sequenceFirst" to "$clearing; val callback = actions.asSequence().first(); callback()",
             "harmlessSingle" to "val actions = listOf({ println(1) }); val callback = actions.single(); callback()",
             "onlyFirst" to "$two; val callback = actions.first(); callback()",
+            "restored" to """
+                val restore = writer
+                val callback = run { writer = null; listOf({ println(1) }).single() }
+                writer = restore
+                callback()
+            """.trimIndent(),
+            "onlyKey" to """
+                val actions = mapOf(1 to { println(1) }, 2 to { writer = null })
+                val alias = actions
+                val callback = alias[1]!!
+                callback()
+            """.trimIndent(),
+            "lastKeyWins" to "val callback = mapOf(1 to { writer = null }, 1 to { println(1) })[1]!!; callback()",
         )
-        names(writerCases(cases)) shouldBe listOf("harmlessSingle", "onlyFirst")
+        names(writerCases(cases)) shouldBe listOf("harmlessSingle", "onlyFirst", "restored", "onlyKey", "lastKeyWins")
+    }
+
+    @Test
+    fun `keeps modeled writes precise when a callback target is unknown`() {
+        val code = """
+            class Registry<T>(var handler: T? = null, var writer: (() -> Unit)? = null)
+            val flag = false
+            fun mixed(opaque: () -> Unit) = Registry<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = {}
+                writer = { current = { mixed: MutableList<Int> -> mixed.clear() } }
+                val callback: () -> Unit = if (flag) {
+                    { if (false) writer = null }
+                } else opaque
+                callback()
+                writer?.invoke()
+                handler = current
+            }
+        """.trimIndent()
+        names(code) shouldBe listOf("mixed")
     }
 
     @Test
@@ -409,6 +441,8 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
             "aliasAdapter" to "val action = adaptAlias { writer = null }; action(1)",
             "localFunctionAdapter" to "val action = adaptLocal { writer = null }; action(1)",
             "harmlessAliasAdapter" to "val action = adaptAlias { println(1) }; action(1)",
+            "unusedFactoryArgument" to "val action = ignoreCallback { writer = null }; action(1)",
+            "observedFactoryArgument" to "val action = observeCallback { writer = null }; action(1)",
             "inlineCopies" to """
                 try {
                     if (flag) return@apply
@@ -420,7 +454,8 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
         )
         names(writerCases(cases)) shouldBe listOf(
             "inlineSupplier", "aliasedSupplier", "conditionalSupplier", "aliasedResult", "scopeArgument",
-            "anyMap", "castCaller", "harmlessAdapter", "harmlessAliasAdapter", "inlineCopies",
+            "anyMap", "castCaller", "harmlessAdapter", "harmlessAliasAdapter", "unusedFactoryArgument",
+            "observedFactoryArgument", "inlineCopies",
         )
     }
 
@@ -442,9 +477,12 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
             "implicitPropertySetter" to "reset.fireOnWrite = Unit",
             "memberSetter" to "val holder = Holder { writer = null }; holder.trigger = Unit",
             "passiveMemberSetter" to "val holder = PassiveHolder { writer = null }; holder.trigger = Unit",
+            "scalarSetter" to "val holder = ScalarHolder { writer = null }; holder.trigger = Unit",
+            "dispatchOnlySetter" to "SetterScope().apply { reset.trigger = Unit }",
         )
         names(writerCases(cases)) shouldBe listOf(
             "size", "isEmpty", "strings", "identity", "typeTest", "setter", "nothingProperty", "passiveMemberSetter",
+            "scalarSetter", "dispatchOnlySetter",
         )
     }
 
@@ -543,6 +581,14 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
                 fun invokeCallback() = callback()
                 return { invokeCallback() }
             }
+            fun ignoreCallback(callback: () -> Unit): (Int) -> Unit {
+                val unused = callback
+                return { println(it) }
+            }
+            fun observeCallback(callback: () -> Unit): (Int) -> Unit {
+                val same = callback === marker
+                return { println(same) }
+            }
             var (() -> Unit).fireOnWrite: Unit
                 get() = Unit
                 set(value) { println(fire) }
@@ -550,6 +596,19 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
                 var trigger: Unit
                     get() = Unit
                     set(value) { callback() }
+            }
+            class ScalarHolder(val callback: () -> Unit) {
+                private val label = 1
+                private var written = false
+                var trigger: Unit
+                    get() = Unit
+                    set(value) { println(label); written = true; println((::callback).name) }
+            }
+            class SetterScope {
+                private val label = 1
+                var (() -> Unit).trigger: Unit
+                    get() = Unit
+                    set(value) { println(label) }
             }
             class PassiveHolder(val callback: () -> Unit) {
                 var trigger: Unit

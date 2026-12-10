@@ -1332,13 +1332,37 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             fun runThis() = RunThis().apply { writer(0) }
             fun applyThis() = ApplyThis().apply { writer(0) }
             fun catchingThis() = CatchingThis().apply { writer(0) }
+            class Observation(var writer: (Int) -> Unit = { initial -> println(initial) }, val label: Int = 1) {
+                val token = run { println(this::class); println(this === this); this.label }
+            }
+            class Deferred(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                private val token by lazy { run { escaped = this; 1 } }
+                val regular = run { val unused = { escaped = this }; 1 }
+                private val stored = run { { escaped = this } }
+            }
+            class Forced(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                private val token by lazy { run { escaped = this; 1 } }
+                val forced = token
+            }
+            class ForcedClosure(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                private val token = run { { escaped = this } }
+                val forced = token()
+            }
             fun withOther() = WithOther().apply { writer(0) }
+            fun observation() = Observation().apply { writer(0) }
+            fun deferred() = Deferred().apply { writer(0) }
+            fun forced() = Forced().apply { writer(0) }
+            fun forcedClosure() = ForcedClosure().apply { writer(0) }
         """.trimIndent()
         registrationParameters(code, "writer") shouldBe mapOf(
             "runThis" to null,
             "applyThis" to null,
             "catchingThis" to null,
             "withOther" to setOf("initial"),
+            "observation" to setOf("initial"),
+            "deferred" to setOf("initial"),
+            "forced" to null,
+            "forcedClosure" to null,
         )
     }
 
@@ -1434,6 +1458,9 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "secondary" to "class Child : Local { constructor() : super() }; Child()",
             "implicitSecondary" to "class Child : Local { constructor() }; Child()",
             "dormant" to "class Child : Local { constructor() : super() }",
+            "dormantReference" to "class Child : Local(); val make = ::Child",
+            "referenceName" to "class Child : Local(); println((::Child).name)",
+            "dormantContainer" to "class Child : Local(); val constructors = listOf(::Child)",
         )
         val fixtures = cases.entries.joinToString("\n") { (name, step) ->
             """
@@ -1452,7 +1479,7 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             $fixtures
         """.trimIndent()
         registrationParameters(code, "writer") shouldBe cases.keys.associateWith { name ->
-            setOf("replaced").takeIf { name == "dormant" }
+            setOf("replaced").takeIf { name in setOf("dormant", "dormantReference", "referenceName", "dormantContainer") }
         }
     }
 
@@ -1462,6 +1489,18 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "generic" to "class Box<T> { val element by Read() }; println(Box<Int>().element)",
             "plain" to "class Box { val element by Read() }; println(Box().element)",
             "ordinary" to "class Box { val element = 1 }; println(Box().element)",
+            "dormantGeneric" to "class Box<T> { val element by Read() }; val unused = { Box<Int>().element }",
+            "invokedGeneric" to "class Box<T> { val element by Read() }; val read = { Box<Int>().element }; println(read())",
+            "genericSetter" to "class Box<T> { var element by Read() }; Box<Int>().element = 1",
+            "referenceDiscarded" to "class Box { val element by Read() }; val make = ::Box; make()",
+            "referenceOrdinary" to "class Box { val element by Read(); val ordinary = 1 }; val make = ::Box; println(make().ordinary)",
+            "referenceRead" to """
+                class Box { val element by Read() }
+                val make = ::Box
+                val alias = make
+                println(alias.invoke().element)
+            """.trimIndent(),
+            "referenceEscapes" to "class Box { val element by Read() }; val make = ::Box; escaped = make()",
         )
         val fixtures = cases.entries.joinToString("\n") { (name, step) ->
             "fun $name() = Registry().apply { writer = { replaced -> println(replaced) }; $step; writer(0) }"
@@ -1472,11 +1511,13 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             class Read
             class Registry(var writer: (Int) -> Unit = {}) {
                 operator fun Read.getValue(owner: Any?, property: KProperty<*>): Int { writer = {}; return 0 }
+                operator fun Read.setValue(owner: Any?, property: KProperty<*>, value: Int) { writer = {} }
             }
+            var escaped: Any? = null
             $fixtures
         """.trimIndent()
         registrationParameters(code, "writer") shouldBe cases.keys.associateWith { name ->
-            setOf("replaced").takeIf { name == "ordinary" }
+            setOf("replaced").takeIf { name in setOf("ordinary", "dormantGeneric", "referenceDiscarded", "referenceOrdinary") }
         }
     }
 

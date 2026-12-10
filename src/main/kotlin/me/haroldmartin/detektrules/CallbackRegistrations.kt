@@ -10,17 +10,13 @@ import org.jetbrains.kotlin.cfg.pseudocode.instructions.jumps.ReturnValueInstruc
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.SubroutineEnterInstruction
 import org.jetbrains.kotlin.cfg.pseudocode.instructions.special.SubroutineExitInstruction
 import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
-import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.lexer.KtTokens
-import org.jetbrains.kotlin.psi.KtAnonymousInitializer
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
-import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
-import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
@@ -34,7 +30,6 @@ import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtWhenExpression
-import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 import org.jetbrains.kotlin.resolve.calls.model.DefaultValueArgument
@@ -1037,69 +1032,10 @@ internal fun Instruction.localSuccessors(): List<Instruction> = nextInstructions
 
 private fun PropertyDescriptor.isOrdinarySetter(): Boolean = modality == Modality.FINAL && setter?.isDefault == true
 
-// A constructor with opaque initialization could have published its receiver before the scope call.
-private fun ClassConstructorDescriptor.isLocalConstruction(bindingContext: BindingContext): Boolean {
-    val declaration = DescriptorToSourceUtils.descriptorToDeclaration(constructedClass) as? KtClass ?: return false
-    val hasCustomInitializer = declaration.declarations.any { member ->
-        member is KtAnonymousInitializer || (member as? KtProperty)?.run {
-            val delegate = delegateExpression
-            val hasOpaqueDelegate = delegate != null && (
-                standardLazyDelegate(bindingContext) == null || delegate.usesReceiver(constructedClass, bindingContext)
-                )
-            val value = KtPsiUtil.deparenthesize(initializer)?.takeUnless { it is KtLambdaExpression }
-            hasOpaqueDelegate || value?.usesReceiver(constructedClass, bindingContext) == true
-        } == true
-    }
-    val isPlainClass = declaration.superTypeListEntries.isEmpty() && !hasCustomInitializer
-    return isPrimary && constructedClass.modality == Modality.FINAL && isPlainClass
-}
-
 private fun Instruction.callbackCallSite(): KtElement? {
     val element = (this as? KtElementInstruction)?.element
     val literal = element as? KtLambdaExpression ?: (element as? KtFunctionLiteral)?.parent as? KtLambdaExpression
     return literal?.argumentCall()?.first ?: (element as? KtExpression)?.valueCall() ?: element
-}
-
-private fun KtExpression.usesReceiver(owner: ClassDescriptor, bindingContext: BindingContext): Boolean {
-    val values = listOf(this) + collectDescendantsOfType<KtExpression>()
-    // A scope block's own `this`, as in `run { escaped = this }`, is the receiver its scope call was made on.
-    val hasThis = values.filterIsInstance<KtThisExpression>().any { value ->
-        val target = value.receiverOwner(bindingContext)
-        val literal = target?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtFunctionLiteral
-        val scopeReceiver = literal.scopeCallReceiver(bindingContext)
-        target?.original == owner.original || scopeReceiver.belongsTo(owner, bindingContext)
-    }
-    val hasReceiverCall = receiverCalls(bindingContext).any { call ->
-        call.dispatchReceiver.belongsTo(owner, bindingContext) ||
-            call.extensionReceiver.belongsTo(owner, bindingContext) && call.callbackName !in IMPLICIT_RECEIVER_SCOPES
-    }
-    val hasAccessor = values.filterIsInstance<KtNameReferenceExpression>().any { reference ->
-        (reference.parent as? KtCallableReferenceExpression)?.callableReference != reference &&
-            reference.usesConstructionAccessor(owner, bindingContext)
-    }
-    return hasThis || hasReceiverCall || hasAccessor
-}
-
-private fun KtNameReferenceExpression.usesConstructionAccessor(
-    owner: ClassDescriptor,
-    context: BindingContext,
-): Boolean {
-    val call = propertyAccess(context)
-    val property = call?.resultingDescriptor as? PropertyDescriptor ?: return false
-    return usedAccessors(property.getter, property.setter, context).any { it.runsAccessorCode() } &&
-        (call.dispatchReceiver.belongsTo(owner, context) || call.extensionReceiver.belongsTo(owner, context))
-}
-
-private fun ReceiverValue?.belongsTo(owner: ClassDescriptor, context: BindingContext): Boolean =
-    generateSequence(this) { value -> value.scopeLiteral(context).scopeCallReceiver(context) }
-        .take(MAX_ALIAS_STEPS)
-        .any { value -> value.receiverOwner(context) == owner.original }
-
-// The receiver that `run`, `apply` or `runCatching` hands to the block this literal is written as.
-private fun KtFunctionLiteral?.scopeCallReceiver(context: BindingContext): ReceiverValue? {
-    val argument = (this?.parent as? KtLambdaExpression)?.argumentCall()
-    val call = argument?.run { first.getResolvedCall(context) }
-    return call?.extensionReceiver.takeIf { call?.callbackName in IMPLICIT_RECEIVER_SCOPES }
 }
 
 internal fun ReceiverValue.scopeLiteral(bindingContext: BindingContext): KtFunctionLiteral? = when (this) {

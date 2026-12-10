@@ -7,9 +7,11 @@ import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
+import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
@@ -34,11 +36,7 @@ internal fun ResolvedCall<*>.callbackFactoryResult(bindingContext: BindingContex
             argument.stableOrigin(bindingContext).callbackFunction(bindingContext)?.supplierResult(bindingContext)
         }
         closure != null -> {
-            // The closure can reach a parameter through a local alias or a local function, so any parameter the
-            // factory's body reads may be among its results.
-            val captures = source?.bodyExpression?.collectDescendantsOfType<KtNameReferenceExpression>()
-                .orEmpty()
-                .mapNotNull { boundArgument(it, bindingContext) }
+            val captures = capturedArguments(closure, checkNotNull(source), bindingContext)
             FactoryResult((listOfNotNull(value) + captures).distinct())
         }
         else -> {
@@ -46,6 +44,48 @@ internal fun ResolvedCall<*>.callbackFactoryResult(bindingContext: BindingContex
         }
     }
 }
+
+// Follow values and helper bodies reachable from the returned closure. Observing a parameter while building
+// the closure does not give the closure access to that parameter.
+@Suppress("AvoidMutableCollections")
+private fun ResolvedCall<*>.capturedArguments(
+    closure: KtFunction,
+    factory: KtNamedFunction,
+    context: BindingContext,
+): Set<KtExpression> = buildSet {
+    val uses = ReceiverValueUses(context)
+    val pending = ArrayDeque(listOfNotNull(closure.bodyExpression))
+    val visited = mutableSetOf<KtExpression>()
+    while (pending.isNotEmpty() && visited.size < MAX_FACTORY_ORIGINS) {
+        val body = pending.removeLast()
+        if (!visited.add(body)) continue
+        for (reference in body.captureReferences(context, uses)) {
+            boundArgument(reference, context)?.let(::add)
+                ?: reference.stableLocalInitializer(context)?.takeIf { factory.isAncestor(it, strict = true) }?.run {
+                    pending.addAll(resultOrigins(context).filter { it.getType(context).canCarryCallback() })
+                }
+        }
+        pending.addAll(body.factoryHelperBodies(factory, context, uses))
+    }
+    if (pending.isNotEmpty()) {
+        resultingDescriptor.valueParameters.filter { it.type.canCarryCallback() }
+            .mapNotNullTo(this) { argumentAt(it.index) }
+    }
+}
+
+private fun KtExpression.captureReferences(context: BindingContext, uses: ReceiverValueUses) =
+    (sequenceOfNotNull(this as? KtNameReferenceExpression) + collectDescendantsOfType<KtNameReferenceExpression>())
+        .filter { it.getType(context).canCarryCallback() && !uses.isInDormantFunction(it, this) }
+
+private fun KtExpression.factoryHelperBodies(
+    factory: KtNamedFunction,
+    context: BindingContext,
+    uses: ReceiverValueUses,
+) = (sequenceOfNotNull(this as? KtCallExpression) + collectDescendantsOfType<KtCallExpression>())
+    .filterNot { uses.isInDormantFunction(it, this) }
+    .mapNotNull { it.getResolvedCall(context)?.calledFunction() }
+    .filter { it.isLocal && factory.isAncestor(it, strict = true) }
+    .mapNotNull { it.bodyExpression }
 
 private fun ResolvedCall<*>.boundArgument(reference: KtExpression, bindingContext: BindingContext): KtExpression? {
     val parameter = (reference as? KtNameReferenceExpression)?.referencedVariable(bindingContext)
