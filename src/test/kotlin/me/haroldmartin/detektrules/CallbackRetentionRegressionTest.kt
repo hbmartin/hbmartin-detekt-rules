@@ -303,6 +303,59 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
         names(writerCases(cases)) shouldBe listOf("harmlessFactory", "retained")
     }
 
+    @Test
+    fun `models a local callback's writes only where the flow schedules it`() {
+        val local = "val actions = listOf({ writer = null }); val callback ="
+        val map = "val map = mutableMapOf<Int, () -> Unit>(); val callback = map.getOrPut(1)"
+        val cases = linkedMapOf(
+            "clearingFirst" to "$local actions.first(); callback()",
+            "clearingFirstMatching" to "$local actions.first { true }; callback()",
+            "clearingElement" to "$local actions[0]; callback()",
+            "clearingFound" to "$local actions.find { true }!!; callback()",
+            "harmlessFirstMatching" to "val callback = listOf({ println(1) }).first { true }; callback()",
+            "clearingRun" to "val callback = run { { writer = null } }; callback()",
+            "clearingPick" to "val callback = pick { { writer = null } }; callback()",
+            "clearingGetOrPut" to "$map { { writer = null } }; callback()",
+            "otherSlotGetOrPut" to "$map { { handler = null } }; callback()",
+            "otherSlotLocal" to "val callback = { handler = null }; callback()",
+            "otherSlotInvoke" to "val callback = { handler = null }; callback.invoke()",
+            "otherSlotSafeInvoke" to "val callback: (() -> Unit)? = { handler = null }; callback?.invoke()",
+            "clearingLocal" to "val callback = { writer = null }; callback()",
+            "retained" to "Unit",
+        )
+        names(writerCases(cases)) shouldBe listOf(
+            "harmlessFirstMatching", "otherSlotGetOrPut", "otherSlotLocal", "otherSlotInvoke", "otherSlotSafeInvoke",
+            "retained",
+        )
+    }
+
+    @Test
+    fun `accounts for factory results behind conditionals, casts, and non-function types`() {
+        val cases = linkedMapOf(
+            "wrappedFactory" to "val callback = if (flag) identity { writer = null } else identity { writer = null }; callback()",
+            "harmlessWrapped" to "val callback = if (flag) identity { println(1) } else identity { println(2) }; callback()",
+            "notNullFactory" to "val callback = identity<(() -> Unit)?> { writer = null }!!; callback()",
+            "anyFactory" to "val callback = identity<Any>({ writer = null }); (callback as () -> Unit)()",
+            "funInterfaceFactory" to "val action = identity(Action { writer = null }); action.perform()",
+            "harmlessFunInterface" to "val action = identity(Action { println(1) }); action.perform()",
+            "retained" to "Unit",
+        )
+        names(writerCases(cases)) shouldBe listOf("harmlessWrapped", "harmlessFunInterface", "retained")
+    }
+
+    @Test
+    fun `follows reflective collection reads, extension getters, and getters with a failing branch`() {
+        val cases = linkedMapOf(
+            "reflectedList" to "(::clearingList).get().forEach { it() }",
+            "selectorClear" to "println(reset.fire)",
+            "selectorHarmless" to "println(harmless.fire)",
+            "nothingBranch" to "(::harmlessOrFail).get()()",
+            "clearingNothingBranch" to "(::clearingOrFail).get()()",
+            "retained" to "Unit",
+        )
+        names(writerCases(cases)) shouldBe listOf("selectorHarmless", "nothingBranch", "retained")
+    }
+
     private fun writerCases(cases: Map<String, String>): String {
         val functions = cases.entries.joinToString("\n") { (name, step) ->
             """
@@ -341,6 +394,11 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
                 }
                 val noopWithAlias = { val unused = { writer = null }; val alias = unused; println(1) }
                 val runResetter = { val clear = { writer = null }; val alias = clear; alias() }
+                val clearingList = listOf({ writer = null })
+                val harmlessOrNull: (() -> Unit)? = { println(1) }
+                val clearingOrNull: (() -> Unit)? = { writer = null }
+                val harmlessOrFail: () -> Unit get() = harmlessOrNull ?: error("missing")
+                val clearingOrFail: () -> Unit get() = clearingOrNull ?: error("missing")
                 operator fun LoopBox.iterator(): Iterator<Int> { writer = null; return emptyList<Int>().iterator() }
                 operator fun ComponentBox.component1(): Int { writer = null; return 0 }
                 operator fun DelegateBox.getValue(owner: Any?, property: KProperty<*>): Int {
@@ -352,6 +410,12 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
             val flag = false
             fun <T> identity(value: T): T = value
             fun <T> make(block: () -> T): T = block()
+            fun <T> pick(block: () -> T): T {
+                val value = block()
+                return value
+            }
+            fun interface Action { fun perform() }
+            val (() -> Unit).fire: Unit get() = this()
             $functions
         """.trimIndent()
     }

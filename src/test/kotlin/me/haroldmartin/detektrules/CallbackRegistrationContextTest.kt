@@ -1280,6 +1280,71 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
         )
     }
 
+    @Test
+    fun `treats initializers that publish through extensions or custom getters as opaque construction`() {
+        val code = """
+            var escaped: Any? = null
+            class Plain(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                val token = listOf(1)
+            }
+            class Derived(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                val base = 1
+                val token = listOf(base)
+            }
+            class Extension(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                val token = publish()
+            }
+            class Getter(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+                val leaky: Int get() { escaped = this; return 0 }
+                val token = listOf(leaky)
+            }
+            fun Extension.publish(): Int { escaped = this; return 0 }
+            fun plain() = Plain().apply { writer(0) }
+            fun derived() = Derived().apply { writer(0) }
+            fun extension() = Extension().apply { writer(0) }
+            fun getter() = Getter().apply { writer(0) }
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe mapOf(
+            "plain" to setOf("initial"),
+            "derived" to setOf("initial"),
+            "extension" to null,
+            "getter" to null,
+        )
+    }
+
+    @Test
+    fun `sees delegate and superclass constructor calls in object literals`() {
+        val cases = linkedMapOf(
+            "anonymousGetValue" to "println(object { val element by Read() }.element)",
+            "anonymousProvideDelegate" to "println(object { val element by Provided() })",
+            "innerSuperclass" to "println(object : Registry.Inner() {})",
+            "ordinary" to "println(object { val element = 1 }.element)",
+        )
+        val fixtures = cases.entries.joinToString("\n") { (name, step) ->
+            "fun $name() = Registry().apply { writer = { replaced -> println(replaced) }; $step; writer(0) }"
+        }
+        val code = """
+            import kotlin.reflect.KProperty
+
+            class Read
+            class Written
+            class Provided
+            class Registry(var writer: (Int) -> Unit = {}) {
+                open inner class Inner { init { writer = {} } }
+                operator fun Read.getValue(owner: Any?, property: KProperty<*>): Int { writer = {}; return 0 }
+                operator fun Written.getValue(owner: Any?, property: KProperty<*>): Int = 0
+                operator fun Provided.provideDelegate(owner: Any?, property: KProperty<*>): Written {
+                    writer = {}
+                    return Written()
+                }
+            }
+            $fixtures
+        """.trimIndent()
+        registrationParameters(code, "writer") shouldBe cases.keys.associateWith { name ->
+            setOf("replaced").takeIf { name == "ordinary" }
+        }
+    }
+
     private fun publishedWriters(code: String): Map<String, Boolean> {
         val file = compileContentForTest(code)
         val context = env.getContextForPaths(listOf(file))

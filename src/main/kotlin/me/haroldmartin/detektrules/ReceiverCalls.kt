@@ -12,6 +12,7 @@ import org.jetbrains.kotlin.psi.KtForExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtOperationReferenceExpression
 import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.KtSuperTypeCallEntry
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
@@ -71,11 +72,10 @@ private fun KtElement.receiverCallsAt(bindingContext: BindingContext): List<Reso
         listOfNotNull(bindingContext[BindingContext.COMPONENT_RESOLVED_CALL, this])
     }
     is KtProperty -> {
-        val variable = bindingContext[BindingContext.VARIABLE, this] as? VariableDescriptorWithAccessors
-        val provide = variable?.takeIf { isLocal && hasDelegate() }?.let {
-            bindingContext[BindingContext.PROVIDE_DELEGATE_RESOLVED_CALL, it]
-        }
-        listOfNotNull(provide)
+        delegateCalls(bindingContext)
+    }
+    is KtSuperTypeCallEntry -> {
+        listOfNotNull(getResolvedCall(bindingContext))
     }
     is KtNameReferenceExpression -> {
         localDelegateCalls(bindingContext)
@@ -83,6 +83,17 @@ private fun KtElement.receiverCallsAt(bindingContext: BindingContext): List<Reso
     else -> {
         emptyList()
     }
+}
+
+// A delegate is provided where its property is declared. A local's accessors run at its reads, but those of a member of
+// an object literal or local class declared in the scanned code can run whenever that object is used.
+private fun KtProperty.delegateCalls(bindingContext: BindingContext): List<ResolvedCall<*>> {
+    val variable = (bindingContext[BindingContext.VARIABLE, this] as? VariableDescriptorWithAccessors)
+        ?.takeIf { hasDelegate() }
+    val accessors = variable?.takeUnless { isLocal }?.run { listOfNotNull(getter, setter) }.orEmpty()
+    val provide = variable?.let { bindingContext[BindingContext.PROVIDE_DELEGATE_RESOLVED_CALL, it] }
+    return listOfNotNull(provide) +
+        accessors.mapNotNull { bindingContext[BindingContext.DELEGATED_PROPERTY_RESOLVED_CALL, it] }
 }
 
 private fun KtNameReferenceExpression.localDelegateCalls(bindingContext: BindingContext): List<ResolvedCall<*>> {

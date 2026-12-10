@@ -97,11 +97,12 @@ internal class CallbackRegistrations(
 
     private val receiverAccessors = ReceiverAccessors(
         bindingContext,
+        // Several bodies, such as the copies of an inlined local function, can share one declaration.
         scheduledCalls = {
-            entries.entries.associate { (body, invocations) ->
-                val sites = invocations.mapNotNull { (it.site as? KtElementInstruction)?.element }.toSet()
-                body.correspondingElement to sites
-            }
+            entries.entries.groupBy(
+                { (body, _) -> body.correspondingElement },
+                { (_, invocations) -> invocations.mapNotNull { (it.site as? KtElementInstruction)?.element } },
+            ).mapValues { (_, sites) -> sites.flatten().toSet() }
         },
     )
     private val localBodies = instructions.map { it.owner.correspondingElement }.toSet()
@@ -1046,12 +1047,23 @@ private fun ClassConstructorDescriptor.isLocalConstruction(bindingContext: Bindi
     return isPrimary && constructedClass.modality == Modality.FINAL && isPlainClass
 }
 
+// An implicit receiver can be the one being constructed, whether it dispatches a member, is passed to an extension, or
+// runs a property's own getter.
 private fun KtExpression.usesReceiver(bindingContext: BindingContext): Boolean {
     val hasThis = this is KtThisExpression || collectDescendantsOfType<KtThisExpression>().isNotEmpty()
-    val hasReceiverCall = getResolvedCall(bindingContext)?.dispatchReceiver is ImplicitReceiver ||
-        receiverCalls(bindingContext).any { it.dispatchReceiver is ImplicitReceiver }
-    return hasThis || hasReceiverCall
+    val hasReceiverCall = getResolvedCall(bindingContext)?.hasImplicitReceiver() == true ||
+        receiverCalls(bindingContext).any { it.hasImplicitReceiver() }
+    val hasGetterRead = collectDescendantsOfType<KtNameReferenceExpression>().any { reference ->
+        val call = reference.getResolvedCall(bindingContext)
+        val getter = (call?.resultingDescriptor as? PropertyDescriptor)?.getter
+        call != null && getter?.isDefault == false && call.hasImplicitReceiver()
+    }
+    return hasThis || hasReceiverCall || hasGetterRead
 }
+
+// `run { ... }` and the like only hand their receiver to a block, which is scanned with the rest.
+private fun ResolvedCall<*>.hasImplicitReceiver(): Boolean = dispatchReceiver is ImplicitReceiver ||
+    extensionReceiver is ImplicitReceiver && callbackName !in IMPLICIT_RECEIVER_SCOPES
 
 internal fun ReceiverValue.scopeLiteral(bindingContext: BindingContext): KtFunctionLiteral? = when (this) {
     is ImplicitReceiver -> {
