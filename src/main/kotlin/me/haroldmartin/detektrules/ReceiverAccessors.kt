@@ -1,5 +1,6 @@
 package me.haroldmartin.detektrules
 
+import org.jetbrains.kotlin.builtins.KotlinBuiltIns
 import org.jetbrains.kotlin.builtins.isFunctionOrKFunctionTypeWithAnySuspendability
 import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
@@ -41,6 +42,8 @@ internal class ReceiverAccessors(
 
     private val valueUses = ReceiverValueUses(bindingContext)
     private val scheduledCalls by lazy(LazyThreadSafetyMode.NONE, scheduledCalls)
+    private val scheduledSites by lazy(LazyThreadSafetyMode.NONE) { this.scheduledCalls.values.flatten().toSet() }
+    private val localValues = LocalValues()
 
     // The receiver a scan tracks: that of a registration scope, or the declaration a `this` is bound by.
     private sealed interface Owner {
@@ -270,6 +273,7 @@ internal class ReceiverAccessors(
                 value is KtNamedFunction -> value.bodyExpression?.let { effects(it) }.orEmpty()
                 selector is KtNameReferenceExpression -> selector.initializerEffects(use)
                 value is KtNameReferenceExpression -> value.initializerEffects(use)
+                use == ReceiverUse.READ_RESULT && value.neverCompletes(bindingContext) -> emptySequence()
                 use == ReceiverUse.READ_RESULT -> resultEffects(value?.resultParts().orEmpty())
                 // A call or conditional can produce a function whose body it contains.
                 else -> value?.let { effects(it) }.orEmpty()
@@ -295,7 +299,7 @@ internal class ReceiverAccessors(
                     isAccessorBody = memberOwner != null || isAccessorBody,
                     use = use,
                 )
-                if (stored.isAccessorBody) sequenceOf(stored) else localFactoryEffects(stored, this)
+                if (stored.isAccessorBody) sequenceOf(stored) else localValues.effects(stored, this)
             } else {
                 opaqueInitializerEffects(access, property, use)
             }
@@ -311,32 +315,6 @@ internal class ReceiverAccessors(
             val isOpaque = access?.let { owner.isUsedBy(it) } == true && (isAccessorBody || property?.isVar == false)
             val isExposed = use == ReceiverUse.READ_RESULT || isOpaque && (use != ReceiverUse.RETAINED || isCallable)
             return sequenceOf(Effect.Exposes).filter { isExposed }
-        }
-
-        private fun localFactoryEffects(stored: Effect.Stored, reference: KtNameReferenceExpression): Sequence<Effect> {
-            val call = stored.value.valueCall()?.getResolvedCall(bindingContext) ?: return sequenceOf(stored)
-            val type = call.resultingDescriptor.returnType
-            val hasCallableResult = type?.isFunctionOrKFunctionTypeWithAnySuspendability == true
-            val factory = call.takeIf { hasCallableResult }?.callbackFactoryResult(bindingContext)
-            return when {
-                factory != null -> {
-                    val caller = valueUses.invocation(reference)?.valueCall()
-                    val supplier = factory.supplier
-                    val body = supplier?.bodyExpression
-                    val isSupplierModeled = scheduledCalls.includes(call.call.callElement, supplier)
-                    val produce = if (body == null) emptySequence() else Scan(owner, !isSupplierModeled).effects(body)
-                    produce + factory.results.asSequence().map { result ->
-                        val isModeled = scheduledCalls.includes(caller, result.functionValueDeclaration())
-                        stored.copy(value = result, isAccessorBody = !isModeled)
-                    }
-                }
-                hasCallableResult && call.callbackArguments(bindingContext).isNotEmpty() -> {
-                    sequenceOf(stored.copy(isAccessorBody = true))
-                }
-                else -> {
-                    sequenceOf(stored)
-                }
-            }
         }
 
         private fun KtCallableReferenceExpression.referenceEffects(use: ReceiverUse): Sequence<Effect> {
@@ -359,12 +337,65 @@ internal class ReceiverAccessors(
             }
         }
     }
+
+    // A local function value, made in the scope that reads it, as the registration flow sees it.
+    private inner class LocalValues {
+        // The flow models the writes of a local function value only where it schedules that value. If it schedules
+        // nothing where the value is invoked, e.g. an element read from a local collection, none of them are modeled.
+        // Otherwise a callback that a call in the value hands back is modeled only if the flow schedules it there.
+        fun effects(stored: Effect.Stored, reference: KtNameReferenceExpression): Sequence<Effect> {
+            val caller = valueUses.invocation(reference)?.valueCall()
+            return if (caller == null || caller in scheduledSites) {
+                sequenceOf(stored) + producedEffects(stored, stored.value, caller)
+            } else {
+                sequenceOf(stored.copy(isAccessorBody = true))
+            }
+        }
+
+        // A conditional, cast, or `!!` passes the results of the calls in its branches through.
+        private fun producedEffects(stored: Effect.Stored, value: KtExpression, caller: KtElement?): Sequence<Effect> {
+            val expression = KtPsiUtil.deparenthesize(value) ?: value
+            val call = expression.valueCall()?.getResolvedCall(bindingContext)
+            return when {
+                call == null -> {
+                    expression.resultParts().asSequence().flatMap { producedEffects(stored, it, caller) }
+                }
+                call.resultingDescriptor.returnType.canCarryCallback() -> {
+                    val factories = call.callbackFactoryResult(bindingContext)?.let(::listOf)
+                        ?: call.argumentResults(bindingContext)
+                    factories.asSequence().flatMap { stored.factoryEffects(call, it, caller) }
+                }
+                else -> {
+                    emptySequence()
+                }
+            }
+        }
+
+        private fun Effect.Stored.factoryEffects(
+            call: ResolvedCall<*>,
+            factory: FactoryResult,
+            caller: KtElement?,
+        ): Sequence<Effect> {
+            val supplier = factory.supplier
+            val body = supplier?.bodyExpression
+            val isSupplierModeled = scheduledCalls.includes(call.call.callElement, supplier)
+            val produce = if (body == null) emptySequence() else Scan(owner, !isSupplierModeled).effects(body)
+            return produce + factory.results.asSequence().map { result ->
+                val isModeled = scheduledCalls.includes(caller, result.functionValueDeclaration())
+                copy(value = result, isAccessorBody = !isModeled)
+            }
+        }
+    }
 }
 
 private fun Map<KtElement, Set<KtElement>>.includes(call: KtElement?, function: KtFunction?): Boolean =
     call != null && function != null && call in get(function).orEmpty()
 
 private const val MAX_STATES = 64
+
+// A branch that throws or returns, e.g. `error()`, produces no result.
+private fun KtExpression?.neverCompletes(bindingContext: BindingContext): Boolean =
+    this?.getType(bindingContext)?.let(KotlinBuiltIns::isNothing) == true
 
 private fun PropertyDescriptor.hasKnownDispatch(call: ResolvedCall<*>): Boolean {
     val dispatch = call.dispatchReceiver

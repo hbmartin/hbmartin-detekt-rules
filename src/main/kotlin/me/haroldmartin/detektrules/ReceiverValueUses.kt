@@ -1,17 +1,17 @@
 package me.haroldmartin.detektrules
 
-import org.jetbrains.kotlin.builtins.isFunctionOrKFunctionTypeWithAnySuspendability
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
+import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
-import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtPostfixExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtTryExpression
@@ -28,9 +28,6 @@ import org.jetbrains.kotlin.resolve.calls.util.getType
 internal enum class ReceiverUse { READ, READ_CALLBACK, READ_RESULT, WRITE, RETAINED }
 
 internal class ReceiverValueUses(private val bindingContext: BindingContext) {
-    @Suppress("AvoidMutableCollections")
-    private val references = mutableMapOf<KtFile, Map<DeclarationDescriptor, List<KtNameReferenceExpression>>>()
-
     fun use(expression: KtExpression): ReceiverUse? {
         val value = expression.wrappedValue()
         return when (val parent = value.parent) {
@@ -78,7 +75,8 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
             when (name) {
                 "setter" -> handleUse(this, ReceiverUse.WRITE)
                 "getter" -> handleUse(this, ReceiverUse.READ)
-                "name", null -> null
+                "name" -> null
+                null -> ReceiverUse.RETAINED.takeIf { call.runsGetterCode() }
                 else -> ReceiverUse.RETAINED
             }
         }
@@ -96,12 +94,10 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
         }
         .maxOrNull()
 
+    // A kept result that can carry a callback, such as a list of them, may be invoked later.
     private fun read(result: KtExpression): ReceiverUse {
-        val type = result.getType(bindingContext)
-        val isCallable = type?.isFunctionOrKFunctionTypeWithAnySuspendability == true
-        val hasCallbackUse = type.canCarryCallback() && terminals(result).any { value ->
-            val isRetained = value != null && !value.isDiscarded() && !value.isReflectiveNameRead()
-            value == null || invocation(value) != null || isCallable && isRetained
+        val hasCallbackUse = result.getType(bindingContext).canCarryCallback() && terminals(result).any { value ->
+            value == null || !value.isDiscarded() && !value.isReflectiveNameRead()
         }
         return if (hasCallbackUse) ReceiverUse.READ_CALLBACK else ReceiverUse.READ
     }
@@ -109,13 +105,19 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
     fun invocation(expression: KtExpression): KtExpression? {
         val value = expression.wrappedValue()
         return when (val parent = value.parent) {
-            is KtCallExpression -> parent.takeIf { it.calleeExpression == value }
-            is KtQualifiedExpression -> parent.takeIf { qualified ->
-                val call = qualified.selectorExpression.getResolvedCall(bindingContext)
-                qualified.receiverExpression == value && qualified.selectorExpression is KtCallExpression &&
-                    (call?.functionValue() != null || call.reflectiveMember() in REFLECTIVE_READS)
+            is KtCallExpression -> {
+                parent.takeIf { it.calleeExpression == value }
             }
-            else -> null
+            is KtQualifiedExpression -> {
+                parent.takeIf { qualified ->
+                    val call = qualified.selectorExpression.getResolvedCall(bindingContext)
+                    qualified.receiverExpression == value && qualified.selectorExpression is KtCallExpression &&
+                        (call?.functionValue() != null || call.reflectiveMember() in REFLECTIVE_READS)
+                }
+            }
+            else -> {
+                null
+            }
         }
     }
 
@@ -136,22 +138,24 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
         while (pending.isNotEmpty() && seen.size < MAX_ALIASES) {
             val value = pending.removeLast().wrappedValue()
             if (!seen.add(value)) continue
-            val variable = value.immutableInitializerBinding()?.let { bindingContext[BindingContext.VARIABLE, it] }
-            if (variable == null) {
+            val binding = value.immutableInitializerBinding()
+            val variable = binding?.let { bindingContext[BindingContext.VARIABLE, it] }
+            if (binding == null || variable == null) {
                 yield(value)
             } else {
-                pending.addAll(readsOf(value.containingKtFile, variable.original))
+                pending.addAll(binding.readsOf(variable.original))
             }
         }
         if (pending.any { it.wrappedValue() !in seen }) yield(null)
     }
 
-    private fun readsOf(file: KtFile, variable: DeclarationDescriptor): List<KtNameReferenceExpression> =
-        references.getOrPut(file) {
-            file.collectDescendantsOfType<KtNameReferenceExpression>().mapNotNull { reference ->
-                reference.referencedVariable(bindingContext)?.run { original to reference }
-            }.groupBy({ it.first }, { it.second })
-        }[variable].orEmpty()
+    // A local is read only inside the block or expression that declares it.
+    private fun KtProperty.readsOf(variable: DeclarationDescriptor): List<KtNameReferenceExpression> {
+        val name = name
+        return parent.collectDescendantsOfType<KtNameReferenceExpression> { reference ->
+            reference.getReferencedName() == name && reference.referencedVariable(bindingContext)?.original == variable
+        }
+    }
 }
 
 private fun KtExpression.immutableInitializerBinding(): KtProperty? =
@@ -165,6 +169,13 @@ private fun ResolvedCall<*>?.reflectiveMember(): String? {
     return name.takeIf { it.startsWith("kotlin.reflect.") }?.substringAfterLast('.')
 }
 
+// A property outside the standard library with its own getter, e.g. `val (() -> Unit).fire get() = this()`, runs code
+// with the value as its receiver. An unresolved selector might too.
+private fun ResolvedCall<*>?.runsGetterCode(): Boolean {
+    val property = this?.resultingDescriptor as? PropertyDescriptor
+    return this == null || property != null && !callbackName.startsWith("kotlin.") && property.getter?.isDefault != true
+}
+
 private val REFLECTIVE_READS = setOf("call", "callBy", "get", "invoke")
 
 private const val MAX_ALIASES = 64
@@ -176,5 +187,6 @@ internal fun KtExpression.resultParts(): List<KtExpression> = when (this) {
     is KtTryExpression -> listOf(tryBlock) + catchClauses.mapNotNull { it.catchBody }
     is KtBinaryExpressionWithTypeRHS -> listOf(left)
     is KtBinaryExpression -> listOfNotNull(left, right).takeIf { operationToken == KtTokens.ELVIS }.orEmpty()
+    is KtPostfixExpression -> listOfNotNull(baseExpression).takeIf { operationToken == KtTokens.EXCLEXCL }.orEmpty()
     else -> emptyList()
 }
