@@ -1500,6 +1500,30 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
                 }
             """.trimIndent(),
             "LocalClassDefault" to "val token = run { class Local(val x: Int = publish()); Local().x }",
+            "SecondDefaultOmitted" to """
+                val token = run {
+                    fun helper(x: Int = 0, y: Int = publish()) = x + y
+                    helper(0)
+                }
+            """.trimIndent(),
+            "ReferencedDefault" to """
+                val token = run {
+                    fun helper(x: Int = publish()) = x
+                    val call: () -> Int = ::helper
+                    call()
+                }
+            """.trimIndent(),
+            "InheritedDefault" to """
+                val token = run {
+                    open class Base {
+                        open fun go(x: Int = publish()) = x
+                    }
+                    class Derived : Base() {
+                        override fun go(x: Int) = x
+                    }
+                    Derived().go()
+                }
+            """.trimIndent(),
             "StoredObject" to "val token = object { fun go() { writer = {} } }",
             "StoredListener" to "val token = object : Listener { override fun on() { writer = {} } }",
             "StoredSam" to "val token = Action { writer = {}; 1 }",
@@ -1513,6 +1537,18 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "StoredPair" to "val token = 1 to { writer = {} }",
             "PassiveSize" to "val token = listOf({ writer = {} }).size",
             "MemberPassiveSize" to "private val actions = listOf({ writer = {} }); val token = actions.size",
+            "PassedDefault" to """
+                val token = run {
+                    fun helper(x: Int = publish()) = x
+                    helper(0)
+                }
+            """.trimIndent(),
+            "NamedPassedDefault" to """
+                val token = run {
+                    fun helper(x: Int = publish()) = x
+                    helper(x = 0)
+                }
+            """.trimIndent(),
         )
         val fixtures = cases.entries.joinToString("\n") { (name, members) ->
             """
@@ -1534,7 +1570,7 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
         """.trimMargin()
         val fresh = setOf(
             "StoredObject", "StoredListener", "StoredSam", "UnusedLocalClass", "StoredLocalClass", "StoredPair",
-            "PassiveSize", "MemberPassiveSize",
+            "PassiveSize", "MemberPassiveSize", "PassedDefault", "NamedPassedDefault",
         )
         registrationParameters(code, "writer") shouldBe cases.keys.associate { name ->
             name.replaceFirstChar(Char::lowercase) to setOf("initial").takeIf { name in fresh }

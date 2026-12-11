@@ -276,21 +276,29 @@ internal class ReceiverExecution(
                     emptyList()
                 }
             }
-            return (scheduled + retained.flatMap(sources::containedFunctions)).flatMap { function ->
-                val receiver = bindingContext[BindingContext.FUNCTION, function]?.original
+            val called = resultingDescriptor.original
+            val defaults = omittedDefaults(root.containingFile).map { Entry(it, entry.owners - called) }
+            return defaults + (scheduled + retained.flatMap(sources::containedFunctions)).flatMap { function ->
+                val descriptor = bindingContext[BindingContext.FUNCTION, function]?.original
                 val isBound = scope != null && tracks(scope) && function.isScopeBody()
-                entriesFor(function, receiver.takeIf { isBound })
+                entriesFor(function, descriptor.takeIf { isBound }, withDefaults = descriptor != called)
             }
         }
 
         // Lambdas, local functions, and members of objects and local classes. Other members are effects.
-        // A call runs the defaults of the parameters it leaves out as well as the body.
-        private fun entriesFor(function: KtFunction, receiver: DeclarationDescriptor? = null): List<Entry> {
+        // The call that runs a function supplies the defaults it leaves out. Without that call, as for a reference or
+        // an escaped object, any default may run.
+        private fun entriesFor(
+            function: KtFunction,
+            receiver: DeclarationDescriptor? = null,
+            withDefaults: Boolean = true,
+        ): List<Entry> {
             val descriptor = bindingContext[BindingContext.FUNCTION, function]?.original
             val isInspectable = descriptor != null && DescriptorUtils.isLocal(descriptor) &&
                 function.containingFile == root.containingFile
             val owners = entry.owners - setOfNotNull(descriptor) + listOfNotNull(receiver)
-            val code = listOfNotNull(function.bodyExpression) + function.valueParameters.mapNotNull { it.defaultValue }
+            val defaults = function.valueParameters.mapNotNull { it.defaultValue }.takeIf { withDefaults }.orEmpty()
+            val code = listOfNotNull(function.bodyExpression) + defaults
             return code.takeIf { isInspectable }.orEmpty().map { Entry(it, owners) }
         }
 
