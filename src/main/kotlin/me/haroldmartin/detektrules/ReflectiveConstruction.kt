@@ -1,44 +1,58 @@
 package me.haroldmartin.detektrules
 
+import org.jetbrains.kotlin.builtins.isBuiltinFunctionalType
+import org.jetbrains.kotlin.descriptors.ClassDescriptor
+import org.jetbrains.kotlin.descriptors.VariableDescriptor
 import org.jetbrains.kotlin.psi.KtArrayAccessExpression
+import org.jetbrains.kotlin.psi.KtClass
+import org.jetbrains.kotlin.psi.KtClassLiteralExpression
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtFunction
+import org.jetbrains.kotlin.psi.KtLambdaExpression
+import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.resolve.BindingContext
+import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
+import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.synthetic.SyntheticJavaPropertyDescriptor
+import org.jetbrains.kotlin.types.expressions.DoubleColonLHS
 
 // A class token can be converted to a class, a collection of constructors, or a constructor handle. Only
 // invocation or escape of a carrier may run construction. Metadata and accessibility operations are passive.
 internal class ReflectiveConstruction(private val context: BindingContext, private val uses: ReceiverValueUses) {
     private sealed interface Use {
-        data class Carrier(val expression: KtExpression) : Use
-        data object Construction : Use
+        data class Carriers(val expressions: List<KtExpression>) : Use
+        data class Construction(val instance: KtExpression?) : Use
         data object Passive : Use
     }
 
+    fun mayConstruct(literal: KtExpression): Boolean = constructions(literal).isNotEmpty()
+
+    // The expressions that hold an instance reflection constructs from this token. Null stands for a construction
+    // whose instance is not visible here: a carrier escapes, an unknown call receives it, or the walk hits its bound.
     @Suppress("AvoidMutableCollections")
-    fun mayConstruct(literal: KtExpression): Boolean {
+    fun constructions(literal: KtExpression): Set<KtExpression?> = buildSet {
         val pending = ArrayDeque(listOf(literal))
         val visited = mutableSetOf<KtExpression>()
         while (pending.isNotEmpty() && visited.size < MAX_REFLECTION_CARRIERS) {
             val carrier = pending.removeLast()
             if (!visited.add(carrier)) continue
-            for (terminal in uses.terminals(carrier)) {
-                when (val use = useOf(terminal)) {
-                    is Use.Carrier -> pending.addLast(use.expression)
-                    Use.Construction -> return true
-                    Use.Passive -> Unit
-                }
-            }
+            val next = uses.terminals(carrier).map(::useOf).toList()
+            next.filterIsInstance<Use.Carriers>().flatMapTo(pending) { it.expressions }
+            next.filterIsInstance<Use.Construction>().mapTo(this) { it.instance }
         }
-        return pending.any { it !in visited }
+        if (pending.any { it !in visited }) add(null)
     }
 
     private fun useOf(value: KtExpression?): Use = when (val parent = value?.parent) {
         is KtArrayAccessExpression -> {
             val get = context[BindingContext.INDEXED_LVALUE_GET, parent]
             val isElementGet = get?.run { resultingDescriptor.matchesOrOverrides(ELEMENT_GETS) } == true
-            if (parent.arrayExpression == value && isElementGet) Use.Carrier(parent) else otherUse(value)
+            if (parent.arrayExpression == value && isElementGet) Use.Carriers(listOf(parent)) else otherUse(value)
         }
         is KtQualifiedExpression -> {
             if (parent.receiverExpression == value) selectorUse(parent) else otherUse(value)
@@ -48,18 +62,59 @@ internal class ReflectiveConstruction(private val context: BindingContext, priva
         }
     }
 
+    // A carrier's result carries the token on. A function argument of a carrier or an observation, such as the
+    // predicate of `first` or `count`, sees each element, so reads of its parameters carry them on too.
     private fun selectorUse(access: KtQualifiedExpression): Use {
-        val descriptor = access.selectorExpression.getResolvedCall(context)?.resultingDescriptor
+        val call = access.selectorExpression.getResolvedCall(context)
+        val descriptor = call?.resultingDescriptor
         val target = (descriptor as? SyntheticJavaPropertyDescriptor)?.getMethod ?: descriptor
+        val isCarrier = target?.matchesOrOverrides(REFLECTION_CARRIERS) == true
+        val isObservation = !isCarrier && target?.matchesOrOverrides(REFLECTION_OBSERVATIONS) == true
+        val reads = call?.takeIf { isCarrier || isObservation }?.elementReads()
         return when {
-            target?.matchesOrOverrides(REFLECTION_INVOCATIONS) == true -> Use.Construction
-            target?.matchesOrOverrides(REFLECTION_CARRIERS) == true -> Use.Carrier(access)
-            target?.matchesOrOverrides(REFLECTION_OBSERVATIONS) == true -> Use.Passive
-            else -> Use.Construction
+            target?.matchesOrOverrides(REFLECTION_INVOCATIONS) == true -> Use.Construction(access)
+            reads == null -> Use.Construction(null)
+            isCarrier -> Use.Carriers(listOf(access) + reads)
+            else -> Use.Carriers(reads)
         }
     }
 
-    private fun otherUse(value: KtExpression?): Use = if (uses.mayUse(value)) Use.Construction else Use.Passive
+    // Reads of the parameters of each function literal this call receives. Null when a function argument is not a
+    // literal, or destructures its parameter, so its use of the elements is not visible here.
+    private fun ResolvedCall<*>.elementReads(): List<KtExpression>? {
+        val functions = valueArguments.filterKeys { it.original.type.isBuiltinFunctionalType }.values
+            .flatMap { it.arguments }
+            .map { argument ->
+                when (val value = KtPsiUtil.deparenthesize(argument.getArgumentExpression())) {
+                    is KtLambdaExpression -> value.functionLiteral
+                    is KtNamedFunction -> value.takeIf { it.name == null }
+                    else -> null
+                }
+            }
+        val isVisible = functions.all { function ->
+            function != null && function.valueParameters.all { it.destructuringDeclaration == null }
+        }
+        return if (isVisible) functions.filterNotNull().flatMap(::parameterReads) else null
+    }
+
+    // An implicit `it` is among a literal's resolved value parameters.
+    private fun parameterReads(function: KtFunction): List<KtExpression> {
+        val parameters: Set<VariableDescriptor> =
+            context[BindingContext.FUNCTION, function]?.valueParameters.orEmpty().map { it.original }.toSet()
+        return function.bodyExpression?.collectDescendantsOfType<KtNameReferenceExpression> { reference ->
+            reference.referencedVariable(context)?.original in parameters
+        }.orEmpty()
+    }
+
+    private fun otherUse(value: KtExpression?): Use = if (uses.mayUse(value)) Use.Construction(null) else Use.Passive
+}
+
+// The local class a class literal such as `Local::class` names.
+internal fun KtClassLiteralExpression.localClass(context: BindingContext): KtClass? {
+    val lhs = receiverExpression?.let { context[BindingContext.DOUBLE_COLON_LHS, it] }
+    val descriptor = (lhs as? DoubleColonLHS.Type)?.run { type.constructor.declarationDescriptor } as? ClassDescriptor
+    val declaration = descriptor?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtClass
+    return declaration?.takeIf { it.isLocal }
 }
 
 private const val MAX_REFLECTION_CARRIERS = 64

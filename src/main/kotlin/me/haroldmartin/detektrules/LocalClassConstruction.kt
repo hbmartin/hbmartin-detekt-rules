@@ -2,7 +2,6 @@ package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.com.intellij.psi.PsiFile
 import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
-import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassLiteralExpression
 import org.jetbrains.kotlin.psi.KtElement
@@ -10,7 +9,6 @@ import org.jetbrains.kotlin.psi.KtSecondaryConstructor
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
-import org.jetbrains.kotlin.types.expressions.DoubleColonLHS
 
 // Code that constructing a local class of this file runs.
 internal class LocalClassConstruction(private val bindingContext: BindingContext, private val file: PsiFile) {
@@ -27,12 +25,9 @@ internal class LocalClassConstruction(private val bindingContext: BindingContext
 
     // Reflection can choose any overload. Its use tells us whether construction is possible at all.
     fun code(literal: KtClassLiteralExpression, reflection: ReflectiveConstruction): List<KtElement> {
-        val lhs = literal.receiverExpression?.let { bindingContext[BindingContext.DOUBLE_COLON_LHS, it] }
-        val type = (lhs as? DoubleColonLHS.Type)?.type
-        val descriptor = type?.run { constructor.declarationDescriptor } as? ClassDescriptor ?: return emptyList()
-        val declaration = DescriptorToSourceUtils.descriptorToDeclaration(descriptor) as? KtClass
-        val isLocal = declaration?.isLocal == true && declaration.containingFile == file
-        return if (isLocal && reflection.mayConstruct(literal)) {
+        val declaration = literal.localClass(bindingContext)?.takeIf { it.containingFile == file }
+        val descriptor = declaration?.let { bindingContext[BindingContext.CLASS, it] }
+        return if (descriptor != null && reflection.mayConstruct(literal)) {
             descriptor.constructors.flatMap(::code).distinct()
         } else {
             emptyList()

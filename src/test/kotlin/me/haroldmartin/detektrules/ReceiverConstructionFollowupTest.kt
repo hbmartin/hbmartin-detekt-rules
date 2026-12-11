@@ -158,6 +158,137 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `enters predicates that receive constructor handles`() {
+        val predicates = listOf("first", "firstOrNull", "last", "lastOrNull", "single", "singleOrNull", "count")
+        val invoking = predicates.associate { predicate ->
+            "Kotlin${predicate.replaceFirstChar(Char::uppercaseChar)}" to """
+                Local::class.constructors.$predicate {
+                    it.call()
+                    true
+                }
+            """
+        }
+        val snippets = invoking + linkedMapOf(
+            "JavaCount" to """
+                Local::class.java.declaredConstructors.count { it.newInstance() != null }
+            """,
+            "NamedParameter" to """
+                Local::class.constructors.firstOrNull { handle ->
+                    handle.call() != null
+                }
+            """,
+            "AnonymousFunction" to """
+                Local::class.constructors.firstOrNull(fun(handle: KFunction<Local>) = handle.call() != null)
+            """,
+            "OpaquePredicate" to """
+                Local::class.constructors.firstOrNull(chooser)
+            """,
+            "PassivePredicates" to """
+                Local::class.constructors.firstOrNull { it.parameters.isEmpty() }
+                Local::class.constructors.firstOrNull(fun(handle: KFunction<Local>) = handle.parameters.isEmpty())
+                Local::class.java.declaredConstructors.count { it.parameterCount == 0 }
+            """,
+        )
+        val cases = registries(
+            snippets.mapValues { (_, snippet) -> "class Local { init { publish() } }\n${snippet.trimIndent()}" },
+        )
+        val code = """
+            |import kotlin.reflect.KFunction
+            |
+            |var escaped: Any? = null
+            |var chooser: (KFunction<*>) -> Boolean = { it.call() != null }
+            |$cases
+        """.trimMargin()
+        registrationParameters(code) shouldBe predicates.associate { predicate ->
+            "checkKotlin${predicate.replaceFirstChar(Char::uppercaseChar)}" to null
+        } + mapOf(
+            "checkJavaCount" to null,
+            "checkNamedParameter" to null,
+            "checkAnonymousFunction" to null,
+            "checkOpaquePredicate" to null,
+            "checkPassivePredicates" to setOf("initial"),
+        )
+    }
+
+    @Test
+    fun `runs member delegate providers when reflection constructs a local class`() {
+        val snippets = linkedMapOf(
+            "Direct" to """
+                class Local { val v by 1 }
+                Local()
+            """,
+            "Reflective" to """
+                class Local { val v by 1 }
+                Local::class.createInstance()
+            """,
+            "Inherited" to """
+                open class Base { val v by 1 }
+                class Local : Base()
+                Local::class.createInstance()
+            """,
+            "Passive" to """
+                class Local { val v by 1 }
+                Local::class.simpleName
+            """,
+        )
+        val cases = registries(snippets) { name ->
+            """
+            operator fun Int.provideDelegate(thisRef: Any?, property: KProperty<*>): ReadOnlyProperty<Any?, Int> {
+                escaped = this@$name
+                return ReadOnlyProperty { _, _ -> 0 }
+            }
+            """.trimIndent()
+        }
+        val code = """
+            |import kotlin.properties.ReadOnlyProperty
+            |import kotlin.reflect.KProperty
+            |import kotlin.reflect.full.createInstance
+            |
+            |var escaped: Any? = null
+            |$cases
+        """.trimMargin()
+        registrationParameters(code) shouldBe mapOf(
+            "checkDirect" to null,
+            "checkReflective" to null,
+            "checkInherited" to null,
+            "checkPassive" to setOf("initial"),
+        )
+    }
+
+    @Test
+    fun `runs delegate accessors only when a reflectively built instance escapes`() {
+        val snippets = linkedMapOf(
+            "KeptDirect" to "Local()",
+            "EscapingDirect" to "save(Local())",
+            "KeptReflective" to "Local::class.createInstance()",
+            "EscapingReflective" to "save(Local::class.createInstance())",
+        ).mapValues { (_, construction) -> "class Local { val v by Holder() }\n$construction" }
+        val cases = registries(snippets) { name ->
+            """
+            operator fun Holder.getValue(thisRef: Any?, property: KProperty<*>): Int {
+                escaped = this@$name
+                return 0
+            }
+            """.trimIndent()
+        }
+        val code = """
+            |import kotlin.reflect.KProperty
+            |import kotlin.reflect.full.createInstance
+            |
+            |var escaped: Any? = null
+            |fun save(value: Any) { escaped = value }
+            |class Holder
+            |$cases
+        """.trimMargin()
+        registrationParameters(code) shouldBe mapOf(
+            "checkKeptDirect" to setOf("initial"),
+            "checkEscapingDirect" to null,
+            "checkKeptReflective" to setOf("initial"),
+            "checkEscapingReflective" to null,
+        )
+    }
+
+    @Test
     fun `scans wide delegation sites without spending an entry on each argument`() {
         findingsAfterConstruction(delegation(61)) shouldBe listOf("beforePublication")
         findingsAfterConstruction(delegation(62)) shouldBe listOf("beforePublication")
@@ -206,9 +337,13 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         }
     }
 
-    private fun registry(name: String, body: String): String = """
+    private fun registries(snippets: Map<String, String>, members: (String) -> String = { "" }): String =
+        snippets.entries.joinToString("\n") { (name, snippet) -> registry(name, snippet.trimIndent(), members(name)) }
+
+    private fun registry(name: String, body: String, members: String = ""): String = """
         |class $name(var writer: (Int) -> Unit = { initial -> println(initial) }) {
         |    fun publish(): Int { escaped = this; return 1 }
+        |    $members
         |    val token = run {
         |        $body
         |        0
