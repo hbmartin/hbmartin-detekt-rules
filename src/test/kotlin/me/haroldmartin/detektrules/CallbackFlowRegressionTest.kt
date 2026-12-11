@@ -904,6 +904,20 @@ internal class CallbackFlowRegressionTest(private val env: KotlinCoreEnvironment
     }
 
     @Test
+    fun `escapes lambdas unwrapped from a result`() {
+        val code = """
+        class Registry<T>(var handler: T? = null)
+        fun keep(action: () -> Unit) = action
+        fun unwrapped() = Registry<(MutableList<Int>) -> Unit>().apply {
+            var cb: (MutableList<Int>) -> Unit = { initialResult: MutableList<Int> -> initialResult.clear() }
+            keep(Result.success({ handler = cb }).getOrThrow())
+            cb = { laterResult: MutableList<Int> -> laterResult.clear() }
+        }
+        """
+        names(code) shouldBe listOf("initialResult", "laterResult")
+    }
+
+    @Test
     fun `escapes object literal methods`() {
         val code = """
         interface Action { fun perform() }

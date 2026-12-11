@@ -239,7 +239,10 @@ internal class ReceiverExecution(
             return candidates.takeIf { isOwnOrLocal && it.isNotEmpty() }
         }
 
+        // Other analyses treat Result.success as an unknown call that may keep its argument anywhere. Here it only
+        // wraps the value, and ReceiverClosureFlow enters the value where the Result is unwrapped.
         private fun ResolvedCall<*>.entriesAt(site: KtElement): List<Entry> {
+            if (callbackName == RESULT_SUCCESS) return emptyList()
             val scope = scopeReceiver()
             val scheduled = sources.schedule(this, site).invokedBodies()
             val retained = when {

@@ -883,7 +883,7 @@ internal fun ResolvedCall<*>.arguments(): List<KtExpression> =
 internal const val SEQUENCE = "kotlin.sequences.Sequence"
 private const val REPEAT = "kotlin.repeat"
 internal val PACKAGING_CALLS = ELEMENT_CONTAINER_FACTORIES + TUPLE_CONSTRUCTORS + MAP_FACTORIES +
-    setOf("kotlin.lazyOf", "kotlin.to", "kotlin.Result.Companion.success")
+    setOf("kotlin.lazyOf", "kotlin.to")
 internal val DEFERRED_CALLS = setOf("kotlin.lazy", "kotlin.sequences.asIterable", "kotlin.sequences.iterator")
 private val SYNCHRONOUS_CALLS = setOf(
     "kotlin.Array.<init>", "kotlin.also", "kotlin.apply", "kotlin.let", REPEAT, "kotlin.run",
