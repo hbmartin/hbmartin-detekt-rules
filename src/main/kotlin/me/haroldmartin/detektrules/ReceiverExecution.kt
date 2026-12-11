@@ -10,6 +10,7 @@ import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtClass
+import org.jetbrains.kotlin.psi.KtClassLiteralExpression
 import org.jetbrains.kotlin.psi.KtConstructor
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtElement
@@ -49,10 +50,10 @@ internal class ReceiverExecution(
     private val uses: ReceiverValueUses = ReceiverValueUses(bindingContext),
     private val unreadPrivateInitializer: KtExpression? = null,
 ) {
-    private data class Entry(val body: KtExpression, val owners: Set<DeclarationDescriptor>)
+    private data class Entry(val body: KtElement, val owners: Set<DeclarationDescriptor>)
 
     @Suppress("AvoidMutableCollections")
-    private val elements = mutableMapOf<KtExpression, List<KtElement>>()
+    private val elements = mutableMapOf<KtElement, List<KtElement>>()
 
     @Suppress("AvoidMutableCollections")
     private val stored = mutableMapOf<KtProperty, List<KtDeclaration>>()
@@ -63,6 +64,7 @@ internal class ReceiverExecution(
     private val schedules = CallbackSchedules<KtFunction>()
     private val flow = ReceiverClosureFlow(bindingContext, uses)
     private val construction = LocalClassConstruction(bindingContext, root.containingFile)
+    private val reflection = ReflectiveConstruction(bindingContext, uses)
 
     @Suppress("AvoidMutableCollections")
     private val entries by lazy(LazyThreadSafetyMode.NONE) {
@@ -87,19 +89,19 @@ internal class ReceiverExecution(
 
     // Code a body runs where it is written. Functions run when called, and a local class's initialization runs when
     // an instance is constructed, so both are entered from their call sites. Object literals run in place.
-    private fun KtExpression.executionElements(): List<KtElement> = elements.getOrPut(this) {
+    private fun KtElement.executionElements(): List<KtElement> = elements.getOrPut(this) {
         listOf(this) + collectDescendantsOfType<KtElement> { element ->
             element.parents.takeWhile { it != this }.none { it is KtFunction || it is KtClass }
         }
     }
 
-    // Function values that a site creates or reads: a lambda, an anonymous function, a reference to a local function,
-    // an object's exposed methods, or what another own member's initializer stored.
-    private fun KtElement.functionValues(
-        owners: Set<DeclarationDescriptor>,
-    ): List<Pair<KtExpression, List<KtDeclaration>>> {
-        val kept = storedRead(owners)?.let { (read, member) -> read to storedFunctions(member) }
-        return localFunctionValues() + listOfNotNull(kept)
+    // Resolve retained member contents only when the read can run them. Passive aliases are common in class
+    // initializers and would otherwise walk the same prefixes independently for each property.
+    private fun KtElement.activeFunctionValues(owners: Set<DeclarationDescriptor>): List<KtDeclaration> {
+        val local = localFunctionValues().filter { (value, _) -> flow.reach(value, root) == ClosureReach.ACTIVE }
+        val stored = storedRead(owners)?.takeIf { (read, _) -> flow.reach(read, root) == ClosureReach.ACTIVE }
+        return local.flatMap { (_, functions) -> functions } + stored?.let { (_, member) -> storedFunctions(member) }
+            .orEmpty()
     }
 
     // Function values that a site creates itself, without reading another member. A local class constructor
@@ -154,7 +156,7 @@ internal class ReceiverExecution(
     // The function values a member keeps from its initializer, through the members that initializer keeps in turn.
     // The worklist expands each member once and follows only reads an initializer keeps as its value.
     @Suppress("AvoidMutableCollections")
-    private fun storedFunctions(member: KtProperty): List<KtDeclaration> = stored.getOrPut(member) {
+    internal fun storedFunctions(member: KtProperty): List<KtDeclaration> = stored.getOrPut(member) {
         val visited = mutableSetOf<KtProperty>()
         val pending = ArrayDeque(listOf(member))
         buildList {
@@ -203,9 +205,8 @@ internal class ReceiverExecution(
         // flow shows it is dropped, kept only as the stored value, or packaged by a dormant call. This gives up only
         // the precision of a schedule that proves a consumed container never runs, such as an empty sequence.
         private fun unmodeledEntries(): List<Entry> = sites.asSequence()
-            .flatMap { it.functionValues(entry.owners) }
-            .filter { (value, _) -> flow.reach(value, root) == ClosureReach.ACTIVE }
-            .flatMap { (_, functions) -> functions.flatMap { entriesFor(it) } }
+            .flatMap { it.activeFunctionValues(entry.owners) }
+            .flatMap { entriesFor(it) }
             .toList()
 
         private fun modeledEntries(): List<Entry> = sites.flatMap { site ->
@@ -228,6 +229,9 @@ internal class ReceiverExecution(
                 }
                 is KtNameReferenceExpression -> {
                     site.forcedLazySupplier()?.let(sources::functions).orEmpty().flatMap(::entriesFor)
+                }
+                is KtClassLiteralExpression -> {
+                    construction.code(site, reflection).map { Entry(it, entry.owners) }
                 }
                 is KtSuperTypeCallEntry -> {
                     val constructed = site.getResolvedCall(bindingContext)?.let(construction::code).orEmpty()
@@ -287,13 +291,19 @@ internal class ReceiverExecution(
                     emptyList()
                 }
             }
-            val called = resultingDescriptor.original
-            val defaults = omittedDefaults(root.containingFile).map { Entry(it, entry.owners - called) }
+            val called = calledFunction()
+            val defaults = if (resultingDescriptor is ClassConstructorDescriptor) {
+                emptyList()
+            } else {
+                omittedDefaults(root.containingFile).map { Entry(it.expression, entry.owners - it.owner) }
+            }
             val constructed = construction.code(this).map { Entry(it, entry.owners) }
-            val bodies = (scheduled + retained.flatMap(sources::containedFunctions)).flatMap { function ->
+            val calls = scheduled.map { it to (it != called) } +
+                retained.flatMap(sources::containedFunctions).map { it to true }
+            val bodies = calls.flatMap { (function, withDefaults) ->
                 val descriptor = bindingContext[BindingContext.FUNCTION, function]?.original
                 val isBound = scope != null && tracks(scope) && function.isScopeBody()
-                entriesFor(function, descriptor.takeIf { isBound }, withDefaults = descriptor != called)
+                entriesFor(function, descriptor.takeIf { isBound }, withDefaults = withDefaults)
             }
             return defaults + constructed + bodies
         }
@@ -325,10 +335,11 @@ internal class ReceiverExecution(
             val descriptor = bindingContext[BindingContext.FUNCTION, function]?.original
             val isInspectable = descriptor != null && DescriptorUtils.isLocal(descriptor) &&
                 function.containingFile == root.containingFile
-            val owners = entry.owners - setOfNotNull(descriptor) + listOfNotNull(receiver)
-            val defaults = function.valueParameters.mapNotNull { it.defaultValue }.takeIf { withDefaults }.orEmpty()
-            val code = listOfNotNull(function.bodyExpression) + defaults
-            return code.takeIf { isInspectable }.orEmpty().map { Entry(it, owners) }
+            if (!isInspectable) return emptyList()
+            val owners = entry.owners - descriptor + listOfNotNull(receiver)
+            val defaults = descriptor.takeIf { withDefaults }?.localDefaults(root.containingFile).orEmpty()
+            return listOfNotNull(function.bodyExpression?.let { Entry(it, owners) }) +
+                defaults.map { Entry(it.expression, owners - it.owner) }
         }
 
         private fun KtFunction.isScopeBody(): Boolean = this !is KtNamedFunction || name == null

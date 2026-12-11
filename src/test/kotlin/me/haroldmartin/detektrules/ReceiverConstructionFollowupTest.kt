@@ -1,0 +1,276 @@
+package me.haroldmartin.detektrules
+
+import io.github.detekt.test.utils.compileContentForTest
+import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
+import io.gitlab.arturbosch.detekt.test.TestConfig
+import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
+import io.gitlab.arturbosch.detekt.test.getContextForPaths
+import io.kotest.matchers.shouldBe
+import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
+import org.jetbrains.kotlin.config.languageVersionSettings
+import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtClass
+import org.jetbrains.kotlin.psi.KtFile
+import org.jetbrains.kotlin.psi.KtLambdaExpression
+import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtParameter
+import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
+import org.jetbrains.kotlin.resolve.BindingContext
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
+import org.junit.jupiter.api.Test
+import java.time.Duration
+
+@KotlinCoreEnvironmentTest
+internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvironment) {
+    @Test
+    fun `inspects inherited defaults independently of supertype order and call form`() {
+        val fixtures = linkedMapOf(
+            "InterfaceFirst" to """
+                class Derived : Required, Base() { override fun go(x: Int) = x }
+                Derived().go()
+            """,
+            "ClassFirst" to """
+                class Derived : Base(), Required { override fun go(x: Int) = x }
+                Derived().go()
+            """,
+            "Supplied" to """
+                class Derived : Base()
+                Derived().go(x = 0)
+            """,
+            "Omitted" to """
+                class Derived : Base()
+                Derived().go()
+            """,
+            "Adapted" to """
+                class Derived : Base() { override fun go(x: Int) = x }
+                val action: () -> Int = Derived()::go
+                action()
+            """,
+        )
+        val cases = fixtures.entries.joinToString("\n") { (name, body) ->
+            registry(
+                name,
+                """
+                open class Base { open fun go(x: Int = publish()) = x }
+                ${body.trimIndent()}
+                """.trimIndent(),
+            )
+        }
+        val code = "interface Required { fun go(x: Int): Int }\nvar escaped: Any? = null\n$cases"
+        registrationParameters(code) shouldBe mapOf(
+            "checkInterfaceFirst" to null,
+            "checkClassFirst" to null,
+            "checkSupplied" to setOf("initial"),
+            "checkOmitted" to null,
+            "checkAdapted" to null,
+        )
+    }
+
+    @Test
+    fun `checks Java and Kotlin constructor handles when used and keeps metadata passive`() {
+        val snippets = linkedMapOf(
+            "KotlinCall" to """
+                val type = Local::class
+                val candidates = type.constructors
+                val constructor = candidates.single()
+                constructor.isAccessible = true
+                constructor.call(this@KotlinCall.apply {})
+            """,
+            "KotlinCallBy" to """
+                Local::class.primaryConstructor?.callBy(emptyMap())
+            """,
+            "KotlinFactory" to """
+                Local::class.createInstance()
+            """,
+            "JavaArray" to """
+                val candidates = Local::class.java.declaredConstructors
+                val constructor = candidates[0]
+                constructor.isAccessible = true
+                constructor.newInstance(this@JavaArray.apply {})
+            """,
+            "EscapingHandle" to """
+                save(Local::class.constructors.single())
+            """,
+            "KotlinPassive" to """
+                val type = Local::class
+                val constructors = type.constructors
+                val constructor = constructors.single()
+                constructor.isAccessible = true
+                val name = constructor.name
+                val primary = type.primaryConstructor
+                val count = constructors.size
+                type.simpleName
+            """,
+            "JavaPassive" to """
+                val type = Local::class.java
+                val constructor = type.getDeclaredConstructor(JavaPassive::class.java)
+                constructor.isAccessible = true
+                constructor.parameterCount
+                val candidates = type.declaredConstructors
+                val first = candidates[0]
+                first.parameterCount
+                type.name
+            """,
+        )
+        val cases = snippets.entries.joinToString("\n") { (name, snippet) ->
+            registry(name, "class Local { init { publish() } }\n${snippet.trimIndent()}")
+        }
+        val code = """
+            import kotlin.reflect.full.createInstance
+            import kotlin.reflect.full.primaryConstructor
+            import kotlin.reflect.jvm.isAccessible
+
+            var escaped: Any? = null
+            fun save(value: Any) { escaped = value }
+            $cases
+        """.trimIndent()
+        registrationParameters(code) shouldBe mapOf(
+            "checkKotlinCall" to null,
+            "checkKotlinCallBy" to null,
+            "checkKotlinFactory" to null,
+            "checkJavaArray" to null,
+            "checkEscapingHandle" to null,
+            "checkKotlinPassive" to setOf("initial"),
+            "checkJavaPassive" to setOf("initial"),
+        )
+    }
+
+    @Test
+    fun `keeps callbacks published during reflective construction`() {
+        findingsAfterConstruction(
+            """
+            class Local { init { publish() } }
+            val constructor = Local::class.java.getDeclaredConstructor(Registry::class.java)
+            constructor.isAccessible = true
+            constructor.newInstance(this@Registry.apply {})
+            """.trimIndent(),
+        ) shouldBe listOf("beforePublication", "ranBeforeClear")
+        findingsAfterConstruction(
+            """
+            class Local { init { publish() } }
+            val constructor = Local::class.constructors.single()
+            constructor.isAccessible = true
+            constructor.call(this@Registry.apply {})
+            """.trimIndent(),
+        ) shouldBe listOf("beforePublication", "ranBeforeClear")
+    }
+
+    @Test
+    fun `scans wide delegation sites without spending an entry on each argument`() {
+        findingsAfterConstruction(delegation(61)) shouldBe listOf("beforePublication")
+        findingsAfterConstruction(delegation(62)) shouldBe listOf("beforePublication")
+        findingsAfterConstruction(delegation(62, finalArgument = "publish()")) shouldBe
+            listOf("beforePublication", "ranBeforeClear")
+    }
+
+    @Test
+    fun `skips stored value expansion at passive scalar aliases`() {
+        val chain = (1..4_000).joinToString("\n") { "private val b$it: Int = b${it - 1}" }
+        val code = """
+            |class Chained(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+            |    private val b0 = 1
+            |$chain
+            |    val token = b4000
+            |}
+            |fun chained() = Chained().apply { writer(0) }
+        """.trimMargin()
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        assertTimeoutPreemptively(Duration.ofSeconds(10)) {
+            registrationParameters(file, context) shouldBe mapOf("chained" to setOf("initial"))
+        }
+    }
+
+    @Test
+    fun `finds the callback at the end of a long retained alias chain`() {
+        val chain = (1..4_000).joinToString("\n") { "private val b$it: () -> Int = b${it - 1}" }
+        val code = """
+            |class Chained {
+            |    private val b0: () -> Int = { 1 }
+            |$chain
+            |}
+        """.trimMargin()
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        val owner = file.declarations.filterIsInstance<KtClass>().single()
+        val descriptor = checkNotNull(context[BindingContext.CLASS, owner])
+        val properties = owner.declarations.filterIsInstance<KtProperty>()
+        val first = properties.single { it.name == "b0" }
+        val last = properties.single { it.name == "b4000" }
+        val literal = (first.initializer as? KtLambdaExpression)?.functionLiteral
+        val scanner = ReceiverExecution(context, checkNotNull(last.initializer), setOf(descriptor.original))
+        assertTimeoutPreemptively(Duration.ofSeconds(10)) {
+            scanner.storedFunctions(last) shouldBe listOf(checkNotNull(literal))
+        }
+    }
+
+    private fun registry(name: String, body: String): String = """
+        |class $name(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+        |    fun publish(): Int { escaped = this; return 1 }
+        |    val token = run {
+        |        $body
+        |        0
+        |    }
+        |}
+        |fun check$name() = $name().apply { writer(0) }
+    """.trimMargin()
+
+    private fun delegation(size: Int, finalArgument: String = "0"): String {
+        val parameters = (1..size).joinToString(", ") { "x$it: Int" }
+        val arguments = (1..size).joinToString(", ") { if (it == size) finalArgument else "0" }
+        return """
+            class Local($parameters) { constructor() : this($arguments) }
+            Local()
+        """.trimIndent()
+    }
+
+    private fun findingsAfterConstruction(body: String): List<String?> {
+        val code = """
+            |import kotlin.reflect.jvm.isAccessible
+            |
+            |object Published {
+            |    var runWriter: (() -> Unit)? = null
+            |    fun read() { runWriter?.invoke() }
+            |}
+            |class Registry<T>(var handler: T? = null, var writer: (() -> Unit)? = null, var reader: (() -> Unit)? = null) {
+            |    fun publish(): Int { Published.runWriter = { writer?.invoke() }; return 1 }
+            |    val token = run {
+            |        $body
+            |        0
+            |    }
+            |}
+            |fun check() = Registry<(MutableList<Int>) -> Unit>().apply {
+            |    var cb: (MutableList<Int>) -> Unit = { beforePublication: MutableList<Int> -> beforePublication.clear() }
+            |    writer = { cb = { ranBeforeClear: MutableList<Int> -> ranBeforeClear.clear() } }
+            |    Published.read()
+            |    writer = null
+            |    reader = { handler = cb }
+            |}
+        """.trimMargin()
+        return AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
+            .compileAndLintWithContext(env, code)
+            .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }
+    }
+
+    private fun registrationParameters(code: String): Map<String, Set<String>?> {
+        val file = compileContentForTest(code)
+        return registrationParameters(file, env.getContextForPaths(listOf(file)))
+    }
+
+    private fun registrationParameters(file: KtFile, context: BindingContext): Map<String, Set<String>?> {
+        val flow = LocalControlFlow(context, env.configuration.languageVersionSettings)
+        return file.declarations.filterIsInstance<KtNamedFunction>().mapNotNull { function ->
+            val call = function.collectDescendantsOfType<KtCallExpression>()
+                .singleOrNull { it.calleeExpression?.text == "writer" }
+            val read = call?.calleeExpression as? KtNameReferenceExpression
+            read?.let {
+                val parameters = flow.registrationRead(it)?.values?.flatMap { value ->
+                    value.collectDescendantsOfType<KtParameter>().mapNotNull { parameter -> parameter.name }
+                }?.toSet()
+                checkNotNull(function.name) to parameters
+            }
+        }.toMap()
+    }
+}

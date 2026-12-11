@@ -2,64 +2,75 @@ package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.com.intellij.psi.PsiFile
 import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
+import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.psi.KtClass
-import org.jetbrains.kotlin.psi.KtConstructor
-import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtClassLiteralExpression
+import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtSecondaryConstructor
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
+import org.jetbrains.kotlin.types.expressions.DoubleColonLHS
 
-// The code that constructing a local class of this file runs. The class itself stands for its property initializers,
-// init blocks and supertype list. The chosen constructor adds the defaults it leaves out, its delegation and its body.
+// Code that constructing a local class of this file runs.
 internal class LocalClassConstruction(private val bindingContext: BindingContext, private val file: PsiFile) {
-    // Code that constructing through this call runs. Empty unless the call constructs a local class of this file.
-    fun code(call: ResolvedCall<*>): List<KtExpression> {
+    private data class Invocation(val constructor: ClassConstructorDescriptor, val defaults: List<LocalDefault>)
+
+    fun code(call: ResolvedCall<*>): List<KtElement> {
         val constructor = call.resultingDescriptor.original as? ClassConstructorDescriptor
-        return constructor?.let { code(it, call.omittedDefaults(file), depth = 0) }.orEmpty()
+        return constructor?.let { code(it, call.omittedDefaults(file)) }.orEmpty()
     }
 
-    // A reference can construct without any of the arguments that have defaults, so all of them may run.
-    fun code(constructor: ClassConstructorDescriptor): List<KtExpression> {
-        val declaration = DescriptorToSourceUtils.descriptorToDeclaration(constructor.original) as? KtConstructor<*>
-        val defaults = declaration?.valueParameters.orEmpty().mapNotNull { it.defaultValue }
-        return code(constructor.original, defaults, depth = 0)
+    // An unknown caller of a constructor reference may omit any argument with a default.
+    fun code(constructor: ClassConstructorDescriptor): List<KtElement> =
+        code(constructor.original, constructor.localDefaults(file))
+
+    // Reflection can choose any overload. Its use tells us whether construction is possible at all.
+    fun code(literal: KtClassLiteralExpression, reflection: ReflectiveConstruction): List<KtElement> {
+        val lhs = literal.receiverExpression?.let { bindingContext[BindingContext.DOUBLE_COLON_LHS, it] }
+        val type = (lhs as? DoubleColonLHS.Type)?.type
+        val descriptor = type?.run { constructor.declarationDescriptor } as? ClassDescriptor ?: return emptyList()
+        val declaration = DescriptorToSourceUtils.descriptorToDeclaration(descriptor) as? KtClass
+        val isLocal = declaration?.isLocal == true && declaration.containingFile == file
+        return if (isLocal && reflection.mayConstruct(literal)) {
+            descriptor.constructors.flatMap(::code).distinct()
+        } else {
+            emptyList()
+        }
     }
 
-    // Whether this constructor builds a local class declared in this file.
     fun isLocal(constructor: ClassConstructorDescriptor): Boolean = localClass(constructor) != null
 
     private fun localClass(constructor: ClassConstructorDescriptor): KtClass? =
         (DescriptorToSourceUtils.descriptorToDeclaration(constructor.constructedClass) as? KtClass)
             ?.takeIf { it.isLocal && it.containingFile == file }
 
-    // A secondary constructor runs its delegation's arguments and target before its own body.
-    private fun code(
-        constructor: ClassConstructorDescriptor,
-        defaults: List<KtExpression>,
-        depth: Int,
-    ): List<KtExpression> {
-        val declaration = localClass(constructor)
-        val secondary = DescriptorToSourceUtils.descriptorToDeclaration(constructor) as? KtSecondaryConstructor
-        val delegation = secondary?.run {
-            val arguments = getDelegationCall().valueArguments.mapNotNull { it.getArgumentExpression() }
-            arguments + delegatedCode(constructor, depth) + listOfNotNull(bodyExpression)
-        }
-        val code = listOfNotNull(declaration) + defaults + delegation.orEmpty()
-        return code.takeIf { declaration != null }.orEmpty().distinct()
-    }
+    // The class stands for its property initializers, init blocks and supertype list. Enter a secondary
+    // constructor's arguments as one site, and follow its explicit or implicit delegation separately.
+    @Suppress("AvoidMutableCollections")
+    private fun code(constructor: ClassConstructorDescriptor, defaults: List<LocalDefault>): List<KtElement> =
+        buildSet {
+            val visited = mutableSetOf<ClassConstructorDescriptor>()
+            val pending = ArrayDeque(listOf(Invocation(constructor, defaults)))
+            while (pending.isNotEmpty()) {
+                val (current, currentDefaults) = pending.removeLast()
+                val declaration = localClass(current)
+                if (declaration == null || !visited.add(current)) continue
+                add(declaration)
+                currentDefaults.mapTo(this) { it.expression }
+                val secondary = DescriptorToSourceUtils.descriptorToDeclaration(current) as? KtSecondaryConstructor
+                if (secondary != null) {
+                    val site = secondary.getDelegationCall()
+                    if (site.valueArguments.isNotEmpty()) add(site)
+                    secondary.bodyExpression?.let(::add)
+                    delegation(current)?.let(pending::addLast)
+                }
+            }
+        }.toList()
 
-    // The constructor a secondary constructor delegates to, explicitly or implicitly, with the defaults it leaves out.
-    private fun delegatedCode(constructor: ClassConstructorDescriptor, depth: Int): List<KtExpression> {
-        val delegation = bindingContext[BindingContext.CONSTRUCTOR_RESOLVED_DELEGATION_CALL, constructor]
-            ?.takeIf { depth < MAX_DELEGATIONS }
-        val target = delegation?.run { resultingDescriptor.original } as? ClassConstructorDescriptor
-        return if (delegation == null || target == null) {
-            emptyList()
-        } else {
-            code(target, delegation.omittedDefaults(file), depth + 1)
-        }
+    private fun delegation(constructor: ClassConstructorDescriptor): Invocation? {
+        val call = bindingContext[BindingContext.CONSTRUCTOR_RESOLVED_DELEGATION_CALL, constructor] ?: return null
+        val target = call.resultingDescriptor.original as? ClassConstructorDescriptor
+        return target?.let { Invocation(it, call.omittedDefaults(file)) }
     }
 }
-
-private const val MAX_DELEGATIONS = 64
