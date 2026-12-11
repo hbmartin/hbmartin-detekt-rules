@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtConstructor
+import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtForExpression
@@ -24,6 +25,7 @@ import org.jetbrains.kotlin.psi.KtPostfixExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.KtSuperTypeCallEntry
 import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.parents
@@ -53,13 +55,14 @@ internal class ReceiverExecution(
     private val elements = mutableMapOf<KtExpression, List<KtElement>>()
 
     @Suppress("AvoidMutableCollections")
-    private val stored = mutableMapOf<KtProperty, List<KtFunction>>()
+    private val stored = mutableMapOf<KtProperty, List<KtDeclaration>>()
 
     @Suppress("AvoidMutableCollections")
     private val localWrites = mutableMapOf<KtElement, Map<DeclarationDescriptor, List<KtExpression>>>()
 
     private val schedules = CallbackSchedules<KtFunction>()
     private val flow = ReceiverClosureFlow(bindingContext, uses)
+    private val construction = LocalClassConstruction(bindingContext, root.containingFile)
 
     @Suppress("AvoidMutableCollections")
     private val entries by lazy(LazyThreadSafetyMode.NONE) {
@@ -82,11 +85,11 @@ internal class ReceiverExecution(
         return entries?.any { Scan(it).hasEffect() } != false
     }
 
-    // A local class's constructors run with its initializers, so their parameter defaults and bodies are scanned in
-    // place like its property initializers and init blocks.
+    // Code a body runs where it is written. Functions run when called, and a local class's initialization runs when
+    // an instance is constructed, so both are entered from their call sites. Object literals run in place.
     private fun KtExpression.executionElements(): List<KtElement> = elements.getOrPut(this) {
         listOf(this) + collectDescendantsOfType<KtElement> { element ->
-            element.parents.takeWhile { it != this }.all { it !is KtFunction || it is KtConstructor<*> }
+            element.parents.takeWhile { it != this }.none { it is KtFunction || it is KtClass }
         }
     }
 
@@ -94,13 +97,14 @@ internal class ReceiverExecution(
     // an object's exposed methods, or what another own member's initializer stored.
     private fun KtElement.functionValues(
         owners: Set<DeclarationDescriptor>,
-    ): List<Pair<KtExpression, List<KtFunction>>> {
+    ): List<Pair<KtExpression, List<KtDeclaration>>> {
         val kept = storedRead(owners)?.let { (read, member) -> read to storedFunctions(member) }
         return localFunctionValues() + listOfNotNull(kept)
     }
 
-    // Function values that a site creates itself, without reading another member.
-    private fun KtElement.localFunctionValues(): List<Pair<KtExpression, List<KtFunction>>> = when (this) {
+    // Function values that a site creates itself, without reading another member. A local class constructor
+    // reference stands for the constructor, or for the class when the constructor is implicit.
+    private fun KtElement.localFunctionValues(): List<Pair<KtExpression, List<KtDeclaration>>> = when (this) {
         is KtFunctionLiteral -> {
             listOf(valueExpression to listOf(this))
         }
@@ -114,8 +118,11 @@ internal class ReceiverExecution(
             listOfNotNull(localInstanceMethods()?.let { this to it })
         }
         is KtCallableReferenceExpression -> {
-            val local = callableReference.getResolvedCall(bindingContext)?.calledFunction()?.takeIf { it.isLocal }
-            listOfNotNull(local?.let { this to listOf(it) })
+            val call = callableReference.getResolvedCall(bindingContext)
+            val local = call?.calledFunction()?.takeIf { it.isLocal }
+            val constructor = (call?.resultingDescriptor as? ClassConstructorDescriptor)?.takeIf(construction::isLocal)
+            val constructed = constructor?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtDeclaration
+            listOfNotNull(local?.let { this to listOf(it) }, constructed?.let { this to listOf(it) })
         }
         else -> {
             emptyList()
@@ -147,7 +154,7 @@ internal class ReceiverExecution(
     // The function values a member keeps from its initializer, through the members that initializer keeps in turn.
     // The worklist expands each member once and follows only reads an initializer keeps as its value.
     @Suppress("AvoidMutableCollections")
-    private fun storedFunctions(member: KtProperty): List<KtFunction> = stored.getOrPut(member) {
+    private fun storedFunctions(member: KtProperty): List<KtDeclaration> = stored.getOrPut(member) {
         val visited = mutableSetOf<KtProperty>()
         val pending = ArrayDeque(listOf(member))
         buildList {
@@ -222,6 +229,10 @@ internal class ReceiverExecution(
                 is KtNameReferenceExpression -> {
                     site.forcedLazySupplier()?.let(sources::functions).orEmpty().flatMap(::entriesFor)
                 }
+                is KtSuperTypeCallEntry -> {
+                    val constructed = site.getResolvedCall(bindingContext)?.let(construction::code).orEmpty()
+                    constructed.map { Entry(it, entry.owners) }
+                }
                 else -> {
                     emptyList()
                 }
@@ -278,20 +289,38 @@ internal class ReceiverExecution(
             }
             val called = resultingDescriptor.original
             val defaults = omittedDefaults(root.containingFile).map { Entry(it, entry.owners - called) }
-            return defaults + (scheduled + retained.flatMap(sources::containedFunctions)).flatMap { function ->
+            val constructed = construction.code(this).map { Entry(it, entry.owners) }
+            val bodies = (scheduled + retained.flatMap(sources::containedFunctions)).flatMap { function ->
                 val descriptor = bindingContext[BindingContext.FUNCTION, function]?.original
                 val isBound = scope != null && tracks(scope) && function.isScopeBody()
                 entriesFor(function, descriptor.takeIf { isBound }, withDefaults = descriptor != called)
             }
+            return defaults + constructed + bodies
+        }
+
+        // A constructor or implicitly constructed local class runs its construction. Other targets are functions.
+        private fun entriesFor(
+            target: KtDeclaration,
+            receiver: DeclarationDescriptor? = null,
+            withDefaults: Boolean = true,
+        ): List<Entry> {
+            val constructor = when (target) {
+                is KtConstructor<*> -> bindingContext[BindingContext.CONSTRUCTOR, target]
+                is KtClass -> bindingContext[BindingContext.CLASS, target]?.unsubstitutedPrimaryConstructor
+                else -> null
+            } as? ClassConstructorDescriptor
+            val function = (target as? KtFunction)?.takeIf { constructor == null }
+            return constructor?.let { construction.code(it).map { code -> Entry(code, entry.owners) } }
+                ?: function?.let { functionEntries(it, receiver, withDefaults) }.orEmpty()
         }
 
         // Lambdas, local functions, and members of objects and local classes. Other members are effects.
         // The call that runs a function supplies the defaults it leaves out. Without that call, as for a reference or
         // an escaped object, any default may run.
-        private fun entriesFor(
+        private fun functionEntries(
             function: KtFunction,
-            receiver: DeclarationDescriptor? = null,
-            withDefaults: Boolean = true,
+            receiver: DeclarationDescriptor?,
+            withDefaults: Boolean,
         ): List<Entry> {
             val descriptor = bindingContext[BindingContext.FUNCTION, function]?.original
             val isInspectable = descriptor != null && DescriptorUtils.isLocal(descriptor) &&

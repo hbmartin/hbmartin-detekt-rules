@@ -1524,6 +1524,96 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
                     Derived().go()
                 }
             """.trimIndent(),
+            "ConstructedInit" to """
+                val token = run {
+                    class Local {
+                        init { publish() }
+                    }
+                    Local()
+                }
+            """.trimIndent(),
+            "ConstructedProperty" to """
+                val token = run {
+                    class Local {
+                        val y = publish()
+                    }
+                    Local()
+                }
+            """.trimIndent(),
+            "ConstructedSecondary" to """
+                val token = run {
+                    class Local {
+                        constructor() { publish() }
+                    }
+                    Local()
+                }
+            """.trimIndent(),
+            "SecondaryDelegation" to """
+                val token = run {
+                    class Local(val x: Int) {
+                        constructor() : this(publish())
+                    }
+                    Local()
+                }
+            """.trimIndent(),
+            "LocalSuperclass" to """
+                val token = run {
+                    open class Base {
+                        init { publish() }
+                    }
+                    class Derived : Base()
+                    Derived()
+                }
+            """.trimIndent(),
+            "SecondarySuper" to """
+                val token = run {
+                    open class Base {
+                        init { publish() }
+                    }
+                    class Derived : Base {
+                        constructor() : super()
+                    }
+                    Derived()
+                }
+            """.trimIndent(),
+            "ObjectOfLocalClass" to """
+                val token = run {
+                    open class Base {
+                        init { publish() }
+                    }
+                    object : Base() {}
+                }
+            """.trimIndent(),
+            "InvokedConstructorReference" to """
+                val token = run {
+                    class Local(val x: Int) {
+                        init { publish() }
+                    }
+                    val make = ::Local
+                    make(1)
+                }
+            """.trimIndent(),
+            "LocalGetter" to """
+                val token = run {
+                    class Local {
+                        val y: Int get() = publish()
+                    }
+                    Local().y
+                }
+            """.trimIndent(),
+            "NestedConstruction" to """
+                val token = run {
+                    class First {
+                        init {
+                            class Second {
+                                init { publish() }
+                            }
+                            Second()
+                        }
+                    }
+                    First()
+                }
+            """.trimIndent(),
             "StoredObject" to "val token = object { fun go() { writer = {} } }",
             "StoredListener" to "val token = object : Listener { override fun on() { writer = {} } }",
             "StoredSam" to "val token = Action { writer = {}; 1 }",
@@ -1549,6 +1639,59 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
                     helper(x = 0)
                 }
             """.trimIndent(),
+            "UnusedInit" to """
+                val token = run {
+                    class Local {
+                        init { publish() }
+                    }
+                    1
+                }
+            """.trimIndent(),
+            "UnusedProperty" to """
+                val token = run {
+                    class Local {
+                        val y = publish()
+                    }
+                    1
+                }
+            """.trimIndent(),
+            "UnusedSecondary" to """
+                val token = run {
+                    class Local {
+                        constructor() { publish() }
+                    }
+                    1
+                }
+            """.trimIndent(),
+            "UnusedPrimaryDefault" to """
+                val token = run {
+                    class Local(val x: Int = publish())
+                    1
+                }
+            """.trimIndent(),
+            "UnselectedSecondary" to """
+                val token = run {
+                    class Local {
+                        constructor()
+                        constructor(x: Int) { publish() }
+                    }
+                    Local()
+                }
+            """.trimIndent(),
+            "PassedPrimaryDefault" to """
+                val token = run {
+                    class Local(val x: Int = publish())
+                    Local(0)
+                }
+            """.trimIndent(),
+            "StoredConstructorReference" to """
+                val token = run {
+                    class Local(val x: Int) {
+                        init { publish() }
+                    }
+                    ::Local
+                }
+            """.trimIndent(),
         )
         val fixtures = cases.entries.joinToString("\n") { (name, members) ->
             """
@@ -1570,7 +1713,9 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
         """.trimMargin()
         val fresh = setOf(
             "StoredObject", "StoredListener", "StoredSam", "UnusedLocalClass", "StoredLocalClass", "StoredPair",
-            "PassiveSize", "MemberPassiveSize", "PassedDefault", "NamedPassedDefault",
+            "PassiveSize", "MemberPassiveSize", "PassedDefault", "NamedPassedDefault", "UnusedInit", "UnusedProperty",
+            "UnusedSecondary", "UnusedPrimaryDefault", "UnselectedSecondary", "PassedPrimaryDefault",
+            "StoredConstructorReference",
         )
         registrationParameters(code, "writer") shouldBe cases.keys.associate { name ->
             name.replaceFirstChar(Char::lowercase) to setOf("initial").takeIf { name in fresh }
