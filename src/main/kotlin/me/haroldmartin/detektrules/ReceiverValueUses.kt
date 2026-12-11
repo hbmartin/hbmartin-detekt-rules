@@ -1,6 +1,7 @@
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.descriptors.CallableMemberDescriptor
+import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.PropertySetterDescriptor
@@ -10,6 +11,7 @@ import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
+import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassLiteralExpression
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
@@ -18,8 +20,11 @@ import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtIsExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtNamedDeclaration
+import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtPostfixExpression
 import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtTryExpression
 import org.jetbrains.kotlin.psi.KtWhenExpression
@@ -48,6 +53,9 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
 
     @Suppress("AvoidMutableCollections")
     private val dormantFunctions = mutableMapOf<KtFunction, Boolean>()
+
+    @Suppress("AvoidMutableCollections")
+    private val unusedDeclarations = mutableMapOf<KtNamedDeclaration, Boolean>()
 
     @Suppress("AvoidMutableCollections")
     private val setterEffects = mutableMapOf<Pair<PropertySetterDescriptor, Boolean>, Boolean>()
@@ -79,8 +87,45 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
 
     fun isInDormantFunction(element: KtElement, body: KtExpression): Boolean =
         element.parents.takeWhile { it != body }.filterIsInstance<KtFunction>().any { function ->
-            dormantFunctions.getOrPut(function) { function.isDormant() }
+            function.isDormantFunction()
         }
+
+    // The origin is already being evaluated. Only intervening scopes could prevent this use from running.
+    fun isInDormantCode(element: KtElement, origin: KtExpression): Boolean =
+        element.parents.takeWhile { !it.isAncestor(origin, strict = false) }.any { scope ->
+            when (scope) {
+                is KtNamedFunction -> {
+                    if (scope.name == null) scope.isDormantFunction() else scope.isLocal && scope.isUnusedDeclaration()
+                }
+                is KtFunction -> {
+                    scope.isDormantFunction()
+                }
+                is KtClass -> {
+                    scope.isLocal && scope.isUnusedDeclaration()
+                }
+                else -> {
+                    false
+                }
+            }
+        }
+
+    // A reference outside a declaration may call it, construct it, or expose it to another caller.
+    private fun KtNamedDeclaration.isUnusedDeclaration(): Boolean = unusedDeclarations.getOrPut(this) {
+        val descriptor = bindingContext[BindingContext.DECLARATION_TO_DESCRIPTOR, this]?.original
+        val scope = parent as? KtElement
+        val declaredName = name
+        if (descriptor == null || scope == null || declaredName == null) {
+            false
+        } else {
+            scope.referencesNamed(declaredName).asSequence().filterNot { isAncestor(it, strict = false) }.none { read ->
+                val target = bindingContext[BindingContext.REFERENCE_TARGET, read]
+                val declaration = (target as? ClassConstructorDescriptor)?.constructedClass ?: target
+                declaration == null || declaration.original == descriptor
+            }
+        }
+    }
+
+    private fun KtFunction.isDormantFunction(): Boolean = dormantFunctions.getOrPut(this) { isDormant() }
 
     private fun KtFunction.isDormant(): Boolean {
         val value = valueExpression.wrappedValue()
@@ -172,7 +217,10 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
             enclosing.leftHandSide == this
         }
         is KtBinaryExpression -> {
-            enclosing.operationToken in IDENTITY_TESTS
+            val other = if (enclosing.left == this) enclosing.right else enclosing.left
+            enclosing.operationToken in IDENTITY_TESTS ||
+                enclosing.operationToken in EQUALITY_TESTS &&
+                KtPsiUtil.deparenthesize(other)?.let(KtPsiUtil::isNullConstant) == true
         }
         is KtBlockExpression -> {
             bindingContext[BindingContext.USED_AS_EXPRESSION, this] != true
@@ -290,12 +338,14 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
     private fun KtProperty.readsOf(variable: DeclarationDescriptor): List<KtNameReferenceExpression> {
         val scope = parent as? KtElement ?: return emptyList()
         return aliasReads.getOrPut(variable) {
-            val byName = scopeReads.getOrPut(scope) {
-                scope.collectDescendantsOfType<KtNameReferenceExpression>().groupBy { it.getReferencedName() }
-            }
-            byName[name].orEmpty().filter { it.referencedVariable(bindingContext)?.original == variable }
+            name?.let { scope.referencesNamed(it) }.orEmpty()
+                .filter { it.referencedVariable(bindingContext)?.original == variable }
         }
     }
+
+    private fun KtElement.referencesNamed(name: String): List<KtNameReferenceExpression> = scopeReads.getOrPut(this) {
+        collectDescendantsOfType<KtNameReferenceExpression>().groupBy { it.getReferencedName() }
+    }[name].orEmpty()
 }
 
 // A qualified extension property selects the extension receiver, even when the setter also has a dispatch receiver.
@@ -370,6 +420,7 @@ private val COLLECTION_OBSERVATIONS = setOf(
 )
 
 private val IDENTITY_TESTS = setOf(KtTokens.EQEQEQ, KtTokens.EXCLEQEQEQ)
+private val EQUALITY_TESTS = setOf(KtTokens.EQEQ, KtTokens.EXCLEQ)
 
 private val REFLECTIVE_READS = setOf("call", "callBy", "get", "invoke")
 
