@@ -1458,6 +1458,88 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
     }
 
     @Test
+    fun `scans construction callbacks that run through paths the schedules do not model`() {
+        val cases = linkedMapOf(
+            "MappedList" to "val token = listOf({ publish() }).map { it() }",
+            "FoldedList" to "val token = listOf({ publish() }).fold(0) { sum, action -> action() + sum }",
+            "AnyList" to "val token = listOf({ publish() }).any { it() > 0 }",
+            "SequenceBuilder" to "val token = sequence { publish(); yield(1) }.first()",
+            "LocalListRun" to """
+                val token = run {
+                    val actions = mutableListOf<() -> Int>()
+                    actions.add { publish() }
+                    actions.forEach { it() }
+                }
+            """.trimIndent(),
+            "PublishedReceiver" to "val token = { escaped = this }.also { saved = it }",
+            "MemberMapped" to "private val actions = listOf({ publish() }); val token = actions.map { it() }",
+            "MemberReadTwice" to """
+                private val delayed = lazy { publish(); 1 }
+                val token = if (delayed === delayed) delayed.value else 0
+            """.trimIndent(),
+            "RegisteredObject" to "val token = register(object : Listener { override fun on() { publish() } })",
+            "ObjectCall" to "val token = object { fun go(): Int { publish(); return 1 } }.go()",
+            "SamCall" to "val token = Action { publish() }.go()",
+            "LocalClassCall" to "val token = run { class Local { fun go() = publish() }; Local().go() }",
+            "RegisteredLocalClass" to """
+                val token = run {
+                    class Local : Listener { override fun on() { publish() } }
+                    register(Local())
+                }
+            """.trimIndent(),
+            "InfixCall" to "val token = 1 then { publish() }",
+            "MemberLazy" to "private val delayed = lazy { publish(); 1 }; val token = delayed.value",
+            "LocalLazy" to "val token = run { val value by lazy { publish(); 1 }; value }",
+            "ResultUnwrap" to "val token = Result.success({ publish() }).getOrThrow().invoke()",
+            "LocalDefault" to """
+                val token = run {
+                    fun helper(x: Int = publish()) = x
+                    helper()
+                }
+            """.trimIndent(),
+            "LocalClassDefault" to "val token = run { class Local(val x: Int = publish()); Local().x }",
+            "StoredObject" to "val token = object { fun go() { writer = {} } }",
+            "StoredListener" to "val token = object : Listener { override fun on() { writer = {} } }",
+            "StoredSam" to "val token = Action { writer = {}; 1 }",
+            "UnusedLocalClass" to "val token = run { class Local { fun go() { writer = {} } }; 1 }",
+            "StoredLocalClass" to """
+                val token = run {
+                    class Local : Listener { override fun on() { writer = {} } }
+                    Local()
+                }
+            """.trimIndent(),
+            "StoredPair" to "val token = 1 to { writer = {} }",
+            "PassiveSize" to "val token = listOf({ writer = {} }).size",
+            "MemberPassiveSize" to "private val actions = listOf({ writer = {} }); val token = actions.size",
+        )
+        val fixtures = cases.entries.joinToString("\n") { (name, members) ->
+            """
+            |class $name(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+            |    fun publish(): Int { escaped = this; return 1 }
+            |${members.prependIndent("    ")}
+            |}
+            |fun ${name.replaceFirstChar(Char::lowercase)}() = $name().apply { writer(0) }
+            """.trimMargin()
+        }
+        val code = """
+            |var escaped: Any? = null
+            |var saved: () -> Unit = {}
+            |interface Listener { fun on() }
+            |fun register(listener: Listener) = 1
+            |fun interface Action { fun go(): Int }
+            |infix fun Int.then(action: () -> Int) = action()
+            |$fixtures
+        """.trimMargin()
+        val fresh = setOf(
+            "StoredObject", "StoredListener", "StoredSam", "UnusedLocalClass", "StoredLocalClass", "StoredPair",
+            "PassiveSize", "MemberPassiveSize",
+        )
+        registrationParameters(code, "writer") shouldBe cases.keys.associate { name ->
+            name.replaceFirstChar(Char::lowercase) to setOf("initial").takeIf { name in fresh }
+        }
+    }
+
+    @Test
     fun `sees delegate and superclass constructor calls in object literals`() {
         val cases = linkedMapOf(
             "anonymousGetValue" to "println(object { val element by Read() }.element)",
