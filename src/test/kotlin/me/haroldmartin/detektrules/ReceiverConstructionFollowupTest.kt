@@ -158,6 +158,59 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `enters predicates that receive constructor handles`() {
+        val predicates = listOf("first", "firstOrNull", "last", "lastOrNull", "single", "singleOrNull", "count")
+        val invoking = predicates.associate { predicate ->
+            "Kotlin${predicate.replaceFirstChar(Char::uppercaseChar)}" to """
+                Local::class.constructors.$predicate {
+                    it.call()
+                    true
+                }
+            """
+        }
+        val snippets = invoking + linkedMapOf(
+            "JavaCount" to """
+                Local::class.java.declaredConstructors.count { it.newInstance() != null }
+            """,
+            "NamedParameter" to """
+                Local::class.constructors.firstOrNull { handle ->
+                    handle.call() != null
+                }
+            """,
+            "AnonymousFunction" to """
+                Local::class.constructors.firstOrNull(fun(handle: KFunction<Local>) = handle.call() != null)
+            """,
+            "OpaquePredicate" to """
+                Local::class.constructors.firstOrNull(chooser)
+            """,
+            "PassivePredicates" to """
+                Local::class.constructors.firstOrNull { it.parameters.isEmpty() }
+                Local::class.constructors.firstOrNull(fun(handle: KFunction<Local>) = handle.parameters.isEmpty())
+                Local::class.java.declaredConstructors.count { it.parameterCount == 0 }
+            """,
+        )
+        val cases = registries(
+            snippets.mapValues { (_, snippet) -> "class Local { init { publish() } }\n${snippet.trimIndent()}" },
+        )
+        val code = """
+            |import kotlin.reflect.KFunction
+            |
+            |var escaped: Any? = null
+            |var chooser: (KFunction<*>) -> Boolean = { it.call() != null }
+            |$cases
+        """.trimMargin()
+        registrationParameters(code) shouldBe predicates.associate { predicate ->
+            "checkKotlin${predicate.replaceFirstChar(Char::uppercaseChar)}" to null
+        } + mapOf(
+            "checkJavaCount" to null,
+            "checkNamedParameter" to null,
+            "checkAnonymousFunction" to null,
+            "checkOpaquePredicate" to null,
+            "checkPassivePredicates" to setOf("initial"),
+        )
+    }
+
+    @Test
     fun `runs member delegate providers when reflection constructs a local class`() {
         val snippets = linkedMapOf(
             "Direct" to """
