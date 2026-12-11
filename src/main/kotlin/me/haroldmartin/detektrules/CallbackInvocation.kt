@@ -126,13 +126,15 @@ private const val MAX_HOOK_CAPTURE_DEPTH = 256
 internal val IMPLICIT_RECEIVER_SCOPES = setOf("kotlin.apply", "kotlin.run", "kotlin.runCatching")
 
 // A missing definition model means some target is unknown. An empty reaching set can still grow as calls resolve.
-@Suppress("TooManyFunctions")
+@Suppress("LongParameterList", "TooManyFunctions")
 internal class CallbackSources(
     private val bindingContext: BindingContext,
     private val schedules: CallbackSchedules<KtFunction>,
     collectionContents: CollectionRead = { null },
     private val hasHookOrigins: Boolean = false,
     private val hasUnknownDefinition: (KtNameReferenceExpression) -> Boolean = { false },
+    // Sharing the caller's receiver uses keeps its in-progress setter guard across nested receiver scans.
+    private val receiverUses: ReceiverValueUses? = null,
     private val definitions: (KtNameReferenceExpression) -> Collection<KtExpression>?,
 ) {
     private enum class Search { VALUE, CONTAINED, COLLECTION, COLLECTION_CONTAINED }
@@ -170,7 +172,7 @@ internal class CallbackSources(
 
     @Suppress("AvoidMutableCollections")
     private val readingSelections = mutableSetOf<KtExpression>()
-    private val mapUses by lazy(LazyThreadSafetyMode.NONE) { ReceiverValueUses(bindingContext) }
+    private val mapUses by lazy(LazyThreadSafetyMode.NONE) { receiverUses ?: ReceiverValueUses(bindingContext) }
 
     fun functions(expression: KtExpression?): Set<KtFunction> =
         expression?.let { find(it, Search.VALUE).functions }.orEmpty()

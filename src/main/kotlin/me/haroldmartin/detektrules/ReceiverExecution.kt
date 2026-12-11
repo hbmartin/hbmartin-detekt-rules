@@ -78,7 +78,12 @@ internal class ReceiverExecution(
 
     @Suppress("TooManyFunctions")
     private inner class Scan(private val entry: Entry) {
-        private val sources = CallbackSources(bindingContext, schedules, definitions = ::definition)
+        private val sources = CallbackSources(
+            bindingContext = bindingContext,
+            schedules = schedules,
+            definitions = ::definition,
+            receiverUses = uses,
+        )
         private val sites get() = entry.body.executionElements()
 
         fun invokedEntries(): List<Entry> = sites.flatMap { site ->

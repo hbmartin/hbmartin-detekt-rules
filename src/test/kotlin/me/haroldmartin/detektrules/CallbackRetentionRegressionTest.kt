@@ -493,6 +493,33 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
     }
 
     @Test
+    fun `analyzes a setter that assigns itself through a local map`() {
+        val lookup = "val callback = local[1]!!; callback()"
+        val cases = linkedMapOf(
+            "usedHook" to "val local = mapOf(1 to { println(1) }); local.hook = Unit; $lookup",
+            "quietHook" to "val local = mapOf(1 to { println(1) }); local.quietHook = Unit; $lookup",
+            "clearingQuietHook" to "val local = mapOf(1 to { writer = null }); local.quietHook = Unit; $lookup",
+        )
+        val setters = """
+            var Map<Int, () -> Unit>.hook: Unit
+                get() = Unit
+                set(value) {
+                    val local = mapOf(1 to { println(1) })
+                    if (isEmpty()) local.hook = Unit
+                    local[1]?.invoke()
+                }
+            var Map<Int, () -> Unit>.quietHook: Unit
+                get() = Unit
+                set(value) {
+                    val local = mapOf(1 to { println(1) })
+                    local.quietHook = Unit
+                    local[1]?.invoke()
+                }
+        """.trimIndent()
+        names(writerCases(cases) + "\n" + setters) shouldBe listOf("usedHook", "quietHook")
+    }
+
+    @Test
     fun `keeps diagnostics after passive constructor initialization`() {
         val cases = linkedMapOf(
             "DormantWrite" to "val token = repeat(0) { this.writer = null }",
