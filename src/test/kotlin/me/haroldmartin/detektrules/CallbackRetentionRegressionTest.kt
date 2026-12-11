@@ -479,10 +479,13 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
             "passiveMemberSetter" to "val holder = PassiveHolder { writer = null }; holder.trigger = Unit",
             "scalarSetter" to "val holder = ScalarHolder { writer = null }; holder.trigger = Unit",
             "dispatchOnlySetter" to "SetterScope().apply { reset.trigger = Unit }",
+            "aliasSetter" to "reset.aliasOnWrite = Unit",
+            "castSetter" to "reset.castOnWrite = Unit",
+            "observedAliasSetter" to "reset.observedOnWrite = Unit",
         )
         names(writerCases(cases)) shouldBe listOf(
             "size", "isEmpty", "strings", "identity", "typeTest", "setter", "nothingProperty", "passiveMemberSetter",
-            "scalarSetter", "dispatchOnlySetter",
+            "scalarSetter", "dispatchOnlySetter", "observedAliasSetter",
         )
     }
 
@@ -567,6 +570,15 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
             var (() -> Unit).callsOnWrite: Unit
                 get() = Unit
                 set(value) { this() }
+            var (() -> Unit).aliasOnWrite: Unit
+                get() = Unit
+                set(value) { val self = this; self.invoke() }
+            var (() -> Unit).castOnWrite: Unit
+                get() = Unit
+                set(value) { (this as Function0<Unit>).invoke() }
+            var (() -> Unit).observedOnWrite: Unit
+                get() = Unit
+                set(value) { val self = this; println(self === marker) }
             val (() -> Unit).delegatedFire: Unit by object {
                 operator fun getValue(receiver: () -> Unit, property: KProperty<*>) = receiver()
             }
