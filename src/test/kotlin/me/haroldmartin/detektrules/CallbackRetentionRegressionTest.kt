@@ -482,11 +482,42 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
             "aliasSetter" to "reset.aliasOnWrite = Unit",
             "castSetter" to "reset.castOnWrite = Unit",
             "observedAliasSetter" to "reset.observedOnWrite = Unit",
+            "dormantAliasSetter" to "reset.dormantOnWrite = Unit",
+            "aliasScopeSetter" to "reset.aliasScopeOnWrite = Unit",
+            "activeAliasScopeSetter" to "reset.activeAliasScopeOnWrite = Unit",
         )
         names(writerCases(cases)) shouldBe listOf(
             "size", "isEmpty", "strings", "identity", "typeTest", "setter", "nothingProperty", "passiveMemberSetter",
-            "scalarSetter", "dispatchOnlySetter", "observedAliasSetter",
+            "scalarSetter", "dispatchOnlySetter", "observedAliasSetter", "dormantAliasSetter", "aliasScopeSetter",
         )
+    }
+
+    @Test
+    fun `keeps diagnostics after passive constructor initialization`() {
+        val cases = linkedMapOf(
+            "DormantWrite" to "val token = repeat(0) { this.writer = null }",
+            "ScalarWrite" to "var ids = listOf(1); val token = 1.also { this.ids = listOf(2) }",
+            "BoundRead" to "val label = 1; val token = ::label.get()",
+            "AliasedScope" to "val label = 1; val token = run { val self = this@AliasedScope; self.run { label } }",
+            "ResultWrapper" to "val token = Result.success({ writer = null })",
+            "EffectfulReference" to "val label by lazy { escaped = this; 1 }; val token = ::label.get()",
+        )
+        val fixtures = cases.entries.joinToString("\n") { (name, initializer) ->
+            val callback = name.replaceFirstChar(Char::lowercase)
+            """
+            class $name<T>(var writer: (() -> Unit)? = null, var handler: T? = null) {
+                $initializer
+            }
+            fun probe$name() = $name<(MutableList<Int>) -> Unit>().apply {
+                var current: (MutableList<Int>) -> Unit = {}
+                writer = { current = { $callback: MutableList<Int> -> $callback.clear() } }
+                writer?.invoke()
+                handler = current
+            }
+            """.trimIndent()
+        }
+        names("var escaped: Any? = null\n$fixtures") shouldBe
+            listOf("dormantWrite", "scalarWrite", "boundRead", "aliasedScope", "resultWrapper")
     }
 
     @Test
@@ -579,6 +610,15 @@ internal class CallbackRetentionRegressionTest(private val env: KotlinCoreEnviro
             var (() -> Unit).observedOnWrite: Unit
                 get() = Unit
                 set(value) { val self = this; println(self === marker) }
+            var (() -> Unit).dormantOnWrite: Unit
+                get() = Unit
+                set(value) { val self = this; val unused = { self.invoke() }; println(1) }
+            var (() -> Unit).aliasScopeOnWrite: Unit
+                get() = Unit
+                set(value) { val self = this; self.run { println(1) } }
+            var (() -> Unit).activeAliasScopeOnWrite: Unit
+                get() = Unit
+                set(value) { val self = this; self.run { this.invoke() } }
             val (() -> Unit).delegatedFire: Unit by object {
                 operator fun getValue(receiver: () -> Unit, property: KProperty<*>) = receiver()
             }

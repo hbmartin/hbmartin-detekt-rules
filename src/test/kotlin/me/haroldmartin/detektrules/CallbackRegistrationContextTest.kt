@@ -1387,6 +1387,47 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "BoundReference" to "val label = 1; val token = listOf(::label)",
             "ScalarWrite" to "var count = 0; val token = 1.also { this.count = 2 }",
             "StoredWrite" to "val token = listOf({ writer = { replaced -> println(replaced) } })",
+            "StoredQualifiedWrite" to "val token = listOf({ this.writer = {} })",
+            "StoredAliasWrite" to "val token = run { val self = this@StoredAliasWrite; listOf({ self.writer = {} }) }",
+            "ZeroIterations" to "val token = repeat(0) { this.writer = {} }",
+            "ResultWrapper" to "val token = Result.success({ writer = {} })",
+            "DirectInvocation" to "val token = ({ writer = {}; 1 })()",
+            "LocalInvocation" to "val token = run { val replace = { writer = {} }; replace(); 1 }",
+            "MutableInvocation" to """
+                val token = run {
+                    var replace: () -> Unit = {}
+                    replace = { this@MutableInvocation.writer = {} }
+                    replace()
+                }
+            """.trimIndent(),
+            "PublishedCallback" to "val token = run { saved = { writer = {} } }",
+            "MemberInvocation" to "private val replace = { writer = {} }; val token = this.replace()",
+            "SequenceConsumed" to "val token = sequenceOf(1).onEach { writer = {} }.first()",
+            "SequenceStored" to "val token = sequenceOf(1).onEach { this.writer = {} }",
+            "LazyForced" to "val token = lazy { writer = {}; 1 }.value",
+            "LazyStored" to "val token = lazy { this.writer = {}; 1 }",
+            "LazySupplierStored" to "private val replace = { writer = {}; 1 }; val token = lazy(replace)",
+            "LazySupplierForced" to """
+                private val replace = { writer = {}; 1 }
+                val token = run { val delayed = lazy(this@LazySupplierForced.replace); delayed.value }
+            """.trimIndent(),
+            "ScalarListWrite" to "var ids = listOf(1); val token = 1.also { ids = listOf(2) }",
+            "ScalarListQualifiedWrite" to "var ids = listOf(1); val token = 1.also { this.ids = listOf(2) }",
+            "CallbackListWrite" to "var callbacks = listOf<() -> Unit>(); val token = 1.also { callbacks = listOf({}) }",
+            "PassiveBoundRead" to "val label = 1; val token = ::label.get()",
+            "PassiveExplicitBoundRead" to "val label = 1; val token = this::label.get()",
+            "PrivateHandle" to "val label = 1; private val token = ::label",
+            "PrivatePackagedHandle" to "val label = 1; private val token = listOf(::label)",
+            "AliasScope" to "val label = 1; val token = run { val self = this@AliasScope; self.run { label } }",
+            "OtherScope" to "val token = run { val action: Any.() -> Int = { escaped = this; 1 }; Any().run(action) }",
+            "LocalScope" to "val token = run { val action: LocalScope.() -> Int = { 1 }; this@LocalScope.run(action) }",
+            "ActiveLocalScope" to """
+                val token = run {
+                    val action: ActiveLocalScope.() -> Int = { escaped = this; 1 }
+                    this@ActiveLocalScope.run(action)
+                }
+            """.trimIndent(),
+            "AnonymousScope" to "val token = this.run(fun AnonymousScope.(): Int { return 1 })",
             "AliasRead" to "val label = 1; val token = run { val self = this@AliasRead; self.label }",
             "LambdaScope" to "val label = 1; val token = this.run { label }",
             "ReferenceName" to """
@@ -1403,8 +1444,14 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             |fun ${name.replaceFirstChar(Char::lowercase)}() = $name().apply { writer(0) }
             """.trimMargin()
         }
-        val code = "var escaped: Any? = null\n$fixtures"
-        val fresh = setOf("ScalarWrite", "StoredWrite", "AliasRead", "LambdaScope", "ReferenceName")
+        val code = "var escaped: Any? = null\nvar saved: () -> Unit = {}\n$fixtures"
+        val fresh = setOf(
+            "ScalarWrite", "StoredWrite", "AliasRead", "LambdaScope", "ReferenceName",
+            "StoredQualifiedWrite", "StoredAliasWrite", "ZeroIterations", "ResultWrapper", "SequenceStored",
+            "LazyStored", "LazySupplierStored",
+            "ScalarListWrite", "ScalarListQualifiedWrite", "PassiveBoundRead", "PassiveExplicitBoundRead",
+            "PrivateHandle", "PrivatePackagedHandle", "AliasScope", "OtherScope", "LocalScope", "AnonymousScope",
+        )
         registrationParameters(code, "writer") shouldBe cases.keys.associate { name ->
             name.replaceFirstChar(Char::lowercase) to setOf("initial").takeIf { name in fresh }
         }

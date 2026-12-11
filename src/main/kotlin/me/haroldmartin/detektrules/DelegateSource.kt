@@ -34,7 +34,7 @@ private fun KtProperty.delegateGetter(bindingContext: BindingContext): FunctionD
         ?.run { resultingDescriptor.original }
 }
 
-private fun KtCallExpression.isLazyFactory(bindingContext: BindingContext): Boolean =
+internal fun KtCallExpression.isLazyFactory(bindingContext: BindingContext): Boolean =
     resolvedDescriptor(bindingContext)?.run { original.fqNameSafe.asString() } == LAZY_FACTORY
 
 internal fun KtCallExpression.isLazyInitializer(argument: ValueArgument, bindingContext: BindingContext): Boolean =

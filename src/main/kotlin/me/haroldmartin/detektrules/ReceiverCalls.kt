@@ -7,7 +7,6 @@ import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.PropertyAccessorDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
-import org.jetbrains.kotlin.descriptors.PropertySetterDescriptor
 import org.jetbrains.kotlin.descriptors.VariableAccessorDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptorWithAccessors
 import org.jetbrains.kotlin.lexer.KtTokens
@@ -22,26 +21,20 @@ import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtForExpression
-import org.jetbrains.kotlin.psi.KtFunction
-import org.jetbrains.kotlin.psi.KtFunctionLiteral
-import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtObjectLiteralExpression
 import org.jetbrains.kotlin.psi.KtOperationReferenceExpression
 import org.jetbrains.kotlin.psi.KtProperty
-import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtSuperTypeCallEntry
 import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
-import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 import org.jetbrains.kotlin.resolve.DescriptorUtils
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
-import org.jetbrains.kotlin.resolve.scopes.receivers.ReceiverValue
 
 internal fun <T> KtNameReferenceExpression.usedAccessors(
     getter: T?,
@@ -71,13 +64,12 @@ internal fun <T> KtNameReferenceExpression.usedAccessors(
 internal fun KtExpression.receiverCalls(
     bindingContext: BindingContext,
     uses: ReceiverValueUses = ReceiverValueUses(bindingContext),
-    deferred: Set<KtFunction> = emptySet(),
 ): Set<ResolvedCall<*>> = (sequenceOf(this) + collectDescendantsOfType<KtElement>().asSequence())
-    .filterNot { uses.isInDormantFunction(it, this, deferred) }
+    .filterNot { uses.isInDormantFunction(it, this) }
     .flatMap { it.receiverCallsAt(bindingContext, uses) }
     .toSet()
 
-private fun KtElement.receiverCallsAt(bindingContext: BindingContext, uses: ReceiverValueUses) = when (this) {
+internal fun KtElement.receiverCallsAt(bindingContext: BindingContext, uses: ReceiverValueUses) = when (this) {
     is KtCallExpression -> {
         val call = getResolvedCall(bindingContext)
         listOfNotNull(call) + call.localConstruction(bindingContext, uses, this)
@@ -283,112 +275,17 @@ private fun KtClass.hasSimpleInitialization(owner: ClassDescriptor, bindingConte
         val delegate = property.delegateExpression
         val hasOpaqueDelegate = delegate != null && (
             property.standardLazyDelegate(bindingContext) == null ||
-                delegate.usesReceiver(
-                    owner, bindingContext, setOfNotNull(delegate.lazyInitializer(bindingContext)),
-                )
+                ReceiverExecution(bindingContext, delegate, setOf(owner.original)).hasEffect()
             )
-        val value = KtPsiUtil.deparenthesize(property.initializer)
+        val value = property.initializer
         val isUnreadPrivateValue = property.hasModifier(KtTokens.PRIVATE_KEYWORD) && !property.isVar &&
             bindingContext[BindingContext.VARIABLE, property]?.original !in initializerReads
-        val deferred = if (isUnreadPrivateValue) value?.initializerCallbacks(bindingContext).orEmpty() else emptySet()
-        hasOpaqueDelegate || value?.takeUnless { it is KtLambdaExpression }
-            ?.usesReceiver(owner, bindingContext, deferred) == true
+        hasOpaqueDelegate || value != null && ReceiverExecution(
+            bindingContext = bindingContext,
+            root = value,
+            owners = setOf(owner.original),
+            unreadPrivateInitializer = value.takeIf { isUnreadPrivateValue },
+        ).hasEffect()
     }
     return !hasOpaqueInitializer
-}
-
-private fun KtExpression.lazyInitializer(context: BindingContext): KtFunctionLiteral? {
-    val call = valueCall() ?: return null
-    return call.valueArguments.singleOrNull { call.isLazyInitializer(it, context) }?.lambdaLiteral()
-}
-
-// A closure returned by a scope call is stored on the new instance. The scope block itself still runs now.
-@Suppress("AvoidMutableCollections")
-private fun KtExpression.initializerCallbacks(context: BindingContext): Set<KtFunction> = buildSet {
-    val pending = ArrayDeque(listOf(this@initializerCallbacks))
-    val seen = mutableSetOf<KtExpression>()
-    while (pending.isNotEmpty() && seen.size < MAX_ALIAS_STEPS) {
-        val next = pending.removeLast()
-        val value = KtPsiUtil.deparenthesize(next) ?: next
-        if (!seen.add(value)) continue
-        if (value is KtLambdaExpression) {
-            add(value.functionLiteral)
-        } else {
-            pending.addAll(value.callbackInputs(isContained = false, context))
-        }
-    }
-}
-
-private fun KtExpression.usesReceiver(
-    owner: ClassDescriptor,
-    bindingContext: BindingContext,
-    deferred: Set<KtFunction> = emptySet(),
-): Boolean {
-    val uses = ReceiverValueUses(bindingContext)
-    val values = (listOf(this) + collectDescendantsOfType<KtExpression>()).filterNot {
-        uses.isInDormantFunction(it, this, deferred)
-    }
-    // A scope block's own `this`, as in `run { escaped = this }`, is the receiver its scope call was made on.
-    val hasThis = values.filterIsInstance<KtThisExpression>().any { value ->
-        val target = value.receiverOwner(bindingContext)
-        val literal = target?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtFunctionLiteral
-        val scopeReceiver = literal.scopeCallReceiver(bindingContext)
-        (target?.original == owner.original || scopeReceiver.belongsTo(owner, bindingContext)) &&
-            uses.exposesReceiverValue(value)
-    }
-    val hasReceiverCall = receiverCalls(bindingContext, uses, deferred).any { call ->
-        call.dispatchReceiver.belongsTo(owner, bindingContext) ||
-            call.extensionReceiver.belongsTo(owner, bindingContext) && !call.runsScopeBlock()
-    }
-    val hasAccessor = values.filterIsInstance<KtNameReferenceExpression>().any { reference ->
-        (reference.parent as? KtCallableReferenceExpression)?.callableReference != reference &&
-            reference.usesConstructionMember(owner, this, bindingContext)
-    }
-    // An unqualified `::member` is bound to `this`, like `this::member`.
-    val hasBoundReference = values.filterIsInstance<KtCallableReferenceExpression>().any { reference ->
-        val call = reference.callableReference.getResolvedCall(bindingContext)
-        val isBound = call?.dispatchReceiver.belongsTo(owner, bindingContext) ||
-            call?.extensionReceiver.belongsTo(owner, bindingContext)
-        reference.receiverExpression == null && isBound && uses.terminals(reference).any(uses::mayUse)
-    }
-    return hasThis || hasReceiverCall || hasAccessor || hasBoundReference
-}
-
-// A lambda block is checked in place, through the receiver its scope call hands it. Any other block runs unseen.
-private fun ResolvedCall<*>.runsScopeBlock(): Boolean =
-    callbackName in IMPLICIT_RECEIVER_SCOPES && KtPsiUtil.deparenthesize(argumentAt(0)) is KtLambdaExpression
-
-// Accessor code runs with the receiver. A default setter runs none, but a write to a callback member during
-// construction still replaces the value the scope would start from.
-private fun KtNameReferenceExpression.usesConstructionMember(
-    owner: ClassDescriptor,
-    root: KtExpression,
-    context: BindingContext,
-): Boolean {
-    val call = propertyAccess(context)
-    val property = call?.resultingDescriptor as? PropertyDescriptor ?: return false
-    val accessors = usedAccessors(property.getter, property.setter, context)
-    val isConstructionWrite = accessors.any { it is PropertySetterDescriptor } && property.type.canCarryCallback() &&
-        parents.takeWhile { it != root.parent }.filterIsInstance<KtFunction>().all { it.runsWhenPassed(context) }
-    return (accessors.any { it.runsAccessorCode() } || isConstructionWrite) &&
-        (call.dispatchReceiver.belongsTo(owner, context) || call.extensionReceiver.belongsTo(owner, context))
-}
-
-// A function value runs during construction only as an argument of a call that may run it. One that is returned,
-// stored, or kept by a packaging or deferred call, as in `listOf({ ... })`, runs later if at all.
-private fun KtFunction.runsWhenPassed(context: BindingContext): Boolean {
-    val call = valueExpression.argumentCall()?.run { first.getResolvedCall(context) }
-    return call != null && call.callbackTiming(context) != CallbackTiming.DORMANT
-}
-
-private fun ReceiverValue?.belongsTo(owner: ClassDescriptor, context: BindingContext): Boolean =
-    generateSequence(this) { value -> value.scopeLiteral(context).scopeCallReceiver(context) }
-        .take(MAX_ALIAS_STEPS)
-        .any { value -> value.receiverOwner(context) == owner.original }
-
-// The receiver that `run`, `apply` or `runCatching` hands to the block this literal is written as.
-private fun KtFunctionLiteral?.scopeCallReceiver(context: BindingContext): ReceiverValue? {
-    val argument = (this?.parent as? KtLambdaExpression)?.argumentCall()
-    val call = argument?.run { first.getResolvedCall(context) }
-    return call?.extensionReceiver.takeIf { call?.callbackName in IMPLICIT_RECEIVER_SCOPES }
 }
