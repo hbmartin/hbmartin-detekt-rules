@@ -11,11 +11,13 @@ import org.jetbrains.kotlin.cfg.pseudocode.instructions.eval.WriteValueInstructi
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.jetbrains.kotlin.config.languageVersionSettings
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
+import org.jetbrains.kotlin.resolve.BindingContext
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Test
 import java.time.Duration
@@ -1498,6 +1500,120 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
                 }
             """.trimIndent(),
             "LocalClassDefault" to "val token = run { class Local(val x: Int = publish()); Local().x }",
+            "SecondDefaultOmitted" to """
+                val token = run {
+                    fun helper(x: Int = 0, y: Int = publish()) = x + y
+                    helper(0)
+                }
+            """.trimIndent(),
+            "ReferencedDefault" to """
+                val token = run {
+                    fun helper(x: Int = publish()) = x
+                    val call: () -> Int = ::helper
+                    call()
+                }
+            """.trimIndent(),
+            "InheritedDefault" to """
+                val token = run {
+                    open class Base {
+                        open fun go(x: Int = publish()) = x
+                    }
+                    class Derived : Base() {
+                        override fun go(x: Int) = x
+                    }
+                    Derived().go()
+                }
+            """.trimIndent(),
+            "ConstructedInit" to """
+                val token = run {
+                    class Local {
+                        init { publish() }
+                    }
+                    Local()
+                }
+            """.trimIndent(),
+            "ConstructedProperty" to """
+                val token = run {
+                    class Local {
+                        val y = publish()
+                    }
+                    Local()
+                }
+            """.trimIndent(),
+            "ConstructedSecondary" to """
+                val token = run {
+                    class Local {
+                        constructor() { publish() }
+                    }
+                    Local()
+                }
+            """.trimIndent(),
+            "SecondaryDelegation" to """
+                val token = run {
+                    class Local(val x: Int) {
+                        constructor() : this(publish())
+                    }
+                    Local()
+                }
+            """.trimIndent(),
+            "LocalSuperclass" to """
+                val token = run {
+                    open class Base {
+                        init { publish() }
+                    }
+                    class Derived : Base()
+                    Derived()
+                }
+            """.trimIndent(),
+            "SecondarySuper" to """
+                val token = run {
+                    open class Base {
+                        init { publish() }
+                    }
+                    class Derived : Base {
+                        constructor() : super()
+                    }
+                    Derived()
+                }
+            """.trimIndent(),
+            "ObjectOfLocalClass" to """
+                val token = run {
+                    open class Base {
+                        init { publish() }
+                    }
+                    object : Base() {}
+                }
+            """.trimIndent(),
+            "InvokedConstructorReference" to """
+                val token = run {
+                    class Local(val x: Int) {
+                        init { publish() }
+                    }
+                    val make = ::Local
+                    make(1)
+                }
+            """.trimIndent(),
+            "LocalGetter" to """
+                val token = run {
+                    class Local {
+                        val y: Int get() = publish()
+                    }
+                    Local().y
+                }
+            """.trimIndent(),
+            "NestedConstruction" to """
+                val token = run {
+                    class First {
+                        init {
+                            class Second {
+                                init { publish() }
+                            }
+                            Second()
+                        }
+                    }
+                    First()
+                }
+            """.trimIndent(),
             "StoredObject" to "val token = object { fun go() { writer = {} } }",
             "StoredListener" to "val token = object : Listener { override fun on() { writer = {} } }",
             "StoredSam" to "val token = Action { writer = {}; 1 }",
@@ -1511,6 +1627,71 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             "StoredPair" to "val token = 1 to { writer = {} }",
             "PassiveSize" to "val token = listOf({ writer = {} }).size",
             "MemberPassiveSize" to "private val actions = listOf({ writer = {} }); val token = actions.size",
+            "PassedDefault" to """
+                val token = run {
+                    fun helper(x: Int = publish()) = x
+                    helper(0)
+                }
+            """.trimIndent(),
+            "NamedPassedDefault" to """
+                val token = run {
+                    fun helper(x: Int = publish()) = x
+                    helper(x = 0)
+                }
+            """.trimIndent(),
+            "UnusedInit" to """
+                val token = run {
+                    class Local {
+                        init { publish() }
+                    }
+                    1
+                }
+            """.trimIndent(),
+            "UnusedProperty" to """
+                val token = run {
+                    class Local {
+                        val y = publish()
+                    }
+                    1
+                }
+            """.trimIndent(),
+            "UnusedSecondary" to """
+                val token = run {
+                    class Local {
+                        constructor() { publish() }
+                    }
+                    1
+                }
+            """.trimIndent(),
+            "UnusedPrimaryDefault" to """
+                val token = run {
+                    class Local(val x: Int = publish())
+                    1
+                }
+            """.trimIndent(),
+            "UnselectedSecondary" to """
+                val token = run {
+                    class Local {
+                        constructor()
+                        constructor(x: Int) { publish() }
+                    }
+                    Local()
+                }
+            """.trimIndent(),
+            "PassedPrimaryDefault" to """
+                val token = run {
+                    class Local(val x: Int = publish())
+                    Local(0)
+                }
+            """.trimIndent(),
+            "StoredConstructorReference" to """
+                val token = run {
+                    class Local(val x: Int) {
+                        init { publish() }
+                    }
+                    ::Local
+                }
+            """.trimIndent(),
         )
         val fixtures = cases.entries.joinToString("\n") { (name, members) ->
             """
@@ -1532,10 +1713,32 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
         """.trimMargin()
         val fresh = setOf(
             "StoredObject", "StoredListener", "StoredSam", "UnusedLocalClass", "StoredLocalClass", "StoredPair",
-            "PassiveSize", "MemberPassiveSize",
+            "PassiveSize", "MemberPassiveSize", "PassedDefault", "NamedPassedDefault", "UnusedInit", "UnusedProperty",
+            "UnusedSecondary", "UnusedPrimaryDefault", "UnselectedSecondary", "PassedPrimaryDefault",
+            "StoredConstructorReference",
         )
         registrationParameters(code, "writer") shouldBe cases.keys.associate { name ->
             name.replaceFirstChar(Char::lowercase) to setOf("initial").takeIf { name in fresh }
+        }
+    }
+
+    @Test
+    fun `analyzes a long chain of member reads without deep recursion`() {
+        val length = 4000
+        val chain = (1..length).joinToString("\n") { "    private val b$it = b${it - 1} + 1" }
+        val code = """
+            |class Chained(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+            |    private val b0 = 1
+            |$chain
+            |    val token = b$length
+            |}
+            |fun chained() = Chained().apply { writer(0) }
+        """.trimMargin()
+        // Type resolution of the long snippet is not part of the analysis being timed.
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        assertTimeoutPreemptively(Duration.ofSeconds(10)) {
+            registrationParameters(file, context, "writer") shouldBe mapOf("chained" to setOf("initial"))
         }
     }
 
@@ -1727,7 +1930,14 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
 
     private fun registrationParameters(code: String, callee: String): Map<String, Set<String>?> {
         val file = compileContentForTest(code)
-        val context = env.getContextForPaths(listOf(file))
+        return registrationParameters(file, env.getContextForPaths(listOf(file)), callee)
+    }
+
+    private fun registrationParameters(
+        file: KtFile,
+        context: BindingContext,
+        callee: String,
+    ): Map<String, Set<String>?> {
         val flow = LocalControlFlow(context, env.configuration.languageVersionSettings)
         // Helper functions without a read of the callee are not cases.
         return file.declarations.filterIsInstance<KtNamedFunction>().mapNotNull { function ->
