@@ -16,6 +16,7 @@ import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtClass
+import org.jetbrains.kotlin.psi.KtClassLiteralExpression
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtElement
@@ -82,6 +83,9 @@ internal fun KtElement.receiverCallsAt(bindingContext: BindingContext, uses: Rec
         constructor?.let {
             constructorUses(bindingContext, uses).flatMap { site -> it.constructionCalls(bindingContext, uses, site) }
         }.orEmpty()
+    }
+    is KtClassLiteralExpression -> {
+        reflectiveConstructionCalls(bindingContext, uses)
     }
     is KtOperationReferenceExpression -> {
         listOfNotNull(getResolvedCall(bindingContext))
@@ -163,6 +167,16 @@ private fun KtCallableReferenceExpression.constructorUses(
         }
     }
     if (pending.isNotEmpty()) add(null)
+}
+
+// Reflection on a local class token constructs it where an invocation's result appears, or out of sight.
+private fun KtClassLiteralExpression.reflectiveConstructionCalls(
+    context: BindingContext,
+    uses: ReceiverValueUses,
+): List<ResolvedCall<*>> {
+    val declaration = localClass(context) ?: return emptyList()
+    return ReflectiveConstruction(context, uses).constructions(this)
+        .flatMap { site -> declaration.constructionCalls(context, uses, site) }
 }
 
 private fun KtExpression.packagingCall(context: BindingContext): KtExpression? {
