@@ -7,6 +7,7 @@ import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.PropertyAccessorDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
+import org.jetbrains.kotlin.descriptors.PropertySetterDescriptor
 import org.jetbrains.kotlin.descriptors.VariableAccessorDescriptor
 import org.jetbrains.kotlin.descriptors.VariableDescriptorWithAccessors
 import org.jetbrains.kotlin.lexer.KtTokens
@@ -33,6 +34,7 @@ import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtSuperTypeCallEntry
 import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
+import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 import org.jetbrains.kotlin.resolve.DescriptorUtils
@@ -336,23 +338,47 @@ private fun KtExpression.usesReceiver(
     }
     val hasReceiverCall = receiverCalls(bindingContext, uses, deferred).any { call ->
         call.dispatchReceiver.belongsTo(owner, bindingContext) ||
-            call.extensionReceiver.belongsTo(owner, bindingContext) && call.callbackName !in IMPLICIT_RECEIVER_SCOPES
+            call.extensionReceiver.belongsTo(owner, bindingContext) && !call.runsScopeBlock()
     }
     val hasAccessor = values.filterIsInstance<KtNameReferenceExpression>().any { reference ->
         (reference.parent as? KtCallableReferenceExpression)?.callableReference != reference &&
-            reference.usesConstructionAccessor(owner, bindingContext)
+            reference.usesConstructionMember(owner, this, bindingContext)
     }
-    return hasThis || hasReceiverCall || hasAccessor
+    // An unqualified `::member` is bound to `this`, like `this::member`.
+    val hasBoundReference = values.filterIsInstance<KtCallableReferenceExpression>().any { reference ->
+        val call = reference.callableReference.getResolvedCall(bindingContext)
+        val isBound = call?.dispatchReceiver.belongsTo(owner, bindingContext) ||
+            call?.extensionReceiver.belongsTo(owner, bindingContext)
+        reference.receiverExpression == null && isBound && uses.terminals(reference).any(uses::mayUse)
+    }
+    return hasThis || hasReceiverCall || hasAccessor || hasBoundReference
 }
 
-private fun KtNameReferenceExpression.usesConstructionAccessor(
+// A lambda block is checked in place, through the receiver its scope call hands it. Any other block runs unseen.
+private fun ResolvedCall<*>.runsScopeBlock(): Boolean =
+    callbackName in IMPLICIT_RECEIVER_SCOPES && KtPsiUtil.deparenthesize(argumentAt(0)) is KtLambdaExpression
+
+// Accessor code runs with the receiver. A default setter runs none, but a write to a callback member during
+// construction still replaces the value the scope would start from.
+private fun KtNameReferenceExpression.usesConstructionMember(
     owner: ClassDescriptor,
+    root: KtExpression,
     context: BindingContext,
 ): Boolean {
     val call = propertyAccess(context)
     val property = call?.resultingDescriptor as? PropertyDescriptor ?: return false
-    return usedAccessors(property.getter, property.setter, context).any { it.runsAccessorCode() } &&
+    val accessors = usedAccessors(property.getter, property.setter, context)
+    val isConstructionWrite = accessors.any { it is PropertySetterDescriptor } && property.type.canCarryCallback() &&
+        parents.takeWhile { it != root.parent }.filterIsInstance<KtFunction>().all { it.runsWhenPassed(context) }
+    return (accessors.any { it.runsAccessorCode() } || isConstructionWrite) &&
         (call.dispatchReceiver.belongsTo(owner, context) || call.extensionReceiver.belongsTo(owner, context))
+}
+
+// A function value runs during construction only as an argument of a call that may run it. One that is returned,
+// stored, or kept by a packaging or deferred call, as in `listOf({ ... })`, runs later if at all.
+private fun KtFunction.runsWhenPassed(context: BindingContext): Boolean {
+    val call = valueExpression.argumentCall()?.run { first.getResolvedCall(context) }
+    return call != null && call.callbackTiming(context) != CallbackTiming.DORMANT
 }
 
 private fun ReceiverValue?.belongsTo(owner: ClassDescriptor, context: BindingContext): Boolean =

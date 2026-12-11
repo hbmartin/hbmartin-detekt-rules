@@ -1367,6 +1367,50 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
     }
 
     @Test
+    fun `treats initializers that reach this through members, aliases, casts and references as opaque`() {
+        val cases = linkedMapOf(
+            "ExplicitWrite" to "val token = 1.also { this.writer = { replaced -> println(replaced) } }",
+            "ImplicitWrite" to "val token = 1.also { writer = { replaced -> println(replaced) } }",
+            "MemberList" to """
+                val handlers = mutableListOf<() -> Unit>()
+                val token = this.handlers.add { println(1) }
+            """.trimIndent(),
+            "Alias" to "val token = run { val self = this@Alias; self.publish() }",
+            "AliasWrite" to "val token = run { val self = this@AliasWrite; self.writer = {}; 1 }",
+            "Cast" to "val token = (this as Any).also { escaped = it }",
+            "ScopeReference" to "val token = this.run(ScopeReference::publish)",
+            "ImplicitScopeReference" to "val token = run(ImplicitScopeReference::publish)",
+            "ForcedReference" to """
+                private val token by lazy { escaped = this; 1 }
+                val forced = ::token.get()
+            """.trimIndent(),
+            "BoundReference" to "val label = 1; val token = listOf(::label)",
+            "ScalarWrite" to "var count = 0; val token = 1.also { this.count = 2 }",
+            "StoredWrite" to "val token = listOf({ writer = { replaced -> println(replaced) } })",
+            "AliasRead" to "val label = 1; val token = run { val self = this@AliasRead; self.label }",
+            "LambdaScope" to "val label = 1; val token = this.run { label }",
+            "ReferenceName" to """
+                private val token by lazy { escaped = this; 1 }
+                val name = (::token).name
+            """.trimIndent(),
+        )
+        val fixtures = cases.entries.joinToString("\n") { (name, members) ->
+            """
+            |class $name(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+            |    fun publish(): Int { escaped = this; return 1 }
+            |${members.prependIndent("    ")}
+            |}
+            |fun ${name.replaceFirstChar(Char::lowercase)}() = $name().apply { writer(0) }
+            """.trimMargin()
+        }
+        val code = "var escaped: Any? = null\n$fixtures"
+        val fresh = setOf("ScalarWrite", "StoredWrite", "AliasRead", "LambdaScope", "ReferenceName")
+        registrationParameters(code, "writer") shouldBe cases.keys.associate { name ->
+            name.replaceFirstChar(Char::lowercase) to setOf("initial").takeIf { name in fresh }
+        }
+    }
+
+    @Test
     fun `sees delegate and superclass constructor calls in object literals`() {
         val cases = linkedMapOf(
             "anonymousGetValue" to "println(object { val element by Read() }.element)",
