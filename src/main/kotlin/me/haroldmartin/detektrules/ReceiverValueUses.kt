@@ -20,6 +20,7 @@ import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtPostfixExpression
 import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtTryExpression
@@ -190,11 +191,11 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
             }
     }
 
-    // Reads and calls on the receiver are checked independently. Here only track the receiver as a value.
+    // Track the receiver as a value. Calls on a bare `this` are checked where receiver calls are attributed.
     fun exposesReceiverValue(expression: KtExpression): Boolean = terminals(expression).any { value ->
         when (val parent = value?.parent) {
             is KtQualifiedExpression -> {
-                value != parent.receiverExpression && mayUse(value)
+                if (parent.receiverExpression == value) parent.selectorReachesReceiver(value) else mayUse(value)
             }
             is KtCallableReferenceExpression -> {
                 if (parent.receiverExpression == value) {
@@ -210,6 +211,18 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
     }
 
     fun mayUse(value: KtExpression?): Boolean = value == null || use(value) != null
+
+    // A member access counts when it can reach a callback on the receiver. Receiver calls are attributed only to a
+    // bare `this`, so a call through an alias or a cast counts here.
+    private fun KtQualifiedExpression.selectorReachesReceiver(receiver: KtExpression): Boolean {
+        val selector = selectorExpression as? KtNameReferenceExpression
+        val property = selector?.propertyAccess(bindingContext)?.resultingDescriptor as? PropertyDescriptor
+        return if (selector != null && property != null) {
+            canReachCallback(reference = selector, property = property, handle = null, context = bindingContext)
+        } else {
+            KtPsiUtil.deparenthesize(receiver) !is KtThisExpression
+        }
+    }
 
     private fun setterUsesReceiver(setter: PropertySetterDescriptor, isExtension: Boolean): Boolean {
         val key = setter.original to isExtension
