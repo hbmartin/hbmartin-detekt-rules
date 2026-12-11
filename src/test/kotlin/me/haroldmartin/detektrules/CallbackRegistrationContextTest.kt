@@ -1473,6 +1473,10 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
             """.trimIndent(),
             "PublishedReceiver" to "val token = { escaped = this }.also { saved = it }",
             "MemberMapped" to "private val actions = listOf({ publish() }); val token = actions.map { it() }",
+            "MemberReadTwice" to """
+                private val delayed = lazy { publish(); 1 }
+                val token = if (delayed === delayed) delayed.value else 0
+            """.trimIndent(),
             "RegisteredObject" to "val token = register(object : Listener { override fun on() { publish() } })",
             "ObjectCall" to "val token = object { fun go(): Int { publish(); return 1 } }.go()",
             "SamCall" to "val token = Action { publish() }.go()",

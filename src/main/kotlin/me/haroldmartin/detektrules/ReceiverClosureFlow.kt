@@ -68,16 +68,17 @@ internal class ReceiverClosureFlow(private val bindingContext: BindingContext, p
     }
 
     // The first rule that applies decides where this value goes next. Anything `use` sees is a possible call.
-    private fun KtExpression.step(root: KtExpression): Step {
-        val carriers = if (this == root || isDropped() || isForcedLazy()) null else carriers()
-        return when {
-            this == root -> Step.Done(ClosureReach.STORED)
-            isDropped() -> Step.Done(ClosureReach.PASSIVE)
-            isForcedLazy() -> Step.Done(ClosureReach.ACTIVE)
-            carriers != null -> Step.Follow(carriers)
-            uses.use(this) == null -> Step.Done(ClosureReach.PASSIVE)
-            else -> Step.Done(ClosureReach.ACTIVE)
-        }
+    private fun KtExpression.step(root: KtExpression): Step = when {
+        this == root -> Step.Done(ClosureReach.STORED)
+        isDropped() -> Step.Done(ClosureReach.PASSIVE)
+        isForcedLazy() -> Step.Done(ClosureReach.ACTIVE)
+        else -> carriers()?.let(Step::Follow) ?: Step.Done(useReach())
+    }
+
+    private fun KtExpression.useReach(): ClosureReach = if (uses.use(this) == null) {
+        ClosureReach.PASSIVE
+    } else {
+        ClosureReach.ACTIVE
     }
 
     private fun KtExpression.isDropped(): Boolean =

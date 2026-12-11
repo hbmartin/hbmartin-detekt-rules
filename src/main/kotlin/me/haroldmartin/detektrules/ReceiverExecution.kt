@@ -88,7 +88,8 @@ internal class ReceiverExecution(
     }
 
     // Function values that a site creates or reads: a lambda, an anonymous function, a reference to a local function,
-    // an object's exposed methods, or what another own member's initializer stored.
+    // an object's exposed methods, or what another own member's initializer stored. The members already being read
+    // are skipped, which ends a cycle of initializers that read each other.
     @Suppress("AvoidMutableCollections")
     private fun KtElement.functionValues(
         owners: Set<DeclarationDescriptor>,
@@ -166,20 +167,21 @@ internal class ReceiverExecution(
         )
         private val sites get() = entry.body.executionElements()
 
-        fun invokedEntries(): List<Entry> = modeledEntries() + unmodeledEntries()
+        fun invokedEntries(): List<Entry> {
+            val modeled = modeledEntries()
+            val entered = modeled.map { it.body }.toSet()
+            return modeled + unmodeledEntries().filter { it.body !in entered }
+        }
 
         // The schedules skip targets they cannot resolve. A function value they do not enter still runs unless the
         // flow shows it is dropped, kept only as the stored value, or packaged by a dormant call. This gives up only
         // the precision of a schedule that proves a consumed container never runs, such as an empty sequence.
         @Suppress("AvoidMutableCollections")
-        private fun unmodeledEntries(): List<Entry> {
-            val seen = mutableSetOf<KtProperty>()
-            return sites.asSequence()
-                .flatMap { it.functionValues(entry.owners, seen) }
-                .filter { (value, _) -> flow.reach(value, root) == ClosureReach.ACTIVE }
-                .flatMap { (_, functions) -> functions.flatMap { entriesFor(it) } }
-                .toList()
-        }
+        private fun unmodeledEntries(): List<Entry> = sites.asSequence()
+            .flatMap { it.functionValues(entry.owners, mutableSetOf()) }
+            .filter { (value, _) -> flow.reach(value, root) == ClosureReach.ACTIVE }
+            .flatMap { (_, functions) -> functions.flatMap { entriesFor(it) } }
+            .toList()
 
         private fun modeledEntries(): List<Entry> = sites.flatMap { site ->
             when (site) {
