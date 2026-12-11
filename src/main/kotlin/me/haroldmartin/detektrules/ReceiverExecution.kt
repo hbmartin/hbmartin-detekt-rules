@@ -53,6 +53,9 @@ internal class ReceiverExecution(
     private val elements = mutableMapOf<KtExpression, List<KtElement>>()
 
     @Suppress("AvoidMutableCollections")
+    private val stored = mutableMapOf<KtProperty, List<KtFunction>>()
+
+    @Suppress("AvoidMutableCollections")
     private val localWrites = mutableMapOf<KtElement, Map<DeclarationDescriptor, List<KtExpression>>>()
 
     private val schedules = CallbackSchedules<KtFunction>()
@@ -88,13 +91,16 @@ internal class ReceiverExecution(
     }
 
     // Function values that a site creates or reads: a lambda, an anonymous function, a reference to a local function,
-    // an object's exposed methods, or what another own member's initializer stored. The members already being read
-    // are skipped, which ends a cycle of initializers that read each other.
-    @Suppress("AvoidMutableCollections")
+    // an object's exposed methods, or what another own member's initializer stored.
     private fun KtElement.functionValues(
         owners: Set<DeclarationDescriptor>,
-        seen: MutableSet<KtProperty>,
-    ): List<Pair<KtExpression, Collection<KtFunction>>> = when (this) {
+    ): List<Pair<KtExpression, List<KtFunction>>> {
+        val kept = storedRead(owners)?.let { (read, member) -> read to storedFunctions(member) }
+        return localFunctionValues() + listOfNotNull(kept)
+    }
+
+    // Function values that a site creates itself, without reading another member.
+    private fun KtElement.localFunctionValues(): List<Pair<KtExpression, List<KtFunction>>> = when (this) {
         is KtFunctionLiteral -> {
             listOf(valueExpression to listOf(this))
         }
@@ -108,17 +114,54 @@ internal class ReceiverExecution(
             listOfNotNull(localInstanceMethods()?.let { this to it })
         }
         is KtCallableReferenceExpression -> {
-            val call = callableReference.getResolvedCall(bindingContext)
-            val local = call?.calledFunction()?.takeIf { it.isLocal }
-            listOfNotNull(local?.let { this to listOf(it) }, ownedStore(call, owners, seen)?.let { this to it })
-        }
-        is KtNameReferenceExpression -> {
-            val isHandle = (parent as? KtCallableReferenceExpression)?.callableReference == this
-            val call = propertyAccess(bindingContext).takeUnless { isHandle }
-            listOfNotNull(ownedStore(call, owners, seen)?.let { this to it })
+            val local = callableReference.getResolvedCall(bindingContext)?.calledFunction()?.takeIf { it.isLocal }
+            listOfNotNull(local?.let { this to listOf(it) })
         }
         else -> {
             emptyList()
+        }
+    }
+
+    // A read or reference of a plain stored own member. Accessor and delegate code is checked as an effect.
+    private fun KtElement.storedRead(owners: Set<DeclarationDescriptor>): Pair<KtExpression, KtProperty>? {
+        val call = when (this) {
+            is KtCallableReferenceExpression -> {
+                callableReference.getResolvedCall(bindingContext)
+            }
+            is KtNameReferenceExpression -> {
+                val isHandle = (parent as? KtCallableReferenceExpression)?.callableReference == this
+                propertyAccess(bindingContext).takeUnless { isHandle }
+            }
+            else -> {
+                null
+            }
+        }
+        val property = (call?.resultingDescriptor as? PropertyDescriptor)?.original
+        val declaration = property?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtProperty
+        val isPlain = declaration?.getter == null && declaration?.hasDelegate() == false &&
+            declaration.containingFile == root.containingFile && call.isOwnedBy(owners)
+        val read = this as? KtExpression
+        return if (read == null || declaration == null || !isPlain) null else read to declaration
+    }
+
+    // The function values a member keeps from its initializer, through the members that initializer keeps in turn.
+    // The worklist expands each member once and follows only reads an initializer keeps as its value.
+    @Suppress("AvoidMutableCollections")
+    private fun storedFunctions(member: KtProperty): List<KtFunction> = stored.getOrPut(member) {
+        val visited = mutableSetOf<KtProperty>()
+        val pending = ArrayDeque(listOf(member))
+        buildList {
+            while (pending.isNotEmpty()) {
+                val property = pending.removeLast()
+                val initializer = property.initializer?.takeIf { visited.add(property) } ?: continue
+                val elements = initializer.executionElements()
+                elements.flatMap { it.localFunctionValues() }
+                    .filter { (value, _) -> flow.reach(value, initializer) == ClosureReach.STORED }
+                    .forEach { (_, functions) -> addAll(functions) }
+                elements.mapNotNull { it.storedRead(owners) }
+                    .filter { (read, _) -> flow.reach(read, initializer) == ClosureReach.STORED }
+                    .forEach { (_, next) -> pending.add(next) }
+            }
         }
     }
 
@@ -132,30 +175,6 @@ internal class ReceiverExecution(
         }
         return overrides.takeIf { it.isNotEmpty() }
     }
-
-    // A plain stored member keeps its initializer's value. Accessor and delegate code is checked as an effect.
-    @Suppress("AvoidMutableCollections")
-    private fun ownedStore(
-        call: ResolvedCall<*>?,
-        owners: Set<DeclarationDescriptor>,
-        seen: MutableSet<KtProperty>,
-    ): List<KtFunction>? {
-        val property = (call?.resultingDescriptor as? PropertyDescriptor)?.original
-        val declaration = property?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtProperty
-        val isPlain = declaration?.getter == null && declaration?.hasDelegate() == false &&
-            declaration.containingFile == root.containingFile
-        val initializer = declaration?.takeIf { isPlain && call.isOwnedBy(owners) && seen.add(it) }?.initializer
-        return initializer?.run { storedFunctions(this, seen).takeIf { it.isNotEmpty() } }
-    }
-
-    // The function values an initializer leaves in its stored value, through the members it reads in turn.
-    @Suppress("AvoidMutableCollections")
-    private fun storedFunctions(initializer: KtExpression, seen: MutableSet<KtProperty>): List<KtFunction> =
-        initializer.executionElements().asSequence()
-            .flatMap { it.functionValues(owners, seen) }
-            .filter { (value, _) -> flow.reach(value, initializer) == ClosureReach.STORED }
-            .flatMap { (_, functions) -> functions }
-            .toList()
 
     @Suppress("TooManyFunctions")
     private inner class Scan(private val entry: Entry) {
@@ -176,9 +195,8 @@ internal class ReceiverExecution(
         // The schedules skip targets they cannot resolve. A function value they do not enter still runs unless the
         // flow shows it is dropped, kept only as the stored value, or packaged by a dormant call. This gives up only
         // the precision of a schedule that proves a consumed container never runs, such as an empty sequence.
-        @Suppress("AvoidMutableCollections")
         private fun unmodeledEntries(): List<Entry> = sites.asSequence()
-            .flatMap { it.functionValues(entry.owners, mutableSetOf()) }
+            .flatMap { it.functionValues(entry.owners) }
             .filter { (value, _) -> flow.reach(value, root) == ClosureReach.ACTIVE }
             .flatMap { (_, functions) -> functions.flatMap { entriesFor(it) } }
             .toList()

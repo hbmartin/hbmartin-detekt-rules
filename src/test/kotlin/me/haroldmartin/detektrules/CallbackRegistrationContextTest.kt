@@ -11,11 +11,13 @@ import org.jetbrains.kotlin.cfg.pseudocode.instructions.eval.WriteValueInstructi
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.jetbrains.kotlin.config.languageVersionSettings
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
+import org.jetbrains.kotlin.resolve.BindingContext
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Test
 import java.time.Duration
@@ -1540,6 +1542,26 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
     }
 
     @Test
+    fun `analyzes a long chain of member reads without deep recursion`() {
+        val length = 4000
+        val chain = (1..length).joinToString("\n") { "    private val b$it = b${it - 1} + 1" }
+        val code = """
+            |class Chained(var writer: (Int) -> Unit = { initial -> println(initial) }) {
+            |    private val b0 = 1
+            |$chain
+            |    val token = b$length
+            |}
+            |fun chained() = Chained().apply { writer(0) }
+        """.trimMargin()
+        // Type resolution of the long snippet is not part of the analysis being timed.
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        assertTimeoutPreemptively(Duration.ofSeconds(10)) {
+            registrationParameters(file, context, "writer") shouldBe mapOf("chained" to setOf("initial"))
+        }
+    }
+
+    @Test
     fun `sees delegate and superclass constructor calls in object literals`() {
         val cases = linkedMapOf(
             "anonymousGetValue" to "println(object { val element by Read() }.element)",
@@ -1727,7 +1749,14 @@ internal class CallbackRegistrationContextTest(private val env: KotlinCoreEnviro
 
     private fun registrationParameters(code: String, callee: String): Map<String, Set<String>?> {
         val file = compileContentForTest(code)
-        val context = env.getContextForPaths(listOf(file))
+        return registrationParameters(file, env.getContextForPaths(listOf(file)), callee)
+    }
+
+    private fun registrationParameters(
+        file: KtFile,
+        context: BindingContext,
+        callee: String,
+    ): Map<String, Set<String>?> {
         val flow = LocalControlFlow(context, env.configuration.languageVersionSettings)
         // Helper functions without a read of the callee are not cases.
         return file.declarations.filterIsInstance<KtNamedFunction>().mapNotNull { function ->
