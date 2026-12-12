@@ -34,6 +34,8 @@ internal class ReflectiveConstruction(private val context: BindingContext, priva
 
     private enum class SiteFilter { POTENTIAL, REACHABLE }
 
+    // A null use stands for the token itself. The walk records that when it hits its bound, since the carrier it
+    // stopped at may be dormant while one it never reached is live.
     data class ConstructionSite(val use: KtExpression?, val instance: KtExpression?)
 
     // Discover candidates for the reachability graph before evaluating their enclosing scopes.
@@ -66,7 +68,7 @@ internal class ReflectiveConstruction(private val context: BindingContext, priva
             if (carriers.isNotEmpty() || instances.isNotEmpty()) {
                 expanded.add(carrier)
                 if (expanded.size > MAX_REFLECTION_CARRIERS) {
-                    add(ConstructionSite(carrier, null))
+                    add(ConstructionSite(null, null))
                     break
                 }
                 pending.addAll(carriers)

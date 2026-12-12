@@ -47,7 +47,7 @@ internal class ReceiverExecution(
     private val bindingContext: BindingContext,
     private val root: KtExpression,
     private val owners: Set<DeclarationDescriptor>,
-    private val uses: ReceiverValueUses = ReceiverValueUses(bindingContext),
+    private val uses: ReceiverValueUses,
     private val unreadPrivateInitializer: KtExpression? = null,
 ) {
     private data class Entry(val body: KtElement, val owners: Set<DeclarationDescriptor>)

@@ -65,7 +65,7 @@ internal fun <T> KtNameReferenceExpression.usedAccessors(
 // Resolve explicit calls and the compiler-inserted calls of Kotlin syntax at their execution sites.
 internal fun KtExpression.receiverCalls(
     bindingContext: BindingContext,
-    uses: ReceiverValueUses = ReceiverValueUses(bindingContext),
+    uses: ReceiverValueUses,
 ): Set<ResolvedCall<*>> = (sequenceOf(this) + collectDescendantsOfType<KtElement>().asSequence())
     .filterNot { uses.isInDormantFunction(it, this) }
     .flatMap { it.receiverCallsAt(bindingContext, uses) }
@@ -148,7 +148,7 @@ private fun KtProperty.providedDelegate(bindingContext: BindingContext): Resolve
         call?.takeIf { it.delegateUsesReceiver(bindingContext) }
     }
 
-private fun KtProperty.delegateDescriptor(bindingContext: BindingContext): VariableDescriptorWithAccessors? =
+internal fun KtProperty.delegateDescriptor(bindingContext: BindingContext): VariableDescriptorWithAccessors? =
     (bindingContext[BindingContext.VARIABLE, this] as? VariableDescriptorWithAccessors)?.takeIf { hasDelegate() }
 
 private fun ResolvedCall<*>?.localConstruction(
@@ -254,18 +254,27 @@ private fun KtProperty.delegateAccessorCalls(context: BindingContext): List<Reso
 
 private fun KtNameReferenceExpression.delegateCallsAtUse(context: BindingContext): List<ResolvedCall<*>> {
     val variable = referencedVariable(context) as? VariableDescriptorWithAccessors
-    // A read through a generic receiver, e.g. `Box<Int>().element`, resolves to a substituted copy. Delegate calls are
-    // recorded on the declaration's own accessors.
-    val descriptor = (variable as? PropertyDescriptor)?.let { DescriptorUtils.unwrapFakeOverride(it).original }
-        ?: variable
-    val source = descriptor?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtProperty
     val isCallableReference = (parent as? KtCallableReferenceExpression)?.callableReference == this
-    return if (descriptor == null || source?.hasDelegate() != true || isCallableReference) {
-        emptyList()
-    } else {
-        usedAccessors(descriptor.getter, descriptor.setter, context).mapNotNull {
+    return variable?.takeUnless { isCallableReference }?.delegateCalls(context) { getter, setter ->
+        usedAccessors(getter, setter, context)
+    }.orEmpty()
+}
+
+// A read through a generic receiver, e.g. `Box<Int>().element`, resolves to a substituted copy. Delegate calls are
+// recorded on the declaration's own accessors. By default both accessors count, as for a property reference.
+internal fun VariableDescriptorWithAccessors.delegateCalls(
+    context: BindingContext,
+    accessors: (VariableAccessorDescriptor?, VariableAccessorDescriptor?) -> List<VariableAccessorDescriptor> =
+        { getter, setter -> listOfNotNull(getter, setter) },
+): List<ResolvedCall<*>> {
+    val descriptor = (this as? PropertyDescriptor)?.let { DescriptorUtils.unwrapFakeOverride(it).original } ?: this
+    val source = DescriptorToSourceUtils.descriptorToDeclaration(descriptor) as? KtProperty
+    return if (source?.hasDelegate() == true) {
+        accessors(descriptor.getter, descriptor.setter).mapNotNull {
             context[BindingContext.DELEGATED_PROPERTY_RESOLVED_CALL, it]
         }
+    } else {
+        emptyList()
     }
 }
 
@@ -287,14 +296,21 @@ private fun VariableAccessorDescriptor.delegateCall(context: BindingContext): Re
     context[BindingContext.DELEGATED_PROPERTY_RESOLVED_CALL, this]?.takeIf { it.delegateUsesReceiver(context) }
 
 // A constructor with opaque initialization could have published its receiver before the scope call.
-internal fun ClassConstructorDescriptor.isLocalConstruction(bindingContext: BindingContext): Boolean {
+internal fun ClassConstructorDescriptor.isLocalConstruction(
+    bindingContext: BindingContext,
+    uses: ReceiverValueUses,
+): Boolean {
     val declaration = DescriptorToSourceUtils.descriptorToDeclaration(constructedClass) as? KtClass ?: return false
     val isPlainClass = isPrimary && constructedClass.modality == Modality.FINAL &&
         declaration.superTypeListEntries.isEmpty()
-    return isPlainClass && declaration.hasSimpleInitialization(constructedClass, bindingContext)
+    return isPlainClass && declaration.hasSimpleInitialization(constructedClass, bindingContext, uses)
 }
 
-private fun KtClass.hasSimpleInitialization(owner: ClassDescriptor, bindingContext: BindingContext): Boolean {
+private fun KtClass.hasSimpleInitialization(
+    owner: ClassDescriptor,
+    bindingContext: BindingContext,
+    uses: ReceiverValueUses,
+): Boolean {
     val members = declarations
     if (members.any { it is KtAnonymousInitializer }) return false
     val properties = members.filterIsInstance<KtProperty>()
@@ -311,7 +327,12 @@ private fun KtClass.hasSimpleInitialization(owner: ClassDescriptor, bindingConte
         val delegate = property.delegateExpression
         val hasOpaqueDelegate = delegate != null && (
             property.standardLazyDelegate(bindingContext) == null ||
-                ReceiverExecution(bindingContext, delegate, setOf(owner.original)).hasEffect()
+                ReceiverExecution(
+                    bindingContext = bindingContext,
+                    root = delegate,
+                    owners = setOf(owner.original),
+                    uses = uses,
+                ).hasEffect()
             )
         val value = property.initializer
         val isUnreadPrivateValue = property.hasModifier(KtTokens.PRIVATE_KEYWORD) && !property.isVar &&
@@ -320,6 +341,7 @@ private fun KtClass.hasSimpleInitialization(owner: ClassDescriptor, bindingConte
             bindingContext = bindingContext,
             root = value,
             owners = setOf(owner.original),
+            uses = uses,
             unreadPrivateInitializer = value.takeIf { isUnreadPrivateValue },
         ).hasEffect()
     }

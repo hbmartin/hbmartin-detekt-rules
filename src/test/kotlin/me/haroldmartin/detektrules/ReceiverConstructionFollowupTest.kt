@@ -5,11 +5,13 @@ import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
 import io.gitlab.arturbosch.detekt.test.TestConfig
 import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
 import io.gitlab.arturbosch.detekt.test.getContextForPaths
+import io.gitlab.arturbosch.detekt.test.lintWithContext
 import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.jetbrains.kotlin.config.languageVersionSettings
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtClass
+import org.jetbrains.kotlin.psi.KtClassLiteralExpression
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
@@ -407,6 +409,216 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             listOf("beforePublication")
     }
 
+    // Each scope that constructs the registry checks its initializers again. They share one index of receiver uses.
+    @Test
+    fun `checks many scopes of one registry within the file visit budget`() {
+        val locals = (1..120).joinToString("\n") { index ->
+            "class C$index { val p = { handle.parameters.isEmpty() } }\nC$index().p()"
+        }
+        val single = constructionCode(
+            """
+                class Local { init { publish() } }
+                Local::class.constructors.count { handle ->
+                    $locals
+                    true
+                }
+            """.trimIndent(),
+            members = "",
+        )
+        val check = single.substring(single.indexOf("fun check()"))
+        val code = single + (2..40).joinToString("") { index -> "\n" + check.replace("fun check()", "fun check$index()") }
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
+        assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, context) }
+        rule.findings.mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }.toSet() shouldBe
+            setOf("beforePublication", "ranBeforeClear")
+        rule.findings.size shouldBe 80
+    }
+
+    @Test
+    fun `keeps anonymous functions dormant until they are called`() {
+        val infix = "infix fun Int.go(x: Int) { $REFLECTIVE_CALL }"
+        reachability(
+            dormant = mapOf("unused anonymous function" to "$infix\nval unused = fun() { 1 go 2 }\ntrue"),
+            active = mapOf("called anonymous function" to "$infix\nval used = fun() { 1 go 2 }\nused()\ntrue"),
+        )
+    }
+
+    @Test
+    fun `reaches members inherited from a local base class`() {
+        val base = "open class Base {\nfun go() { $REFLECTIVE_CALL }\nval v: Int get() { $REFLECTIVE_CALL; return 0 }\n}"
+        reachability(
+            dormant = mapOf("only the subclass constructed" to "$base\nclass Impl : Base()\nImpl()\ntrue"),
+            active = mapOf(
+                "inherited function" to "$base\nclass Impl : Base()\nImpl().go()\ntrue",
+                "inherited getter" to "$base\nclass Impl : Base()\nImpl().v >= 0",
+                "escaping subclass" to "$base\nclass Impl : Base()\nPublished.retained = Impl()\ntrue",
+            ),
+        )
+    }
+
+    @Test
+    fun `reaches overrides through their base declarations`() {
+        val impl = "class Impl : Base() {\noverride fun go() { $REFLECTIVE_CALL }\n}"
+        val hook = "class Hook : Base() {\noverride fun setup() { $REFLECTIVE_CALL }\n}"
+        val fixture = Fixture(
+            members = """
+                abstract class TemplateBase {
+                    init { setup() }
+                    abstract fun setup()
+                }
+                interface HasName { val name: String }
+            """.trimIndent(),
+        )
+        reachability(
+            dormant = mapOf(
+                "base member never called" to "open class Base { open fun go() {} }\n$impl\nImpl()\ntrue",
+            ),
+            active = mapOf(
+                "call through a local supertype" to
+                    "open class Base { open fun go() {} }\n$impl\nval b: Base = Impl()\nb.go()\ntrue",
+                "local template method" to
+                    "open class Base {\ninit { setup() }\nopen fun setup() {}\n}\n$hook\nHook()\ntrue",
+                "non-local template method" to
+                    "class Hook : TemplateBase() {\noverride fun setup() { $REFLECTIVE_CALL }\n}\nHook()\ntrue",
+                "read through a non-local supertype" to """
+                    class Named : HasName {
+                        override val name: String get() { $REFLECTIVE_CALL; return "" }
+                    }
+                    val n: HasName = Named()
+                    n.name.isEmpty()
+                """.trimIndent(),
+            ),
+            fixture = fixture,
+        )
+    }
+
+    @Test
+    fun `treats an owner that publishes itself as escaping`() {
+        val fire = "fun fire() { $REFLECTIVE_CALL }"
+        val inner = "inner class Inner { init { $REFLECTIVE_CALL } }"
+        reachability(
+            dormant = mapOf(
+                "owner never escapes" to "class Hook {\n$fire\n}\nHook()\ntrue",
+                "self-returning member never called" to "class Outer {\n$inner\nfun self(): Outer = this\n}\nOuter()\ntrue",
+            ),
+            active = mapOf(
+                "owner publishes itself from init" to
+                    "class Hook {\ninit { Published.retained = this }\n$fire\n}\nHook()\ntrue",
+                "local extension stores its receiver" to
+                    "class Outer {\n$fire\n}\nfun Outer.store() { Published.retained = this }\nOuter().store()\ntrue",
+                "owner returned by a member" to
+                    "class Outer {\n$inner\nfun self(): Outer = this\n}\nPublished.retained = Outer().self()\ntrue",
+                "implicit receiver passed to a scope function" to
+                    "class Hook {\ninit { also { Published.retained = it } }\n$fire\n}\nHook()\ntrue",
+            ),
+        )
+    }
+
+    @Test
+    fun `treats a construction with no visible instance as escaping`() {
+        val outer = "class Outer {\ninner class Inner { init { $REFLECTIVE_CALL } }\nfun build() = Inner()\n}"
+        reachability(
+            dormant = mapOf("unused constructor reference" to "$outer\nval kept = ::Outer\ntrue"),
+            active = mapOf(
+                "published constructor reference" to "$outer\nPublished.retained = ::Outer\ntrue",
+                "published reflective constructor" to
+                    "$outer\nPublished.retained = Outer::class.constructors.single()\ntrue",
+            ),
+        )
+    }
+
+    @Test
+    fun `treats non-local accessors and bound references on an owner as escaping`() {
+        val inner = "inner class Inner { init { $REFLECTIVE_CALL } }"
+        val outer = "class Outer {\nval size = 1\n$inner\n}"
+        // A bound reference to an extension declared in a script crashes the script backend, so the non-local
+        // callable here is a member of a non-local base class.
+        val fixture = Fixture(
+            members = "open class Keeper { fun keep(): Any { Published.retained = this; return this } }",
+            topLevel = "val Any.kept: Any get() { Published.retained = this; return this }",
+        )
+        reachability(
+            dormant = mapOf(
+                "read of the owner's own property" to "$outer\nOuter().size > 0",
+                "extension property on another value" to "$outer\nOuter()\n1.kept.hashCode() >= 0",
+                "bound reference never invoked on a kept owner" to
+                    "class Kept : Keeper() {\n$inner\n}\nval held = Kept()\ntrue",
+            ),
+            active = mapOf(
+                "extension property keeps the owner" to "$outer\nOuter().kept.hashCode() >= 0",
+                "extension property read as a statement" to "$outer\nOuter().kept\ntrue",
+                "bound reference to a non-local member" to
+                    "class Kept : Keeper() {\n$inner\n}\nval kept = Kept()::keep\nkept()\ntrue",
+            ),
+            fixture = fixture,
+        )
+    }
+
+    @Test
+    fun `reaches local operators from convention calls that do not resolve`() {
+        val get = "operator fun Int.get(index: Int): Int { $REFLECTIVE_CALL; return index }"
+        val plus = "operator fun Int.plus(other: String): Int { $REFLECTIVE_CALL; return 0 }"
+        val missing = "val missing = MissingLibrary.create()"
+        reachability(
+            dormant = mapOf(
+                "unused indexed operator" to "$get\n$missing\ntrue",
+                "unused binary operator" to "$plus\n$missing\ntrue",
+            ),
+            active = mapOf(
+                "unresolved indexed read" to "$get\n$missing\nmissing[0] == 0",
+                "unresolved binary operator" to "$plus\n$missing\nmissing + \"\" == 0",
+            ),
+            fixture = Fixture(compiles = false),
+        )
+    }
+
+    @Test
+    fun `reaches a delegate operator through a property reference`() {
+        val delegate = "operator fun Int.getValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>): Int " +
+            "{ $REFLECTIVE_CALL; return this }"
+        val holder = "class Holder { val x by 1 }"
+        reachability(
+            dormant = mapOf("unused property reference" to "$delegate\n$holder\nval read = Holder()::x\ntrue"),
+            active = mapOf("invoked property reference" to "$delegate\n$holder\nval read = Holder()::x\nread() > -1"),
+        )
+    }
+
+    @Test
+    fun `keeps a reflected class reachable when dormant carriers exhaust the budget`() {
+        val uncalled = (1..70).joinToString("\n") { index -> "fun unused$index() {\n$REFLECTIVE_CALL\n}" }
+        val code = constructionCode(
+            """
+                class Local { init { publish() } }
+                val handles = Local::class.constructors
+                handles.count { handle ->
+                    $REFLECTIVE_CALL
+                    $uncalled
+                    true
+                }
+            """.trimIndent(),
+            members = "",
+        )
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        val literal = file.collectDescendantsOfType<KtClassLiteralExpression>().single()
+        val local = file.collectDescendantsOfType<KtClass>().single { it.name == "Local" }
+        val publish = local.collectDescendantsOfType<KtCallExpression>().single()
+        ReceiverValueUses(context).isInDormantCode(publish, literal) shouldBe false
+    }
+
+    private fun reachability(
+        dormant: Map<String, String>,
+        active: Map<String, String>,
+        fixture: Fixture = Fixture(),
+    ) {
+        dormant.mapValues { (_, predicate) -> findingsAfterConstructorPredicate(predicate, fixture = fixture) } shouldBe
+            dormant.mapValues { listOf("beforePublication") }
+        active.mapValues { (_, predicate) -> findingsAfterConstructorPredicate(predicate, fixture = fixture) } shouldBe
+            active.mapValues { listOf("beforePublication", "ranBeforeClear") }
+    }
+
     @Test
     fun `keeps constructor metadata passive in predicates`() {
         val kotlinPredicates = mapOf(
@@ -623,7 +835,12 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         val first = properties.single { it.name == "b0" }
         val last = properties.single { it.name == "b4000" }
         val literal = (first.initializer as? KtLambdaExpression)?.functionLiteral
-        val scanner = ReceiverExecution(context, checkNotNull(last.initializer), setOf(descriptor.original))
+        val scanner = ReceiverExecution(
+            context,
+            checkNotNull(last.initializer),
+            setOf(descriptor.original),
+            ReceiverValueUses(context),
+        )
         assertTimeoutPreemptively(Duration.ofSeconds(10)) {
             scanner.storedFunctions(last) shouldBe listOf(checkNotNull(literal))
         }
@@ -661,6 +878,7 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     private fun findingsAfterConstructorPredicate(
         predicate: String,
         handles: String = "val handles: Collection<kotlin.reflect.KFunction<*>> = Local::class.constructors",
+        fixture: Fixture = Fixture(),
     ): List<String?> {
         return findingsAfterConstruction(
             """
@@ -670,15 +888,28 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
                 $predicate
             }
             """.trimIndent(),
+            fixture,
         )
     }
 
-    private fun findingsAfterConstruction(body: String, members: String = ""): List<String?> =
-        AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
-            .compileAndLintWithContext(env, constructionCode(body, members))
-            .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }
+    // Declarations outside the analyzed block. A snippet that cannot compile is linted without compiling it.
+    private data class Fixture(val members: String = "", val topLevel: String = "", val compiles: Boolean = true)
 
-    private fun constructionCode(body: String, members: String): String = """
+    private fun findingsAfterConstruction(body: String, members: String = ""): List<String?> =
+        findingsAfterConstruction(body, Fixture(members = members))
+
+    private fun findingsAfterConstruction(body: String, fixture: Fixture): List<String?> {
+        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
+        val code = constructionCode(body, fixture.members, fixture.topLevel)
+        val findings = if (fixture.compiles) {
+            rule.compileAndLintWithContext(env, code)
+        } else {
+            rule.lintWithContext(env, code)
+        }
+        return findings.mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }
+    }
+
+    private fun constructionCode(body: String, members: String, topLevel: String = ""): String = """
             |import kotlin.reflect.jvm.isAccessible
             |
             |object Published {
@@ -686,6 +917,7 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             |    var retained: Any? = null
             |    fun read() { runWriter?.invoke() }
             |}
+            |$topLevel
             |class Registry<T>(var handler: T? = null, var writer: (() -> Unit)? = null, var reader: (() -> Unit)? = null) {
             |    fun publish(): Int { Published.runWriter = { writer?.invoke() }; return 1 }
             |    $members
@@ -723,3 +955,5 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         }.toMap()
     }
 }
+
+private const val REFLECTIVE_CALL = "handle.isAccessible = true; handle.call(this@Registry.apply {})"

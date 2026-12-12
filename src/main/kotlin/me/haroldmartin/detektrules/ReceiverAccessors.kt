@@ -37,11 +37,11 @@ import org.jetbrains.kotlin.types.expressions.DoubleColonLHS
 internal class ReceiverAccessors(
     private val bindingContext: BindingContext,
     private val sources: CallbackSources,
+    private val valueUses: ReceiverValueUses,
     scheduledCalls: () -> Map<KtElement, Set<KtElement>>,
 ) {
     private enum class Role { DISPATCH, EXTENSION }
 
-    private val valueUses = ReceiverValueUses(bindingContext)
     private val scheduledCalls by lazy(LazyThreadSafetyMode.NONE, scheduledCalls)
     private val localValues = LocalValues()
 
@@ -203,7 +203,9 @@ internal class ReceiverAccessors(
             for (reference in body.collectDescendantsOfType<KtCallableReferenceExpression>()) {
                 valueUses.use(reference)?.let { yieldAll(callableEffects(reference, it)) }
             }
-            for (call in body.receiverCalls(bindingContext)) yieldAll(call.argumentEffects(owner, isAccessorBody))
+            for (call in body.receiverCalls(bindingContext, valueUses)) {
+                yieldAll(call.argumentEffects(owner, isAccessorBody))
+            }
         }
 
         fun delegateEffects(property: KtProperty): Sequence<Effect> {
