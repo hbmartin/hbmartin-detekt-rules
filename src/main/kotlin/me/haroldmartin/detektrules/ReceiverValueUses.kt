@@ -22,10 +22,12 @@ import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtOperationReferenceExpression
 import org.jetbrains.kotlin.psi.KtPostfixExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.KtReferenceExpression
 import org.jetbrains.kotlin.psi.KtTryExpression
 import org.jetbrains.kotlin.psi.KtWhenExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
@@ -110,19 +112,34 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
         }
 
     // A reference outside a declaration may call it, construct it, or expose it to another caller.
+    // Operator conventions call a function without naming it, so an operator counts as used.
+    // A class body member, such as an inner class, can be reached through any instance of its owner, even one that
+    // left the owner's block, so it is judged only through its owner.
     private fun KtNamedDeclaration.isUnusedDeclaration(): Boolean = unusedDeclarations.getOrPut(this) {
         val descriptor = bindingContext[BindingContext.DECLARATION_TO_DESCRIPTOR, this]?.original
-        val scope = parent as? KtElement
+        val scope = (parent as? KtBlockExpression)?.takeUnless { hasModifier(KtTokens.OPERATOR_KEYWORD) }
         val declaredName = name
         if (descriptor == null || scope == null || declaredName == null) {
             false
         } else {
-            scope.referencesNamed(declaredName).asSequence().filterNot { isAncestor(it, strict = false) }.none { read ->
-                val target = bindingContext[BindingContext.REFERENCE_TARGET, read]
-                val declaration = (target as? ClassConstructorDescriptor)?.constructedClass ?: target
-                declaration == null || declaration.original == descriptor
-            }
+            scope.callersNamed(declaredName, isInfix = hasModifier(KtTokens.INFIX_KEYWORD))
+                .filterNot { isAncestor(it, strict = false) }
+                .none { read ->
+                    val target = bindingContext[BindingContext.REFERENCE_TARGET, read]
+                    val declaration = (target as? ClassConstructorDescriptor)?.constructedClass ?: target
+                    declaration == null || declaration.original == descriptor
+                }
         }
+    }
+
+    // An infix call names its function through an operation reference rather than a name reference.
+    private fun KtBlockExpression.callersNamed(name: String, isInfix: Boolean): Sequence<KtReferenceExpression> {
+        val infixCalls = if (isInfix) {
+            collectDescendantsOfType<KtOperationReferenceExpression> { it.getReferencedName() == name }
+        } else {
+            emptyList()
+        }
+        return referencesNamed(name).asSequence() + infixCalls.asSequence()
     }
 
     private fun KtFunction.isDormantFunction(): Boolean = dormantFunctions.getOrPut(this) { isDormant() }

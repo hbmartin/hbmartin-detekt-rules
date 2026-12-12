@@ -238,6 +238,14 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
                 }
                 true
             """.trimIndent(),
+            "uncalled infix function" to """
+                infix fun Int.go(x: Int) { $invoke }
+                true
+            """.trimIndent(),
+            "inner class of an unconstructed local class" to """
+                class Outer { inner class Inner { init { $invoke } } }
+                true
+            """.trimIndent(),
         )
         dormant.mapValues { (_, predicate) -> findingsAfterConstructorPredicate(predicate) } shouldBe
             dormant.mapValues { listOf("beforePublication") }
@@ -247,6 +255,41 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             "invoked named function" to "fun action() { $invoke }; action(); true",
             "constructed local class" to "class Constructed { init { $invoke } }; Constructed(); true",
             "exported callback" to "Published.retained = { $invoke }; true",
+            "infix call" to """
+                infix fun Int.go(x: Int) { $invoke }
+                1 go 2
+                true
+            """.trimIndent(),
+            "operator invoke" to """
+                operator fun Int.invoke() { $invoke }
+                1()
+                true
+            """.trimIndent(),
+            "operator destructuring" to """
+                operator fun Int.component1(): Int { $invoke; return 0 }
+                val (first) = 1
+                first == 0
+            """.trimIndent(),
+            "inner class built outside its owner" to """
+                class Outer { inner class Inner { init { $invoke } } }
+                Outer().Inner()
+                true
+            """.trimIndent(),
+            "inner class of an object literal" to """
+                val holder = object { inner class Inner { init { $invoke } } }
+                holder.Inner()
+                true
+            """.trimIndent(),
+            "inner class of an owner that leaves its block" to """
+                val outer = if (handle.parameters.isEmpty()) {
+                    class Outer { inner class Inner { init { $invoke } } }
+                    Outer()
+                } else {
+                    null
+                }
+                outer?.Inner()
+                true
+            """.trimIndent(),
         )
         active.mapValues { (_, predicate) -> findingsAfterConstructorPredicate(predicate) } shouldBe
             active.mapValues { listOf("beforePublication", "ranBeforeClear") }
@@ -362,11 +405,14 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             operator fun Holder.getValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>): Int = publish()
         """.trimIndent()
         val constructor = "constructor.call(this@Registry.apply {})"
+        val innerCapture = "class Outer { inner class Inner { init { Published.retained = result } } }"
         val observations = mapOf(
             "null on right" to "$constructor != null",
             "null on left" to "(null) == $constructor",
             "referential equality" to "$constructor !== null",
             "dormant result capture" to "val result = $constructor\nval unused = { Published.retained = result }",
+            "capture in an inner class of an unconstructed local class" to
+                "val result = $constructor\n$innerCapture",
         )
         observations.mapValues { (_, use) ->
             findingsAfterConstruction("class Local { val v by Holder() }\n${reflectiveHandle()}\n$use", members)
@@ -379,7 +425,12 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
                 override fun hashCode(): Int = 0
             }
         """.trimIndent()
-        val active = mapOf("stored" to "Published.retained = $constructor", "non-null equality" to "$constructor == Any()")
+        val active = mapOf(
+            "stored" to "Published.retained = $constructor",
+            "non-null equality" to "$constructor == Any()",
+            "capture in an inner class built outside its owner" to
+                "val result = $constructor\n$innerCapture\nOuter().Inner()",
+        )
         active.mapValues { (_, use) ->
             findingsAfterConstruction("$localClass\n${reflectiveHandle()}\n$use", members)
         } shouldBe active.mapValues { listOf("beforePublication", "ranBeforeClear") }
