@@ -1,5 +1,6 @@
 package me.haroldmartin.detektrules
 
+import org.jetbrains.kotlin.builtins.KotlinBuiltIns
 import org.jetbrains.kotlin.descriptors.CallableDescriptor
 import org.jetbrains.kotlin.descriptors.CallableMemberDescriptor
 import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
@@ -82,6 +83,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
         val result: KtExpression? = null,
         val prerequisites: List<ReachabilityFact> = emptyList(),
         val isSuper: Boolean = false,
+        val isResultDiscarded: Boolean = false,
     )
 
     private data class Invocation(
@@ -121,12 +123,19 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private val externalMembers = declarations.filterIsInstance<KtDeclaration>()
             .filter { it !is KtSecondaryConstructor && it.isCallableFromOutside() }
             .groupBy { it.classBodyOwner()?.descriptor() }
+        private val referenceTerminals = elements.filterIsInstance<KtCallableReferenceExpression>()
+            .filter { context[BindingContext.REFERENCE_TARGET, it.callableReference] is FunctionDescriptor }
+            .associateWith { uses.referenceUseSites(it).toList() }
+        private val referenceResults = referenceTerminals.flatMap { (reference, terminals) ->
+            terminals.mapNotNull { terminal -> referenceResult(reference, terminal) }
+        }.distinct()
         private val receiverDispatch = ReceiverDispatch(
             context = context,
             byDescriptor = byDescriptor,
             localClasses = elements.filterIsInstance<KtClassOrObject>().filter { it.isLocalOwner() },
             region = root,
             elements = elements,
+            referenceResults = referenceResults,
         )
         private val prerequisites = mutableMapOf<KtElement, List<ReachabilityActivation>>()
         private val reflection = ReflectiveConstruction(context, uses)
@@ -544,23 +553,54 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private fun callableReferenceEvidence(
             reference: KtCallableReferenceExpression,
             target: CallableDescriptor,
-        ): List<UseSite> = uses.referenceUseSites(reference).flatMap { terminal ->
-            referenceInvocation(reference, target, terminal).asSequence()
-        }.toList()
+        ): List<UseSite> = referenceTerminals[reference].orEmpty().flatMap { terminal ->
+            referenceInvocation(reference, target, terminal)
+        }
+
+        private fun referenceResult(
+            reference: KtCallableReferenceExpression,
+            terminal: KtExpression?,
+        ): ReferenceResult? {
+            val invocation = terminal?.let(uses::invocation)?.valueCall() ?: return null
+            val call = invocation.getResolvedCall(context)?.takeIf {
+                it.functionValue() != null || invocation.returnsOnlyLambdaResult(context)
+            }
+            val target = context[BindingContext.REFERENCE_TARGET, reference.callableReference]
+            val constructor = (target as? ClassConstructorDescriptor)?.run { constructedClass.original }
+            val returnType = call?.run { resultingDescriptor.returnType }
+            return call?.let {
+                ReferenceResult(
+                    expression = invocation.callValue(),
+                    constructedClass = constructor,
+                    hasOuter = constructor?.isInner == true,
+                    isResultDiscarded = returnType != null && KotlinBuiltIns.isUnit(returnType),
+                )
+            }
+        }
 
         private fun referenceInvocation(
             reference: KtCallableReferenceExpression,
             target: CallableDescriptor,
             terminal: KtExpression?,
         ): List<UseSite> {
-            val result = terminal?.let(uses::invocation)
-            val site = CallSite(terminal ?: reference, reference, result)
-            if (target is ClassConstructorDescriptor) return constructionEvidence(target, site)
-            val receivers = referenceReceivers(reference, target, terminal)
-            return if (receivers == null) {
-                emptyList()
+            val tracked = referenceResult(reference, terminal)
+            val result = tracked?.expression ?: terminal?.let(uses::invocation)
+            val site = CallSite(
+                use = terminal ?: reference,
+                source = reference,
+                result = result,
+                isResultDiscarded = tracked?.isResultDiscarded == true,
+            )
+            return if (target is ClassConstructorDescriptor) {
+                val call = reference.callableReference.getResolvedCall(context)
+                val input = reference.boundReceiver() ?: terminal?.let(uses::invocation)
+                    ?.takeIf { reference.receiverExpression != null }
+                    ?.let { suppliedReceiver(it, terminal) }
+                val outer = input?.let(receiverDispatch::resolve)
+                    ?: receiverDispatch.resolve(call?.dispatchReceiver, reference)
+                if (outer.isImpossible) emptyList() else constructionEvidence(target, site, outer.candidates)
             } else {
-                val (dispatch, extension) = receivers
+                val (dispatch, extension) = referenceReceivers(reference, target, terminal) ?: return emptyList()
                 callableEvidence(target = target, dispatch = dispatch, extension = extension, site = site)
             }
         }
@@ -916,14 +956,17 @@ internal class ReceiverReachability(private val context: BindingContext, private
             site: CallSite,
             localOwner: DeclarationDescriptor? = null,
         ): List<UseSite> {
-            if (owner == null || owner.type !in byDescriptor) return emptyList()
+            if (owner == null || owner.type !in byDescriptor || site.isResultDiscarded) return emptyList()
             val result = site.result
             return if (result == null) {
                 escapeEvidence(owner, site)
             } else {
                 val flow = uses.ownerFlow(result, localOwner)
                 val bound = site.copy(prerequisites = site.prerequisites + guards(site.use) + guards(site.source))
-                flow.escapes.flatMap { escapeEvidence(owner, bound.copy(use = it)) } +
+                val callableValue = result.takeIf(receiverDispatch::tracksCallableResult)?.let {
+                    UseSite(CallableResult(it, owner), bound.prerequisites.toSet())
+                }
+                listOfNotNull(callableValue) + flow.escapes.flatMap { escapeEvidence(owner, bound.copy(use = it)) } +
                     flow.returns.flatMap { returnedOwnerEvidence(owner, it, bound) } +
                     flow.stores.flatMap { storedOwnerEvidence(owner, it, bound) }
             }

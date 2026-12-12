@@ -57,6 +57,15 @@ internal data class ReceiverInstance(val type: ClassDescriptor, val allocation: 
 
 internal data class InnerOuter(val inner: ReceiverInstance, val outer: ReceiverInstance) : ReachabilityFact
 
+internal data class CallableResult(val expression: KtExpression, val instance: ReceiverInstance) : ReachabilityFact
+
+internal data class ReferenceResult(
+    val expression: KtExpression,
+    val constructedClass: ClassDescriptor?,
+    val hasOuter: Boolean,
+    val isResultDiscarded: Boolean,
+)
+
 // A body can execute with several different receivers. An edge using one receiver must be enabled by that
 // invocation, even when another invocation has already made the declaration reachable.
 internal data class ReachabilityActivation(
@@ -90,6 +99,7 @@ internal class ReceiverDispatch(
     localClasses: List<KtClassOrObject>,
     private val region: KtElement,
     elements: List<KtElement>,
+    referenceResults: List<ReferenceResult>,
 ) {
     private val declarations = byDescriptor.values.toSet()
     private val localReceivers = localClasses.mapNotNull { it.reachabilityDescriptor(context) as? ClassDescriptor }
@@ -98,16 +108,17 @@ internal class ReceiverDispatch(
     private val implementations =
         mutableMapOf<Pair<CallableMemberDescriptor, ClassDescriptor?>, List<CallableMemberDescriptor>>()
     private val receiversByExpression = mutableMapOf<KtExpression, ReceiverResolution>()
-    private val allocationsWithOuter = mutableSetOf<KtExpression>()
-    private val allocations = elements.mapNotNull { element ->
+    private val callableResults = referenceResults.filterNot { it.isResultDiscarded }.map { it.expression }.toSet()
+    private val allocationsWithOuter = referenceResults.filter { it.hasOuter }.mapTo(mutableSetOf()) { it.expression }
+    private val directAllocations = elements.mapNotNull { element ->
         when (element) {
             is KtCallExpression -> {
                 val call = element.getResolvedCall(context)
                 val constructor = call?.resultingDescriptor as? ClassConstructorDescriptor
-                constructor?.let {
+                constructor?.let { target ->
                     val allocation = element.callValue()
                     if (call.dispatchReceiver != null) allocationsWithOuter.add(allocation)
-                    it.constructedClass.original to allocation
+                    target.constructedClass.original to allocation
                 }
             }
             is KtObjectLiteralExpression -> {
@@ -118,7 +129,14 @@ internal class ReceiverDispatch(
                 null
             }
         }
-    }.filter { it.first in byDescriptor }.groupBy({ it.first }, { it.second })
+    }
+    private val referenceAllocations = referenceResults.mapNotNull { result ->
+        result.constructedClass?.let { it to result.expression }
+    }
+    private val allocations = (directAllocations + referenceAllocations)
+        .filter { it.first in byDescriptor }
+        .distinct()
+        .groupBy({ it.first }, { it.second })
 
     fun instance(type: ClassDescriptor, allocation: KtExpression?): ReceiverInstance =
         ReceiverInstance(type, allocation?.takeIf { it in allocations[type].orEmpty() })
@@ -130,6 +148,8 @@ internal class ReceiverDispatch(
     // The instances of a type that a body can receive: one per allocation in the region, and one made elsewhere.
     fun instances(type: ClassDescriptor): List<ReceiverInstance> =
         listOf(ReceiverInstance(type)) + allocations[type].orEmpty().map { ReceiverInstance(type, it) }
+
+    fun tracksCallableResult(expression: KtExpression): Boolean = expression in callableResults
 
     fun implementations(target: CallableMemberDescriptor, owner: ClassDescriptor?): List<CallableMemberDescriptor> =
         implementations.getOrPut(target.original to owner) {
@@ -279,7 +299,16 @@ internal class ReceiverDispatch(
                 isSuper = dispatch.isSuperReceiver(),
             )
         }
-        return ReceiverResolution(candidates.distinct())
+        return ReceiverResolution((callableResultReceivers(origin, bounds) + candidates).distinct())
+    }
+
+    private fun callableResultReceivers(origin: KtExpression, bounds: List<ClassDescriptor>): List<ReceiverCandidate> {
+        val result = origin.valueCall()?.run { callValue().takeIf(::tracksCallableResult) } ?: return emptyList()
+        return possibleReceivers(bounds).filter { it.type in byDescriptor }.flatMap { candidate ->
+            instances(candidate.type).map { instance ->
+                ReceiverCandidate(instance, listOf(CallableResult(result, instance)))
+            }
+        }
     }
 
     // The value that a scope function returns: its receiver, or the result of its lambda. Null for any other call.

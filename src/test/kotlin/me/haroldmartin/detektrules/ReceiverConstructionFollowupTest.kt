@@ -1836,6 +1836,40 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `dispatches on a callable reference result at the call that returned it`() {
+        val hook = "class Hook : Target { override fun go() { $REFLECTIVE_CALL } }"
+        val factory = "$hook\nfun make(): Target = Hook()"
+        val takingInput = "$hook\nfun make(input: Int): Target = Hook()"
+        val inners = """
+            open class Outer {
+                open fun go() {}
+                inner class Inner { fun invokeOuter() { go() } }
+            }
+            class Other : Outer() { override fun go() { $REFLECTIVE_CALL } }
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "discarded local callable result" to "$factory\nrun(::make)\ntrue",
+                "discarded constructor result" to "$hook\nval make = ::Hook\nmake()\ntrue",
+                "bound inner constructor on unrelated outer" to
+                    "$inners\nOther()\nval make = Outer()::Inner\nmake().invokeOuter()\ntrue",
+            ),
+            active = mapOf(
+                "constructor reference directly invoked" to "$hook\n(::Hook)().go()\ntrue",
+                "constructor reference through a widened alias" to "$hook\nval make: () -> Target = ::Hook\nmake().go()\ntrue",
+                "local factory reference" to "$factory\nval build = ::make\nbuild().go()\ntrue",
+                "bound member factory" to "$hook\nclass Holder { fun make(): Target = Hook() }\n" +
+                    "run(Holder()::make).go()\ntrue",
+                "run" to "$factory\nrun(::make).go()\ntrue",
+                "let" to "$takingInput\n1.let(::make).go()\ntrue",
+                "with" to "$takingInput\nwith(1, ::make).go()\ntrue",
+                "bound inner constructor" to "$inners\nval make = Other()::Inner\nmake().invokeOuter()\ntrue",
+            ),
+            fixture = Fixture(topLevel = "interface Target { fun go() }"),
+        )
+    }
+
+    @Test
     fun `does not run a private delegated setter of an escaped owner`() {
         val operators = """
             operator fun Int.getValue(owner: Any?, prop: kotlin.reflect.KProperty<*>): Int = this
