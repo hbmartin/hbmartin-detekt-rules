@@ -296,6 +296,118 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `requires reachable calls of local operators and infix functions`() {
+        val invoke = "handle.isAccessible = true; handle.call(this@Registry.apply {})"
+        val infix = "infix fun Int.go(x: Int) { $invoke }"
+        val component = "operator fun Int.component1(): Int { $invoke; return 0 }"
+        val delegate = "operator fun Int.getValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>): Int " +
+            "{ $invoke; return this }"
+        val cycle = """
+            $infix
+            class Wrapper {
+                fun first(n: Int) { if (n > 0) second(n - 1) else { 1 go 2 } }
+                fun second(n: Int) { first(n) }
+            }
+        """.trimIndent()
+        val dormant = mapOf(
+            "uncalled invoke" to "operator fun Int.invoke() { $invoke }; true",
+            "skipped component" to "$component; val (_) = 1; true",
+            "unread delegate" to "$delegate; val kept by 1; true",
+            "infix in uncalled named function" to "$infix; fun unused() { 1 go 2 }; true",
+            "infix in uncalled lambda" to "$infix; val unused = { 1 go 2 }; true",
+            "infix in uncalled alias" to "$infix; val unused = { 1 go 2 }; fun unusedCall() { unused() }; true",
+            "unrelated infix overload" to """$infix; infix fun String.go(x: Int) {}; "a" go 2; true""",
+            "cycle with no entry" to "$cycle\nWrapper(); true",
+        )
+        val active = mapOf(
+            "read delegate" to "$delegate; val kept by 1; kept > 0",
+            "infix through called function" to "$infix; fun used() { 1 go 2 }; used(); true",
+            "infix through called lambda" to "$infix; val used = { 1 go 2 }; used(); true",
+            "infix through a call chain" to "$infix; fun leaf() { 1 go 2 }; fun used() { leaf() }; used(); true",
+            "cycle with entry" to "$cycle\nWrapper().second(2); true",
+            "indexed operator" to "operator fun Int.get(index: Int): Int { $invoke; return index }; 1[0] == 0",
+            "local delegate provider" to """
+                operator fun Int.provideDelegate(thisRef: Any?, property: kotlin.reflect.KProperty<*>): Int {
+                    $invoke
+                    return this
+                }
+                operator fun Int.getValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>): Int = this
+                val kept by 1
+                true
+            """.trimIndent(),
+        )
+        dormant.mapValues { (_, predicate) -> findingsAfterConstructorPredicate(predicate) } shouldBe
+            dormant.mapValues { listOf("beforePublication") }
+        active.mapValues { (_, predicate) -> findingsAfterConstructorPredicate(predicate) } shouldBe
+            active.mapValues { listOf("beforePublication", "ranBeforeClear") }
+    }
+
+    @Test
+    fun `requires inner construction rather than just observing or constructing its owner`() {
+        val invoke = "handle.isAccessible = true; handle.call(this@Registry.apply {})"
+        val outer = "class Outer { inner class Inner { init { $invoke } } }"
+        val privateInner = "private inner class Inner { init { $invoke } }"
+        val dormant = mapOf(
+            "class token metadata" to "$outer; Outer::class.simpleName != null",
+            "only owner constructed" to "$outer; Outer(); true",
+            "owner returned into unused local" to "$outer; val held = run { Outer() }; true",
+            "unused private inner" to "class Outer { $privateInner }; Outer(); true",
+            "unused object literal inner" to "val owner = object { inner class Inner { init { $invoke } } }; true",
+            "dormant private caller" to
+                "class Outer { $privateInner; private fun unused() { Inner() } }; Outer(); true",
+            "kept but unused constructor reference" to "$outer; val inner = Outer()::Inner; true",
+            "unread getter" to
+                "class Outer { $privateInner; private val inner get() = Inner() }; Outer(); true",
+            "unused secondary constructor" to
+                "class Outer() { $privateInner; constructor(n: Int) : this() { Inner() } }; Outer(); true",
+        )
+        val active = mapOf(
+            "owner initializer constructs private inner" to "class Outer { $privateInner; init { Inner() } }; Outer(); true",
+            "used constructor reference" to "$outer; val inner = Outer()::Inner; inner(); true",
+            "getter called during initialization" to
+                "class Outer { $privateInner; private val inner get() = Inner(); init { inner } }; Outer(); true",
+            "used secondary constructor" to
+                "class Outer() { $privateInner; constructor(n: Int) : this() { Inner() } }; Outer(1); true",
+            "reflectively constructed inner" to """
+                $outer
+                val inner = Outer.Inner::class.constructors.single()
+                inner.isAccessible = true
+                inner.call(Outer())
+                true
+            """.trimIndent(),
+            "opaque owner escape" to "$outer; Published.retained = Outer(); true",
+            "owner returned before escaping" to "$outer; Published.retained = run { Outer() }; true",
+        )
+        dormant.mapValues { (_, predicate) -> findingsAfterConstructorPredicate(predicate) } shouldBe
+            dormant.mapValues { listOf("beforePublication") }
+        active.mapValues { (_, predicate) -> findingsAfterConstructorPredicate(predicate) } shouldBe
+            active.mapValues { listOf("beforePublication", "ranBeforeClear") }
+    }
+
+    @Test
+    fun `checks wide infix predicates within the file visit budget`() {
+        val declarations = (1..800).joinToString("\n") { index ->
+            "infix fun Int.step$index(other: Int) = handle.parameters.isEmpty() && other == $index"
+        }
+        val code = constructionCode(
+            """
+                class Local { init { publish() } }
+                Local::class.constructors.count { handle ->
+                    $declarations
+                    true
+                }
+            """.trimIndent(),
+            members = "",
+        )
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
+        assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, context) }
+        rule.findings.mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
+            listOf("beforePublication")
+    }
+
+    @Test
     fun `keeps constructor metadata passive in predicates`() {
         val kotlinPredicates = mapOf(
             "visibility" to "handle.visibility == kotlin.reflect.KVisibility.PUBLIC",
@@ -413,6 +525,13 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             "dormant result capture" to "val result = $constructor\nval unused = { Published.retained = result }",
             "capture in an inner class of an unconstructed local class" to
                 "val result = $constructor\n$innerCapture",
+            "capture in an inner class whose owner is only constructed" to
+                "val result = $constructor\n$innerCapture\nOuter()",
+            "capture in an unused operator" to
+                "val result = $constructor\noperator fun Int.invoke() { Published.retained = result }",
+            "capture in an infix function whose caller is unused" to
+                "val result = $constructor\ninfix fun Int.go(x: Int) { Published.retained = result }" +
+                    "\nfun unused() { 1 go 2 }",
         )
         observations.mapValues { (_, use) ->
             findingsAfterConstruction("class Local { val v by Holder() }\n${reflectiveHandle()}\n$use", members)
@@ -430,6 +549,11 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             "non-null equality" to "$constructor == Any()",
             "capture in an inner class built outside its owner" to
                 "val result = $constructor\n$innerCapture\nOuter().Inner()",
+            "capture in a used operator" to
+                "val result = $constructor\noperator fun Int.invoke() { Published.retained = result }\n1()",
+            "capture in an infix function whose caller is used" to
+                "val result = $constructor\ninfix fun Int.go(x: Int) { Published.retained = result }" +
+                    "\nfun used() { 1 go 2 }\nused()",
         )
         active.mapValues { (_, use) ->
             findingsAfterConstruction("$localClass\n${reflectiveHandle()}\n$use", members)
@@ -549,8 +673,12 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         )
     }
 
-    private fun findingsAfterConstruction(body: String, members: String = ""): List<String?> {
-        val code = """
+    private fun findingsAfterConstruction(body: String, members: String = ""): List<String?> =
+        AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
+            .compileAndLintWithContext(env, constructionCode(body, members))
+            .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }
+
+    private fun constructionCode(body: String, members: String): String = """
             |import kotlin.reflect.jvm.isAccessible
             |
             |object Published {
@@ -574,10 +702,6 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             |    reader = { handler = cb }
             |}
         """.trimMargin()
-        return AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
-            .compileAndLintWithContext(env, code)
-            .mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }
-    }
 
     private fun registrationParameters(code: String): Map<String, Set<String>?> {
         val file = compileContentForTest(code)

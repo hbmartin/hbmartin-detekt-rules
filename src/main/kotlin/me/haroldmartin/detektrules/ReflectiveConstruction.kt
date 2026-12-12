@@ -32,10 +32,20 @@ internal class ReflectiveConstruction(private val context: BindingContext, priva
 
     fun mayConstruct(literal: KtExpression): Boolean = constructions(literal).isNotEmpty()
 
+    private enum class SiteFilter { POTENTIAL, REACHABLE }
+
+    data class ConstructionSite(val use: KtExpression?, val instance: KtExpression?)
+
+    // Discover candidates for the reachability graph before evaluating their enclosing scopes.
+    fun potentialSites(literal: KtExpression): Set<ConstructionSite> = constructionSites(literal, SiteFilter.POTENTIAL)
+
     // The expressions that hold an instance reflection constructs from this token. Null stands for a construction
     // whose instance is not visible here: a carrier escapes, an unknown call receives it, or the walk hits its bound.
+    fun constructions(literal: KtExpression): Set<KtExpression?> =
+        constructionSites(literal, SiteFilter.REACHABLE).map { it.instance }.toSet()
+
     @Suppress("AvoidMutableCollections")
-    fun constructions(literal: KtExpression): Set<KtExpression?> = buildSet {
+    private fun constructionSites(literal: KtExpression, filter: SiteFilter): Set<ConstructionSite> = buildSet {
         val pending = ArrayDeque(listOf(literal))
         val visited = mutableSetOf<KtExpression>()
         val expanded = mutableSetOf<KtExpression>()
@@ -43,36 +53,43 @@ internal class ReflectiveConstruction(private val context: BindingContext, priva
             val carrier = pending.removeLast()
             val next = carrier.takeIf(visited::add)?.let { source ->
                 uses.terminals(source)
-                    .filterNot { it != null && uses.isInDormantCode(it, literal) }
-                    .map(::useOf)
+                    .filter { it == null || filter == SiteFilter.POTENTIAL || !uses.isInDormantCode(it, literal) }
+                    .map { it to useOf(it, filter) }
                     .toList()
             }.orEmpty()
-            val carriers = next.filterIsInstance<Use.Carriers>().flatMap { it.expressions }.filterNot(visited::contains)
-            val instances = next.filterIsInstance<Use.Construction>()
+            val carriers = next.flatMap { (_, use) -> (use as? Use.Carriers)?.expressions.orEmpty() }
+                .filterNot(visited::contains)
+            val instances = next.mapNotNull { (value, use) ->
+                (use as? Use.Construction)?.let { ConstructionSite(value, it.instance) }
+            }
             // Passive terminal reads do not spend entries in the carrier budget.
             if (carriers.isNotEmpty() || instances.isNotEmpty()) {
                 expanded.add(carrier)
                 if (expanded.size > MAX_REFLECTION_CARRIERS) {
-                    add(null)
+                    add(ConstructionSite(carrier, null))
                     break
                 }
                 pending.addAll(carriers)
-                instances.mapTo(this) { it.instance }
+                addAll(instances)
             }
         }
     }
 
-    private fun useOf(value: KtExpression?): Use = when (val parent = value?.parent) {
+    private fun useOf(value: KtExpression?, filter: SiteFilter): Use = when (val parent = value?.parent) {
         is KtArrayAccessExpression -> {
             val get = context[BindingContext.INDEXED_LVALUE_GET, parent]
             val isElementGet = get?.run { resultingDescriptor.matchesOrOverrides(ELEMENT_GETS) } == true
-            if (parent.arrayExpression == value && isElementGet) Use.Carriers(listOf(parent)) else otherUse(value)
+            if (parent.arrayExpression == value && isElementGet) {
+                Use.Carriers(listOf(parent))
+            } else {
+                otherUse(value, filter)
+            }
         }
         is KtQualifiedExpression -> {
-            if (parent.receiverExpression == value) selectorUse(parent) else otherUse(value)
+            if (parent.receiverExpression == value) selectorUse(parent) else otherUse(value, filter)
         }
         else -> {
-            otherUse(value)
+            otherUse(value, filter)
         }
     }
 
@@ -120,7 +137,13 @@ internal class ReflectiveConstruction(private val context: BindingContext, priva
         }.orEmpty()
     }
 
-    private fun otherUse(value: KtExpression?): Use = if (uses.mayUse(value)) Use.Construction(null) else Use.Passive
+    private fun otherUse(value: KtExpression?, filter: SiteFilter): Use {
+        val isUsed = when (filter) {
+            SiteFilter.POTENTIAL -> value == null || !uses.observesOnly(value)
+            SiteFilter.REACHABLE -> uses.mayUse(value)
+        }
+        return if (isUsed) Use.Construction(null) else Use.Passive
+    }
 }
 
 // The local class a class literal such as `Local::class` names.

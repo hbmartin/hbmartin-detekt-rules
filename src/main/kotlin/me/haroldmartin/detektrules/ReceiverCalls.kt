@@ -18,6 +18,7 @@ import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassLiteralExpression
 import org.jetbrains.kotlin.psi.KtClassOrObject
+import org.jetbrains.kotlin.psi.KtConstructorDelegationCall
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
@@ -87,7 +88,23 @@ internal fun KtElement.receiverCallsAt(bindingContext: BindingContext, uses: Rec
     is KtClassLiteralExpression -> {
         reflectiveConstructionCalls(bindingContext, uses)
     }
-    is KtOperationReferenceExpression -> {
+    is KtProperty -> {
+        listOfNotNull(providedDelegate(bindingContext)).takeIf { isLocal }.orEmpty()
+    }
+    is KtNameReferenceExpression -> {
+        delegateCallsAtUse(bindingContext).filter { it.delegateUsesReceiver(bindingContext) }
+    }
+    is KtSuperTypeCallEntry, is KtConstructorDelegationCall -> {
+        emptyList()
+    }
+    else -> {
+        resolvedCallsAt(bindingContext)
+    }
+}
+
+// Resolve the call at the site without entering bodies or expanding construction.
+internal fun KtElement.resolvedCallsAt(bindingContext: BindingContext): List<ResolvedCall<*>> = when (this) {
+    is KtCallExpression, is KtOperationReferenceExpression, is KtSuperTypeCallEntry, is KtConstructorDelegationCall -> {
         listOfNotNull(getResolvedCall(bindingContext))
     }
     is KtArrayAccessExpression -> {
@@ -106,10 +123,12 @@ internal fun KtElement.receiverCallsAt(bindingContext: BindingContext, uses: Rec
         }.orEmpty()
     }
     is KtDestructuringDeclarationEntry -> {
-        listOfNotNull(bindingContext[BindingContext.COMPONENT_RESOLVED_CALL, this])
+        val call = bindingContext[BindingContext.COMPONENT_RESOLVED_CALL, this]
+        listOfNotNull(call.takeUnless { nameIdentifier?.text == "_" })
     }
     is KtProperty -> {
-        listOfNotNull(providedDelegate(bindingContext)).takeIf { isLocal }.orEmpty()
+        val descriptor = delegateDescriptor(bindingContext)
+        listOfNotNull(descriptor?.let { bindingContext[BindingContext.PROVIDE_DELEGATE_RESOLVED_CALL, it] })
     }
     is KtNameReferenceExpression -> {
         delegateCallsAtUse(bindingContext)
@@ -244,7 +263,9 @@ private fun KtNameReferenceExpression.delegateCallsAtUse(context: BindingContext
     return if (descriptor == null || source?.hasDelegate() != true || isCallableReference) {
         emptyList()
     } else {
-        usedAccessors(descriptor.getter, descriptor.setter, context).mapNotNull { it.delegateCall(context) }
+        usedAccessors(descriptor.getter, descriptor.setter, context).mapNotNull {
+            context[BindingContext.DELEGATED_PROPERTY_RESOLVED_CALL, it]
+        }
     }
 }
 
