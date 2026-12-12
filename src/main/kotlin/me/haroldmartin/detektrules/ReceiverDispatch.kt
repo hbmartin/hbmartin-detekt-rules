@@ -171,7 +171,7 @@ internal class ReceiverDispatch(
 
     fun receivers(expression: KtExpression): List<ReceiverCandidate> {
         receiversByExpression[expression]?.let { return it }
-        val origin = expression.stableOrigin(context)
+        val origin = KtPsiUtil.safeDeparenthesize(expression.stableOrigin(context))
         val bounds = context.getType(expression).receiverBounds()
         // Calls can consult the receiver of another call while resolving its result.
         receiversByExpression[expression] = staticReceivers(bounds)
@@ -200,7 +200,7 @@ internal class ReceiverDispatch(
         val selector = (origin as? KtQualifiedExpression)?.selectorExpression ?: origin
         val call = selector.getResolvedCall(context)
         val target = call?.resultingDescriptor
-        val cast = KtPsiUtil.safeDeparenthesize(origin) as? KtBinaryExpressionWithTypeRHS
+        val cast = origin as? KtBinaryExpressionWithTypeRHS
         // K1 resolves `if`, `when`, `?:` and `!!` as calls, but their value is one of their branches.
         val branches = origin.resultParts()
         return when {
@@ -211,7 +211,8 @@ internal class ReceiverDispatch(
                 branches.flatMap(::receivers)
             }
             target is ClassConstructorDescriptor -> {
-                listOf(ReceiverCandidate(instance(target.constructedClass.original, origin)))
+                val allocation = (selector as? KtCallExpression)?.callValue() ?: origin
+                listOf(ReceiverCandidate(instance(target.constructedClass.original, allocation)))
             }
             target is FunctionDescriptor || target is PropertyDescriptor -> {
                 scopeResult(call, origin) ?: callResultReceivers(call, origin, bounds)

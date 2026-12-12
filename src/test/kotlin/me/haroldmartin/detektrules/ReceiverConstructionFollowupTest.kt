@@ -1340,10 +1340,12 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         reachability(
             dormant = mapOf(
                 "inner member calls the outer" to "$invoking\nOther()\nOuter().Inner().invokeOuter()\ntrue",
+                "parenthesized inner receiver" to "$invoking\nOther()\n(Outer().Inner()).invokeOuter()\ntrue",
                 "escaped inner returns the outer" to "$returning\nOther()\nPublished.retained = Outer().Inner()\ntrue",
             ),
             active = mapOf(
                 "inner member calls the outer" to "$invoking\nOther().Inner().invokeOuter()\ntrue",
+                "parenthesized inner receiver" to "$invoking\n(Other().Inner()).invokeOuter()\ntrue",
                 "escaped inner returns the outer" to "$returning\nPublished.retained = Other().Inner()\ntrue",
             ),
         )
