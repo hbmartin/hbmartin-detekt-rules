@@ -161,26 +161,39 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     fun `enters predicates that receive constructor handles`() {
         val predicates = listOf("first", "firstOrNull", "last", "lastOrNull", "single", "singleOrNull", "count")
         val invoking = predicates.associate { predicate ->
-            "Kotlin${predicate.replaceFirstChar(Char::uppercaseChar)}" to """
+            val name = "Kotlin${predicate.replaceFirstChar(Char::uppercaseChar)}"
+            name to """
                 Local::class.constructors.$predicate {
-                    it.call()
+                    it.isAccessible = true
+                    it.call(this@$name.apply {})
                     true
                 }
             """
         }
         val snippets = invoking + linkedMapOf(
             "JavaCount" to """
-                Local::class.java.declaredConstructors.count { it.newInstance() != null }
+                Local::class.java.declaredConstructors.count {
+                    it.isAccessible = true
+                    it.newInstance(this@JavaCount.apply {}) != null
+                }
             """,
             "NamedParameter" to """
                 Local::class.constructors.firstOrNull { handle ->
-                    handle.call() != null
+                    handle.isAccessible = true
+                    handle.call(this@NamedParameter.apply {}) != null
                 }
             """,
             "AnonymousFunction" to """
-                Local::class.constructors.firstOrNull(fun(handle: KFunction<Local>) = handle.call() != null)
+                Local::class.constructors.firstOrNull(fun(handle: KFunction<Local>): Boolean {
+                    handle.isAccessible = true
+                    return handle.call(this@AnonymousFunction.apply {}) != null
+                })
             """,
             "OpaquePredicate" to """
+                val chooser: (KFunction<Local>) -> Boolean = { handle ->
+                    handle.isAccessible = true
+                    handle.call(this@OpaquePredicate.apply {}) != null
+                }
                 Local::class.constructors.firstOrNull(chooser)
             """,
             "PassivePredicates" to """
@@ -194,9 +207,9 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         )
         val code = """
             |import kotlin.reflect.KFunction
+            |import kotlin.reflect.jvm.isAccessible
             |
             |var escaped: Any? = null
-            |var chooser: (KFunction<*>) -> Boolean = { it.call() != null }
             |$cases
         """.trimMargin()
         registrationParameters(code) shouldBe predicates.associate { predicate ->
@@ -211,6 +224,58 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `only uses constructor handles in reachable predicate code`() {
+        val invoke = "handle.isAccessible = true; handle.call(this@Registry.apply {})"
+        val dormant = mapOf(
+            "lambda" to "val unused = { $invoke }; true",
+            "named function" to "fun unused() { $invoke }; true",
+            "local class" to "class Unconstructed { init { $invoke } }; true",
+            "alias captured in unused lambda" to """
+                val alias = handle
+                val unused = {
+                    alias.isAccessible = true
+                    alias.call(this@Registry.apply {})
+                }
+                true
+            """.trimIndent(),
+        )
+        dormant.mapValues { (_, predicate) -> findingsAfterConstructorPredicate(predicate) } shouldBe
+            dormant.mapValues { listOf("beforePublication") }
+
+        val active = mapOf(
+            "invoked lambda" to "val action = { $invoke }; action(); true",
+            "invoked named function" to "fun action() { $invoke }; action(); true",
+            "constructed local class" to "class Constructed { init { $invoke } }; Constructed(); true",
+            "exported callback" to "Published.retained = { $invoke }; true",
+        )
+        active.mapValues { (_, predicate) -> findingsAfterConstructorPredicate(predicate) } shouldBe
+            active.mapValues { listOf("beforePublication", "ranBeforeClear") }
+    }
+
+    @Test
+    fun `keeps constructor metadata passive in predicates`() {
+        val kotlinPredicates = mapOf(
+            "visibility" to "handle.visibility == kotlin.reflect.KVisibility.PUBLIC",
+            "annotations" to "handle.annotations.isEmpty()",
+            "wide passive predicate" to List(63) { "handle.parameters.isEmpty()" }.joinToString("\n"),
+        )
+        kotlinPredicates.mapValues { (_, predicate) -> findingsAfterConstructorPredicate(predicate) } shouldBe
+            kotlinPredicates.mapValues { listOf("beforePublication") }
+
+        val javaPredicates = mapOf("synthetic" to "handle.isSynthetic", "modifiers" to "handle.modifiers == 0")
+        javaPredicates.mapValues { (_, predicate) ->
+            findingsAfterConstructorPredicate(predicate, "val handles = Local::class.java.declaredConstructors")
+        } shouldBe javaPredicates.mapValues { listOf("beforePublication") }
+
+        findingsAfterConstructorPredicate("Published.retained = handle; true") shouldBe
+            listOf("beforePublication", "ranBeforeClear")
+        val chain = List(33) { ".java.kotlin" }.joinToString("")
+        findingsAfterConstruction(
+            "class Local { init { publish() } }\nLocal::class$chain.simpleName",
+        ) shouldBe listOf("beforePublication", "ranBeforeClear")
+    }
+
+    @Test
     fun `runs member delegate providers when reflection constructs a local class`() {
         val snippets = linkedMapOf(
             "Direct" to """
@@ -219,12 +284,14 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             """,
             "Reflective" to """
                 class Local { val v by 1 }
-                Local::class.createInstance()
+                ${reflectiveHandle()}
+                constructor.call(this@Reflective.apply {})
             """,
             "Inherited" to """
                 open class Base { val v by 1 }
                 class Local : Base()
-                Local::class.createInstance()
+                ${reflectiveHandle()}
+                constructor.call(this@Inherited.apply {})
             """,
             "Passive" to """
                 class Local { val v by 1 }
@@ -242,7 +309,7 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         val code = """
             |import kotlin.properties.ReadOnlyProperty
             |import kotlin.reflect.KProperty
-            |import kotlin.reflect.full.createInstance
+            |import kotlin.reflect.jvm.isAccessible
             |
             |var escaped: Any? = null
             |$cases
@@ -260,8 +327,8 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         val snippets = linkedMapOf(
             "KeptDirect" to "Local()",
             "EscapingDirect" to "save(Local())",
-            "KeptReflective" to "Local::class.createInstance()",
-            "EscapingReflective" to "save(Local::class.createInstance())",
+            "KeptReflective" to "${reflectiveHandle()}\nconstructor.call(this@KeptReflective.apply {})",
+            "EscapingReflective" to "${reflectiveHandle()}\nsave(constructor.call(this@EscapingReflective.apply {}))",
         ).mapValues { (_, construction) -> "class Local { val v by Holder() }\n$construction" }
         val cases = registries(snippets) { name ->
             """
@@ -273,7 +340,7 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         }
         val code = """
             |import kotlin.reflect.KProperty
-            |import kotlin.reflect.full.createInstance
+            |import kotlin.reflect.jvm.isAccessible
             |
             |var escaped: Any? = null
             |fun save(value: Any) { escaped = value }
@@ -286,6 +353,56 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             "checkKeptReflective" to setOf("initial"),
             "checkEscapingReflective" to null,
         )
+    }
+
+    @Test
+    fun `result observations and dormant closures do not expose a constructed delegate`() {
+        val members = """
+            class Holder
+            operator fun Holder.getValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>): Int = publish()
+        """.trimIndent()
+        val constructor = "constructor.call(this@Registry.apply {})"
+        val observations = mapOf(
+            "null on right" to "$constructor != null",
+            "null on left" to "(null) == $constructor",
+            "referential equality" to "$constructor !== null",
+            "dormant result capture" to "val result = $constructor\nval unused = { Published.retained = result }",
+        )
+        observations.mapValues { (_, use) ->
+            findingsAfterConstruction("class Local { val v by Holder() }\n${reflectiveHandle()}\n$use", members)
+        } shouldBe observations.mapValues { listOf("beforePublication") }
+
+        val localClass = """
+            class Local {
+                val v by Holder()
+                override fun equals(other: Any?): Boolean = v == 0
+                override fun hashCode(): Int = 0
+            }
+        """.trimIndent()
+        val active = mapOf("stored" to "Published.retained = $constructor", "non-null equality" to "$constructor == Any()")
+        active.mapValues { (_, use) ->
+            findingsAfterConstruction("$localClass\n${reflectiveHandle()}\n$use", members)
+        } shouldBe active.mapValues { listOf("beforePublication", "ranBeforeClear") }
+    }
+
+    @Test
+    fun `a dormant reflective invocation cannot run a provider`() {
+        val members = """
+            operator fun Int.provideDelegate(
+                thisRef: Any?,
+                property: kotlin.reflect.KProperty<*>,
+            ): kotlin.properties.ReadOnlyProperty<Any?, Int> {
+                publish()
+                return kotlin.properties.ReadOnlyProperty { _, _ -> 0 }
+            }
+        """.trimIndent()
+        val body = """
+            class Local { val v by 1 }
+            ${reflectiveHandle()}
+            val action = { constructor.call(this@Registry.apply {}) }
+        """.trimIndent()
+        findingsAfterConstruction(body, members) shouldBe listOf("beforePublication")
+        findingsAfterConstruction("$body\naction()", members) shouldBe listOf("beforePublication", "ranBeforeClear")
     }
 
     @Test
@@ -361,16 +478,38 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         """.trimIndent()
     }
 
-    private fun findingsAfterConstruction(body: String): List<String?> {
+    private fun reflectiveHandle(): String = """
+        val constructor = Local::class.constructors.single()
+        constructor.isAccessible = true
+    """.trimIndent()
+
+    private fun findingsAfterConstructorPredicate(
+        predicate: String,
+        handles: String = "val handles: Collection<kotlin.reflect.KFunction<*>> = Local::class.constructors",
+    ): List<String?> {
+        return findingsAfterConstruction(
+            """
+            class Local { init { publish() } }
+            $handles
+            handles.count { handle ->
+                $predicate
+            }
+            """.trimIndent(),
+        )
+    }
+
+    private fun findingsAfterConstruction(body: String, members: String = ""): List<String?> {
         val code = """
             |import kotlin.reflect.jvm.isAccessible
             |
             |object Published {
             |    var runWriter: (() -> Unit)? = null
+            |    var retained: Any? = null
             |    fun read() { runWriter?.invoke() }
             |}
             |class Registry<T>(var handler: T? = null, var writer: (() -> Unit)? = null, var reader: (() -> Unit)? = null) {
             |    fun publish(): Int { Published.runWriter = { writer?.invoke() }; return 1 }
+            |    $members
             |    val token = run {
             |        $body
             |        0

@@ -195,7 +195,8 @@ private fun KtClassOrObject.constructionCalls(
     expression: KtExpression?,
 ): List<ResolvedCall<*>> {
     val isEscaping = expression == null || uses.terminals(expression).any { use ->
-        use == null || !use.isMemberPropertyReceiver() && uses.use(use) != null
+        use == null ||
+            !uses.isInDormantCode(use, expression) && !use.isMemberPropertyReceiver() && uses.use(use) != null
     }
     return constructionHierarchy(context).flatMap { declaration ->
         val delegates = declaration.declarations.filterIsInstance<KtProperty>().flatMap { property ->

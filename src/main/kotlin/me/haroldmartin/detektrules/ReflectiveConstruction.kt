@@ -38,14 +38,28 @@ internal class ReflectiveConstruction(private val context: BindingContext, priva
     fun constructions(literal: KtExpression): Set<KtExpression?> = buildSet {
         val pending = ArrayDeque(listOf(literal))
         val visited = mutableSetOf<KtExpression>()
-        while (pending.isNotEmpty() && visited.size < MAX_REFLECTION_CARRIERS) {
+        val expanded = mutableSetOf<KtExpression>()
+        while (pending.isNotEmpty()) {
             val carrier = pending.removeLast()
-            if (!visited.add(carrier)) continue
-            val next = uses.terminals(carrier).map(::useOf).toList()
-            next.filterIsInstance<Use.Carriers>().flatMapTo(pending) { it.expressions }
-            next.filterIsInstance<Use.Construction>().mapTo(this) { it.instance }
+            val next = carrier.takeIf(visited::add)?.let { source ->
+                uses.terminals(source)
+                    .filterNot { it != null && uses.isInDormantCode(it, literal) }
+                    .map(::useOf)
+                    .toList()
+            }.orEmpty()
+            val carriers = next.filterIsInstance<Use.Carriers>().flatMap { it.expressions }.filterNot(visited::contains)
+            val instances = next.filterIsInstance<Use.Construction>()
+            // Passive terminal reads do not spend entries in the carrier budget.
+            if (carriers.isNotEmpty() || instances.isNotEmpty()) {
+                expanded.add(carrier)
+                if (expanded.size > MAX_REFLECTION_CARRIERS) {
+                    add(null)
+                    break
+                }
+                pending.addAll(carriers)
+                instances.mapTo(this) { it.instance }
+            }
         }
-        if (pending.any { it !in visited }) add(null)
     }
 
     private fun useOf(value: KtExpression?): Use = when (val parent = value?.parent) {
@@ -154,14 +168,18 @@ private val REFLECTION_OBSERVATIONS = setOf(
     "java.lang.reflect.AccessibleObject.setAccessible",
     "java.lang.reflect.AccessibleObject.trySetAccessible",
     "java.lang.reflect.Executable.getParameterCount",
+    "java.lang.reflect.Member.getModifiers",
     "java.lang.reflect.Member.getName",
+    "java.lang.reflect.Member.isSynthetic",
     "kotlin.Array.size",
     "kotlin.collections.Collection.isEmpty",
     "kotlin.collections.Collection.size",
     "kotlin.collections.count",
     "kotlin.collections.isEmpty",
+    "kotlin.reflect.KAnnotatedElement.annotations",
     "kotlin.reflect.KCallable.name",
     "kotlin.reflect.KCallable.parameters",
+    "kotlin.reflect.KCallable.visibility",
     "kotlin.reflect.KClass.qualifiedName",
     "kotlin.reflect.KClass.simpleName",
     "kotlin.reflect.jvm.isAccessible",
