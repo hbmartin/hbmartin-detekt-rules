@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.descriptors.PropertyAccessorDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyGetterDescriptor
 import org.jetbrains.kotlin.descriptors.PropertySetterDescriptor
+import org.jetbrains.kotlin.descriptors.ReceiverParameterDescriptor
 import org.jetbrains.kotlin.descriptors.TypeParameterDescriptor
 import org.jetbrains.kotlin.incremental.components.NoLookupLocation
 import org.jetbrains.kotlin.psi.KtCallExpression
@@ -18,6 +19,8 @@ import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtFunctionLiteral
+import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtObjectLiteralExpression
 import org.jetbrains.kotlin.psi.KtPropertyAccessor
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
@@ -36,6 +39,7 @@ import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
 import org.jetbrains.kotlin.resolve.scopes.receivers.ReceiverValue
 import org.jetbrains.kotlin.resolve.scopes.receivers.SuperCallReceiverValue
 import org.jetbrains.kotlin.types.KotlinType
+import org.jetbrains.kotlin.types.typeUtil.isTypeParameter
 
 internal interface ReachabilityFact
 
@@ -60,7 +64,7 @@ internal data class ReceiverCandidate(
         this(ReceiverInstance(type), prerequisites)
 }
 
-@Suppress("AvoidMutableCollections")
+@Suppress("AvoidMutableCollections", "TooManyFunctions")
 internal class ReceiverDispatch(
     private val context: BindingContext,
     private val byDescriptor: Map<DeclarationDescriptor, KtDeclaration>,
@@ -174,11 +178,16 @@ internal class ReceiverDispatch(
         val selector = (origin as? KtQualifiedExpression)?.selectorExpression ?: origin
         val call = selector.getResolvedCall(context)
         val target = call?.resultingDescriptor
-        return when (target) {
-            is ClassConstructorDescriptor -> {
+        // K1 resolves `if`, `when`, `?:` and `!!` as calls, but their value is one of their branches.
+        val branches = origin.resultParts()
+        return when {
+            branches.isNotEmpty() -> {
+                branches.flatMap(::receivers)
+            }
+            target is ClassConstructorDescriptor -> {
                 listOf(ReceiverCandidate(instance(target.constructedClass.original, origin)))
             }
-            is FunctionDescriptor, is PropertyDescriptor -> {
+            target is FunctionDescriptor || target is PropertyDescriptor -> {
                 val dispatch = call.dispatchReceiver
                 val owners = receivers(dispatch, origin)
                 // External results cannot introduce an instance from the region that has yet to be exposed.
@@ -207,10 +216,17 @@ internal class ReceiverDispatch(
             implementations(it, owner?.type.takeUnless { isSuper })
         } ?: listOf(target)
         val candidates = targets.ifEmpty { listOf(target) }.flatMap { implementation ->
-            if (implementation.isImplementedInRegion()) {
-                possibleReceivers((bounds + implementation.returnType.receiverBounds()).distinct())
-            } else {
-                staticReceivers(bounds)
+            when {
+                implementation.isImplementedInRegion() -> {
+                    possibleReceivers((bounds + implementation.returnType.receiverBounds()).distinct())
+                }
+                // A generic result, such as that of `let`, can be a value that the call received from the region.
+                implementation.original.returnType?.isTypeParameter() == true -> {
+                    possibleReceivers(bounds)
+                }
+                else -> {
+                    staticReceivers(bounds)
+                }
             }
         }
         return candidates.map { receiver ->
@@ -229,14 +245,18 @@ internal class ReceiverDispatch(
         bounds: List<ClassDescriptor> = listOfNotNull(owner as? ClassDescriptor),
     ): List<ReceiverCandidate> {
         val isExtension = owner !is ClassDescriptor
+        // An inner class has its own receiver. Its outer receiver is the one of the member or class that built it.
         val body = use.parents.filterIsInstance<KtDeclaration>().filter { it in declarations }.firstOrNull { ancestor ->
             val descriptor = ancestor.reachabilityDescriptor(context)
             val property = (descriptor as? PropertyAccessorDescriptor)?.correspondingProperty
             descriptor == owner.original || property?.original == owner.original ||
-                !isExtension && ancestor.classBodyOwner()?.reachabilityDescriptor(context) == owner.original
+                !isExtension && ancestor !is KtClassOrObject &&
+                ancestor.classBodyOwner()?.reachabilityDescriptor(context) == owner.original
         }
         val candidates = possibleReceivers(bounds)
-        return if (body == null) {
+        // Only a call of a named body supplies its receiver. A lambda gets its receiver from the code that calls it.
+        val isAnonymous = body is KtFunctionLiteral || body is KtNamedFunction && body.name == null
+        return if (body == null || isAnonymous) {
             candidates
         } else {
             candidates.flatMap { candidate ->
@@ -249,6 +269,10 @@ internal class ReceiverDispatch(
             }
         }
     }
+
+    // The instances that a call can supply to this receiver parameter when its own receiver did not resolve.
+    fun declaredReceivers(parameter: ReceiverParameterDescriptor?): List<ReceiverCandidate> =
+        possibleReceivers(parameter?.type.receiverBounds())
 
     private fun possibleReceivers(bounds: List<ClassDescriptor>): List<ReceiverCandidate> {
         val first = bounds.firstOrNull() ?: return emptyList()

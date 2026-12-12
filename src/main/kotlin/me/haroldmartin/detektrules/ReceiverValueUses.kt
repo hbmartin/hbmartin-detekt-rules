@@ -220,26 +220,31 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
         }
     }
 
+    // Only named functions and accessors have their calls recorded. An anonymous function's result is not followed,
+    // so a returned owner escapes there.
     private fun KtExpression.returnedFrom(): KtDeclarationWithBody? {
         val enclosing = parent
-        return when (enclosing) {
+        val body = when (enclosing) {
             is KtNamedFunction, is KtPropertyAccessor -> {
                 (enclosing as? KtDeclarationWithBody)?.takeIf { it.bodyExpression == this }
             }
             is KtReturnExpression -> {
                 val target = enclosing.getTargetFunctionDescriptor(bindingContext)
-                val declaration = target?.let(DescriptorToSourceUtils::descriptorToDeclaration)
-                (declaration as? KtDeclarationWithBody).takeIf { it is KtNamedFunction || it is KtPropertyAccessor }
+                target?.let(DescriptorToSourceUtils::descriptorToDeclaration) as? KtDeclarationWithBody
             }
             else -> {
                 null
             }
         }
+        return body?.takeIf { it is KtNamedFunction && it.name != null || it is KtPropertyAccessor }
     }
 
-    // Calls and references have their own evidence, where dispatch and the lifetime of the handle are known.
+    // Calls and resolved references have their own evidence, where dispatch and the lifetime of the handle are known.
     private fun KtExpression.isOpaqueOwnerUse(): Boolean {
-        val reference = (parent as? KtCallableReferenceExpression)?.takeIf { it.receiverExpression == this }
+        val reference = (parent as? KtCallableReferenceExpression)?.takeIf { handle ->
+            val target = bindingContext[BindingContext.REFERENCE_TARGET, handle.callableReference]
+            handle.receiverExpression == this && target != null
+        }
         val access = (parent as? KtQualifiedExpression)?.takeIf { it.receiverExpression == this }
         return reference == null && !observesOnly(this) && (access == null || access.hasOpaqueSelector())
     }

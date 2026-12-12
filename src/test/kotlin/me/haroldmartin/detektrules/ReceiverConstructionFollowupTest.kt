@@ -1259,6 +1259,246 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         }
     }
 
+    @Test
+    fun `supplies the receiver of a lambda with receiver`() {
+        val emit = "class Box\nfun Box.emit() {\n$REFLECTIVE_CALL\n}"
+        reachability(
+            dormant = mapOf("extension never called" to "$emit\nwith(Box()) { hashCode() }\ntrue"),
+            active = mapOf(
+                "implicit lambda receiver" to "$emit\nwith(Box()) { emit() }\ntrue",
+                "labeled lambda receiver" to "$emit\nwith(Box()) { this@with.emit() }\ntrue",
+                "member extension inside a builder" to """
+                    class Hook {
+                        fun MutableList<Int>.emit() { $REFLECTIVE_CALL }
+                        fun fill(): List<Int> {
+                            return buildList { emit() }
+                        }
+                    }
+                    Hook().fill().isEmpty()
+                """.trimIndent(),
+            ),
+        )
+    }
+
+    @Test
+    fun `binds an outer receiver used inside an inner class to the outer instance`() {
+        val fire = "fun fire() { $REFLECTIVE_CALL }"
+        reachability(
+            dormant = mapOf(
+                "inner class never built" to "class Outer {\n$fire\ninner class Inner { init { fire() } }\n}\nOuter()\ntrue",
+            ),
+            active = mapOf(
+                "implicit outer receiver" to
+                    "class Outer {\n$fire\ninner class Inner { init { fire() } }\ninit { Inner() }\n}\nOuter()\ntrue",
+                "labeled outer receiver" to
+                    "class Outer {\n$fire\ninner class Inner { init { this@Outer.fire() } }\ninit { Inner() }\n}\n" +
+                    "Outer()\ntrue",
+                "inner member" to "class Outer {\n$fire\ninner class Inner { fun go() { fire() } }\n}\nOuter().Inner().go()\ntrue",
+            ),
+        )
+    }
+
+    @Test
+    fun `dispatches on instances forwarded through branches and scope results`() {
+        val types = "open class Base { open fun go() {} }\nclass Impl : Base() { override fun go() { $REFLECTIVE_CALL } }"
+        val flag = "val flag = handle.parameters.isEmpty()"
+        reachability(
+            dormant = mapOf(
+                "branches only build the base" to
+                    "$types\n$flag\nImpl()\nval b: Base = if (flag) Base() else Base()\nb.go()\ntrue",
+            ),
+            active = mapOf(
+                "if branch" to "$types\n$flag\nval b: Base = if (flag) Impl() else Base()\nb.go()\ntrue",
+                "when branch" to "$types\n$flag\nval b: Base = when {\nflag -> Impl()\nelse -> Base()\n}\nb.go()\ntrue",
+                "elvis" to "$types\nval maybe: Base? = null\nval b: Base = maybe ?: Impl()\nb.go()\ntrue",
+                "let result" to "$types\nval b: Base = 1.let { Impl() }\nb.go()\ntrue",
+            ),
+        )
+    }
+
+    @Test
+    fun `keeps the implicit receiver of a reference bound to this`() {
+        val members = "fun helper() { $REFLECTIVE_CALL }\nfun fire(n: Int) { helper() }"
+        reachability(
+            dormant = mapOf("reference never invoked" to "class Hook {\n$members\ninit { val r = ::fire }\n}\nHook()\ntrue"),
+            active = mapOf(
+                "invoked bound reference" to "class Hook {\n$members\ninit {\nval r = ::fire\nr(1)\n}\n}\nHook()\ntrue",
+                "reference passed to let" to "class Hook {\n$members\ninit { 1.let(::fire) }\n}\nHook()\ntrue",
+            ),
+        )
+    }
+
+    @Test
+    fun `follows a private self field read inside a member`() {
+        val hook = "class Hook {\nfun fire() { $REFLECTIVE_CALL }\nprivate val self = this\nfun leak() { Published.retained = self }\n}"
+        reachability(
+            dormant = mapOf("leak never called" to "$hook\nHook()\ntrue"),
+            active = mapOf("leak called" to "$hook\nHook().leak()\ntrue"),
+        )
+    }
+
+    @Test
+    fun `treats an owner returned from a getter or anonymous function as escaping`() {
+        val fire = "fun fire() { $REFLECTIVE_CALL }"
+        reachability(
+            dormant = mapOf(
+                "anonymous function never called" to
+                    "class Hook {\n$fire\ninit {\nval f = fun(): Hook { return this }\n}\n}\nHook()\ntrue",
+            ),
+            active = mapOf(
+                "block getter inside a local function" to """
+                    fun scope() {
+                        class Hook {
+                            $fire
+                            val me: Hook get() { return this }
+                        }
+                        Published.retained = Hook().me
+                    }
+                    scope()
+                    true
+                """.trimIndent(),
+                "anonymous function result" to """
+                    class Hook {
+                        $fire
+                        init {
+                            val f = fun(): Hook { return this }
+                            Published.retained = f()
+                        }
+                    }
+                    Hook()
+                    true
+                """.trimIndent(),
+            ),
+        )
+    }
+
+    @Test
+    fun `keeps standard delegates from exposing their owner`() {
+        val fire = "fun fire() { $REFLECTIVE_CALL }"
+        val observable = "kotlin.properties.Delegates.observable(0) { _, _, _ -> }"
+        reachability(
+            dormant = mapOf(
+                "lazy" to "class Hook { val v by lazy { 1 }; $fire }\nHook().v == 1",
+                "map" to "class Hook { val v: Int by mapOf(\"v\" to 1); $fire }\nHook().v == 1",
+                "observable" to "class Hook { var v: Int by $observable; $fire }\nval h = Hook()\nh.v = 1\nh.v == 1",
+                "not null" to
+                    "class Hook { var v: Int by kotlin.properties.Delegates.notNull(); $fire }\nval h = Hook()\nh.v = 1\n" +
+                    "h.v == 1",
+            ),
+            active = mapOf("custom delegate keeps the owner" to "class Hook { val v by Delegate(); $fire }\nHook().v == 0"),
+            fixture = Fixture(
+                topLevel = """
+                    class Delegate {
+                        operator fun getValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>): Int {
+                            Published.retained = thisRef
+                            return 0
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+    }
+
+    @Test
+    fun `keeps comparisons with null passive`() {
+        val fire = "fun fire() { $REFLECTIVE_CALL }"
+        val equals = "override fun equals(other: Any?): Boolean { $REFLECTIVE_CALL; return false }"
+        reachability(
+            dormant = mapOf(
+                "inequality with null" to "class Hook { $fire }\nval h: Hook? = Hook()\nh != null",
+                "equality with null" to "class Hook { $fire }\nval h: Hook? = Hook()\nh == null",
+                "null check skips a local equals" to "class Hook { $equals }\nval h: Hook? = Hook()\nh != null",
+            ),
+            active = mapOf("local equals override" to "class Hook { $equals }\nval h = Hook()\nh == Published.retained"),
+        )
+    }
+
+    @Test
+    fun `follows calls that resolve with argument errors`() {
+        val fire = "fun fire() { $REFLECTIVE_CALL }"
+        val local = "fun localFun(x: Int) {\n$REFLECTIVE_CALL\n}"
+        reachability(
+            dormant = mapOf(
+                "local function never called" to "$local\ntrue",
+                "receiver never passed" to "class Hook { $fire }\nHook()\ntrue",
+            ),
+            active = mapOf(
+                "local function with a bad argument" to "$local\nlocalFun(\"bad\")\ntrue",
+                "external extension with a bad argument" to "class Hook { $fire }\nHook().externalExt(\"bad\")\ntrue",
+            ),
+            fixture = Fixture(topLevel = "fun Any.externalExt(x: Int) {}", compiles = false),
+        )
+    }
+
+    @Test
+    fun `treats a receiver bound into an unresolved reference as escaping`() {
+        val hook = "class Hook { fun fire() { $REFLECTIVE_CALL } }"
+        reachability(
+            dormant = mapOf("unbound unresolved reference" to "$hook\nHook()\nval ref = ::missing\ntrue"),
+            active = mapOf("bound unresolved reference" to "$hook\nPublished.retained = Hook()::missing\ntrue"),
+            fixture = Fixture(compiles = false),
+        )
+    }
+
+    @Test
+    fun `runs delegated member operators when their owner escapes`() {
+        val delegate = "operator fun Int.getValue(owner: Any?, prop: kotlin.reflect.KProperty<*>): Int " +
+            "{ $REFLECTIVE_CALL; return this }"
+        reachability(
+            dormant = mapOf("owner kept local" to "$delegate\nclass Holder { val v by 1 }\nHolder()\ntrue"),
+            active = mapOf("owner escapes" to "$delegate\nclass Holder { val v by 1 }\nPublished.retained = Holder()\ntrue"),
+        )
+        val get = "operator fun %s.getValue(owner: Any?, prop: kotlin.reflect.KProperty<*>): Int"
+        val ambiguous = "class Source : Left, Right\n${get.format("Left")} { $REFLECTIVE_CALL; return 0 }\n" +
+            "${get.format("Right")} = 0\nclass Holder { val v: Int by Source() }"
+        reachability(
+            dormant = mapOf("unresolved delegate on a local owner" to "$ambiguous\nHolder()\ntrue"),
+            active = mapOf("unresolved delegate on an escaping owner" to "$ambiguous\nPublished.retained = Holder()\ntrue"),
+            fixture = Fixture(members = "interface Left; interface Right", compiles = false),
+        )
+    }
+
+    @Test
+    fun `treats an owner returned through an untracked call as escaping`() {
+        val fire = "fun fire() { $REFLECTIVE_CALL }"
+        reachability(
+            dormant = mapOf(
+                "template returns another value" to "class Hook : SelfBase() {\noverride fun self(): Any = 1\n$fire\n}\nHook()\ntrue",
+            ),
+            active = mapOf(
+                "template returns the owner" to "class Hook : SelfBase() {\noverride fun self(): Any = this\n$fire\n}\nHook()\ntrue",
+            ),
+            fixture = Fixture(topLevel = "abstract class SelfBase {\ninit { Published.retained = self() }\nabstract fun self(): Any\n}"),
+        )
+        val source = """
+            class Source {
+                operator fun plus(other: Left): Int { helper(); return 0 }
+                operator fun plus(other: Right): Int = 0
+                fun helper() { $REFLECTIVE_CALL }
+            }
+            Source()
+            val operand: Source = MissingLibrary.create()
+        """.trimIndent()
+        reachability(
+            dormant = mapOf("resolved other overload" to "$source\noperand + RightOnly > 0"),
+            active = mapOf("fallback operator uses its receiver" to "$source\noperand + Both() > 0"),
+            fixture = Fixture(
+                topLevel = "interface Left\ninterface Right\nclass Both : Left, Right\nobject RightOnly : Right",
+                compiles = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `tolerates a delegated property with no delegate expression`() {
+        val hook = "class Hook { fun fire() { $REFLECTIVE_CALL } }"
+        reachability(
+            dormant = mapOf("incomplete delegate" to "class Holder { val x: Int by }\n$hook\nHook()\ntrue"),
+            active = mapOf("incomplete delegate before an escape" to "class Holder { val x: Int by }\n$hook\nPublished.retained = Hook()\ntrue"),
+            fixture = Fixture(compiles = false),
+        )
+    }
+
     private fun registries(snippets: Map<String, String>, members: (String) -> String = { "" }): String =
         snippets.entries.joinToString("\n") { (name, snippet) -> registry(name, snippet.trimIndent(), members(name)) }
 
