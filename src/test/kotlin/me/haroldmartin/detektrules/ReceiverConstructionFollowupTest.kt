@@ -1400,6 +1400,40 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `checks the delegate that a provider supplies in place of a standard one`() {
+        val fire = "fun fire() { $REFLECTIVE_CALL }"
+        val notNull = "kotlin.properties.Delegates.notNull"
+        // The local provider ignores the owner, but the delegate it returns keeps it.
+        val provider = """
+            operator fun kotlin.properties.ReadWriteProperty<Any?, Int>.provideDelegate(
+                thisRef: Any?,
+                property: kotlin.reflect.KProperty<*>,
+            ): kotlin.properties.ReadWriteProperty<Any?, Int> = Keeper()
+        """.trimIndent()
+        val keeper = """
+            class Keeper : kotlin.properties.ReadWriteProperty<Any?, Int> {
+                override fun getValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>): Int {
+                    Published.retained = thisRef
+                    return 0
+                }
+                override fun setValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>, value: Int) {}
+            }
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "provider does not apply" to
+                    "$provider\nclass Hook { var v: String by $notNull<String>(); $fire }\nval h = Hook()\n" +
+                    "h.v = \"\"\nh.v.isEmpty()",
+            ),
+            active = mapOf(
+                "provider replaces the delegate" to
+                    "$provider\nclass Hook { var v: Int by $notNull<Int>(); $fire }\nval h = Hook()\nh.v = 1\nh.v == 1",
+            ),
+            fixture = Fixture(topLevel = keeper),
+        )
+    }
+
+    @Test
     fun `keeps comparisons with null passive`() {
         val fire = "fun fire() { $REFLECTIVE_CALL }"
         val equals = "override fun equals(other: Any?): Boolean { $REFLECTIVE_CALL; return false }"
