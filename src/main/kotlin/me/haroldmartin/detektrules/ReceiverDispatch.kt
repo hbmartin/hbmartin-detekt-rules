@@ -1,5 +1,6 @@
 package me.haroldmartin.detektrules
 
+import org.jetbrains.kotlin.builtins.KotlinBuiltIns
 import org.jetbrains.kotlin.descriptors.CallableDescriptor
 import org.jetbrains.kotlin.descriptors.CallableMemberDescriptor
 import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
@@ -288,10 +289,16 @@ internal class ReceiverDispatch(
                 call.extensionReceiver?.let { resolve(it, use) }
             }
             in LAMBDA_RESULT_SCOPES -> {
-                if (resolveExtension(call, use).isImpossible) {
-                    NO_RECEIVER_VALUE
-                } else {
-                    call.lambdaResults()?.map(::resolve)?.mergeReceivers()
+                when {
+                    resolveExtension(call, use).isImpossible -> {
+                        NO_RECEIVER_VALUE
+                    }
+                    call.hasUnitScopeResult() -> {
+                        ReceiverResolution(staticReceivers(call.resultingDescriptor.returnType.receiverBounds()))
+                    }
+                    else -> {
+                        call.lambdaResults()?.run { map(::resolve).mergeReceivers() }
+                    }
                 }
             }
             else -> {
@@ -513,6 +520,9 @@ internal class ReceiverDispatch(
 // Scope functions that return their receiver, and those that return their lambda's result.
 private val RECEIVER_RESULT_SCOPES = setOf("kotlin.also", "kotlin.apply")
 private val LAMBDA_RESULT_SCOPES = setOf("kotlin.let", "kotlin.run", "kotlin.with")
+
+internal fun ResolvedCall<*>.hasUnitScopeResult(): Boolean =
+    callbackName in LAMBDA_RESULT_SCOPES && resultingDescriptor.returnType?.let(KotlinBuiltIns::isUnit) == true
 
 private fun ClassDescriptor.supertypes(): Set<ClassDescriptor> =
     getAllSuperClassifiers().filterIsInstance<ClassDescriptor>().map { it.original }.toSet()

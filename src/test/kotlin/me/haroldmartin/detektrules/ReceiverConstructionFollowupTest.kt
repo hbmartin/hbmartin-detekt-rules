@@ -1821,6 +1821,21 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `consumes Unit scope results without consuming the discarded value`() {
+        val hook = "class Hook { override fun hashCode(): Int { $REFLECTIVE_CALL; return 0 } }"
+        val constructing = "class Hook { init { $REFLECTIVE_CALL } }"
+        reachability(
+            dormant = mapOf(
+                "run" to "$hook\nrun<Unit> { Hook() }.hashCode()\ntrue",
+                "let" to "$hook\nUnit.let<Unit, Unit> { Hook() }.hashCode()\ntrue",
+                "with" to "$hook\nwith<Unit, Unit>(Unit) { Hook() }.hashCode()\ntrue",
+                "published Unit result" to "$hook\nPublished.retained = run<Unit> { Hook() }\ntrue",
+            ),
+            active = mapOf("initializer is still executed" to "$constructing\nrun<Unit> { Hook() }.hashCode()\ntrue"),
+        )
+    }
+
+    @Test
     fun `does not run a private delegated setter of an escaped owner`() {
         val operators = """
             operator fun Int.getValue(owner: Any?, prop: kotlin.reflect.KProperty<*>): Int = this
