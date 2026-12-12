@@ -525,6 +525,49 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `dispatches calls through bounded generic receivers`() {
+        val impl = "class Impl : Target, Marker { override fun go() { $REFLECTIVE_CALL } }"
+        val start = "fun <T : Target> T.start() { this.go() }"
+        val both = "fun <T> T.start() where T : Marker, T : Target { go() }"
+        reachability(
+            dormant = mapOf("uncalled extension" to "$impl\n$start\nImpl()\ntrue"),
+            active = mapOf(
+                "explicit this" to "$impl\n$start\nImpl().start()\ntrue",
+                "implicit this" to "$impl\n${start.replace("this.go", "go")}\nImpl().start()\ntrue",
+                "multiple bounds" to "$impl\n$both\nImpl().start()\ntrue",
+                "chained bounds" to "$impl\nfun <T : Target, R : T> R.start() = go()\nImpl().start()\ntrue",
+            ),
+            fixture = Fixture(topLevel = "interface Target { fun go() }; interface Marker"),
+        )
+    }
+
+    @Test
+    fun `uses the selected implementation to dispatch a chained call`() {
+        val impl = """
+            class Impl : Target, Factory {
+                override fun go() { $REFLECTIVE_CALL }
+                override fun make(): Target = this
+            }
+        """.trimIndent()
+        val external = """
+            interface Target { fun go() }
+            interface Factory { fun make(): Target }
+            fun external(): Target = object : Target { override fun go() {} }
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "external result" to "$impl\nImpl()\nexternal().go()\ntrue",
+                "unchained result" to "$impl\nval f: Factory = Impl()\nf.make()\ntrue",
+            ),
+            active = mapOf(
+                "interface dispatch" to "$impl\nval f: Factory = Impl()\nf.make().go()\ntrue",
+                "direct dispatch" to "$impl\nImpl().make().go()\ntrue",
+            ),
+            fixture = Fixture(topLevel = external),
+        )
+    }
+
+    @Test
     fun `resolves inherited implementations independent of supertype order`() {
         val base = "open class Base { fun go() {}; fun dormant() { $REFLECTIVE_CALL } }"
         val active = "open class Base { fun go() { $REFLECTIVE_CALL } }"

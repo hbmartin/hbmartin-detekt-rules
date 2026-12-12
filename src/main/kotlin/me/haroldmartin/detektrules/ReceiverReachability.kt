@@ -141,12 +141,14 @@ internal class ReceiverReachability(private val context: BindingContext, private
             .groupBy({ it.first }, { it.second })
 
         private fun escapeReturnedReceiver(call: CallResult, result: ReturnedReceiver): List<UseSite> {
-            val binding = result.receiver.prerequisite
-            val receiver = if (binding?.isExtension == true) call.extension else call.dispatch
-            if (binding?.declaration == call.body && result.receiver.type != receiver?.type) return emptyList()
+            val bindings = result.receiver.prerequisites
+            val matches = bindings.filter { it.declaration == call.body }.all { binding ->
+                val receiver = if (binding.isExtension) call.extension else call.dispatch
+                result.receiver.type == receiver?.type
+            }
+            if (!matches) return emptyList()
             val site = call.site
-            val needs = site.prerequisites + guards(result.source) +
-                listOfNotNull(call.dispatch?.prerequisite, call.extension?.prerequisite, binding)
+            val needs = site.prerequisites + guards(result.source) + bindings
             return ownerEscapeEvidence(result.receiver.type, site.copy(prerequisites = needs))
         }
 
@@ -237,7 +239,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
                 resolvedEvidence(call, site)
             } else {
                 owners.flatMap { owner ->
-                    val bound = site.copy(prerequisites = site.prerequisites + listOfNotNull(owner.prerequisite))
+                    val bound = site.copy(prerequisites = site.prerequisites + owner.prerequisites)
                     delegatedAccessorEvidence(call, owner, bound)
                 }
             }
@@ -375,7 +377,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
             } ?: listOf(target)
             targets.flatMap { implementation ->
                 extension.ifEmpty { listOf(null) }.map { receiver ->
-                    val needs = site.prerequisites + listOfNotNull(owner?.prerequisite, receiver?.prerequisite)
+                    val needs = site.prerequisites + owner?.prerequisites.orEmpty() + receiver?.prerequisites.orEmpty()
                     Invocation(
                         target = implementation,
                         dispatch = owner,
@@ -429,7 +431,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
                 listOf(ReceiverCandidate(owner))
             }
             return receivers.flatMap { receiver ->
-                val bound = site.copy(prerequisites = site.prerequisites + listOfNotNull(receiver.prerequisite))
+                val bound = site.copy(prerequisites = site.prerequisites + receiver.prerequisites)
                 val direct = invokedDeclarations(constructor).flatMap { execute(it, bound, dispatch = receiver.type) }
                 direct + if (isDelegation) {
                     if (byDescriptor[owner] == null) templateEvidence(owner, receiver.type, bound) else emptyList()
@@ -654,7 +656,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
             val flow = uses.ownerFlow(expression, expression.receiverOwner(context))
             for (receiver in receiverDispatch.receivers(expression)) {
                 returnedReceivers.addAll(flow.returns.map { ReturnedReceiver(it.body, it.use, receiver) })
-                val needs = listOfNotNull(receiver.prerequisite)
+                val needs = receiver.prerequisites
                 for (site in flow.escapes) {
                     addAll(ownerEscapeEvidence(receiver.type, CallSite(site, expression, prerequisites = needs)))
                 }
@@ -692,7 +694,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
         reachabilityDescriptor(this@ReceiverReachability.context)
 }
 
-private fun ReceiverValue?.isSuperReceiver(): Boolean =
+internal fun ReceiverValue?.isSuperReceiver(): Boolean =
     this is SuperCallReceiverValue || (this as? ExpressionReceiver)?.expression is KtSuperExpression
 
 private val PASSIVE_OWNER_PROPERTIES = setOf("kotlin.jvm.javaClass")
