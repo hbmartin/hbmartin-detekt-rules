@@ -14,6 +14,7 @@ import org.jetbrains.kotlin.descriptors.PropertySetterDescriptor
 import org.jetbrains.kotlin.descriptors.ReceiverParameterDescriptor
 import org.jetbrains.kotlin.descriptors.TypeParameterDescriptor
 import org.jetbrains.kotlin.incremental.components.NoLookupLocation
+import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDeclaration
@@ -98,6 +99,10 @@ internal class ReceiverDispatch(
     fun instance(type: ClassDescriptor, allocation: KtExpression?): ReceiverInstance =
         ReceiverInstance(type, allocation?.takeIf { it in allocations[type].orEmpty() })
 
+    // The instances of a type that a body can receive: one per allocation in the region, and one made elsewhere.
+    fun instances(type: ClassDescriptor): List<ReceiverInstance> =
+        listOf(ReceiverInstance(type)) + allocations[type].orEmpty().map { ReceiverInstance(type, it) }
+
     fun implementations(target: CallableMemberDescriptor, owner: ClassDescriptor?): List<CallableMemberDescriptor> =
         implementations.getOrPut(target.original to owner) {
             when (target) {
@@ -178,8 +183,9 @@ internal class ReceiverDispatch(
         val selector = (origin as? KtQualifiedExpression)?.selectorExpression ?: origin
         val call = selector.getResolvedCall(context)
         val target = call?.resultingDescriptor
-        // K1 resolves `if`, `when`, `?:` and `!!` as calls, but their value is one of their branches.
-        val branches = origin.resultParts()
+        // K1 resolves `if`, `when`, `?:` and `!!` as calls, but their value is one of their branches. A cast keeps its
+        // own type, since the static type of its operand can be wider.
+        val branches = origin.takeUnless { it is KtBinaryExpressionWithTypeRHS }?.resultParts().orEmpty()
         return when {
             branches.isNotEmpty() -> {
                 branches.flatMap(::receivers)
@@ -260,9 +266,7 @@ internal class ReceiverDispatch(
             candidates
         } else {
             candidates.flatMap { candidate ->
-                val type = candidate.type
-                val allocated = allocations[type].orEmpty().map { ReceiverInstance(type, it) }
-                (listOf(candidate.instance) + allocated).map { instance ->
+                instances(candidate.type).map { instance ->
                     val activation = ReachabilityActivation(body, instance, isExtension)
                     ReceiverCandidate(instance, listOf(activation))
                 }
