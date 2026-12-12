@@ -1700,6 +1700,44 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `binds the lambda of a scope call to the value the call passes it`() {
+        val types = "open class Base { open fun go() {} }\nclass Impl : Base() { override fun go() { $REFLECTIVE_CALL } }"
+        val on = "fun Base.on(block: Base.() -> Unit) {\nblock()\n}"
+        reachability(
+            dormant = mapOf(
+                "with" to "$types\nImpl()\nwith(Base()) { go() }\ntrue",
+                "apply" to "$types\nImpl()\nBase().apply { go() }\ntrue",
+                "run" to "$types\nImpl()\nBase().run { go() }\ntrue",
+                "let" to "$types\nImpl()\nBase().let { it.go() }\ntrue",
+                "also" to "$types\nImpl()\nBase().also { it.go() }\ntrue",
+            ),
+            active = mapOf(
+                "with" to "$types\nwith(Impl()) { go() }\ntrue",
+                "apply on a wider variable" to "$types\nval b: Base = Impl()\nb.apply { go() }\ntrue",
+                "let" to "$types\nImpl().let { it.go() }\ntrue",
+                "unknown higher-order function" to "$types\n$on\nImpl().on { go() }\ntrue",
+            ),
+        )
+    }
+
+    @Test
+    fun `follows the value that a generic external call returns`() {
+        val types = "open class Base { open fun go() {} }\nclass Impl : Base() { override fun go() { $REFLECTIVE_CALL } }"
+        reachability(
+            dormant = mapOf(
+                "let result" to "$types\nImpl()\nBase().let { it }.go()\ntrue",
+                "also result" to "$types\nImpl()\nBase().also { }.go()\ntrue",
+                "first element" to "$types\nImpl()\nlistOf(Base()).first().go()\ntrue",
+            ),
+            active = mapOf(
+                "let result" to "$types\nval b: Base = Impl()\nb.let { it }.go()\ntrue",
+                "also result" to "$types\nval b: Base = Impl()\nb.also { }.go()\ntrue",
+                "first element" to "$types\nlistOf<Base>(Impl()).first().go()\ntrue",
+            ),
+        )
+    }
+
+    @Test
     fun `does not run a private delegated setter of an escaped owner`() {
         val operators = """
             operator fun Int.getValue(owner: Any?, prop: kotlin.reflect.KProperty<*>): Int = this
