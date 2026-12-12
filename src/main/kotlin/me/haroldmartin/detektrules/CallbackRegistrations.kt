@@ -95,9 +95,13 @@ internal class CallbackRegistrations(
 ) {
     private data class Scope(val constructor: ResolvedCall<*>?)
 
+    // One index of receiver uses serves every scope this visit checks.
+    private val valueUses = ReceiverValueUses(bindingContext)
+
     private val receiverAccessors = ReceiverAccessors(
-        bindingContext,
-        sources,
+        bindingContext = bindingContext,
+        sources = sources,
+        valueUses = valueUses,
         // Several bodies, such as the copies of an inlined local function, can share one declaration.
         scheduledCalls = {
             entries.entries.groupBy(
@@ -995,7 +999,9 @@ internal class CallbackRegistrations(
         val source = descriptor.scopeReceiver(bindingContext)
         val call = source?.valueCall()?.getResolvedCall(bindingContext)
         val constructor = call?.resultingDescriptor as? ClassConstructorDescriptor
-        return call.takeIf { constructor?.isLocalConstruction(bindingContext) == true && !exposesReceiver(emptySet()) }
+        return call.takeIf {
+            constructor?.isLocalConstruction(bindingContext, valueUses) == true && !exposesReceiver(emptySet())
+        }
     }
 
     private fun KtFunctionLiteral.exposesReceiver(visited: Set<KtFunctionLiteral>): Boolean = when {
@@ -1005,7 +1011,7 @@ internal class CallbackRegistrations(
     }
 
     private fun KtFunctionLiteral.bodyExposesReceiver(seen: Set<KtFunctionLiteral>): Boolean {
-        val isLeakedByCall = bodyExpression?.receiverCalls(bindingContext).orEmpty().any { call ->
+        val isLeakedByCall = bodyExpression?.receiverCalls(bindingContext, valueUses).orEmpty().any { call ->
             val dispatch = call.dispatchReceiver?.scopeLiteral(bindingContext)?.registrationScope()
             val extension = call.extensionReceiver?.scopeLiteral(bindingContext)?.registrationScope()
             dispatch == this || extension == this && call.exposesScopeReceiver(seen)
