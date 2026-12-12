@@ -10,6 +10,7 @@ import org.jetbrains.kotlin.psi.KtTypeReference
 import org.jetbrains.kotlin.psi.ValueArgument
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.calls.model.ArgumentMatch
+import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
 import org.jetbrains.kotlin.types.KotlinType
@@ -32,6 +33,17 @@ private fun KtProperty.delegateGetter(bindingContext: BindingContext): FunctionD
         ?.getter
         ?.let { bindingContext[BindingContext.DELEGATED_PROPERTY_RESOLVED_CALL, it] }
         ?.run { resultingDescriptor.original }
+}
+
+// A standard delegate operator never keeps the instance that owns the delegated property.
+internal fun ResolvedCall<*>.isPassiveStandardDelegate(property: KtProperty?, bindingContext: BindingContext): Boolean {
+    val operator = resultingDescriptor.original
+    val name = operator.fqNameSafe.asString()
+    val factory = property?.delegateExpression?.valueCall()?.resolvedDescriptor(bindingContext)
+    return name == "kotlin.getValue" && operator.declaredReceiverType?.fqNameString == "kotlin.Lazy" ||
+        name in MAP_DELEGATE_OPERATORS ||
+        operator.matchesOrOverrides(PROPERTY_DELEGATE_OPERATORS) &&
+        factory?.run { original.fqNameSafe.asString() } in STANDARD_DELEGATE_FACTORIES
 }
 
 internal fun KtCallExpression.isLazyFactory(bindingContext: BindingContext): Boolean =
@@ -102,6 +114,24 @@ private fun KtCallExpression.lazyResults(bindingContext: BindingContext): List<K
     .filter { it.canSupplyValue(bindingContext) }
 
 private const val LAZY_FACTORY = "kotlin.lazy"
+
+private val MAP_DELEGATE_OPERATORS = setOf(
+    "kotlin.collections.getValue",
+    "kotlin.collections.getVar",
+    "kotlin.collections.setValue",
+)
+
+private val PROPERTY_DELEGATE_OPERATORS = setOf(
+    "kotlin.properties.ReadOnlyProperty.getValue",
+    "kotlin.properties.ReadWriteProperty.getValue",
+    "kotlin.properties.ReadWriteProperty.setValue",
+)
+
+private val STANDARD_DELEGATE_FACTORIES = setOf(
+    "kotlin.properties.Delegates.notNull",
+    "kotlin.properties.Delegates.observable",
+    "kotlin.properties.Delegates.vetoable",
+)
 
 private val LAZY_FACTORIES = setOf(LAZY_FACTORY, "kotlin.lazyOf")
 
