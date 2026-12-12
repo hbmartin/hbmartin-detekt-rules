@@ -191,7 +191,14 @@ internal class ReceiverReachability(private val context: BindingContext, private
             is KtFunctionLiteral, is KtNamedFunction -> {
                 val function = element as? KtFunction
                 if (function != null && (function as? KtNamedFunction)?.name == null) {
-                    uses.functionUseSites(function).map { site -> siteFor(function, site ?: function) }.toList()
+                    uses.functionUseSites(function).mapNotNull { use ->
+                        val call = use?.let(uses::invocation)?.valueCall()?.getResolvedCall(context)
+                        if (call != null && receiverDispatch.resolveExtension(call, use).isImpossible) {
+                            null
+                        } else {
+                            siteFor(function, use ?: function)
+                        }
+                    }.toList()
                 } else {
                     unresolvedDeclaration(element)
                 }
@@ -259,16 +266,21 @@ internal class ReceiverReachability(private val context: BindingContext, private
             val name = (element as? KtNameReferenceExpression)?.takeUnless {
                 (it.parent as? KtCallableReferenceExpression)?.callableReference == it
             } ?: return emptyList()
-            val call = name.propertyAccess(context)
-            val property = call?.resultingDescriptor as? PropertyDescriptor
-            return if (property == null) {
+            return name.propertyAccess(context)?.let { propertyAccessEvidence(name, it) }.orEmpty()
+        }
+
+        private fun propertyAccessEvidence(name: KtNameReferenceExpression, call: ResolvedCall<*>): List<UseSite> {
+            val property = call.resultingDescriptor as? PropertyDescriptor ?: return emptyList()
+            val dispatch = receiverDispatch.resolve(call.dispatchReceiver, name)
+            val extension = receiverDispatch.resolveExtension(call, name)
+            return if (dispatch.isImpossible || extension.isImpossible) {
                 emptyList()
             } else {
                 propertyEvidence(
                     property = property,
                     accesses = name.usedAccessors(Access.READ, Access.WRITE, context),
-                    dispatch = receiverDispatch.receivers(call.dispatchReceiver, name),
-                    extension = receiverDispatch.receivers(call.extensionReceiver, name),
+                    dispatch = dispatch.candidates,
+                    extension = extension.candidates,
                     site = CallSite(
                         name,
                         result = name.getQualifiedExpressionForSelector() ?: name,
@@ -386,15 +398,17 @@ internal class ReceiverReachability(private val context: BindingContext, private
 
         private fun resolvedEvidence(call: ResolvedCall<*>, site: CallSite): List<UseSite> {
             val target = call.resultingDescriptor
-            val dispatch = call.dispatchReceiver
+            val dispatch = receiverDispatch.resolve(call.dispatchReceiver, site.use)
+            val extension = receiverDispatch.resolveExtension(call, site.use)
+            if (dispatch.isImpossible || extension.isImpossible) return emptyList()
             return if (target is ClassConstructorDescriptor) {
-                constructionEvidence(target, site, receiverDispatch.receivers(dispatch, site.use))
+                constructionEvidence(target, site, dispatch.candidates)
             } else {
                 callableEvidence(
                     target = target,
-                    dispatch = receiverDispatch.receivers(dispatch, site.use),
-                    extension = receiverDispatch.receivers(call.extensionReceiver, site.use),
-                    site = site.copy(isSuper = dispatch.isSuperReceiver()),
+                    dispatch = dispatch.candidates,
+                    extension = extension.candidates,
+                    site = site.copy(isSuper = call.dispatchReceiver.isSuperReceiver()),
                 )
             }
         }
@@ -594,31 +608,39 @@ internal class ReceiverReachability(private val context: BindingContext, private
             val isUnbound = reference.receiverExpression != null && bound == null
             val input = bound ?: invocation?.takeIf { isUnbound }?.let { suppliedReceiver(it, use) }
             val resolved = reference.callableReference.getResolvedCall(context)
-            val actual = input?.let(receiverDispatch::receivers)
-            val dispatch = receiverDispatch.receivers(resolved?.dispatchReceiver, reference)
-            if (target.dispatchReceiverParameter != null && target.extensionReceiverParameter == null) {
-                // A retained unbound handle grants access to a callable, but supplies no instance to invoke it on.
-                val candidates = when {
-                    actual != null -> {
-                        actual
-                    }
-                    isUnbound -> {
-                        dispatch.mapNotNull { candidate ->
-                            escapedActivation(candidate.type)?.let { ReceiverCandidate(candidate.instance, listOf(it)) }
-                        }
-                    }
-                    else -> {
-                        dispatch
+            val actual = input?.let(receiverDispatch::resolve)
+            val dispatch = receiverDispatch.resolve(resolved?.dispatchReceiver, reference)
+            if (actual?.isImpossible == true || dispatch.isImpossible) return null
+            return if (target.dispatchReceiverParameter != null && target.extensionReceiverParameter == null) {
+                memberReferenceReceivers(actual, dispatch.candidates, isUnbound)
+            } else {
+                val extension = target.extensionReceiverParameter?.let {
+                    actual ?: receiverDispatch.resolve(resolved?.extensionReceiver, reference)
+                }
+                (dispatch.candidates to extension?.candidates.orEmpty()).takeUnless { extension?.isImpossible == true }
+            }
+        }
+
+        private fun memberReferenceReceivers(
+            actual: ReceiverResolution?,
+            dispatch: List<ReceiverCandidate>,
+            isUnbound: Boolean,
+        ): Pair<List<ReceiverCandidate>, List<ReceiverCandidate>>? {
+            // A retained unbound handle grants access to a callable, but supplies no instance to invoke it on.
+            val candidates = when {
+                actual != null -> {
+                    actual.candidates
+                }
+                isUnbound -> {
+                    dispatch.mapNotNull { candidate ->
+                        escapedActivation(candidate.type)?.let { ReceiverCandidate(candidate.instance, listOf(it)) }
                     }
                 }
-                return (candidates to emptyList<ReceiverCandidate>()).takeUnless { isUnbound && candidates.isEmpty() }
+                else -> {
+                    dispatch
+                }
             }
-            val extension = if (target.extensionReceiverParameter != null) {
-                actual ?: receiverDispatch.receivers(resolved?.extensionReceiver, reference)
-            } else {
-                emptyList()
-            }
-            return dispatch to extension
+            return (candidates to emptyList<ReceiverCandidate>()).takeUnless { isUnbound && candidates.isEmpty() }
         }
 
         // A scope function passes its own receiver to the reference it is given. Other invocations pass their first

@@ -1764,8 +1764,21 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             val candidate: Base = if (flag) Selected() else Sibling()
         """.trimIndent()
         reachability(
-            dormant = mapOf("failed safe cast" to "$candidate\nval selected = candidate as? Selected\nselected?.go()\ntrue"),
-            active = mapOf("successful safe cast" to "$candidate\nval sibling = candidate as? Sibling\nsibling?.go()\ntrue"),
+            dormant = mapOf(
+                "failed safe cast" to "$candidate\nval selected = candidate as? Selected\nselected?.go()\ntrue",
+                "failed cast to the reporting type" to "$candidate\nSibling()\nval base: Base = Selected()\n(base as? Sibling)?.go()\ntrue",
+                "failed cast through a value join" to "$candidate\nSibling()\nval base: Base = Selected()\n" +
+                    "val result = if (flag) (base as? Sibling) else (base as? Sibling)\nresult?.go()\ntrue",
+                "scope on a failed safe cast" to "$candidate\nval base: Base = Selected()\n" +
+                    "(base as? Sibling)?.let { $REFLECTIVE_CALL }\ntrue",
+            ),
+            active = mapOf(
+                "successful safe cast" to "$candidate\nval sibling = candidate as? Sibling\nsibling?.go()\ntrue",
+                "elvis retains a reachable alternative" to "$candidate\nval base: Base = Selected()\n" +
+                    "((base as? Sibling) ?: Sibling()).go()\ntrue",
+                "ordinary nullable extension receives the failed cast result" to
+                    "$candidate\nval base: Base = Selected()\n(base as? Sibling).let { $REFLECTIVE_CALL }\ntrue",
+            ),
         )
     }
 
