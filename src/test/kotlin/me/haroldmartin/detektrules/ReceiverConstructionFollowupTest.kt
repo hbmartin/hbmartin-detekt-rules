@@ -436,6 +436,39 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         rule.findings.size shouldBe 80
     }
 
+    // A value that a member of an escaped owner returns is forwarded once for the escape of the owner's type, not once
+    // for each allocation of it.
+    @Test
+    fun `follows values returned by a widely allocated escaped owner within the file visit budget`() {
+        val boxes = List(WIDE_ALLOCATIONS) { "Box()" }.joinToString("\n")
+        val branches = (1..WIDE_ALLOCATIONS).joinToString("\n") { index -> "$index -> Item()" }
+        val code = constructionCode(
+            """
+                class Local { init { publish() } }
+                Local::class.constructors.count { handle ->
+                    class Item : Target { override fun go() { $REFLECTIVE_CALL } }
+                    class Box {
+                        fun make(n: Int): Target = when (n) {
+                            $branches
+                            else -> Item()
+                        }
+                    }
+                    $boxes
+                    Published.retained = Box()
+                    true
+                }
+            """.trimIndent(),
+            members = "",
+            topLevel = "interface Target { fun go() }",
+        )
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
+        assertTimeoutPreemptively(Duration.ofSeconds(5)) { rule.visitFile(file, context) }
+        rule.findings.mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
+            listOf("beforePublication", "ranBeforeClear")
+    }
+
     @Test
     fun `keeps anonymous functions dormant until they are called`() {
         val infix = "infix fun Int.go(x: Int) { $REFLECTIVE_CALL }"
@@ -1299,6 +1332,24 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `uses the outer instance that built an inner instance`() {
+        val outer = "open class Outer {\nopen fun go() {}\nINNER\n}\n" +
+            "class Other : Outer() { override fun go() { $REFLECTIVE_CALL } }"
+        val invoking = outer.replace("INNER", "inner class Inner { fun invokeOuter() { go() } }")
+        val returning = outer.replace("INNER", "inner class Inner { fun owner(): Outer = this@Outer }")
+        reachability(
+            dormant = mapOf(
+                "inner member calls the outer" to "$invoking\nOther()\nOuter().Inner().invokeOuter()\ntrue",
+                "escaped inner returns the outer" to "$returning\nOther()\nPublished.retained = Outer().Inner()\ntrue",
+            ),
+            active = mapOf(
+                "inner member calls the outer" to "$invoking\nOther().Inner().invokeOuter()\ntrue",
+                "escaped inner returns the outer" to "$returning\nPublished.retained = Other().Inner()\ntrue",
+            ),
+        )
+    }
+
+    @Test
     fun `dispatches on instances forwarded through branches and scope results`() {
         val types = "open class Base { open fun go() {} }\nclass Impl : Base() { override fun go() { $REFLECTIVE_CALL } }"
         val flag = "val flag = handle.parameters.isEmpty()"
@@ -1396,6 +1447,40 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
                     }
                 """.trimIndent(),
             ),
+        )
+    }
+
+    @Test
+    fun `checks the delegate that a provider supplies in place of a standard one`() {
+        val fire = "fun fire() { $REFLECTIVE_CALL }"
+        val notNull = "kotlin.properties.Delegates.notNull"
+        // The local provider ignores the owner, but the delegate it returns keeps it.
+        val provider = """
+            operator fun kotlin.properties.ReadWriteProperty<Any?, Int>.provideDelegate(
+                thisRef: Any?,
+                property: kotlin.reflect.KProperty<*>,
+            ): kotlin.properties.ReadWriteProperty<Any?, Int> = Keeper()
+        """.trimIndent()
+        val keeper = """
+            class Keeper : kotlin.properties.ReadWriteProperty<Any?, Int> {
+                override fun getValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>): Int {
+                    Published.retained = thisRef
+                    return 0
+                }
+                override fun setValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>, value: Int) {}
+            }
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "provider does not apply" to
+                    "$provider\nclass Hook { var v: String by $notNull<String>(); $fire }\nval h = Hook()\n" +
+                    "h.v = \"\"\nh.v.isEmpty()",
+            ),
+            active = mapOf(
+                "provider replaces the delegate" to
+                    "$provider\nclass Hook { var v: Int by $notNull<Int>(); $fire }\nval h = Hook()\nh.v = 1\nh.v == 1",
+            ),
+            fixture = Fixture(topLevel = keeper),
         )
     }
 
@@ -1519,6 +1604,29 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `does not call protected members of an escaped owner from outside`() {
+        val made = "object : Target { override fun go() { $REFLECTIVE_CALL } }"
+        val escape = "Published.retained = Holder()\ntrue"
+        val maker = "abstract class Maker {\nprotected abstract fun make(): Target\nfun use() = make().go()\n}"
+        reachability(
+            dormant = mapOf(
+                "protected function result" to "class Holder {\nprotected fun hidden(): Target = $made\n}\n$escape",
+                "protected getter result" to "class Holder {\nprotected val made: Target get() = $made\n}\n$escape",
+                "protected function of an open owner" to
+                    "open class Holder {\nprotected fun hidden(): Target = $made\n}\n$escape",
+                "protected body" to "class Holder {\nprotected fun hidden() { $REFLECTIVE_CALL }\n}\n$escape",
+            ),
+            active = mapOf(
+                "public wrapper" to
+                    "class Holder {\nfun exposed(): Target = hidden()\nprotected fun hidden(): Target = $made\n}\n$escape",
+                "protected override of an external member" to
+                    "class Holder : Maker() {\noverride fun make(): Target = $made\n}\n$escape",
+            ),
+            fixture = Fixture(topLevel = "interface Target { fun go() }\n$maker"),
+        )
+    }
+
+    @Test
     fun `follows values returned to untracked callers`() {
         val made = "object : Target { override fun go() { $REFLECTIVE_CALL } }"
         val factory = """
@@ -1583,6 +1691,71 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `passes on only the operand instances that a cast accepts`() {
+        val types = "class A : Target { override fun go() {} }\nclass B : Target { override fun go() { $REFLECTIVE_CALL } }"
+        reachability(
+            dormant = mapOf(
+                "upcast keeps the operand's instance" to "$types\nval a = A() as Target\nB()\na.go()\ntrue",
+                "declared type wider than the cast" to "$types\nval a: Target = identity(A()) as A\nB()\na.go()\ntrue",
+            ),
+            active = mapOf(
+                "upcast of the reporting type" to "$types\nval a = B() as Target\na.go()\ntrue",
+                "narrowing cast to the reporting type" to "$types\nval a: Target = identity(B()) as B\na.go()\ntrue",
+            ),
+            fixture = Fixture(topLevel = "interface Target { fun go() }\nfun identity(x: Any): Any = x"),
+        )
+        val candidate = """
+            open class Base { open fun go() {} }
+            class Selected : Base()
+            class Sibling : Base() { override fun go() { $REFLECTIVE_CALL } }
+            val flag = handle.parameters.isEmpty()
+            val candidate: Base = if (flag) Selected() else Sibling()
+        """.trimIndent()
+        reachability(
+            dormant = mapOf("failed safe cast" to "$candidate\nval selected = candidate as? Selected\nselected?.go()\ntrue"),
+            active = mapOf("successful safe cast" to "$candidate\nval sibling = candidate as? Sibling\nsibling?.go()\ntrue"),
+        )
+    }
+
+    @Test
+    fun `binds the lambda of a scope call to the value the call passes it`() {
+        val types = "open class Base { open fun go() {} }\nclass Impl : Base() { override fun go() { $REFLECTIVE_CALL } }"
+        val on = "fun Base.on(block: Base.() -> Unit) {\nblock()\n}"
+        reachability(
+            dormant = mapOf(
+                "with" to "$types\nImpl()\nwith(Base()) { go() }\ntrue",
+                "apply" to "$types\nImpl()\nBase().apply { go() }\ntrue",
+                "run" to "$types\nImpl()\nBase().run { go() }\ntrue",
+                "let" to "$types\nImpl()\nBase().let { it.go() }\ntrue",
+                "also" to "$types\nImpl()\nBase().also { it.go() }\ntrue",
+            ),
+            active = mapOf(
+                "with" to "$types\nwith(Impl()) { go() }\ntrue",
+                "apply on a wider variable" to "$types\nval b: Base = Impl()\nb.apply { go() }\ntrue",
+                "let" to "$types\nImpl().let { it.go() }\ntrue",
+                "unknown higher-order function" to "$types\n$on\nImpl().on { go() }\ntrue",
+            ),
+        )
+    }
+
+    @Test
+    fun `follows the value that a generic external call returns`() {
+        val types = "open class Base { open fun go() {} }\nclass Impl : Base() { override fun go() { $REFLECTIVE_CALL } }"
+        reachability(
+            dormant = mapOf(
+                "let result" to "$types\nImpl()\nBase().let { it }.go()\ntrue",
+                "also result" to "$types\nImpl()\nBase().also { }.go()\ntrue",
+                "first element" to "$types\nImpl()\nlistOf(Base()).first().go()\ntrue",
+            ),
+            active = mapOf(
+                "let result" to "$types\nval b: Base = Impl()\nb.let { it }.go()\ntrue",
+                "also result" to "$types\nval b: Base = Impl()\nb.also { }.go()\ntrue",
+                "first element" to "$types\nlistOf<Base>(Impl()).first().go()\ntrue",
+            ),
+        )
+    }
+
+    @Test
     fun `does not run a private delegated setter of an escaped owner`() {
         val operators = """
             operator fun Int.getValue(owner: Any?, prop: kotlin.reflect.KProperty<*>): Int = this
@@ -1593,6 +1766,8 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         reachability(
             dormant = mapOf(
                 "private setter" to "$operators\nclass Holder {\nvar v by 1\nprivate set\n}\nPublished.retained = Holder()\ntrue",
+                "protected setter" to
+                    "$operators\nclass Holder {\nvar v by 1\nprotected set\n}\nPublished.retained = Holder()\ntrue",
             ),
             active = mapOf(
                 "public setter" to "$operators\nclass Holder {\nvar v by 1\n}\nPublished.retained = Holder()\ntrue",
@@ -1709,5 +1884,7 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         }.toMap()
     }
 }
+
+private const val WIDE_ALLOCATIONS = 400
 
 private const val REFLECTIVE_CALL = "handle.isAccessible = true; handle.call(this@Registry.apply {})"

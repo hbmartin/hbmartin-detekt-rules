@@ -13,17 +13,21 @@ import org.jetbrains.kotlin.descriptors.PropertyGetterDescriptor
 import org.jetbrains.kotlin.descriptors.PropertySetterDescriptor
 import org.jetbrains.kotlin.descriptors.ReceiverParameterDescriptor
 import org.jetbrains.kotlin.descriptors.TypeParameterDescriptor
+import org.jetbrains.kotlin.descriptors.ValueParameterDescriptor
 import org.jetbrains.kotlin.incremental.components.NoLookupLocation
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
+import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtObjectLiteralExpression
 import org.jetbrains.kotlin.psi.KtPropertyAccessor
+import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtSecondaryConstructor
 import org.jetbrains.kotlin.psi.KtSuperExpression
@@ -32,6 +36,7 @@ import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
+import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.descriptorUtil.getAllSuperClassifiers
 import org.jetbrains.kotlin.resolve.descriptorUtil.overriddenTreeAsSequence
@@ -80,6 +85,7 @@ internal class ReceiverDispatch(
     private val implementations =
         mutableMapOf<Pair<CallableMemberDescriptor, ClassDescriptor?>, List<CallableMemberDescriptor>>()
     private val receiversByExpression = mutableMapOf<KtExpression, List<ReceiverCandidate>>()
+    private val outersByAllocation = mutableMapOf<KtExpression, List<ReceiverCandidate>>()
     private val allocations = elements.mapNotNull { element ->
         when (element) {
             is KtCallExpression -> {
@@ -98,6 +104,10 @@ internal class ReceiverDispatch(
 
     fun instance(type: ClassDescriptor, allocation: KtExpression?): ReceiverInstance =
         ReceiverInstance(type, allocation?.takeIf { it in allocations[type].orEmpty() })
+
+    // The escape of one instance. For an instance made outside the region it is the escape of its type.
+    fun escape(instance: ReceiverInstance): ReachabilityActivation? =
+        byDescriptor[instance.type.original]?.let { ReachabilityActivation(it, instance, isEscaped = true) }
 
     // The instances of a type that a body can receive: one per allocation in the region, and one made elsewhere.
     fun instances(type: ClassDescriptor): List<ReceiverInstance> =
@@ -183,10 +193,13 @@ internal class ReceiverDispatch(
         val selector = (origin as? KtQualifiedExpression)?.selectorExpression ?: origin
         val call = selector.getResolvedCall(context)
         val target = call?.resultingDescriptor
-        // K1 resolves `if`, `when`, `?:` and `!!` as calls, but their value is one of their branches. A cast keeps its
-        // own type, since the static type of its operand can be wider.
-        val branches = origin.takeUnless { it is KtBinaryExpressionWithTypeRHS }?.resultParts().orEmpty()
+        val cast = KtPsiUtil.safeDeparenthesize(origin) as? KtBinaryExpressionWithTypeRHS
+        // K1 resolves `if`, `when`, `?:` and `!!` as calls, but their value is one of their branches.
+        val branches = origin.resultParts()
         return when {
+            cast != null -> {
+                castReceivers(cast)
+            }
             branches.isNotEmpty() -> {
                 branches.flatMap(::receivers)
             }
@@ -194,22 +207,97 @@ internal class ReceiverDispatch(
                 listOf(ReceiverCandidate(instance(target.constructedClass.original, origin)))
             }
             target is FunctionDescriptor || target is PropertyDescriptor -> {
-                val dispatch = call.dispatchReceiver
-                val owners = receivers(dispatch, origin)
-                // External results cannot introduce an instance from the region that has yet to be exposed.
-                owners.ifEmpty { listOf(null) }.flatMap { owner ->
-                    resultReceivers(
-                        target = target,
-                        owner = owner,
-                        bounds = bounds,
-                        isSuper = dispatch.isSuperReceiver(),
-                    )
-                }
+                scopeResult(call, origin) ?: callResultReceivers(call, origin, bounds)
+            }
+            target is ValueParameterDescriptor -> {
+                parameterReceivers(target) ?: possibleReceivers(bounds)
             }
             else -> {
                 possibleReceivers(bounds)
             }
         }.distinct()
+    }
+
+    private fun callResultReceivers(
+        call: ResolvedCall<out CallableDescriptor>,
+        origin: KtExpression,
+        bounds: List<ClassDescriptor>,
+    ): List<ReceiverCandidate> {
+        val dispatch = call.dispatchReceiver
+        val owners = receivers(dispatch, origin)
+        // External results cannot introduce an instance from the region that has yet to be exposed.
+        return owners.ifEmpty { listOf(null) }.flatMap { owner ->
+            resultReceivers(
+                target = call.resultingDescriptor,
+                owner = owner,
+                bounds = bounds,
+                isSuper = dispatch.isSuperReceiver(),
+            )
+        }
+    }
+
+    // The value that a scope function returns: its receiver, or the result of its lambda. Null for any other call.
+    private fun scopeResult(call: ResolvedCall<out CallableDescriptor>, use: KtElement): List<ReceiverCandidate>? =
+        when (call.callbackName) {
+            in RECEIVER_RESULT_SCOPES -> {
+                call.extensionReceiver?.let { receivers(it, use) }
+            }
+            in LAMBDA_RESULT_SCOPES -> {
+                call.lambdaResults()?.flatMap(::receivers)
+            }
+            else -> {
+                null
+            }
+        }
+
+    // The values that the lambda a call takes last can produce, or null when that argument is not a lambda.
+    private fun ResolvedCall<*>.lambdaResults(): List<KtExpression>? {
+        val argument = valueArgumentsByIndex?.lastOrNull()?.arguments.orEmpty().singleOrNull()
+        return argument?.lambdaLiteral()?.resultExpressions(context)
+    }
+
+    // The value that a scope function passes to its lambda, as the lambda's receiver or as its parameter. Null for any
+    // other call, which can pass its lambda anything.
+    private fun scopeInput(literal: KtFunctionLiteral): List<ReceiverCandidate>? {
+        val (call, argument) = (literal.parent as? KtLambdaExpression)?.argumentCall() ?: return null
+        val resolved = call.getResolvedCall(context)
+        val receiverArguments = resolved?.valueArgumentsByIndex?.firstOrNull()?.arguments
+        val first = receiverArguments.orEmpty().singleOrNull()
+        return when (resolved?.callbackName) {
+            "kotlin.with" -> first?.takeUnless { it == argument }?.getArgumentExpression()?.let(::receivers)
+            in EXACT_SCOPE_CALLS -> resolved?.extensionReceiver?.let { receivers(it, call) }
+            else -> null
+        }
+    }
+
+    // The first parameter of a scope function's lambda, such as `it` in `let`, is the value that the call passes.
+    private fun parameterReceivers(parameter: ValueParameterDescriptor): List<ReceiverCandidate>? {
+        val declaration = DescriptorToSourceUtils.descriptorToDeclaration(parameter.containingDeclaration)
+        val literal = (declaration as? KtFunctionLiteral)?.takeIf { parameter.index == 0 }
+        return literal?.let(::scopeInput)
+    }
+
+    // A cast passes on only the operand's instances of its own type, which can be narrower than the operand's type and
+    // than the type of a variable that holds the result. A local candidate has exactly its type, so the cast fails on
+    // any other. An operand of a wider external type can be any instance of the cast's type that external code has.
+    private fun castReceivers(cast: KtBinaryExpressionWithTypeRHS): List<ReceiverCandidate> {
+        val targets = context.getType(cast).receiverBounds()
+        return receivers(cast.left).flatMap { operand ->
+            val supertypes = operand.type.supertypes()
+            when {
+                targets.all { it in supertypes } -> {
+                    listOf(operand)
+                }
+                operand.type in byDescriptor -> {
+                    emptyList()
+                }
+                else -> {
+                    exposedReceivers(targets).filter { operand.type in it.type.supertypes() }.map { receiver ->
+                        receiver.copy(prerequisites = (receiver.prerequisites + operand.prerequisites).distinct())
+                    }
+                }
+            }
+        }
     }
 
     private fun resultReceivers(
@@ -226,9 +314,10 @@ internal class ReceiverDispatch(
                 implementation.isImplementedInRegion() -> {
                     possibleReceivers((bounds + implementation.returnType.receiverBounds()).distinct())
                 }
-                // A generic result, such as that of `let`, can be a value that the call received from the region.
+                // A generic result, such as that of `first`, can be a value that the call received from the region.
+                // External code can only have a local instance that has escaped to it.
                 implementation.original.returnType?.isTypeParameter() == true -> {
-                    possibleReceivers(bounds)
+                    exposedReceivers(bounds)
                 }
                 else -> {
                     staticReceivers(bounds)
@@ -250,8 +339,55 @@ internal class ReceiverDispatch(
         use: KtElement,
         bounds: List<ClassDescriptor> = listOfNotNull(owner as? ClassDescriptor),
     ): List<ReceiverCandidate> {
+        val inner = (owner as? ClassDescriptor)?.let { use.innerClassOf(it) }
+        val unbound = enclosingReceivers(owner, use, bounds)
+        return if (inner == null) unbound else outerReceivers(inner, use, unbound)
+    }
+
+    // An outer receiver used inside an inner class is the instance that built the receiving inner instance. An inner
+    // instance made outside the region can have any of them.
+    private fun outerReceivers(
+        inner: ClassDescriptor,
+        use: KtElement,
+        unbound: List<ReceiverCandidate>,
+    ): List<ReceiverCandidate> = contextualReceivers(inner, use).flatMap { receiver ->
+        val outers = receiver.instance.allocation?.let(::builtWith) ?: unbound
+        outers.map { outer ->
+            ReceiverCandidate(outer.instance, (receiver.prerequisites + outer.prerequisites).distinct())
+        }
+    }
+
+    // The outer receivers that the construction of an inner instance supplies, or null if it did not resolve.
+    private fun builtWith(allocation: KtExpression): List<ReceiverCandidate>? {
+        val call = ((allocation as? KtQualifiedExpression)?.selectorExpression ?: allocation) as? KtCallExpression
+        val outer = call?.getResolvedCall(context)?.dispatchReceiver ?: return null
+        val known = outersByAllocation[allocation]
+        // An inner instance built inside its own class comes back to this allocation while resolving its outer
+        // receiver. It finds no outer receiver there.
+        outersByAllocation[allocation] = known.orEmpty()
+        val outers = known ?: receivers(outer, call)
+        outersByAllocation[allocation] = outers
+        return outers
+    }
+
+    // The inner class through which a use inside it reaches this outer class, when it is declared directly in it.
+    private fun KtElement.innerClassOf(owner: ClassDescriptor): ClassDescriptor? {
+        val nearest = parents.filterIsInstance<KtClassOrObject>().firstOrNull()
+        val inner = (nearest as? KtClass)?.takeIf { it.isInner() }
+        val enclosing = inner?.parents.orEmpty().filterIsInstance<KtClassOrObject>().firstOrNull()
+        val bindings = this@ReceiverDispatch.context
+        val descriptor = inner?.reachabilityDescriptor(bindings) as? ClassDescriptor
+        return descriptor?.takeIf { enclosing?.reachabilityDescriptor(bindings) == owner.original }
+    }
+
+    private fun enclosingReceivers(
+        owner: DeclarationDescriptor,
+        use: KtElement,
+        bounds: List<ClassDescriptor>,
+    ): List<ReceiverCandidate> {
         val isExtension = owner !is ClassDescriptor
-        // An inner class has its own receiver. Its outer receiver is the one of the member or class that built it.
+        // A member's receiver is the instance it was called on. A use in an inner class that reaches this class
+        // through another class or object uses the receiver of this class's own body.
         val body = use.parents.filterIsInstance<KtDeclaration>().filter { it in declarations }.firstOrNull { ancestor ->
             val descriptor = ancestor.reachabilityDescriptor(context)
             val property = (descriptor as? PropertyAccessorDescriptor)?.correspondingProperty
@@ -260,15 +396,22 @@ internal class ReceiverDispatch(
                 ancestor.classBodyOwner()?.reachabilityDescriptor(context) == owner.original
         }
         val candidates = possibleReceivers(bounds)
-        // Only a call of a named body supplies its receiver. A lambda gets its receiver from the code that calls it.
+        // Only a call of a named body supplies its receiver. A lambda gets its receiver from the code that calls it,
+        // which for a scope function is the value it was given.
         val isAnonymous = body is KtFunctionLiteral || body is KtNamedFunction && body.name == null
-        return if (body == null || isAnonymous) {
-            candidates
-        } else {
-            candidates.flatMap { candidate ->
-                instances(candidate.type).map { instance ->
-                    val activation = ReachabilityActivation(body, instance, isExtension)
-                    ReceiverCandidate(instance, listOf(activation))
+        return when {
+            body is KtFunctionLiteral -> {
+                scopeInput(body) ?: candidates
+            }
+            body == null || isAnonymous -> {
+                candidates
+            }
+            else -> {
+                candidates.flatMap { candidate ->
+                    instances(candidate.type).map { instance ->
+                        val activation = ReachabilityActivation(body, instance, isExtension)
+                        ReceiverCandidate(instance, listOf(activation))
+                    }
                 }
             }
         }
@@ -277,6 +420,14 @@ internal class ReceiverDispatch(
     // The instances that a call can supply to this receiver parameter when its own receiver did not resolve.
     fun declaredReceivers(parameter: ReceiverParameterDescriptor?): List<ReceiverCandidate> =
         possibleReceivers(parameter?.type.receiverBounds())
+
+    // The instances that external code can hand back: a value of an external type, or a local instance that has
+    // already escaped to it.
+    private fun exposedReceivers(bounds: List<ClassDescriptor>): List<ReceiverCandidate> =
+        possibleReceivers(bounds).map { candidate ->
+            val escape = escape(ReceiverInstance(candidate.type))
+            escape?.let { ReceiverCandidate(candidate.instance, listOf(it)) } ?: candidate
+        }
 
     private fun possibleReceivers(bounds: List<ClassDescriptor>): List<ReceiverCandidate> {
         val first = bounds.firstOrNull() ?: return emptyList()
@@ -291,6 +442,13 @@ internal class ReceiverDispatch(
         }
     }
 }
+
+// Scope functions that return their receiver, and those that return their lambda's result.
+private val RECEIVER_RESULT_SCOPES = setOf("kotlin.also", "kotlin.apply")
+private val LAMBDA_RESULT_SCOPES = setOf("kotlin.let", "kotlin.run", "kotlin.with")
+
+private fun ClassDescriptor.supertypes(): Set<ClassDescriptor> =
+    getAllSuperClassifiers().filterIsInstance<ClassDescriptor>().map { it.original }.toSet()
 
 private fun staticReceivers(bounds: List<ClassDescriptor>): List<ReceiverCandidate> =
     bounds.map { ReceiverCandidate(it) }

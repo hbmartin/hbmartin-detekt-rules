@@ -29,17 +29,28 @@ private fun KtProperty.usesStandardLazyGetter(bindingContext: BindingContext): B
 
 private fun KtProperty.delegateGetter(bindingContext: BindingContext): FunctionDescriptor? {
     val variable = bindingContext[BindingContext.VARIABLE, this] as? VariableDescriptorWithAccessors
-    return variable?.takeIf { bindingContext[BindingContext.PROVIDE_DELEGATE_RESOLVED_CALL, it] == null }
+    return variable?.takeUnless { hasProvidedDelegate(bindingContext) }
         ?.getter
         ?.let { bindingContext[BindingContext.DELEGATED_PROPERTY_RESOLVED_CALL, it] }
         ?.run { resultingDescriptor.original }
 }
 
-// A standard delegate operator never keeps the instance that owns the delegated property.
+// A `provideDelegate` operator can replace the delegate expression's value with another delegate.
+private fun KtProperty.hasProvidedDelegate(bindingContext: BindingContext): Boolean {
+    val variable = bindingContext[BindingContext.VARIABLE, this] as? VariableDescriptorWithAccessors
+    return variable != null && bindingContext[BindingContext.PROVIDE_DELEGATE_RESOLVED_CALL, variable] != null
+}
+
+// A standard delegate operator never keeps the instance that owns the delegated property. The `Lazy` and `Map`
+// operators ignore it on any receiver. A `ReadWriteProperty` operator is passive only on the standard factory's own
+// delegate, not on one that a provider returned in its place.
 internal fun ResolvedCall<*>.isPassiveStandardDelegate(property: KtProperty?, bindingContext: BindingContext): Boolean {
     val operator = resultingDescriptor.original
     val name = operator.fqNameSafe.asString()
-    val factory = property?.delegateExpression?.valueCall()?.resolvedDescriptor(bindingContext)
+    val factory = property?.takeUnless { it.hasProvidedDelegate(bindingContext) }
+        ?.delegateExpression
+        ?.valueCall()
+        ?.resolvedDescriptor(bindingContext)
     return name == "kotlin.getValue" && operator.declaredReceiverType?.fqNameString == "kotlin.Lazy" ||
         name in MAP_DELEGATE_OPERATORS ||
         operator.matchesOrOverrides(PROPERTY_DELEGATE_OPERATORS) &&

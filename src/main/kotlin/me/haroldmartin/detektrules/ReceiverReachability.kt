@@ -5,6 +5,7 @@ import org.jetbrains.kotlin.descriptors.CallableMemberDescriptor
 import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
 import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
+import org.jetbrains.kotlin.descriptors.DeclarationDescriptorWithVisibility
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.FunctionDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyAccessorDescriptor
@@ -118,8 +119,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
             declaration.name?.let { it to declaration }
         }.groupBy({ it.first }, { it.second })
         private val externalMembers = declarations.filterIsInstance<KtDeclaration>()
-            .filter { it !is KtSecondaryConstructor && !it.hasModifier(KtTokens.PRIVATE_KEYWORD) }
-            .filterNot { it is KtPropertyAccessor && it.property.hasModifier(KtTokens.PRIVATE_KEYWORD) }
+            .filter { it !is KtSecondaryConstructor && it.isCallableFromOutside() }
             .groupBy { it.classBodyOwner()?.descriptor() }
         private val receiverDispatch = ReceiverDispatch(
             context = context,
@@ -132,7 +132,12 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private val reflection = ReflectiveConstruction(context, uses)
         private val reachable = mutableMapOf<Set<KtElement>, Set<KtElement>>()
         private val escapingMembers = mutableMapOf<ClassDescriptor, List<KtDeclaration>>()
-        private val escapedCalls = mutableMapOf<KtElement, List<CallResult>>()
+
+        // The local types whose escape exposes each member body to outside callers.
+        private val exposingTypes: Map<KtElement, List<ClassDescriptor>> = byDescriptor.keys
+            .filterIsInstance<ClassDescriptor>()
+            .flatMap { type -> ownerMembers(type).map { member -> member to type } }
+            .groupBy({ it.first }, { it.second })
         private val ownerValues = OwnerValues(
             declarations = declarations,
             byDescriptor = byDescriptor,
@@ -706,9 +711,8 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private fun escapedActivation(owner: ClassDescriptor): ReachabilityActivation? =
             escapedActivation(ReceiverInstance(owner.original))
 
-        // The escape of one instance. For an instance made outside the region it is the escape of its type.
         private fun escapedActivation(instance: ReceiverInstance): ReachabilityActivation? =
-            byDescriptor[instance.type.original]?.let { ReachabilityActivation(it, instance, isEscaped = true) }
+            receiverDispatch.escape(instance)
 
         // The type's escape exposes unbound handles and delegates. The instance's escape exposes the values its members
         // return, so a `return this` stays bound to the instance that escaped.
@@ -719,15 +723,23 @@ internal class ReceiverReachability(private val context: BindingContext, private
             return ownerMembers(owner.type).flatMap { execute(it, site, dispatch = owner) } + escapes
         }
 
-        // Code that receives an escaped instance can call the members it exposes and keep what they return.
-        private fun escapedCallers(body: KtElement): List<CallResult> = escapedCalls.getOrPut(body) {
-            byDescriptor.keys.filterIsInstance<ClassDescriptor>().filter { body in ownerMembers(it) }
-                .flatMap(receiverDispatch::instances)
-                .mapNotNull { instance ->
-                    escapedActivation(instance)?.let { escape ->
-                        CallResult(ReceiverCandidate(instance), null, CallSite(body, prerequisites = listOf(escape)))
-                    }
+        // Code that receives an escaped instance can call the members it exposes and keep what they return. A result
+        // bound to one receiver needs the escape of that instance. Any other result needs only the escape of a type
+        // that exposes the member, so it is forwarded once for each type rather than once for each allocation.
+        private fun escapedCallers(slot: OwnerSlot.Return): List<CallResult> {
+            val types = exposingTypes[slot.body].orEmpty()
+            // An escaped caller supplies no extension receiver, so a result bound to one is not forwarded.
+            val receivers = slot.bindings.map { if (it.isExtension) null else it.receiver }.distinct()
+            val instances = if (receivers.isEmpty()) {
+                types.map { ReceiverInstance(it) }
+            } else {
+                listOfNotNull(receivers.singleOrNull()).filter { it.type.original in types }
+            }
+            return instances.mapNotNull { instance ->
+                escapedActivation(instance)?.let { escape ->
+                    CallResult(ReceiverCandidate(instance), null, CallSite(slot.body, prerequisites = listOf(escape)))
                 }
+            }
         }
 
         // A delegated member property has no accessor declaration, but code that receives an escaped owner can still
@@ -740,9 +752,9 @@ internal class ReceiverReachability(private val context: BindingContext, private
                         receiverDispatch.implementations(selected, owner).any { it.original == selected.original }
                     }
                     val site = CallSite(property, prerequisites = listOf(exposure))
-                    // Code outside the owner cannot call a private setter.
+                    // Code outside the owner calls only the accessors it can see.
                     listOfNotNull(descriptor?.getter, descriptor?.setter)
-                        .filterNot { DescriptorVisibilities.isPrivate(it.visibility) }
+                        .filter { it.isCallableFromOutside() }
                         .flatMap { escapedDelegateEvidence(it, site) }
                 }
             }
@@ -754,6 +766,29 @@ internal class ReceiverReachability(private val context: BindingContext, private
                 delegate == null -> convention?.let { conventionEvidence(site, it.names) }.orEmpty()
                 byDescriptor[delegate.resultingDescriptor.original] == null -> emptyList()
                 else -> resolvedEvidence(delegate, site)
+            }
+        }
+
+        // Code that receives an instance of a local class can call the members it can see. It cannot extend the class,
+        // so it reaches a protected member only through the code of an external supertype that declares it.
+        private fun KtDeclaration.isCallableFromOutside(): Boolean = when (val descriptor = descriptor()) {
+            is CallableMemberDescriptor -> descriptor.isCallableFromOutside()
+            is DeclarationDescriptorWithVisibility -> !DescriptorVisibilities.isPrivate(descriptor.visibility)
+            else -> !hasModifier(KtTokens.PRIVATE_KEYWORD)
+        }
+
+        private fun CallableMemberDescriptor.isCallableFromOutside(): Boolean {
+            val member = (this as? PropertyAccessorDescriptor)?.correspondingProperty ?: this
+            return when {
+                DescriptorVisibilities.isPrivate(visibility) -> {
+                    false
+                }
+                visibility.normalize() == DescriptorVisibilities.PROTECTED -> {
+                    member.overriddenTreeAsSequence(true).any { !it.isInRegion() }
+                }
+                else -> {
+                    true
+                }
             }
         }
 
@@ -806,7 +841,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private val receiverDispatch: ReceiverDispatch,
         private val guards: (KtElement) -> List<ReachabilityActivation>,
         private val escapeEvidence: (ReceiverInstance, CallSite) -> List<UseSite>,
-        private val escapedCallers: (KtElement) -> List<CallResult>,
+        private val escapedCallers: (OwnerSlot.Return) -> List<CallResult>,
     ) {
         private val callResults = mutableMapOf<KtElement, MutableSet<CallResult>>()
         private val fieldReads = mutableMapOf<PropertyDescriptor, MutableSet<FieldRead>>()
@@ -908,7 +943,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private fun forwardOwnerValue(value: OwnerValue): List<UseSite> {
             val owner = value.owner
             val inputs = when (val slot = value.slot) {
-                is OwnerSlot.Return -> (callResults[slot.body].orEmpty() + escapedCallers(slot.body)).filter { call ->
+                is OwnerSlot.Return -> (callResults[slot.body].orEmpty() + escapedCallers(slot)).filter { call ->
                     slot.bindings.all { binding ->
                         val receiver = if (binding.isExtension) call.extension else call.dispatch
                         receiver?.instance == binding.receiver
