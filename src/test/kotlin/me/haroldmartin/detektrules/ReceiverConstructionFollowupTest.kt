@@ -525,6 +525,49 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `dispatches calls through bounded generic receivers`() {
+        val impl = "class Impl : Target, Marker { override fun go() { $REFLECTIVE_CALL } }"
+        val start = "fun <T : Target> T.start() { this.go() }"
+        val both = "fun <T> T.start() where T : Marker, T : Target { go() }"
+        reachability(
+            dormant = mapOf("uncalled extension" to "$impl\n$start\nImpl()\ntrue"),
+            active = mapOf(
+                "explicit this" to "$impl\n$start\nImpl().start()\ntrue",
+                "implicit this" to "$impl\n${start.replace("this.go", "go")}\nImpl().start()\ntrue",
+                "multiple bounds" to "$impl\n$both\nImpl().start()\ntrue",
+                "chained bounds" to "$impl\nfun <T : Target, R : T> R.start() = go()\nImpl().start()\ntrue",
+            ),
+            fixture = Fixture(topLevel = "interface Target { fun go() }; interface Marker"),
+        )
+    }
+
+    @Test
+    fun `uses the selected implementation to dispatch a chained call`() {
+        val impl = """
+            class Impl : Target, Factory {
+                override fun go() { $REFLECTIVE_CALL }
+                override fun make(): Target = this
+            }
+        """.trimIndent()
+        val external = """
+            interface Target { fun go() }
+            interface Factory { fun make(): Target }
+            fun external(): Target = object : Target { override fun go() {} }
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "external result" to "$impl\nImpl()\nexternal().go()\ntrue",
+                "unchained result" to "$impl\nval f: Factory = Impl()\nf.make()\ntrue",
+            ),
+            active = mapOf(
+                "interface dispatch" to "$impl\nval f: Factory = Impl()\nf.make().go()\ntrue",
+                "direct dispatch" to "$impl\nImpl().make().go()\ntrue",
+            ),
+            fixture = Fixture(topLevel = external),
+        )
+    }
+
+    @Test
     fun `resolves inherited implementations independent of supertype order`() {
         val base = "open class Base { fun go() {}; fun dormant() { $REFLECTIVE_CALL } }"
         val active = "open class Base { fun go() { $REFLECTIVE_CALL } }"
@@ -615,6 +658,67 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `follows a self field only on the storing receiver`() {
+        val fire = "fun fire() { $REFLECTIVE_CALL }"
+        val initialized = "class Hook { $fire; val self = this }"
+        val assigned = "class Hook { $fire; var self: Hook? = null; init { self = this } }"
+        val viaMethod = """
+            class Hook {
+                $fire
+                var self: Hook? = null
+                fun store() { self = this }
+            }
+            val receiver = Hook()
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "discarded read" to "$initialized\nHook().self\ntrue",
+                "discarded assigned field" to "$assigned\nHook().self\ntrue",
+                "uncalled store" to "$viaMethod\nPublished.retained = receiver.self\ntrue",
+                "read on another instance" to "$viaMethod\nreceiver.store()\nPublished.retained = Hook().self\ntrue",
+            ),
+            active = mapOf(
+                "published initializer field" to "$initialized\nPublished.retained = Hook().self\ntrue",
+                "published assigned field" to "$assigned\nPublished.retained = Hook().self\ntrue",
+                "read on a stable alias of the storing instance" to
+                    "$viaMethod\nval alias = receiver\nalias.store()\nPublished.retained = receiver.self\ntrue",
+                "inherited self field" to
+                    "open class Base { val self = this }\nclass Hook : Base() { $fire }\n" +
+                    "Published.retained = Hook().self\ntrue",
+            ),
+        )
+    }
+
+    @Test
+    fun `propagates self returns through wrappers and getter reads`() {
+        val fire = "fun fire() { $REFLECTIVE_CALL }"
+        val hook = "class Hook { $fire; fun self() = this }"
+        val wrapper = "$hook\nfun obtain() = Hook().self()"
+        val recursive = "$hook\nfun obtain(n: Int): Hook = if (n == 0) Hook().self() else obtain(n - 1)"
+        val getter = "class Hook { $fire; val self: Hook get() = this }"
+        val blockGetter = getter.replace("get() = this", "get() { return this }")
+        reachability(
+            dormant = mapOf(
+                "discarded wrapper" to "$wrapper\nobtain()\ntrue",
+                "discarded recursive wrapper" to "$recursive\nobtain(1)\ntrue",
+                "retained only in dormant code" to
+                    "$wrapper\nfun unused() { Published.retained = obtain() }\nobtain()\ntrue",
+                "discarded getter" to "$getter\nHook().self\ntrue",
+                "discarded block getter" to "$blockGetter\nHook().self\ntrue",
+                "discarded bound property reference result" to "$getter\nval read = Hook()::self\nread.get()\ntrue",
+            ),
+            active = mapOf(
+                "published wrapper" to "$wrapper\nPublished.retained = obtain()\ntrue",
+                "published recursive wrapper" to "$recursive\nPublished.retained = obtain(1)\ntrue",
+                "published getter" to "$getter\nPublished.retained = Hook().self\ntrue",
+                "published block getter" to "$blockGetter\nPublished.retained = Hook().self\ntrue",
+                "published bound property reference result" to
+                    "$getter\nval read = Hook()::self\nPublished.retained = read.get()\ntrue",
+            ),
+        )
+    }
+
+    @Test
     fun `treats a construction with no visible instance as escaping`() {
         val outer = "class Outer {\ninner class Inner { init { $REFLECTIVE_CALL } }\nfun build() = Inner()\n}"
         reachability(
@@ -695,6 +799,37 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
                 "unresolved indexed set" to "$set\n$missing\nmissing[0] = 1\ntrue",
             ),
             fixture = Fixture(compiles = false),
+        )
+    }
+
+    @Test
+    fun `includes inherited operators only when indexed binding needs fallback`() {
+        val contracts = """
+            interface Left
+            interface Right
+            class Both : Left, Right
+            object RightOnly : Right
+            interface Container {
+                operator fun get(index: Left): Int
+                operator fun get(index: Right): Int
+            }
+        """.trimIndent()
+        val source = """
+            class Source : Container {
+                override fun get(index: Left): Int { $REFLECTIVE_CALL; return 0 }
+                override fun get(index: Right): Int = 0
+            }
+        """.trimIndent()
+        val ordinary = source.replace(" : Container", "").replace("override ", "")
+        // Construct a candidate independently so the incomplete indexed receiver cannot expose the instance itself.
+        val setup = "Source()\nval indexed: Source = MissingLibrary.create()"
+        reachability(
+            dormant = mapOf(
+                "same-name non-operator" to "$ordinary\n$setup\nindexed[Both()] > 0",
+                "resolved other overload" to "$source\n$setup\nindexed[RightOnly] > 0",
+            ),
+            active = mapOf("ambiguous read calls inherited operator" to "$source\n$setup\nindexed[Both()] > 0"),
+            fixture = Fixture(topLevel = contracts, compiles = false),
         )
     }
 

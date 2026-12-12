@@ -11,7 +11,9 @@ import org.jetbrains.kotlin.descriptors.PropertyAccessorDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyGetterDescriptor
 import org.jetbrains.kotlin.descriptors.PropertySetterDescriptor
+import org.jetbrains.kotlin.descriptors.TypeParameterDescriptor
 import org.jetbrains.kotlin.incremental.components.NoLookupLocation
+import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtElement
@@ -33,17 +35,30 @@ import org.jetbrains.kotlin.resolve.scopes.receivers.ExpressionReceiver
 import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
 import org.jetbrains.kotlin.resolve.scopes.receivers.ReceiverValue
 import org.jetbrains.kotlin.resolve.scopes.receivers.SuperCallReceiverValue
+import org.jetbrains.kotlin.types.KotlinType
+
+internal interface ReachabilityFact
+
+internal data class ReceiverInstance(val type: ClassDescriptor, val allocation: KtExpression? = null)
 
 // A body can execute with several different receivers. An edge using one receiver must be enabled by that
 // invocation, even when another invocation has already made the declaration reachable.
 internal data class ReachabilityActivation(
     val declaration: KtElement,
-    val receiver: ClassDescriptor? = null,
+    val receiver: ReceiverInstance? = null,
     val isExtension: Boolean = false,
     val isEscaped: Boolean = false,
-)
+) : ReachabilityFact
 
-internal data class ReceiverCandidate(val type: ClassDescriptor, val prerequisite: ReachabilityActivation? = null)
+internal data class ReceiverCandidate(
+    val instance: ReceiverInstance,
+    val prerequisites: List<ReachabilityActivation> = emptyList(),
+) {
+    val type: ClassDescriptor get() = instance.type
+
+    constructor(type: ClassDescriptor, prerequisites: List<ReachabilityActivation> = emptyList()) :
+        this(ReceiverInstance(type), prerequisites)
+}
 
 @Suppress("AvoidMutableCollections")
 internal class ReceiverDispatch(
@@ -51,6 +66,7 @@ internal class ReceiverDispatch(
     private val byDescriptor: Map<DeclarationDescriptor, KtDeclaration>,
     localClasses: List<KtClassOrObject>,
     private val region: KtElement,
+    elements: List<KtElement>,
 ) {
     private val declarations = byDescriptor.values.toSet()
     private val localReceivers = localClasses.mapNotNull { it.reachabilityDescriptor(context) as? ClassDescriptor }
@@ -58,6 +74,25 @@ internal class ReceiverDispatch(
         .groupBy({ it.first }, { it.second })
     private val implementations =
         mutableMapOf<Pair<CallableMemberDescriptor, ClassDescriptor?>, List<CallableMemberDescriptor>>()
+    private val receiversByExpression = mutableMapOf<KtExpression, List<ReceiverCandidate>>()
+    private val allocations = elements.mapNotNull { element ->
+        when (element) {
+            is KtCallExpression -> {
+                val constructor = element.getResolvedCall(context)?.resultingDescriptor as? ClassConstructorDescriptor
+                constructor?.run { constructedClass.original to element.callValue() }
+            }
+            is KtObjectLiteralExpression -> {
+                val owner = element.objectDeclaration.reachabilityDescriptor(context) as? ClassDescriptor
+                owner?.let { it to element }
+            }
+            else -> {
+                null
+            }
+        }
+    }.filter { it.first in byDescriptor }.groupBy({ it.first }, { it.second })
+
+    fun instance(type: ClassDescriptor, allocation: KtExpression?): ReceiverInstance =
+        ReceiverInstance(type, allocation?.takeIf { it in allocations[type].orEmpty() })
 
     fun implementations(target: CallableMemberDescriptor, owner: ClassDescriptor?): List<CallableMemberDescriptor> =
         implementations.getOrPut(target.original to owner) {
@@ -92,80 +127,106 @@ internal class ReceiverDispatch(
         return matches.ifEmpty { listOf(target) }.flatMap { it.concreteImplementations() }.distinctBy { it.original }
     }
 
-    fun receivers(receiver: ReceiverValue?, use: KtElement): List<ReceiverCandidate> {
-        val type = receiver?.run { type.constructor.declarationDescriptor } as? ClassDescriptor
-        return when (receiver) {
-            is ExpressionReceiver -> {
-                receivers(receiver.expression)
-            }
-            is ImplicitReceiver -> {
-                contextualReceivers(receiver.declarationDescriptor.original, use, type)
-            }
-            is SuperCallReceiverValue -> {
-                val owner = receiver.thisType.constructor.declarationDescriptor as? ClassDescriptor
-                owner?.let { contextualReceivers(it, use) }.orEmpty()
-            }
-            else -> {
-                type?.let(::possibleReceivers).orEmpty()
-            }
+    fun receivers(receiver: ReceiverValue?, use: KtElement): List<ReceiverCandidate> = when (receiver) {
+        is SuperCallReceiverValue -> {
+            val owner = receiver.thisType.constructor.declarationDescriptor as? ClassDescriptor
+            owner?.let { contextualReceivers(it, use) }.orEmpty()
+        }
+        is ExpressionReceiver -> {
+            receivers(receiver.expression)
+        }
+        is ImplicitReceiver -> {
+            contextualReceivers(receiver.declarationDescriptor.original, use, receiver.type.receiverBounds())
+        }
+        else -> {
+            possibleReceivers(receiver?.type.receiverBounds())
         }
     }
 
     fun receivers(expression: KtExpression): List<ReceiverCandidate> {
+        receiversByExpression[expression]?.let { return it }
         val origin = expression.stableOrigin(context)
-        val type = context.getType(expression)?.run { constructor.declarationDescriptor } as? ClassDescriptor
-        return when (origin) {
+        val bounds = context.getType(expression).receiverBounds()
+        // Calls can consult the receiver of another call while resolving its result.
+        receiversByExpression[expression] = staticReceivers(bounds)
+        val candidates = when (origin) {
             is KtThisExpression -> {
-                origin.receiverOwner(context)?.let { contextualReceivers(it, origin, type) }.orEmpty()
+                origin.receiverOwner(context)?.let { contextualReceivers(it, origin, bounds) }.orEmpty()
             }
             is KtSuperExpression -> {
                 val owner = origin.parents.filterIsInstance<KtClassOrObject>().firstOrNull()
                     ?.reachabilityDescriptor(context)
-                owner?.let { contextualReceivers(it, origin, type) }.orEmpty()
+                owner?.let { contextualReceivers(it, origin) }.orEmpty()
             }
             is KtObjectLiteralExpression -> {
                 val owner = origin.objectDeclaration.reachabilityDescriptor(context) as? ClassDescriptor
-                listOfNotNull(owner?.let(::ReceiverCandidate))
+                listOfNotNull(owner?.let { ReceiverCandidate(instance(it, origin)) })
             }
             else -> {
-                valueReceivers(origin, type)
+                valueReceivers(origin, bounds)
             }
         }
+        receiversByExpression[expression] = candidates
+        return candidates
     }
 
-    private fun valueReceivers(origin: KtExpression, type: ClassDescriptor?): List<ReceiverCandidate> {
+    private fun valueReceivers(origin: KtExpression, bounds: List<ClassDescriptor>): List<ReceiverCandidate> {
         val selector = (origin as? KtQualifiedExpression)?.selectorExpression ?: origin
-        val call = selector.getResolvedCall(context)?.resultingDescriptor
-        val constructor = call as? ClassConstructorDescriptor
-        return when {
-            constructor != null -> {
-                listOf(ReceiverCandidate(constructor.constructedClass.original))
+        val call = selector.getResolvedCall(context)
+        val target = call?.resultingDescriptor
+        return when (target) {
+            is ClassConstructorDescriptor -> {
+                listOf(ReceiverCandidate(instance(target.constructedClass.original, origin)))
             }
-            type == null -> {
-                emptyList()
-            }
-            // External results cannot introduce an instance from the region that has yet to be exposed.
-            (call is FunctionDescriptor || call is PropertyDescriptor) && !call.hasLocalImplementation() -> {
-                listOf(ReceiverCandidate(type.original))
+            is FunctionDescriptor, is PropertyDescriptor -> {
+                val dispatch = call.dispatchReceiver
+                val owners = receivers(dispatch, origin)
+                // External results cannot introduce an instance from the region that has yet to be exposed.
+                owners.ifEmpty { listOf(null) }.flatMap { owner ->
+                    resultReceivers(
+                        target = target,
+                        owner = owner,
+                        bounds = bounds,
+                        isSuper = dispatch.isSuperReceiver(),
+                    )
+                }
             }
             else -> {
-                possibleReceivers(type)
+                possibleReceivers(bounds)
             }
+        }.distinct()
+    }
+
+    private fun resultReceivers(
+        target: CallableDescriptor,
+        owner: ReceiverCandidate?,
+        bounds: List<ClassDescriptor>,
+        isSuper: Boolean,
+    ): List<ReceiverCandidate> {
+        val targets = (target as? CallableMemberDescriptor)?.let {
+            implementations(it, owner?.type.takeUnless { isSuper })
+        } ?: listOf(target)
+        val candidates = targets.ifEmpty { listOf(target) }.flatMap { implementation ->
+            if (implementation.isImplementedInRegion()) {
+                possibleReceivers((bounds + implementation.returnType.receiverBounds()).distinct())
+            } else {
+                staticReceivers(bounds)
+            }
+        }
+        return candidates.map { receiver ->
+            receiver.copy(prerequisites = (receiver.prerequisites + owner?.prerequisites.orEmpty()).distinct())
         }
     }
 
-    private fun CallableDescriptor.hasLocalImplementation(): Boolean {
-        val targets = (this as? CallableMemberDescriptor)?.concreteImplementations() ?: listOf(this)
-        return targets.any { target ->
-            val source = DescriptorToSourceUtils.descriptorToDeclaration(target.original)
-            source != null && region.isAncestor(source, strict = false)
-        }
+    private fun CallableDescriptor.isImplementedInRegion(): Boolean {
+        val source = DescriptorToSourceUtils.descriptorToDeclaration(original)
+        return source != null && region.isAncestor(source, strict = false)
     }
 
     fun contextualReceivers(
         owner: DeclarationDescriptor,
         use: KtElement,
-        type: ClassDescriptor? = owner as? ClassDescriptor,
+        bounds: List<ClassDescriptor> = listOfNotNull(owner as? ClassDescriptor),
     ): List<ReceiverCandidate> {
         val isExtension = owner !is ClassDescriptor
         val body = use.parents.filterIsInstance<KtDeclaration>().filter { it in declarations }.firstOrNull { ancestor ->
@@ -174,21 +235,52 @@ internal class ReceiverDispatch(
             descriptor == owner.original || property?.original == owner.original ||
                 !isExtension && ancestor.classBodyOwner()?.reachabilityDescriptor(context) == owner.original
         }
-        return when {
-            type == null -> emptyList()
-            body == null -> possibleReceivers(type)
-            else -> possibleReceivers(type).map {
-                ReceiverCandidate(it.type, ReachabilityActivation(body, it.type, isExtension))
+        val candidates = possibleReceivers(bounds)
+        return if (body == null) {
+            candidates
+        } else {
+            candidates.flatMap { candidate ->
+                val type = candidate.type
+                val allocated = allocations[type].orEmpty().map { ReceiverInstance(type, it) }
+                (listOf(candidate.instance) + allocated).map { instance ->
+                    val activation = ReachabilityActivation(body, instance, isExtension)
+                    ReceiverCandidate(instance, listOf(activation))
+                }
             }
         }
     }
 
-    private fun possibleReceivers(type: ClassDescriptor): List<ReceiverCandidate> {
-        val local = localReceivers[type.original].orEmpty()
-        return (local + type.original).distinct().map { candidate ->
-            ReceiverCandidate(candidate, byDescriptor[candidate]?.let { ReachabilityActivation(it) })
+    private fun possibleReceivers(bounds: List<ClassDescriptor>): List<ReceiverCandidate> {
+        val first = bounds.firstOrNull() ?: return emptyList()
+        val remaining = bounds.drop(1)
+        // A local candidate for an intersection must satisfy each bound.
+        val local = localReceivers[first].orEmpty().filter { receiver ->
+            remaining.all { receiver in localReceivers[it].orEmpty() }
+        }
+        val external = bounds.filterNot { it in byDescriptor }
+        return (local + external).distinct().map { candidate ->
+            ReceiverCandidate(candidate, listOfNotNull(byDescriptor[candidate]?.let { ReachabilityActivation(it) }))
         }
     }
+}
+
+private fun staticReceivers(bounds: List<ClassDescriptor>): List<ReceiverCandidate> =
+    bounds.map { ReceiverCandidate(it) }
+
+@Suppress("AvoidMutableCollections")
+private fun KotlinType?.receiverBounds(): List<ClassDescriptor> {
+    val pending = ArrayDeque(listOfNotNull(this))
+    val visited = mutableSetOf<TypeParameterDescriptor>()
+    return buildSet {
+        while (pending.isNotEmpty()) {
+            when (val descriptor = pending.removeFirst().constructor.declarationDescriptor) {
+                is ClassDescriptor -> add(descriptor.original)
+                is TypeParameterDescriptor -> if (visited.add(descriptor.original)) {
+                    pending.addAll(descriptor.upperBounds)
+                }
+            }
+        }
+    }.toList()
 }
 
 internal fun CallableMemberDescriptor.concreteImplementations(): List<CallableMemberDescriptor> = if (kind.isReal) {
