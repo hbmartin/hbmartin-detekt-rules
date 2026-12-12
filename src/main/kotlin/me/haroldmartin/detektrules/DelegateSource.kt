@@ -29,28 +29,28 @@ private fun KtProperty.usesStandardLazyGetter(bindingContext: BindingContext): B
 
 private fun KtProperty.delegateGetter(bindingContext: BindingContext): FunctionDescriptor? {
     val variable = bindingContext[BindingContext.VARIABLE, this] as? VariableDescriptorWithAccessors
-    return variable?.takeUnless { hasProvidedDelegate(bindingContext) }
+    return variable?.takeIf { delegateProvider(bindingContext) == null }
         ?.getter
         ?.let { bindingContext[BindingContext.DELEGATED_PROPERTY_RESOLVED_CALL, it] }
         ?.run { resultingDescriptor.original }
 }
 
 // A `provideDelegate` operator can replace the delegate expression's value with another delegate.
-private fun KtProperty.hasProvidedDelegate(bindingContext: BindingContext): Boolean {
+internal fun KtProperty.delegateProvider(bindingContext: BindingContext): ResolvedCall<*>? {
     val variable = bindingContext[BindingContext.VARIABLE, this] as? VariableDescriptorWithAccessors
-    return variable != null && bindingContext[BindingContext.PROVIDE_DELEGATE_RESOLVED_CALL, variable] != null
+    return variable?.let { bindingContext[BindingContext.PROVIDE_DELEGATE_RESOLVED_CALL, it] }
 }
 
 // A standard delegate operator never keeps the instance that owns the delegated property. The `Lazy` and `Map`
 // operators ignore it on any receiver. A `ReadWriteProperty` operator is passive only on the standard factory's own
 // delegate, not on one that a provider returned in its place.
-internal fun ResolvedCall<*>.isPassiveStandardDelegate(property: KtProperty?, bindingContext: BindingContext): Boolean {
-    val operator = resultingDescriptor.original
+internal fun FunctionDescriptor.isPassiveStandardDelegate(
+    source: KtExpression?,
+    bindingContext: BindingContext,
+): Boolean {
+    val operator = original
     val name = operator.fqNameSafe.asString()
-    val factory = property?.takeUnless { it.hasProvidedDelegate(bindingContext) }
-        ?.delegateExpression
-        ?.valueCall()
-        ?.resolvedDescriptor(bindingContext)
+    val factory = source?.valueCall()?.resolvedDescriptor(bindingContext)
     return name == "kotlin.getValue" && operator.declaredReceiverType?.fqNameString == "kotlin.Lazy" ||
         name in MAP_DELEGATE_OPERATORS ||
         operator.matchesOrOverrides(PROPERTY_DELEGATE_OPERATORS) &&

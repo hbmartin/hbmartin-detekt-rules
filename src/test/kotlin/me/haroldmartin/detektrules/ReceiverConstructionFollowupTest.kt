@@ -1522,15 +1522,25 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
                 override fun setValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>, value: Int) {}
             }
         """.trimIndent()
+        val hook = "class Hook { var v: Int by $notNull<Int>(); $fire }\nval h = Hook()"
+        val passThrough = provider.replace("= Keeper()", "= this")
+        val fresh = provider.replace(
+            "= Keeper()",
+            "{ val standard = $notNull<Int>(); return if (thisRef == null) this else standard }",
+        )
         reachability(
             dormant = mapOf(
                 "provider does not apply" to
                     "$provider\nclass Hook { var v: String by $notNull<String>(); $fire }\nval h = Hook()\n" +
                     "h.v = \"\"\nh.v.isEmpty()",
+                "provided setter is passive" to "$provider\n$hook\nh.v = 1\ntrue",
+                "provider returns the original delegate" to "$passThrough\n$hook\nh.v = 1\nh.v == 1",
+                "provider returns standard delegates from either branch" to "$fresh\n$hook\nh.v = 1\nh.v == 1",
             ),
             active = mapOf(
-                "provider replaces the delegate" to
-                    "$provider\nclass Hook { var v: Int by $notNull<Int>(); $fire }\nval h = Hook()\nh.v = 1\nh.v == 1",
+                "provided getter publishes the owner" to "$provider\n$hook\nh.v == 0",
+                "provider itself publishes the owner" to
+                    "${passThrough.replace("= this", "{ Published.retained = thisRef; return this }")}\n$hook\ntrue",
             ),
             fixture = Fixture(topLevel = keeper),
         )

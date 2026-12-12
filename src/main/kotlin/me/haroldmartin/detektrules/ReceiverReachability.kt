@@ -93,6 +93,8 @@ internal class ReceiverReachability(private val context: BindingContext, private
         val site: CallSite,
     )
 
+    private data class DelegateOperator(val descriptor: FunctionDescriptor, val receiver: ReceiverCandidate? = null)
+
     private sealed interface OwnerSlot {
         data class Return(val body: KtElement, val bindings: Set<ReachabilityActivation>) : OwnerSlot
         data class Field(val property: PropertyDescriptor) : OwnerSlot
@@ -138,6 +140,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
             referenceResults = referenceResults,
         )
         private val prerequisites = mutableMapOf<KtElement, List<ReachabilityActivation>>()
+        private val providedDelegates = mutableMapOf<KtProperty, List<KtExpression?>>()
         private val reflection = ReflectiveConstruction(context, uses)
         private val reachable = mutableMapOf<Set<KtElement>, Set<KtElement>>()
         private val escapingMembers = mutableMapOf<ClassDescriptor, List<KtDeclaration>>()
@@ -266,7 +269,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
             } else {
                 owners.flatMap { owner ->
                     val bound = site.copy(prerequisites = site.prerequisites + owner.prerequisites)
-                    delegatedAccessorEvidence(delegate = call, owner = owner, site = bound, property = property)
+                    delegatedAccessorEvidence(delegate = call, owner = owner, site = bound, property = null)
                 }
             }
         }
@@ -377,17 +380,95 @@ internal class ReceiverReachability(private val context: BindingContext, private
             site: CallSite,
             property: KtProperty?,
         ): List<UseSite> {
-            val direct = resolvedEvidence(delegate, site)
-            val parameter = delegate.resultingDescriptor.valueParameters.firstOrNull()
+            val operator = delegate.resultingDescriptor as? FunctionDescriptor
+                ?: return resolvedEvidence(delegate, site)
+            val provider = property?.delegateProvider(context)
+            return if (property == null || provider == null) {
+                delegateOperationEvidence(
+                    delegate = delegate,
+                    owner = owner,
+                    site = site,
+                    source = property?.delegateExpression,
+                    operation = DelegateOperator(operator),
+                )
+            } else {
+                providedDelegates.getOrPut(property) { property.providedDelegateOrigins(provider, context) }
+                    .flatMap { source ->
+                        providedAccessorEvidence(
+                            delegate = delegate,
+                            owner = owner,
+                            site = site,
+                            operator = operator,
+                            source = source,
+                        )
+                    }
+                    .distinct()
+            }
+        }
+
+        private fun providedAccessorEvidence(
+            delegate: ResolvedCall<*>,
+            owner: ReceiverCandidate?,
+            site: CallSite,
+            operator: FunctionDescriptor,
+            source: KtExpression?,
+        ): List<UseSite> {
+            val receiver = source?.takeIf { operator.dispatchReceiverParameter != null }?.let(::delegateReceiver)
+            val implementations = receiver?.let { receiverDispatch.implementations(operator, it.type) }.orEmpty()
+            return implementations.filterIsInstance<FunctionDescriptor>()
+                .ifEmpty { listOf(operator) }
+                .flatMap { implementation ->
+                    delegateOperationEvidence(
+                        delegate = delegate,
+                        owner = owner,
+                        site = site,
+                        source = source,
+                        operation = DelegateOperator(implementation, receiver),
+                    )
+                }
+        }
+
+        private fun delegateReceiver(origin: KtExpression): ReceiverCandidate? {
+            val type = if (origin is KtObjectLiteralExpression) {
+                origin.objectDeclaration.descriptor() as? ClassDescriptor
+            } else {
+                val constructor = origin.valueCall()?.resolvedDescriptor(context) as? ClassConstructorDescriptor
+                constructor?.run { constructedClass.original }
+            }
+            val allocation = origin.valueCall()?.callValue() ?: origin
+            return type?.let { ReceiverCandidate(receiverDispatch.instance(it, allocation)) }
+        }
+
+        private fun delegateOperationEvidence(
+            delegate: ResolvedCall<*>,
+            owner: ReceiverCandidate?,
+            site: CallSite,
+            source: KtExpression?,
+            operation: DelegateOperator,
+        ): List<UseSite> {
+            val (operator, receiver) = operation
+            val direct = if (receiver == null) {
+                resolvedEvidence(delegate, site)
+            } else {
+                callableEvidence(
+                    target = operator,
+                    dispatch = listOf(receiver),
+                    extension = receiverDispatch.resolveExtension(delegate, site.use).candidates,
+                    site = site,
+                )
+            }
+            val parameter = operator.valueParameters.firstOrNull()
             if (owner == null || parameter == null) return direct
-            val declaration = byDescriptor[delegate.resultingDescriptor.original] as? KtNamedFunction
+            val externalBody = receiver?.let { DescriptorToSourceUtils.descriptorToDeclaration(operator.original) }
+                ?.takeIf { it.containingFile == site.use.containingFile }
+            val declaration = (byDescriptor[operator.original] ?: externalBody) as? KtNamedFunction
             val escapes = when {
                 declaration != null -> {
                     declaration.collectDescendantsOfType<KtNameReferenceExpression> {
                         it.referencedVariable(context)?.original == parameter.original
                     }.flatMap { uses.ownerFlow(it).allEscapes }
                 }
-                delegate.isPassiveStandardDelegate(property, context) -> {
+                operator.isPassiveStandardDelegate(source, context) -> {
                     emptyList()
                 }
                 else -> {
@@ -832,10 +913,20 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private fun escapedDelegateEvidence(accessor: PropertyAccessorDescriptor, site: CallSite): List<UseSite> {
             val convention = accessor.delegateConvention(context)
             val delegate = convention?.resolved
+            val property = site.use as? KtProperty
             return when {
-                delegate == null -> convention?.let { conventionEvidence(site, it.names) }.orEmpty()
-                byDescriptor[delegate.resultingDescriptor.original] == null -> emptyList()
-                else -> resolvedEvidence(delegate, site)
+                delegate == null -> {
+                    convention?.let { conventionEvidence(site, it.names) }.orEmpty()
+                }
+                property?.delegateProvider(context) != null -> {
+                    delegatedAccessorEvidence(delegate = delegate, owner = null, site = site, property = property)
+                }
+                byDescriptor[delegate.resultingDescriptor.original] == null -> {
+                    emptyList()
+                }
+                else -> {
+                    resolvedEvidence(delegate, site)
+                }
             }
         }
 
