@@ -658,6 +658,67 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `follows a self field only on the storing receiver`() {
+        val fire = "fun fire() { $REFLECTIVE_CALL }"
+        val initialized = "class Hook { $fire; val self = this }"
+        val assigned = "class Hook { $fire; var self: Hook? = null; init { self = this } }"
+        val viaMethod = """
+            class Hook {
+                $fire
+                var self: Hook? = null
+                fun store() { self = this }
+            }
+            val receiver = Hook()
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "discarded read" to "$initialized\nHook().self\ntrue",
+                "discarded assigned field" to "$assigned\nHook().self\ntrue",
+                "uncalled store" to "$viaMethod\nPublished.retained = receiver.self\ntrue",
+                "read on another instance" to "$viaMethod\nreceiver.store()\nPublished.retained = Hook().self\ntrue",
+            ),
+            active = mapOf(
+                "published initializer field" to "$initialized\nPublished.retained = Hook().self\ntrue",
+                "published assigned field" to "$assigned\nPublished.retained = Hook().self\ntrue",
+                "read on a stable alias of the storing instance" to
+                    "$viaMethod\nval alias = receiver\nalias.store()\nPublished.retained = receiver.self\ntrue",
+                "inherited self field" to
+                    "open class Base { val self = this }\nclass Hook : Base() { $fire }\n" +
+                    "Published.retained = Hook().self\ntrue",
+            ),
+        )
+    }
+
+    @Test
+    fun `propagates self returns through wrappers and getter reads`() {
+        val fire = "fun fire() { $REFLECTIVE_CALL }"
+        val hook = "class Hook { $fire; fun self() = this }"
+        val wrapper = "$hook\nfun obtain() = Hook().self()"
+        val recursive = "$hook\nfun obtain(n: Int): Hook = if (n == 0) Hook().self() else obtain(n - 1)"
+        val getter = "class Hook { $fire; val self: Hook get() = this }"
+        val blockGetter = getter.replace("get() = this", "get() { return this }")
+        reachability(
+            dormant = mapOf(
+                "discarded wrapper" to "$wrapper\nobtain()\ntrue",
+                "discarded recursive wrapper" to "$recursive\nobtain(1)\ntrue",
+                "retained only in dormant code" to
+                    "$wrapper\nfun unused() { Published.retained = obtain() }\nobtain()\ntrue",
+                "discarded getter" to "$getter\nHook().self\ntrue",
+                "discarded block getter" to "$blockGetter\nHook().self\ntrue",
+                "discarded bound property reference result" to "$getter\nval read = Hook()::self\nread.get()\ntrue",
+            ),
+            active = mapOf(
+                "published wrapper" to "$wrapper\nPublished.retained = obtain()\ntrue",
+                "published recursive wrapper" to "$recursive\nPublished.retained = obtain(1)\ntrue",
+                "published getter" to "$getter\nPublished.retained = Hook().self\ntrue",
+                "published block getter" to "$blockGetter\nPublished.retained = Hook().self\ntrue",
+                "published bound property reference result" to
+                    "$getter\nval read = Hook()::self\nPublished.retained = read.get()\ntrue",
+            ),
+        )
+    }
+
+    @Test
     fun `treats a construction with no visible instance as escaping`() {
         val outer = "class Outer {\ninner class Inner { init { $REFLECTIVE_CALL } }\nfun build() = Inner()\n}"
         reachability(
