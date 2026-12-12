@@ -1553,6 +1553,29 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `does not call protected members of an escaped owner from outside`() {
+        val made = "object : Target { override fun go() { $REFLECTIVE_CALL } }"
+        val escape = "Published.retained = Holder()\ntrue"
+        val maker = "abstract class Maker {\nprotected abstract fun make(): Target\nfun use() = make().go()\n}"
+        reachability(
+            dormant = mapOf(
+                "protected function result" to "class Holder {\nprotected fun hidden(): Target = $made\n}\n$escape",
+                "protected getter result" to "class Holder {\nprotected val made: Target get() = $made\n}\n$escape",
+                "protected function of an open owner" to
+                    "open class Holder {\nprotected fun hidden(): Target = $made\n}\n$escape",
+                "protected body" to "class Holder {\nprotected fun hidden() { $REFLECTIVE_CALL }\n}\n$escape",
+            ),
+            active = mapOf(
+                "public wrapper" to
+                    "class Holder {\nfun exposed(): Target = hidden()\nprotected fun hidden(): Target = $made\n}\n$escape",
+                "protected override of an external member" to
+                    "class Holder : Maker() {\noverride fun make(): Target = $made\n}\n$escape",
+            ),
+            fixture = Fixture(topLevel = "interface Target { fun go() }\n$maker"),
+        )
+    }
+
+    @Test
     fun `follows values returned to untracked callers`() {
         val made = "object : Target { override fun go() { $REFLECTIVE_CALL } }"
         val factory = """
@@ -1627,6 +1650,8 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         reachability(
             dormant = mapOf(
                 "private setter" to "$operators\nclass Holder {\nvar v by 1\nprivate set\n}\nPublished.retained = Holder()\ntrue",
+                "protected setter" to
+                    "$operators\nclass Holder {\nvar v by 1\nprotected set\n}\nPublished.retained = Holder()\ntrue",
             ),
             active = mapOf(
                 "public setter" to "$operators\nclass Holder {\nvar v by 1\n}\nPublished.retained = Holder()\ntrue",
