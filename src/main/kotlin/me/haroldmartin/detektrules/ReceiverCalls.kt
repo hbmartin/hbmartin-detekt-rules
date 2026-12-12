@@ -37,11 +37,7 @@ import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
 
-internal fun <T> KtNameReferenceExpression.usedAccessors(
-    getter: T?,
-    setter: T?,
-    bindingContext: BindingContext,
-): List<T> {
+internal fun <T> KtExpression.usedAccessors(getter: T?, setter: T?, bindingContext: BindingContext): List<T> {
     val reference = generateSequence<KtExpression>(this, KtExpression::outerValueWrapper).lastOrNull()
     val operation = reference?.parent as? KtExpression
     val write = operation?.takeIf { it.writtenTarget() == reference }
@@ -267,7 +263,8 @@ internal fun VariableDescriptorWithAccessors.delegateCalls(
         { getter, setter -> listOfNotNull(getter, setter) },
 ): List<ResolvedCall<*>> {
     val descriptor = this as? PropertyDescriptor
-    val candidates = descriptor?.concreteImplementations()?.filterIsInstance<PropertyDescriptor>() ?: listOf(this)
+    val candidates = descriptor?.run { concreteImplementations().filterIsInstance<PropertyDescriptor>() }
+        ?: listOf(this)
     return candidates.flatMap { candidate ->
         val original = (candidate as? PropertyDescriptor)?.original ?: candidate
         val source = DescriptorToSourceUtils.descriptorToDeclaration(original) as? KtProperty

@@ -10,21 +10,28 @@ import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
+import org.jetbrains.kotlin.psi.KtCatchClause
 import org.jetbrains.kotlin.psi.KtClassLiteralExpression
+import org.jetbrains.kotlin.psi.KtContainerNodeForControlStructureBody
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
+import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtIsExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtPostfixExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtTryExpression
+import org.jetbrains.kotlin.psi.KtWhenEntry
 import org.jetbrains.kotlin.psi.KtWhenExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
+import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
@@ -44,6 +51,19 @@ internal data class PropertyReferenceUse(
     val kind: ReceiverUse,
     val accessor: KtQualifiedExpression? = null,
 )
+
+internal data class OwnerReturn(val body: KtNamedFunction, val use: KtExpression)
+
+internal data class OwnerFlow(val escapes: Set<KtExpression>, val returns: Set<OwnerReturn>) {
+    val allEscapes: Set<KtExpression> get() = escapes + returns.map { it.use }
+}
+
+private sealed interface OwnerUse {
+    data class Forwards(val value: KtExpression) : OwnerUse
+    data class Returns(val value: OwnerReturn) : OwnerUse
+    data class Escapes(val value: KtExpression) : OwnerUse
+    data object Passive : OwnerUse
+}
 
 @Suppress("TooManyFunctions")
 internal class ReceiverValueUses(private val bindingContext: BindingContext) {
@@ -111,8 +131,8 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
                 it.receiverExpression == terminal && it.selectorExpression !is KtCallExpression
             }
             val accessorKind = when (accessor?.selectorExpression.getResolvedCall(bindingContext).reflectiveMember()) {
-                "getter" -> ReceiverUse.READ
-                "setter" -> ReceiverUse.WRITE
+                GETTER_HANDLE -> ReceiverUse.READ
+                SETTER_HANDLE -> ReceiverUse.WRITE
                 else -> null
             }
             if (accessor != null && accessorKind != null) {
@@ -125,6 +145,111 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
         }
 
     fun observesOnly(expression: KtExpression): Boolean = expression.wrappedValue().isObservation()
+
+    @Suppress("AvoidMutableCollections")
+    fun ownerFlow(instance: KtExpression, localOwner: DeclarationDescriptor? = null): OwnerFlow {
+        val pending = ArrayDeque(listOf(instance))
+        val seen = mutableSetOf<KtExpression>()
+        val escapes = mutableSetOf<KtExpression>()
+        val returns = mutableSetOf<OwnerReturn>()
+        while (pending.isNotEmpty() && seen.size < MAX_OWNER_VALUES) {
+            val value = pending.removeFirst().takeIf(seen::add) ?: continue
+            for (terminal in terminals(value)) {
+                when (val use = terminal?.ownerUse(localOwner) ?: OwnerUse.Escapes(value)) {
+                    is OwnerUse.Forwards -> pending.addLast(use.value)
+                    is OwnerUse.Returns -> returns.add(use.value)
+                    is OwnerUse.Escapes -> escapes.add(use.value)
+                    OwnerUse.Passive -> Unit
+                }
+            }
+        }
+        if (pending.any { it !in seen }) escapes.add(instance)
+        return OwnerFlow(escapes, returns)
+    }
+
+    private fun KtExpression.ownerUse(localOwner: DeclarationDescriptor?): OwnerUse {
+        val carrier = branchResult()
+        val body = returnedFrom()
+        return when {
+            carrier != null -> OwnerUse.Forwards(carrier)
+            body != null -> OwnerUse.Returns(OwnerReturn(body, this))
+            localOwner?.let { isSelfStorage(it) } == true || !isOpaqueOwnerUse() -> OwnerUse.Passive
+            else -> OwnerUse.Escapes(this)
+        }
+    }
+
+    private fun KtExpression.isSelfStorage(owner: DeclarationDescriptor): Boolean = when (val storage = parent) {
+        is KtProperty -> {
+            storage.classBodyOwner()?.reachabilityDescriptor(bindingContext) == owner.original
+        }
+        is KtBinaryExpression -> {
+            storage.operationToken == KtTokens.EQ && storage.right == this && storage.writesOwnField(owner)
+        }
+        else -> {
+            false
+        }
+    }
+
+    private fun KtBinaryExpression.writesOwnField(owner: DeclarationDescriptor): Boolean {
+        val target = KtPsiUtil.deparenthesize(left)
+        val selector = (target as? KtQualifiedExpression)?.selectorExpression ?: target
+        val call = (selector as? KtNameReferenceExpression)?.propertyAccess(bindingContext)
+        val property = call?.resultingDescriptor as? PropertyDescriptor
+        return property?.setter?.runsAccessorCode() == false &&
+            call.dispatchReceiver.receiverOwner(bindingContext) == owner.original
+    }
+
+    private fun KtExpression.returnedFrom(): KtNamedFunction? {
+        val parent = parent
+        return when (parent) {
+            is KtNamedFunction -> {
+                parent.takeIf { it.bodyExpression == this }
+            }
+            is KtReturnExpression -> {
+                val label = parent.getTargetLabel()
+                if (label == null) {
+                    parent.parents.filterIsInstance<KtNamedFunction>().firstOrNull()
+                } else {
+                    bindingContext[BindingContext.LABEL_TARGET, label] as? KtNamedFunction
+                }
+            }
+            else -> {
+                null
+            }
+        }
+    }
+
+    // Calls and references have their own evidence, where dispatch and the lifetime of the handle are known.
+    private fun KtExpression.isOpaqueOwnerUse(): Boolean {
+        val reference = (parent as? KtCallableReferenceExpression)?.takeIf { it.receiverExpression == this }
+        val access = (parent as? KtQualifiedExpression)?.takeIf { it.receiverExpression == this }
+        return reference == null && !observesOnly(this) && (access == null || access.hasOpaqueSelector())
+    }
+
+    // A resolved selector has its own use site, where the operation and actual receivers are available.
+    private fun KtQualifiedExpression.hasOpaqueSelector(): Boolean {
+        val selector = selectorExpression as? KtCallExpression ?: return false
+        return selector.getResolvedCall(bindingContext) == null
+    }
+
+    private fun KtExpression.branchResult(): KtExpression? {
+        val enclosing = when (val direct = parent) {
+            is KtContainerNodeForControlStructureBody, is KtWhenEntry, is KtCatchClause -> direct.parent
+            else -> direct
+        }
+        if (enclosing is KtFunctionLiteral && enclosing.bodyExpression == this) return enclosing.forwardedResult()
+        val value = enclosing as? KtExpression
+        return value?.takeIf {
+            this in it.resultParts() && (it !is KtBlockExpression || !observesOnly(this))
+        }
+    }
+
+    private fun KtFunctionLiteral.forwardedResult(): KtExpression? {
+        val (call, argument) = (parent as? KtLambdaExpression)?.argumentCall() ?: return null
+        return call.takeIf {
+            it.returnsOnlyLambdaResult(bindingContext) && it.returnsResultOf(argument, bindingContext)
+        }?.let { it.getQualifiedExpressionForSelector() ?: it }
+    }
 
     private fun KtFunction.isDormantFunction(): Boolean = dormantFunctions.getOrPut(this) { isDormant() }
 
@@ -142,10 +267,10 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
         val name = call.reflectiveMember()
         return if (selectorExpression is KtCallExpression) {
             when {
-                name == "setter" || name == "set" -> {
+                name == SETTER_HANDLE || name == "set" -> {
                     ReceiverUse.WRITE
                 }
-                name == "getter" || name in REFLECTIVE_READS || call?.functionValue() != null -> {
+                name == GETTER_HANDLE || name in REFLECTIVE_READS || call?.functionValue() != null -> {
                     read(this, activeElements)
                 }
                 else -> {
@@ -154,8 +279,8 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
             }
         } else {
             when (name) {
-                "setter" -> handleUse(this, ReceiverUse.WRITE, activeElements)
-                "getter" -> handleUse(this, ReceiverUse.READ, activeElements)
+                SETTER_HANDLE -> handleUse(this, ReceiverUse.WRITE, activeElements)
+                GETTER_HANDLE -> handleUse(this, ReceiverUse.READ, activeElements)
                 "name" -> null
                 null -> ReceiverUse.RETAINED.takeIf { selectorRunsCode(call) }
                 else -> ReceiverUse.RETAINED
@@ -425,7 +550,11 @@ private val EQUALITY_TESTS = setOf(KtTokens.EQEQ, KtTokens.EXCLEQ)
 
 private val REFLECTIVE_READS = setOf("call", "callBy", "get", "invoke")
 
+private const val GETTER_HANDLE = "getter"
+private const val SETTER_HANDLE = "setter"
+
 private const val MAX_ALIASES = 64
+private const val MAX_OWNER_VALUES = 64
 
 internal fun KtExpression.resultParts(): List<KtExpression> = when (this) {
     is KtBlockExpression -> listOfNotNull(statements.lastOrNull())

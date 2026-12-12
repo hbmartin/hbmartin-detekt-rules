@@ -501,6 +501,13 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             active = mapOf(
                 "call through a local supertype" to
                     "open class Base { open fun go() {} }\n$impl\nval b: Base = Impl()\nb.go()\ntrue",
+                "a local getter produces the receiver" to """
+                    open class Base { open fun go() {} }
+                    $impl
+                    class Holder { val value: Base get() = Impl() }
+                    Holder().value.go()
+                    true
+                """.trimIndent(),
                 "local template method" to
                     "open class Base {\ninit { setup() }\nopen fun setup() {}\n}\n$hook\nHook()\ntrue",
                 "non-local template method" to
@@ -535,6 +542,32 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `uses the supplied instance for an unbound reference`() {
+        val hook = "class Hook : Target { override fun go() { $REFLECTIVE_CALL } }"
+        val access = "class Prop : PropertyTarget { override val x: Int get() { $REFLECTIVE_CALL; return 0 } }"
+        reachability(
+            dormant = mapOf(
+                "retained unbound function with no available instance" to
+                    "$hook\nHook()\nPublished.retained = Target::go\ntrue",
+                "retained unbound property with no available instance" to
+                    "$access\nProp()\nPublished.retained = PropertyTarget::x\ntrue",
+            ),
+            active = mapOf(
+                "function on supplied instance" to "$hook\nval ref = Target::go\nref(Hook())\ntrue",
+                "getter on supplied instance" to "$access\nval ref = PropertyTarget::x\nref.get(Prop()) >= 0",
+                "virtual call on object literal" to """
+                    val target: Target = object : Target {
+                        override fun go() { $REFLECTIVE_CALL }
+                    }
+                    target.go()
+                    true
+                """.trimIndent(),
+            ),
+            fixture = Fixture(topLevel = "interface Target { fun go() }\ninterface PropertyTarget { val x: Int }"),
+        )
+    }
+
+    @Test
     fun `treats an owner that publishes itself as escaping`() {
         val fire = "fun fire() { $REFLECTIVE_CALL }"
         val inner = "inner class Inner { init { $REFLECTIVE_CALL } }"
@@ -544,6 +577,15 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
                 "self-returning member never called" to "class Outer {\n$inner\nfun self(): Outer = this\n}\nOuter()\ntrue",
                 "discarded self-return" to "class Hook { $fire; fun self() = this }\nHook().self()\ntrue",
                 "self only stored on owner" to "class Hook { $fire; val self = this }\nHook()\ntrue",
+                "self assigned to its own default field" to """
+                    class Hook {
+                        $fire
+                        var self: Hook? = null
+                        init { this.self = this }
+                    }
+                    Hook()
+                    true
+                """.trimIndent(),
                 "passive inherited call" to """
                     open class Base { fun retain() {} }
                     class Impl : Base() { $fire }
@@ -556,6 +598,8 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
                     "class Hook {\ninit { Published.retained = this }\n$fire\n}\nHook()\ntrue",
                 "local extension stores its receiver" to
                     "class Outer {\n$fire\n}\nfun Outer.store() { Published.retained = this }\nOuter().store()\ntrue",
+                "owner returned explicitly by a member" to
+                    "class Hook { $fire; fun self(): Hook { return this } }\nPublished.retained = Hook().self()\ntrue",
                 "owner returned by a member" to
                     "class Outer {\n$inner\nfun self(): Outer = this\n}\nPublished.retained = Outer().self()\ntrue",
                 "implicit receiver passed to a scope function" to
@@ -633,6 +677,51 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `falls back only for the failed applicable convention`() {
+        val next = "operator fun Int.next(): Int { $REFLECTIVE_CALL; return 0 }"
+        val get = "operator fun Int.get(index: Int): Int { $REFLECTIVE_CALL; return index }"
+        val set = "operator fun Int.set(index: Int, value: Int) { $REFLECTIVE_CALL }"
+        val missing = "val missing = MissingLibrary.create()"
+        val source = "class Source { operator fun iterator(): MissingIterator = MissingIterator() }"
+        reachability(
+            dormant = mapOf(
+                "fully resolved loop" to "$next\nfor (ignored in listOf(1)) {}\ntrue",
+                "read does not select indexed set" to "$set\n$missing\nmissing[0] == 0",
+                "assignment does not select indexed get" to "$get\n$missing\nmissing[0] = 1\ntrue",
+            ),
+            active = mapOf(
+                "loop iterator resolves and next fails" to "$next\n$source\nfor (ignored in Source()) {}\ntrue",
+                "unresolved indexed get" to "$get\n$missing\nmissing[0] == 0",
+                "unresolved indexed set" to "$set\n$missing\nmissing[0] = 1\ntrue",
+            ),
+            fixture = Fixture(compiles = false),
+        )
+    }
+
+    @Test
+    fun `guards an unresolved delegated accessor by the operation that uses it`() {
+        val get = "operator fun %s.getValue(owner: Any?, prop: kotlin.reflect.KProperty<*>): Int"
+        val provider = "operator fun %s.provideDelegate(owner: Any?, prop: kotlin.reflect.KProperty<*>): Int"
+        val setup = "class Source : Left, Right"
+        val ambiguousGet = "$setup\n${get.format("Left")} { $REFLECTIVE_CALL; return 0 }\n" +
+            "${get.format("Right")} = 0\nclass Holder { val v: Int by Source() }"
+        val ambiguousProvider = "$setup\n${provider.format("Left")} { $REFLECTIVE_CALL; return 0 }\n" +
+            "${provider.format("Right")} = 0\n${get.format("Int")} = 0"
+        reachability(
+            dormant = mapOf(
+                "unread ambiguous getter" to "$ambiguousGet\nHolder()\ntrue",
+                "unresolved reference leaves unrelated body dormant" to
+                    "fun dormant() { $REFLECTIVE_CALL }\nval ref = ::missing\ntrue",
+            ),
+            active = mapOf(
+                "read ambiguous getter" to "$ambiguousGet\nHolder().v == 0",
+                "ambiguous provider" to "$ambiguousProvider\nval v: Int by Source()\ntrue",
+            ),
+            fixture = Fixture(members = "interface Left; interface Right", compiles = false),
+        )
+    }
+
+    @Test
     fun `reaches a delegate operator through a property reference`() {
         val delegate = "operator fun Int.getValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>): Int " +
             "{ $REFLECTIVE_CALL; return this }"
@@ -706,6 +795,31 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
                 "external setter" to "$inherited\nHook().setterOnly = 1\ntrue",
                 "external getter" to "$inherited\nHook().getterOnly == 0",
                 "implicit extension getter" to "class Hook { init { kept }; $fire }\nHook()\ntrue",
+                "escaping instance admits a visible custom setter" to """
+                    open class Base { open var x = 0 }
+                    class Hook : Base() {
+                        override var x = 0
+                            set(value) { $REFLECTIVE_CALL; field = value }
+                    }
+                    Published.retained = Hook()
+                    true
+                """.trimIndent(),
+                "local delegate publishes its owner" to """
+                    operator fun Int.getValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>): Int {
+                        Published.retained = thisRef
+                        return 0
+                    }
+                    class Hook { val v by 1; $fire }
+                    Hook().v == 0
+                """.trimIndent(),
+                "local delegated variable is read" to """
+                    operator fun Int.getValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>): Int {
+                        $REFLECTIVE_CALL
+                        return 0
+                    }
+                    val v: Int by 1
+                    v == 0
+                """.trimIndent(),
                 "external delegate receives owner" to
                     "class Hook { val v by Delegate(); init { v }; $fire }\nHook()\ntrue",
             ),
@@ -750,6 +864,26 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         val local = file.collectDescendantsOfType<KtClass>().single { it.name == "Local" }
         val publish = local.collectDescendantsOfType<KtCallExpression>().single()
         ReceiverValueUses(context).isInDormantCode(publish, literal) shouldBe false
+    }
+
+    @Test
+    fun `keeps all-dormant reflection frontiers dormant when carriers exhaust the budget`() {
+        val lookup = "token.java.kotlin.constructors.single().parameters.size"
+        val many = List(35) { lookup }.joinToString("\n")
+        val few = List(5) { lookup }.joinToString("\n")
+        val setup = "class Reflected { init { $REFLECTIVE_CALL } }\nval token = Reflected::class"
+        reachability(
+            dormant = mapOf(
+                "below budget" to "$setup\nfun unused() {\n$few\n}\ntrue",
+                "all overflow carriers dormant" to "$setup\nfun unused() {\n$many\n}\ntrue",
+            ),
+            active = mapOf(
+                "live overflow" to "$setup\n$many\ntrue",
+                "late live construction" to
+                    "$setup\nval late = token.constructors.single()\nlate.isAccessible = true\nlate.call(handle)\n" +
+                    "fun unused() {\n$many\n}\ntrue",
+            ),
+        )
     }
 
     private fun reachability(

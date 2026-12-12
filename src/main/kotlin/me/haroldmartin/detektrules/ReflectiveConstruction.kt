@@ -34,8 +34,7 @@ internal class ReflectiveConstruction(private val context: BindingContext, priva
 
     private enum class SiteFilter { POTENTIAL, REACHABLE }
 
-    // A null use stands for the token itself. The walk records that when it hits its bound, since the carrier it
-    // stopped at may be dormant while one it never reached is live.
+    // An unknown instance can escape at any live use on the bounded frontier.
     data class ConstructionSite(val use: KtExpression?, val instance: KtExpression?)
 
     // Discover candidates for the reachability graph before evaluating their enclosing scopes.
@@ -62,17 +61,19 @@ internal class ReflectiveConstruction(private val context: BindingContext, priva
             val carriers = next.flatMap { (_, use) -> (use as? Use.Carriers)?.expressions.orEmpty() }
                 .filterNot(visited::contains)
             val instances = next.mapNotNull { (value, use) ->
-                (use as? Use.Construction)?.let { ConstructionSite(value, it.instance) }
+                (use as? Use.Construction)?.let { ConstructionSite(value ?: carrier, it.instance) }
             }
             // Passive terminal reads do not spend entries in the carrier budget.
             if (carriers.isNotEmpty() || instances.isNotEmpty()) {
                 expanded.add(carrier)
+                addAll(instances)
                 if (expanded.size > MAX_REFLECTION_CARRIERS) {
-                    add(ConstructionSite(null, null))
+                    (sequenceOf(carrier) + carriers.asSequence() + pending.asSequence())
+                        .filter { filter == SiteFilter.POTENTIAL || !uses.isInDormantCode(it, literal) }
+                        .forEach { add(ConstructionSite(it, null)) }
                     break
                 }
                 pending.addAll(carriers)
-                addAll(instances)
             }
         }
     }
