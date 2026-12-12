@@ -5,6 +5,7 @@ import org.jetbrains.kotlin.descriptors.CallableMemberDescriptor
 import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
 import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
+import org.jetbrains.kotlin.descriptors.FunctionDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyAccessorDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyGetterDescriptor
@@ -629,7 +630,8 @@ internal class ReceiverReachability(private val context: BindingContext, private
         // A missing convention can still bind to a locally visible operator when analysis is incomplete.
         private fun conventionEvidence(site: CallSite, names: List<Name>): List<UseSite> =
             names.flatMap { name -> byName[name.asString()].orEmpty() }.flatMap { declaration ->
-                if (declaration.hasModifier(KtTokens.OPERATOR_KEYWORD) && declaration.isVisibleFrom(site.use)) {
+                val function = declaration.descriptor() as? FunctionDescriptor
+                if (function?.isOperator == true && declaration.isVisibleFrom(site.use)) {
                     execute(declaration, site)
                 } else {
                     emptyList()

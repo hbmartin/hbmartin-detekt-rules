@@ -803,6 +803,37 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `includes inherited operators only when indexed binding needs fallback`() {
+        val contracts = """
+            interface Left
+            interface Right
+            class Both : Left, Right
+            object RightOnly : Right
+            interface Container {
+                operator fun get(index: Left): Int
+                operator fun get(index: Right): Int
+            }
+        """.trimIndent()
+        val source = """
+            class Source : Container {
+                override fun get(index: Left): Int { $REFLECTIVE_CALL; return 0 }
+                override fun get(index: Right): Int = 0
+            }
+        """.trimIndent()
+        val ordinary = source.replace(" : Container", "").replace("override ", "")
+        // Construct a candidate independently so the incomplete indexed receiver cannot expose the instance itself.
+        val setup = "Source()\nval indexed: Source = MissingLibrary.create()"
+        reachability(
+            dormant = mapOf(
+                "same-name non-operator" to "$ordinary\n$setup\nindexed[Both()] > 0",
+                "resolved other overload" to "$source\n$setup\nindexed[RightOnly] > 0",
+            ),
+            active = mapOf("ambiguous read calls inherited operator" to "$source\n$setup\nindexed[Both()] > 0"),
+            fixture = Fixture(topLevel = contracts, compiles = false),
+        )
+    }
+
+    @Test
     fun `guards an unresolved delegated accessor by the operation that uses it`() {
         val get = "operator fun %s.getValue(owner: Any?, prop: kotlin.reflect.KProperty<*>): Int"
         val provider = "operator fun %s.provideDelegate(owner: Any?, prop: kotlin.reflect.KProperty<*>): Int"
