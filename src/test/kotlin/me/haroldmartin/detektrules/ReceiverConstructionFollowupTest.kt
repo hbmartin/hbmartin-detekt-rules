@@ -436,6 +436,39 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         rule.findings.size shouldBe 80
     }
 
+    // A value that a member of an escaped owner returns is forwarded once for the escape of the owner's type, not once
+    // for each allocation of it.
+    @Test
+    fun `follows values returned by a widely allocated escaped owner within the file visit budget`() {
+        val boxes = List(WIDE_ALLOCATIONS) { "Box()" }.joinToString("\n")
+        val branches = (1..WIDE_ALLOCATIONS).joinToString("\n") { index -> "$index -> Item()" }
+        val code = constructionCode(
+            """
+                class Local { init { publish() } }
+                Local::class.constructors.count { handle ->
+                    class Item : Target { override fun go() { $REFLECTIVE_CALL } }
+                    class Box {
+                        fun make(n: Int): Target = when (n) {
+                            $branches
+                            else -> Item()
+                        }
+                    }
+                    $boxes
+                    Published.retained = Box()
+                    true
+                }
+            """.trimIndent(),
+            members = "",
+            topLevel = "interface Target { fun go() }",
+        )
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
+        assertTimeoutPreemptively(Duration.ofSeconds(5)) { rule.visitFile(file, context) }
+        rule.findings.mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
+            listOf("beforePublication", "ranBeforeClear")
+    }
+
     @Test
     fun `keeps anonymous functions dormant until they are called`() {
         val infix = "infix fun Int.go(x: Int) { $REFLECTIVE_CALL }"
@@ -1768,5 +1801,7 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         }.toMap()
     }
 }
+
+private const val WIDE_ALLOCATIONS = 400
 
 private const val REFLECTIVE_CALL = "handle.isAccessible = true; handle.call(this@Registry.apply {})"
