@@ -1332,6 +1332,24 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `uses the outer instance that built an inner instance`() {
+        val outer = "open class Outer {\nopen fun go() {}\nINNER\n}\n" +
+            "class Other : Outer() { override fun go() { $REFLECTIVE_CALL } }"
+        val invoking = outer.replace("INNER", "inner class Inner { fun invokeOuter() { go() } }")
+        val returning = outer.replace("INNER", "inner class Inner { fun owner(): Outer = this@Outer }")
+        reachability(
+            dormant = mapOf(
+                "inner member calls the outer" to "$invoking\nOther()\nOuter().Inner().invokeOuter()\ntrue",
+                "escaped inner returns the outer" to "$returning\nOther()\nPublished.retained = Outer().Inner()\ntrue",
+            ),
+            active = mapOf(
+                "inner member calls the outer" to "$invoking\nOther().Inner().invokeOuter()\ntrue",
+                "escaped inner returns the outer" to "$returning\nPublished.retained = Other().Inner()\ntrue",
+            ),
+        )
+    }
+
+    @Test
     fun `dispatches on instances forwarded through branches and scope results`() {
         val types = "open class Base { open fun go() {} }\nclass Impl : Base() { override fun go() { $REFLECTIVE_CALL } }"
         val flag = "val flag = handle.parameters.isEmpty()"

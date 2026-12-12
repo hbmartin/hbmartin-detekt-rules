@@ -17,6 +17,7 @@ import org.jetbrains.kotlin.descriptors.ValueParameterDescriptor
 import org.jetbrains.kotlin.incremental.components.NoLookupLocation
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtElement
@@ -84,6 +85,7 @@ internal class ReceiverDispatch(
     private val implementations =
         mutableMapOf<Pair<CallableMemberDescriptor, ClassDescriptor?>, List<CallableMemberDescriptor>>()
     private val receiversByExpression = mutableMapOf<KtExpression, List<ReceiverCandidate>>()
+    private val outersByAllocation = mutableMapOf<KtExpression, List<ReceiverCandidate>>()
     private val allocations = elements.mapNotNull { element ->
         when (element) {
             is KtCallExpression -> {
@@ -337,8 +339,55 @@ internal class ReceiverDispatch(
         use: KtElement,
         bounds: List<ClassDescriptor> = listOfNotNull(owner as? ClassDescriptor),
     ): List<ReceiverCandidate> {
+        val inner = (owner as? ClassDescriptor)?.let { use.innerClassOf(it) }
+        val unbound = enclosingReceivers(owner, use, bounds)
+        return if (inner == null) unbound else outerReceivers(inner, use, unbound)
+    }
+
+    // An outer receiver used inside an inner class is the instance that built the receiving inner instance. An inner
+    // instance made outside the region can have any of them.
+    private fun outerReceivers(
+        inner: ClassDescriptor,
+        use: KtElement,
+        unbound: List<ReceiverCandidate>,
+    ): List<ReceiverCandidate> = contextualReceivers(inner, use).flatMap { receiver ->
+        val outers = receiver.instance.allocation?.let(::builtWith) ?: unbound
+        outers.map { outer ->
+            ReceiverCandidate(outer.instance, (receiver.prerequisites + outer.prerequisites).distinct())
+        }
+    }
+
+    // The outer receivers that the construction of an inner instance supplies, or null if it did not resolve.
+    private fun builtWith(allocation: KtExpression): List<ReceiverCandidate>? {
+        val call = ((allocation as? KtQualifiedExpression)?.selectorExpression ?: allocation) as? KtCallExpression
+        val outer = call?.getResolvedCall(context)?.dispatchReceiver ?: return null
+        val known = outersByAllocation[allocation]
+        // An inner instance built inside its own class comes back to this allocation while resolving its outer
+        // receiver. It finds no outer receiver there.
+        outersByAllocation[allocation] = known.orEmpty()
+        val outers = known ?: receivers(outer, call)
+        outersByAllocation[allocation] = outers
+        return outers
+    }
+
+    // The inner class through which a use inside it reaches this outer class, when it is declared directly in it.
+    private fun KtElement.innerClassOf(owner: ClassDescriptor): ClassDescriptor? {
+        val nearest = parents.filterIsInstance<KtClassOrObject>().firstOrNull()
+        val inner = (nearest as? KtClass)?.takeIf { it.isInner() }
+        val enclosing = inner?.parents.orEmpty().filterIsInstance<KtClassOrObject>().firstOrNull()
+        val bindings = this@ReceiverDispatch.context
+        val descriptor = inner?.reachabilityDescriptor(bindings) as? ClassDescriptor
+        return descriptor?.takeIf { enclosing?.reachabilityDescriptor(bindings) == owner.original }
+    }
+
+    private fun enclosingReceivers(
+        owner: DeclarationDescriptor,
+        use: KtElement,
+        bounds: List<ClassDescriptor>,
+    ): List<ReceiverCandidate> {
         val isExtension = owner !is ClassDescriptor
-        // An inner class has its own receiver. Its outer receiver is the one of the member or class that built it.
+        // A member's receiver is the instance it was called on. A use in an inner class that reaches this class
+        // through another class or object uses the receiver of this class's own body.
         val body = use.parents.filterIsInstance<KtDeclaration>().filter { it in declarations }.firstOrNull { ancestor ->
             val descriptor = ancestor.reachabilityDescriptor(context)
             val property = (descriptor as? PropertyAccessorDescriptor)?.correspondingProperty
