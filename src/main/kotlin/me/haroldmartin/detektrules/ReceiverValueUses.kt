@@ -1,7 +1,6 @@
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.descriptors.CallableMemberDescriptor
-import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.PropertySetterDescriptor
@@ -11,7 +10,6 @@ import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
-import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassLiteralExpression
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
@@ -20,14 +18,10 @@ import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtIsExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
-import org.jetbrains.kotlin.psi.KtNamedDeclaration
-import org.jetbrains.kotlin.psi.KtNamedFunction
-import org.jetbrains.kotlin.psi.KtOperationReferenceExpression
 import org.jetbrains.kotlin.psi.KtPostfixExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
-import org.jetbrains.kotlin.psi.KtReferenceExpression
 import org.jetbrains.kotlin.psi.KtTryExpression
 import org.jetbrains.kotlin.psi.KtWhenExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
@@ -56,8 +50,7 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
     @Suppress("AvoidMutableCollections")
     private val dormantFunctions = mutableMapOf<KtFunction, Boolean>()
 
-    @Suppress("AvoidMutableCollections")
-    private val unusedDeclarations = mutableMapOf<KtNamedDeclaration, Boolean>()
+    private val reachability = ReceiverReachability(bindingContext, this)
 
     @Suppress("AvoidMutableCollections")
     private val setterEffects = mutableMapOf<Pair<PropertySetterDescriptor, Boolean>, Boolean>()
@@ -92,55 +85,21 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
             function.isDormantFunction()
         }
 
-    // The origin is already being evaluated. Only intervening scopes could prevent this use from running.
-    fun isInDormantCode(element: KtElement, origin: KtExpression): Boolean =
-        element.parents.takeWhile { !it.isAncestor(origin, strict = false) }.any { scope ->
-            when (scope) {
-                is KtNamedFunction -> {
-                    if (scope.name == null) scope.isDormantFunction() else scope.isLocal && scope.isUnusedDeclaration()
-                }
-                is KtFunction -> {
-                    scope.isDormantFunction()
-                }
-                is KtClass -> {
-                    scope.isLocal && scope.isUnusedDeclaration()
-                }
-                else -> {
-                    false
-                }
-            }
-        }
+    fun isInDormantCode(element: KtElement, origin: KtExpression): Boolean = reachability.isDormant(element, origin)
 
-    // A reference outside a declaration may call it, construct it, or expose it to another caller.
-    // Operator conventions call a function without naming it, so an operator counts as used.
-    // A class body member, such as an inner class, can be reached through any instance of its owner, even one that
-    // left the owner's block, so it is judged only through its owner.
-    private fun KtNamedDeclaration.isUnusedDeclaration(): Boolean = unusedDeclarations.getOrPut(this) {
-        val descriptor = bindingContext[BindingContext.DECLARATION_TO_DESCRIPTOR, this]?.original
-        val scope = (parent as? KtBlockExpression)?.takeUnless { hasModifier(KtTokens.OPERATOR_KEYWORD) }
-        val declaredName = name
-        if (descriptor == null || scope == null || declaredName == null) {
-            false
+    fun functionUseSites(function: KtFunction): Sequence<KtExpression?> {
+        val value = function.valueExpression.wrappedValue()
+        return if (value.immutableInitializerBinding() != null) {
+            referenceUseSites(value).filter { it == null || !function.isAncestor(it, strict = false) }
         } else {
-            scope.callersNamed(declaredName, isInfix = hasModifier(KtTokens.INFIX_KEYWORD))
-                .filterNot { isAncestor(it, strict = false) }
-                .none { read ->
-                    val target = bindingContext[BindingContext.REFERENCE_TARGET, read]
-                    val declaration = (target as? ClassConstructorDescriptor)?.constructedClass ?: target
-                    declaration == null || declaration.original == descriptor
-                }
+            sequenceOf(value).filterNot { it.isObservation() }
         }
     }
 
-    // An infix call names its function through an operation reference rather than a name reference.
-    private fun KtBlockExpression.callersNamed(name: String, isInfix: Boolean): Sequence<KtReferenceExpression> {
-        val infixCalls = if (isInfix) {
-            collectDescendantsOfType<KtOperationReferenceExpression> { it.getReferencedName() == name }
-        } else {
-            emptyList()
-        }
-        return referencesNamed(name).asSequence() + infixCalls.asSequence()
-    }
+    fun referenceUseSites(reference: KtExpression): Sequence<KtExpression?> =
+        terminals(reference).filter { it == null || !it.isObservation() }
+
+    fun observesOnly(expression: KtExpression): Boolean = expression.wrappedValue().isObservation()
 
     private fun KtFunction.isDormantFunction(): Boolean = dormantFunctions.getOrPut(this) { isDormant() }
 
