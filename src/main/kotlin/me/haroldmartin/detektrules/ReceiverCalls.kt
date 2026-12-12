@@ -33,16 +33,11 @@ import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
-import org.jetbrains.kotlin.resolve.DescriptorUtils
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
 
-internal fun <T> KtNameReferenceExpression.usedAccessors(
-    getter: T?,
-    setter: T?,
-    bindingContext: BindingContext,
-): List<T> {
+internal fun <T> KtExpression.usedAccessors(getter: T?, setter: T?, bindingContext: BindingContext): List<T> {
     val reference = generateSequence<KtExpression>(this, KtExpression::outerValueWrapper).lastOrNull()
     val operation = reference?.parent as? KtExpression
     val write = operation?.takeIf { it.writtenTarget() == reference }
@@ -267,15 +262,20 @@ internal fun VariableDescriptorWithAccessors.delegateCalls(
     accessors: (VariableAccessorDescriptor?, VariableAccessorDescriptor?) -> List<VariableAccessorDescriptor> =
         { getter, setter -> listOfNotNull(getter, setter) },
 ): List<ResolvedCall<*>> {
-    val descriptor = (this as? PropertyDescriptor)?.let { DescriptorUtils.unwrapFakeOverride(it).original } ?: this
-    val source = DescriptorToSourceUtils.descriptorToDeclaration(descriptor) as? KtProperty
-    return if (source?.hasDelegate() == true) {
-        accessors(descriptor.getter, descriptor.setter).mapNotNull {
-            context[BindingContext.DELEGATED_PROPERTY_RESOLVED_CALL, it]
+    val descriptor = this as? PropertyDescriptor
+    val candidates = descriptor?.run { concreteImplementations().filterIsInstance<PropertyDescriptor>() }
+        ?: listOf(this)
+    return candidates.flatMap { candidate ->
+        val original = (candidate as? PropertyDescriptor)?.original ?: candidate
+        val source = DescriptorToSourceUtils.descriptorToDeclaration(original) as? KtProperty
+        if (source?.hasDelegate() == true) {
+            accessors(original.getter, original.setter).mapNotNull {
+                context[BindingContext.DELEGATED_PROPERTY_RESOLVED_CALL, it]
+            }
+        } else {
+            emptyList()
         }
-    } else {
-        emptyList()
-    }
+    }.distinct()
 }
 
 // An accessor with a source body that never uses either receiver cannot publish a registration receiver through it.
