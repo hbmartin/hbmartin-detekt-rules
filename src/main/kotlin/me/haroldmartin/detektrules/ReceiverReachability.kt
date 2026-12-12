@@ -53,11 +53,11 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 import org.jetbrains.kotlin.resolve.DescriptorUtils
-import org.jetbrains.kotlin.resolve.OverridingUtil
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.descriptorUtil.getAllSuperClassifiers
 import org.jetbrains.kotlin.resolve.descriptorUtil.overriddenTreeAsSequence
+import org.jetbrains.kotlin.resolve.scopes.receivers.ReceiverValue
 import org.jetbrains.kotlin.resolve.scopes.receivers.ExpressionReceiver
 import org.jetbrains.kotlin.resolve.scopes.receivers.SuperCallReceiverValue
 import org.jetbrains.kotlin.types.error.ErrorUtils
@@ -83,6 +83,15 @@ internal class ReceiverReachability(private val context: BindingContext, private
 
     private data class UseSite(val target: ReachabilityActivation, val prerequisites: Set<ReachabilityActivation>)
 
+    private enum class Access { READ, WRITE }
+
+    private data class CallSite(
+        val use: KtElement,
+        val source: KtElement = use,
+        val result: KtExpression? = null,
+        val prerequisites: List<ReachabilityActivation> = emptyList(),
+    )
+
     private data class ReturnedReceiver(val body: KtNamedFunction, val source: KtElement, val receiver: ReceiverCandidate)
 
     private data class CallResult(
@@ -106,7 +115,6 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private val byName = byDescriptor.values.filterIsInstance<KtNamedDeclaration>().mapNotNull { declaration ->
             declaration.name?.let { it to declaration }
         }.groupBy({ it.first }, { it.second })
-        private val hasAccessors = declarations.any { it is KtPropertyAccessor }
         private val externalMembers = declarations.filterIsInstance<KtDeclaration>()
             .filter { it !is KtSecondaryConstructor && !it.hasModifier(KtTokens.PRIVATE_KEYWORD) }
             .filterNot { it is KtPropertyAccessor && it.property.hasModifier(KtTokens.PRIVATE_KEYWORD) }
@@ -183,32 +191,105 @@ internal class ReceiverReachability(private val context: BindingContext, private
                 thisEvidence(element)
             }
             else -> {
-                unresolvedDeclaration(element) + overrideEvidence(element) + callEvidence(element) +
-                    accessorEvidence(element)
+                    unresolvedDeclaration(element) + callEvidence(element) + accessorEvidence(element)
             }
         }
 
         // A call on a receiver of a missing type may resolve to an error descriptor rather than to nothing.
         private fun callEvidence(element: KtElement): List<UseSite> {
+            if (element is KtNameReferenceExpression && element.referencedVariable(context) is PropertyDescriptor) {
+                return emptyList()
+            }
             val calls = element.resolvedCallsAt(context).filterNot { ErrorUtils.isError(it.resultingDescriptor) }
             return if (calls.isEmpty()) {
                 unresolvedReference(element) + conventionEvidence(element)
             } else {
                 calls.flatMap { call ->
                     val instance = (element as? KtCallExpression)?.callValue()
-                    resolvedEvidence(call, element, element, instance)
+                    resolvedEvidence(call, CallSite(element, result = instance))
                 }
             }
         }
 
         private fun accessorEvidence(element: KtElement): List<UseSite> {
-            val name = (element as? KtNameReferenceExpression)?.takeIf { hasAccessors }?.takeUnless {
+            val name = (element as? KtNameReferenceExpression)?.takeUnless {
                 (it.parent as? KtCallableReferenceExpression)?.callableReference == it
             } ?: return emptyList()
-            val call = name.propertyAccess(context)
-            val property = call?.resultingDescriptor as? PropertyDescriptor
-            return property?.run { name.usedAccessors(getter, setter, context) }.orEmpty().mapNotNull { accessor ->
-                byDescriptor[accessor.declared()]?.let { siteFor(it, name) }
+            val call = name.propertyAccess(context) ?: return emptyList()
+            val property = call.resultingDescriptor as? PropertyDescriptor ?: return emptyList()
+            return propertyEvidence(
+                property,
+                name.usedAccessors(Access.READ, Access.WRITE, context),
+                receiverDispatch.receivers(call.dispatchReceiver, name),
+                receiverDispatch.receivers(call.extensionReceiver, name),
+                CallSite(name),
+                call.dispatchReceiver.isSuperReceiver(),
+            )
+        }
+
+        private fun propertyEvidence(
+            property: PropertyDescriptor,
+            accesses: List<Access>,
+            dispatch: List<ReceiverCandidate>,
+            extension: List<ReceiverCandidate>,
+            site: CallSite,
+            isSuper: Boolean = false,
+        ): List<UseSite> = buildList {
+            for (owner in dispatch.ifEmpty { listOf(null) }) {
+                val implementations = receiverDispatch.implementations(property, owner?.type.takeUnless { isSuper })
+                for (implementation in implementations.filterIsInstance<PropertyDescriptor>()) {
+                    for (receiver in extension.ifEmpty { listOf(null) }) {
+                        val needs = site.prerequisites + listOfNotNull(owner?.prerequisite, receiver?.prerequisite)
+                        val accessSite = site.copy(prerequisites = needs)
+                        for (access in accesses) {
+                            val accessor = if (access == Access.READ) implementation.getter else implementation.setter
+                            if (accessor != null) addAll(accessorEvidence(accessor, owner, receiver, accessSite))
+                        }
+                    }
+                }
+            }
+        }
+
+        private fun accessorEvidence(
+            accessor: PropertyAccessorDescriptor,
+            dispatch: ReceiverCandidate?,
+            extension: ReceiverCandidate?,
+            site: CallSite,
+        ): List<UseSite> {
+            val delegate = context[BindingContext.DELEGATED_PROPERTY_RESOLVED_CALL, accessor.original]
+            val body = byDescriptor[accessor.original]
+            val property = accessor.correspondingProperty
+            return when {
+                delegate != null -> delegatedAccessorEvidence(delegate, extension ?: dispatch, site)
+                body != null -> execute(body, dispatch?.type, extension?.type, site.use, site.source, site.prerequisites)
+                property.isInRegion() || property.matchesOrOverrides(PASSIVE_OWNER_PROPERTIES) -> emptyList()
+                extension != null || accessor.runsAccessorCode() -> {
+                    listOfNotNull(dispatch, extension).flatMap {
+                        ownerEscapeEvidence(it.type, null, site.use, site.source, site.prerequisites)
+                    }
+                }
+                else -> emptyList()
+            }
+        }
+
+        private fun delegatedAccessorEvidence(
+            delegate: ResolvedCall<*>,
+            owner: ReceiverCandidate?,
+            site: CallSite,
+        ): List<UseSite> {
+            val direct = resolvedEvidence(delegate, site)
+            val parameter = delegate.resultingDescriptor.valueParameters.firstOrNull() ?: return direct
+            if (owner == null) return direct
+            val declaration = byDescriptor[delegate.resultingDescriptor.original] as? KtNamedFunction
+            val escapes = if (declaration == null) {
+                listOf(site.use)
+            } else {
+                declaration.collectDescendantsOfType<KtNameReferenceExpression> {
+                    it.referencedVariable(context)?.original == parameter.original
+                }.flatMap { escapeSites(it) }
+            }
+            return direct + escapes.flatMap {
+                ownerEscapeEvidence(owner.type, null, it, site.source, site.prerequisites + guards(site.use))
             }
         }
 
@@ -217,27 +298,18 @@ internal class ReceiverReachability(private val context: BindingContext, private
             return listOfNotNull(descriptor?.run { byDescriptor[declared()] }, owner)
         }
 
-        private fun resolvedEvidence(
-            call: ResolvedCall<*>,
-            use: KtElement,
-            source: KtElement,
-            value: KtExpression?,
-        ): List<UseSite> {
+        private fun resolvedEvidence(call: ResolvedCall<*>, site: CallSite): List<UseSite> {
             val target = call.resultingDescriptor
             if (target is ClassConstructorDescriptor) {
-                return constructionEvidence(target, use, source, value)
+                return constructionEvidence(target, site.use, site.source, site.result)
             }
             val dispatch = call.dispatchReceiver
-            val isSuper = dispatch is SuperCallReceiverValue ||
-                (dispatch as? ExpressionReceiver)?.expression is KtSuperExpression
             return callableEvidence(
                 target,
-                receiverDispatch.receivers(dispatch, use),
-                receiverDispatch.receivers(call.extensionReceiver, use),
-                use,
-                source,
-                value,
-                isSuper,
+                receiverDispatch.receivers(dispatch, site.use),
+                receiverDispatch.receivers(call.extensionReceiver, site.use),
+                site,
+                dispatch.isSuperReceiver(),
             )
         }
 
@@ -245,9 +317,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
             target: DeclarationDescriptor,
             dispatch: List<ReceiverCandidate>,
             extension: List<ReceiverCandidate>,
-            use: KtElement,
-            source: KtElement,
-            value: KtExpression?,
+            site: CallSite,
             isSuper: Boolean = false,
         ): List<UseSite> = buildList {
             for (owner in dispatch.ifEmpty { listOf(null) }) {
@@ -257,15 +327,15 @@ internal class ReceiverReachability(private val context: BindingContext, private
                 for (implementation in targets) {
                     val declaration = byDescriptor[implementation.original]
                     for (receiver in extension.ifEmpty { listOf(null) }) {
-                        val needs = listOfNotNull(owner?.prerequisite, receiver?.prerequisite)
+                        val needs = site.prerequisites + listOfNotNull(owner?.prerequisite, receiver?.prerequisite)
                         if (declaration == null) {
                             for (opaque in listOfNotNull(owner, receiver)) {
-                                addAll(ownerEscapeEvidence(opaque.type, null, use, source, needs))
+                                addAll(ownerEscapeEvidence(opaque.type, null, site.use, site.source, needs))
                             }
                         } else {
-                            addAll(execute(declaration, owner?.type, receiver?.type, use, source, needs))
+                            addAll(execute(declaration, owner?.type, receiver?.type, site.use, site.source, needs))
                             if (declaration is KtNamedFunction) {
-                                callResults.add(CallResult(declaration, owner, receiver, use, source, value))
+                                callResults.add(CallResult(declaration, owner, receiver, site.use, site.source, site.result))
                             }
                         }
                     }
@@ -311,7 +381,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
         ): List<UseSite> {
             if (base.defaultType.fqNameString == "kotlin.Any") return emptyList()
             val hierarchy = base.getAllSuperClassifiers().map { it.original }.toSet()
-            return ownerMembers(owner).filter { it is KtNamedFunction }.flatMap { member ->
+            return ownerMembers(owner).flatMap { member ->
                 val descriptor = member.descriptor() as? CallableMemberDescriptor
                 val canDispatch = descriptor?.overriddenTreeAsSequence(false)?.any {
                     it.containingDeclaration.original in hierarchy
@@ -323,47 +393,60 @@ internal class ReceiverReachability(private val context: BindingContext, private
         // A property reference runs the property's custom accessors, or its delegate's operators, when it is invoked.
         private fun referenceEvidence(reference: KtCallableReferenceExpression): List<UseSite> {
             val target = context[BindingContext.REFERENCE_TARGET, reference.callableReference]
-            val constructor = target as? ClassConstructorDescriptor
-            val property = target as? PropertyDescriptor
-            val accessors = listOfNotNull(property?.getter, property?.setter).mapNotNull { byDescriptor[it.declared()] }
-            val delegates = property?.delegateCalls(context).orEmpty().flatMap {
-                invokedDeclarations(it.resultingDescriptor)
-            }
-            val targets = accessors + delegates
-            return if (target == null) {
-                unresolvedReference(reference.callableReference)
-            } else {
-                uses.referenceUseSites(reference).flatMap { site ->
-                    val instance = site?.let(uses::invocation)
-                    val use = site ?: reference
-                    when {
-                        constructor != null -> constructionEvidence(constructor, use, reference, instance)
-                        property != null -> targets.map { siteFor(it, use, reference) }
-                        target is CallableDescriptor -> {
-                            val receiver = reference.boundReceiver() ?: (instance as? KtCallExpression)
-                                ?.valueArguments?.firstOrNull()?.getArgumentExpression()
-                            val resolved = reference.callableReference.getResolvedCall(context)
-                            callableEvidence(
-                                target,
-                                if (target.dispatchReceiverParameter != null && target.extensionReceiverParameter == null) {
-                                    receiver?.let(receiverDispatch::receivers) ?: receiverDispatch.receivers(resolved?.dispatchReceiver, reference)
-                                } else {
-                                    receiverDispatch.receivers(resolved?.dispatchReceiver, reference)
-                                },
-                                if (target.extensionReceiverParameter != null) {
-                                    receiver?.let(receiverDispatch::receivers) ?: receiverDispatch.receivers(resolved?.extensionReceiver, reference)
-                                } else {
-                                    emptyList()
-                                },
-                                use,
-                                reference,
-                                instance,
-                            )
-                        }
-                        else -> emptyList()
+            return when (target) {
+                null -> unresolvedReference(reference.callableReference)
+                is PropertyDescriptor -> propertyReferenceEvidence(reference, target)
+                is CallableDescriptor -> uses.referenceUseSites(reference).flatMap { terminal ->
+                    val result = terminal?.let(uses::invocation)
+                    val use = terminal ?: reference
+                    if (target is ClassConstructorDescriptor) {
+                        constructionEvidence(target, use, reference, result)
+                    } else {
+                        val (dispatch, extension) = referenceReceivers(reference, target, terminal)
+                        callableEvidence(target, dispatch, extension, CallSite(use, reference, result))
                     }.asSequence()
                 }.toList()
+                else -> emptyList()
             }
+        }
+
+        private fun propertyReferenceEvidence(
+            reference: KtCallableReferenceExpression,
+            property: PropertyDescriptor,
+        ): List<UseSite> = uses.propertyReferenceUses(reference).flatMap { operation ->
+            val terminal = operation.use
+            val (dispatch, extension) = referenceReceivers(reference, property, terminal)
+            val accesses = when (operation.kind) {
+                ReceiverUse.WRITE -> listOf(Access.WRITE)
+                ReceiverUse.RETAINED -> listOf(Access.READ, Access.WRITE)
+                else -> listOf(Access.READ)
+            }
+            val needs = operation.accessor?.let(::guards).orEmpty()
+            propertyEvidence(property, accesses, dispatch, extension, CallSite(terminal ?: reference, reference,
+                prerequisites = needs)).asSequence()
+        }.toList()
+
+        private fun referenceReceivers(
+            reference: KtCallableReferenceExpression,
+            target: CallableDescriptor,
+            use: KtExpression?,
+        ): Pair<List<ReceiverCandidate>, List<ReceiverCandidate>> {
+            val invocation = use?.let(uses::invocation) ?: use?.parent as? KtQualifiedExpression
+            val input = reference.boundReceiver() ?: invocation?.valueCall()?.valueArguments?.firstOrNull()
+                ?.getArgumentExpression()
+            val resolved = reference.callableReference.getResolvedCall(context)
+            val actual = input?.let(receiverDispatch::receivers)
+            val dispatch = if (target.dispatchReceiverParameter != null && target.extensionReceiverParameter == null) {
+                actual ?: receiverDispatch.receivers(resolved?.dispatchReceiver, reference)
+            } else {
+                receiverDispatch.receivers(resolved?.dispatchReceiver, reference)
+            }
+            val extension = if (target.extensionReceiverParameter != null) {
+                actual ?: receiverDispatch.receivers(resolved?.extensionReceiver, reference)
+            } else {
+                emptyList()
+            }
+            return dispatch to extension
         }
 
         private fun KtCallableReferenceExpression.boundReceiver(): KtExpression? = receiverExpression?.takeUnless {
@@ -430,22 +513,6 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private fun KtDeclaration.isVisibleFrom(element: KtElement): Boolean =
             classBodyOwner() != null || parent.isAncestor(element, strict = false)
 
-        // A virtual call reaches an override once its owner exists and the base member can run. A base member outside
-        // the region may run at any time, even from the supertype's constructor.
-        private fun overrideEvidence(element: KtElement): List<UseSite> {
-            val member = (element as? KtPropertyAccessor)?.takeIf { it in declarations && it.classBodyOwner() != null }
-            val overridden = (member?.descriptor() as? CallableMemberDescriptor)?.overriddenDescriptors.orEmpty()
-                .flatMap { OverridingUtil.getOverriddenDeclarations(it) }
-                .map { it.original }
-                .distinct()
-            val bases = overridden.mapNotNull { byDescriptor[it] }
-            return when {
-                member == null || overridden.isEmpty() -> emptyList()
-                bases.size < overridden.size -> listOf(siteFor(member, member))
-                else -> bases.map { base -> UseSite(ReachabilityActivation(member), (guards(member) + ReachabilityActivation(base)).toSet()) }
-            }
-        }
-
         // An instance that is not visible here may go anywhere, so it escapes where it is made.
         private fun ownerEscapeEvidence(
             descriptor: DeclarationDescriptor?,
@@ -470,8 +537,8 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private fun ownerMembers(owner: ClassDescriptor): List<KtDeclaration> = escapingMembers.getOrPut(owner) {
             owner.getAllSuperClassifiers().flatMap { externalMembers[it.original].orEmpty() }.filter { member ->
                 val descriptor = member.descriptor() as? CallableMemberDescriptor
-                descriptor == null || descriptor is PropertyAccessorDescriptor ||
-                    receiverDispatch.implementations(descriptor, owner).any { it.original == descriptor.original }
+                descriptor == null || receiverDispatch.implementations(descriptor, owner)
+                    .any { it.original == descriptor.original }
             }.toList()
         }
 
@@ -550,21 +617,10 @@ internal class ReceiverReachability(private val context: BindingContext, private
             }
         }
 
-        // A call through an inspectable selector has its own use site. A read of a property outside the region runs
-        // code that can keep the receiver only through an extension receiver or a custom or delegated getter.
+        // A resolved selector has its own use site, where the operation and actual receivers are available.
         private fun KtQualifiedExpression.hasOpaqueSelector(): Boolean {
-            val selector = selectorExpression
-            val descriptor = selector.getResolvedCall(this@ReceiverReachability.context)?.resultingDescriptor
-            val property = descriptor as? PropertyDescriptor
-            return when {
-                descriptor is ClassConstructorDescriptor || descriptor?.isInRegion() == true -> {
-                    false
-                }
-                property != null -> {
-                    property.extensionReceiverParameter != null || property.getter?.runsAccessorCode() != false
-                }
-                else -> selector is KtCallExpression && descriptor == null
-            }
+            val selector = selectorExpression as? KtCallExpression ?: return false
+            return selector.getResolvedCall(this@ReceiverReachability.context) == null
         }
 
         private fun DeclarationDescriptor.isInRegion(): Boolean {
@@ -618,6 +674,11 @@ internal class ReceiverReachability(private val context: BindingContext, private
 
     private fun KtDeclaration.descriptor(): DeclarationDescriptor? = reachabilityDescriptor(this@ReceiverReachability.context)
 }
+
+private fun ReceiverValue?.isSuperReceiver(): Boolean =
+    this is SuperCallReceiverValue || (this as? ExpressionReceiver)?.expression is KtSuperExpression
+
+private val PASSIVE_OWNER_PROPERTIES = setOf("kotlin.jvm.javaClass")
 
 // A call through a subclass or a generic receiver resolves to a copy. The graph indexes the source declaration.
 private fun DeclarationDescriptor.declared(): DeclarationDescriptor =

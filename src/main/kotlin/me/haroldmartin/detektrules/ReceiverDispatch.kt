@@ -6,7 +6,10 @@ import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
 import org.jetbrains.kotlin.descriptors.FunctionDescriptor
 import org.jetbrains.kotlin.descriptors.Modality
+import org.jetbrains.kotlin.descriptors.PropertyAccessorDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
+import org.jetbrains.kotlin.descriptors.PropertyGetterDescriptor
+import org.jetbrains.kotlin.descriptors.PropertySetterDescriptor
 import org.jetbrains.kotlin.incremental.components.NoLookupLocation
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDeclaration
@@ -55,6 +58,19 @@ internal class ReceiverDispatch(
         target: CallableMemberDescriptor,
         owner: ClassDescriptor?,
     ): List<CallableMemberDescriptor> = implementations.getOrPut(target.original to owner) {
+        when (target) {
+            is PropertyGetterDescriptor -> implementations(target.correspondingProperty, owner)
+                .mapNotNull { (it as? PropertyDescriptor)?.getter }
+            is PropertySetterDescriptor -> implementations(target.correspondingProperty, owner)
+                .mapNotNull { (it as? PropertyDescriptor)?.setter }
+            else -> memberImplementations(target, owner)
+        }
+    }
+
+    private fun memberImplementations(
+        target: CallableMemberDescriptor,
+        owner: ClassDescriptor?,
+    ): List<CallableMemberDescriptor> {
         val matches = if (owner != null && target.dispatchReceiverParameter != null && target.modality != Modality.FINAL) {
             val signatures = target.overriddenTreeAsSequence(true).map { it.original }.toSet()
             val scope = owner.unsubstitutedMemberScope
@@ -65,7 +81,7 @@ internal class ReceiverDispatch(
         } else {
             emptyList()
         }
-        matches.ifEmpty { listOf(target) }.flatMap { it.concreteImplementations() }.distinctBy { it.original }
+        return matches.ifEmpty { listOf(target) }.flatMap { it.concreteImplementations() }.distinctBy { it.original }
     }
 
     fun receivers(receiver: ReceiverValue?, use: KtElement): List<ReceiverCandidate> {
@@ -121,7 +137,9 @@ internal class ReceiverDispatch(
     ): List<ReceiverCandidate> {
         val extension = owner !is ClassDescriptor
         val body = use.parents.filterIsInstance<KtDeclaration>().filter { it in declarations }.firstOrNull { ancestor ->
-            ancestor.reachabilityDescriptor(context) == owner.original ||
+            val descriptor = ancestor.reachabilityDescriptor(context)
+            val property = (descriptor as? PropertyAccessorDescriptor)?.correspondingProperty
+            descriptor == owner.original || property?.original == owner.original ||
                 !extension && ancestor.classBodyOwner()?.reachabilityDescriptor(context) == owner.original
         }
         return when {
@@ -139,7 +157,7 @@ internal class ReceiverDispatch(
     }
 }
 
-private fun CallableMemberDescriptor.concreteImplementations(): List<CallableMemberDescriptor> = if (kind.isReal) {
+internal fun CallableMemberDescriptor.concreteImplementations(): List<CallableMemberDescriptor> = if (kind.isReal) {
     listOf(this).filter { modality != Modality.ABSTRACT }
 } else {
     overriddenDescriptors.flatMap { it.concreteImplementations() }

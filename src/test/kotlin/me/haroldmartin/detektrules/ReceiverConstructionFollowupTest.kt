@@ -644,6 +644,92 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `selects the delegate operation performed by a mutable property reference`() {
+        val getter = "operator fun Int.getValue(owner: Any?, prop: kotlin.reflect.KProperty<*>): Int"
+        val setter = "operator fun Int.setValue(owner: Any?, prop: kotlin.reflect.KProperty<*>, value: Int)"
+        val setup = "class Holder { var x by 1 }\nval ref = Holder()::x"
+        val publishesOnSet = "$getter = this\n$setter { $REFLECTIVE_CALL }\n$setup"
+        val publishesOnGet = "$getter { $REFLECTIVE_CALL; return this }\n$setter {}\n$setup"
+        reachability(
+            dormant = mapOf(
+                "explicit get" to "$publishesOnSet\nref.get() >= 0",
+                "invoke" to "$publishesOnSet\nref() >= 0",
+                "explicit set without get" to "$publishesOnGet\nref.set(2)\ntrue",
+                "getter only used in a dormant function" to
+                    "$publishesOnGet\nval reader = ref.getter\nfun unused() { reader() }\ntrue",
+            ),
+            active = mapOf(
+                "explicit set" to "$publishesOnSet\nref.set(2)\ntrue",
+                "read through the getter handle" to "$publishesOnGet\nval reader = ref.getter\nreader() >= 0",
+                "published mutable handle" to "$publishesOnSet\nPublished.retained = ref\ntrue",
+            ),
+        )
+    }
+
+    @Test
+    fun `dispatches default and delegated property accessors on the actual receiver`() {
+        val getter = "get() { $REFLECTIVE_CALL; return 0 }"
+        val default = "open class Base { open val x = 0 }\nclass Impl : Base() { override val x: Int $getter }"
+        val delegate = "operator fun Int.getValue(owner: Any?, prop: kotlin.reflect.KProperty<*>): Int { " +
+            "$REFLECTIVE_CALL; return this }"
+        val delegated = "$delegate\nabstract class Base { abstract val x: Int }\n" +
+            "class Impl : Base() { override val x by 1 }"
+        val inherited = "open class Base { val x: Int $getter }"
+        reachability(
+            dormant = mapOf(
+                "unread override of local default" to "$default\nImpl()\ntrue",
+                "unread delegate override" to "$delegated\nImpl()\ntrue",
+            ),
+            active = mapOf(
+                "read through local default descriptor" to "$default\nval b: Base = Impl()\nb.x >= 0",
+                "delegated override through base type" to "$delegated\nval b: Base = Impl()\nb.x >= 0",
+                "delegated override through bound base reference" to
+                    "$delegated\nval b: Base = Impl()\nval ref = b::x\nref.get() >= 0",
+                "inherited getter before interface" to "$inherited\nclass Impl : Base(), Contract\nImpl().x >= 0",
+                "inherited getter after interface" to "$inherited\nclass Impl : Contract, Base()\nImpl().x >= 0",
+            ),
+            fixture = Fixture(members = "interface Contract { val x: Int }"),
+        )
+    }
+
+    @Test
+    fun `uses the invoked accessor and the delegate owner for receiver escape`() {
+        val fire = "fun fire() { $REFLECTIVE_CALL }"
+        val inherited = "class Hook : Keeper() { $fire }"
+        reachability(
+            dormant = mapOf(
+                "write to default setter" to "$inherited\nHook().getterOnly = 1\ntrue",
+                "read of default getter" to "$inherited\nHook().setterOnly == 0",
+                "standard metadata" to "class Hook { $fire }\nHook().javaClass.simpleName.isNotEmpty()",
+            ),
+            active = mapOf(
+                "external setter" to "$inherited\nHook().setterOnly = 1\ntrue",
+                "external getter" to "$inherited\nHook().getterOnly == 0",
+                "implicit extension getter" to "class Hook { init { kept }; $fire }\nHook()\ntrue",
+                "external delegate receives owner" to
+                    "class Hook { val v by Delegate(); init { v }; $fire }\nHook()\ntrue",
+            ),
+            fixture = Fixture(
+                members = """
+                    open class Keeper {
+                        var setterOnly = 0
+                            set(value) { Published.retained = this; field = value }
+                        var getterOnly = 0
+                            get() { Published.retained = this; return field }
+                    }
+                    class Delegate {
+                        operator fun getValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>): Int {
+                            Published.retained = thisRef
+                            return 0
+                        }
+                    }
+                """.trimIndent(),
+                topLevel = "val Any.kept: Any get() { Published.retained = this; return this }",
+            ),
+        )
+    }
+
+    @Test
     fun `keeps a reflected class reachable when dormant carriers exhaust the budget`() {
         val uncalled = (1..70).joinToString("\n") { index -> "fun unused$index() {\n$REFLECTIVE_CALL\n}" }
         val code = constructionCode(

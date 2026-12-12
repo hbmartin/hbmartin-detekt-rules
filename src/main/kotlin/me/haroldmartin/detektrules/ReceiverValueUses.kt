@@ -39,6 +39,12 @@ import org.jetbrains.kotlin.types.KotlinType
 
 internal enum class ReceiverUse { READ, READ_CALLBACK, READ_RESULT, WRITE, RETAINED }
 
+internal data class PropertyReferenceUse(
+    val use: KtExpression?,
+    val kind: ReceiverUse,
+    val accessor: KtQualifiedExpression? = null,
+)
+
 @Suppress("TooManyFunctions")
 internal class ReceiverValueUses(private val bindingContext: BindingContext) {
     @Suppress("AvoidMutableCollections")
@@ -98,6 +104,25 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
 
     fun referenceUseSites(reference: KtExpression): Sequence<KtExpression?> =
         terminals(reference).filter { it == null || !it.isObservation() }
+
+    fun propertyReferenceUses(reference: KtCallableReferenceExpression): Sequence<PropertyReferenceUse> =
+        referenceUseSites(reference).flatMap { terminal ->
+            val accessor = (terminal?.parent as? KtQualifiedExpression)?.takeIf {
+                it.receiverExpression == terminal && it.selectorExpression !is KtCallExpression
+            }
+            val accessorKind = when (accessor?.selectorExpression.getResolvedCall(bindingContext).reflectiveMember()) {
+                "getter" -> ReceiverUse.READ
+                "setter" -> ReceiverUse.WRITE
+                else -> null
+            }
+            if (accessor != null && accessorKind != null) {
+                terminals(accessor).filter { it == null || !observesOnly(it) }
+                    .map { PropertyReferenceUse(it ?: accessor, accessorKind, accessor) }
+            } else {
+                val kind = if (terminal == null) ReceiverUse.RETAINED else use(terminal)
+                listOfNotNull(kind?.let { PropertyReferenceUse(terminal, it) }).asSequence()
+            }
+        }
 
     fun observesOnly(expression: KtExpression): Boolean = expression.wrappedValue().isObservation()
 
