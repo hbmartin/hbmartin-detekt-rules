@@ -24,6 +24,7 @@ import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtObjectLiteralExpression
 import org.jetbrains.kotlin.psi.KtPropertyAccessor
+import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtSecondaryConstructor
 import org.jetbrains.kotlin.psi.KtSuperExpression
@@ -98,6 +99,10 @@ internal class ReceiverDispatch(
 
     fun instance(type: ClassDescriptor, allocation: KtExpression?): ReceiverInstance =
         ReceiverInstance(type, allocation?.takeIf { it in allocations[type].orEmpty() })
+
+    // The escape of one instance. For an instance made outside the region it is the escape of its type.
+    fun escape(instance: ReceiverInstance): ReachabilityActivation? =
+        byDescriptor[instance.type.original]?.let { ReachabilityActivation(it, instance, isEscaped = true) }
 
     // The instances of a type that a body can receive: one per allocation in the region, and one made elsewhere.
     fun instances(type: ClassDescriptor): List<ReceiverInstance> =
@@ -183,10 +188,13 @@ internal class ReceiverDispatch(
         val selector = (origin as? KtQualifiedExpression)?.selectorExpression ?: origin
         val call = selector.getResolvedCall(context)
         val target = call?.resultingDescriptor
-        // K1 resolves `if`, `when`, `?:` and `!!` as calls, but their value is one of their branches. A cast keeps its
-        // own type, since the static type of its operand can be wider.
-        val branches = origin.takeUnless { it is KtBinaryExpressionWithTypeRHS }?.resultParts().orEmpty()
+        val cast = KtPsiUtil.safeDeparenthesize(origin) as? KtBinaryExpressionWithTypeRHS
+        // K1 resolves `if`, `when`, `?:` and `!!` as calls, but their value is one of their branches.
+        val branches = origin.resultParts()
         return when {
+            cast != null -> {
+                castReceivers(cast)
+            }
             branches.isNotEmpty() -> {
                 branches.flatMap(::receivers)
             }
@@ -210,6 +218,29 @@ internal class ReceiverDispatch(
                 possibleReceivers(bounds)
             }
         }.distinct()
+    }
+
+    // A cast passes on only the operand's instances of its own type, which can be narrower than the operand's type and
+    // than the type of a variable that holds the result. A local candidate has exactly its type, so the cast fails on
+    // any other. An operand of a wider external type can be any instance of the cast's type that external code has.
+    private fun castReceivers(cast: KtBinaryExpressionWithTypeRHS): List<ReceiverCandidate> {
+        val targets = context.getType(cast).receiverBounds()
+        return receivers(cast.left).flatMap { operand ->
+            val supertypes = operand.type.supertypes()
+            when {
+                targets.all { it in supertypes } -> {
+                    listOf(operand)
+                }
+                operand.type in byDescriptor -> {
+                    emptyList()
+                }
+                else -> {
+                    exposedReceivers(targets).filter { operand.type in it.type.supertypes() }.map { receiver ->
+                        receiver.copy(prerequisites = (receiver.prerequisites + operand.prerequisites).distinct())
+                    }
+                }
+            }
+        }
     }
 
     private fun resultReceivers(
@@ -278,6 +309,14 @@ internal class ReceiverDispatch(
     fun declaredReceivers(parameter: ReceiverParameterDescriptor?): List<ReceiverCandidate> =
         possibleReceivers(parameter?.type.receiverBounds())
 
+    // The instances that external code can hand back: a value of an external type, or a local instance that has
+    // already escaped to it.
+    private fun exposedReceivers(bounds: List<ClassDescriptor>): List<ReceiverCandidate> =
+        possibleReceivers(bounds).map { candidate ->
+            val escape = escape(ReceiverInstance(candidate.type))
+            escape?.let { ReceiverCandidate(candidate.instance, listOf(it)) } ?: candidate
+        }
+
     private fun possibleReceivers(bounds: List<ClassDescriptor>): List<ReceiverCandidate> {
         val first = bounds.firstOrNull() ?: return emptyList()
         val remaining = bounds.drop(1)
@@ -291,6 +330,9 @@ internal class ReceiverDispatch(
         }
     }
 }
+
+private fun ClassDescriptor.supertypes(): Set<ClassDescriptor> =
+    getAllSuperClassifiers().filterIsInstance<ClassDescriptor>().map { it.original }.toSet()
 
 private fun staticReceivers(bounds: List<ClassDescriptor>): List<ReceiverCandidate> =
     bounds.map { ReceiverCandidate(it) }

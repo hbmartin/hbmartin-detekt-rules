@@ -711,9 +711,8 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private fun escapedActivation(owner: ClassDescriptor): ReachabilityActivation? =
             escapedActivation(ReceiverInstance(owner.original))
 
-        // The escape of one instance. For an instance made outside the region it is the escape of its type.
         private fun escapedActivation(instance: ReceiverInstance): ReachabilityActivation? =
-            byDescriptor[instance.type.original]?.let { ReachabilityActivation(it, instance, isEscaped = true) }
+            receiverDispatch.escape(instance)
 
         // The type's escape exposes unbound handles and delegates. The instance's escape exposes the values its members
         // return, so a `return this` stays bound to the instance that escaped.

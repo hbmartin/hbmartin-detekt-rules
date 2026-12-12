@@ -1673,6 +1673,33 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `passes on only the operand instances that a cast accepts`() {
+        val types = "class A : Target { override fun go() {} }\nclass B : Target { override fun go() { $REFLECTIVE_CALL } }"
+        reachability(
+            dormant = mapOf(
+                "upcast keeps the operand's instance" to "$types\nval a = A() as Target\nB()\na.go()\ntrue",
+                "declared type wider than the cast" to "$types\nval a: Target = identity(A()) as A\nB()\na.go()\ntrue",
+            ),
+            active = mapOf(
+                "upcast of the reporting type" to "$types\nval a = B() as Target\na.go()\ntrue",
+                "narrowing cast to the reporting type" to "$types\nval a: Target = identity(B()) as B\na.go()\ntrue",
+            ),
+            fixture = Fixture(topLevel = "interface Target { fun go() }\nfun identity(x: Any): Any = x"),
+        )
+        val candidate = """
+            open class Base { open fun go() {} }
+            class Selected : Base()
+            class Sibling : Base() { override fun go() { $REFLECTIVE_CALL } }
+            val flag = handle.parameters.isEmpty()
+            val candidate: Base = if (flag) Selected() else Sibling()
+        """.trimIndent()
+        reachability(
+            dormant = mapOf("failed safe cast" to "$candidate\nval selected = candidate as? Selected\nselected?.go()\ntrue"),
+            active = mapOf("successful safe cast" to "$candidate\nval sibling = candidate as? Sibling\nsibling?.go()\ntrue"),
+        )
+    }
+
+    @Test
     fun `does not run a private delegated setter of an escaped owner`() {
         val operators = """
             operator fun Int.getValue(owner: Any?, prop: kotlin.reflect.KProperty<*>): Int = this
