@@ -1350,6 +1350,56 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `bounds outer receiver resolution for dormant inner allocations`() {
+        val allocations = List(16) { "Inner()" }.joinToString("\n")
+        val code = constructionCode(
+            """
+                class Local { init { publish() } }
+                Local::class.constructors.count { handle ->
+                    open class Outer {
+                        open fun go() {}
+                        inner class Inner {
+                            private fun dormant() {
+                                $allocations
+                            }
+                            fun invokeOuter() { go() }
+                        }
+                    }
+                    class Other : Outer() { override fun go() { $REFLECTIVE_CALL } }
+                    Other()
+                    Outer().Inner().invokeOuter()
+                    true
+                }
+            """.trimIndent(),
+            members = "",
+        )
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
+        assertTimeoutPreemptively(Duration.ofSeconds(5)) { rule.visitFile(file, context) }
+        rule.findings.mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
+            listOf("beforePublication")
+    }
+
+    @Test
+    fun `passes the outer receiver into inner allocations made by a live inner member`() {
+        val types = """
+            open class Outer {
+                open fun go() {}
+                inner class Inner {
+                    fun invokeOuter() { go() }
+                    fun buildAndInvoke() { Inner().invokeOuter() }
+                }
+            }
+            class Other : Outer() { override fun go() { $REFLECTIVE_CALL } }
+        """.trimIndent()
+        reachability(
+            dormant = mapOf("unrelated outer" to "$types\nOther()\nOuter().Inner().buildAndInvoke()\ntrue"),
+            active = mapOf("actual outer" to "$types\nOther().Inner().buildAndInvoke()\ntrue"),
+        )
+    }
+
+    @Test
     fun `dispatches on instances forwarded through branches and scope results`() {
         val types = "open class Base { open fun go() {} }\nclass Impl : Base() { override fun go() { $REFLECTIVE_CALL } }"
         val flag = "val flag = handle.parameters.isEmpty()"

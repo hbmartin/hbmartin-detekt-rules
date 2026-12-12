@@ -388,7 +388,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
             val target = call.resultingDescriptor
             val dispatch = call.dispatchReceiver
             return if (target is ClassConstructorDescriptor) {
-                constructionEvidence(target, site)
+                constructionEvidence(target, site, receiverDispatch.receivers(dispatch, site.use))
             } else {
                 callableEvidence(
                     target = target,
@@ -455,7 +455,11 @@ internal class ReceiverReachability(private val context: BindingContext, private
             }
         }
 
-        private fun constructionEvidence(constructor: ClassConstructorDescriptor, site: CallSite): List<UseSite> {
+        private fun constructionEvidence(
+            constructor: ClassConstructorDescriptor,
+            site: CallSite,
+            outers: List<ReceiverCandidate> = emptyList(),
+        ): List<UseSite> {
             val owner = constructor.constructedClass.original
             val use = site.use
             val isDelegation = use is KtSuperTypeCallEntry || use is KtConstructorDelegationCall
@@ -474,7 +478,11 @@ internal class ReceiverReachability(private val context: BindingContext, private
                 direct + if (isDelegation) {
                     if (byDescriptor[owner] == null) templateEvidence(owner, receiver.instance, bound) else emptyList()
                 } else {
-                    ownerValues.valueEvidence(receiver.instance, bound)
+                    val outerBindings = outers.map { outer ->
+                        val needs = bound.prerequisites + guards(use) + guards(site.source) + outer.prerequisites
+                        UseSite(InnerOuter(receiver.instance, outer.instance), needs.toSet())
+                    }
+                    outerBindings + ownerValues.valueEvidence(receiver.instance, bound)
                 }
             }
         }

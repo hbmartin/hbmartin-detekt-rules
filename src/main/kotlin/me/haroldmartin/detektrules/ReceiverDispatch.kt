@@ -51,6 +51,8 @@ internal interface ReachabilityFact
 
 internal data class ReceiverInstance(val type: ClassDescriptor, val allocation: KtExpression? = null)
 
+internal data class InnerOuter(val inner: ReceiverInstance, val outer: ReceiverInstance) : ReachabilityFact
+
 // A body can execute with several different receivers. An edge using one receiver must be enabled by that
 // invocation, even when another invocation has already made the declaration reachable.
 internal data class ReachabilityActivation(
@@ -62,11 +64,11 @@ internal data class ReachabilityActivation(
 
 internal data class ReceiverCandidate(
     val instance: ReceiverInstance,
-    val prerequisites: List<ReachabilityActivation> = emptyList(),
+    val prerequisites: List<ReachabilityFact> = emptyList(),
 ) {
     val type: ClassDescriptor get() = instance.type
 
-    constructor(type: ClassDescriptor, prerequisites: List<ReachabilityActivation> = emptyList()) :
+    constructor(type: ClassDescriptor, prerequisites: List<ReachabilityFact> = emptyList()) :
         this(ReceiverInstance(type), prerequisites)
 }
 
@@ -85,12 +87,17 @@ internal class ReceiverDispatch(
     private val implementations =
         mutableMapOf<Pair<CallableMemberDescriptor, ClassDescriptor?>, List<CallableMemberDescriptor>>()
     private val receiversByExpression = mutableMapOf<KtExpression, List<ReceiverCandidate>>()
-    private val outersByAllocation = mutableMapOf<KtExpression, List<ReceiverCandidate>>()
+    private val allocationsWithOuter = mutableSetOf<KtExpression>()
     private val allocations = elements.mapNotNull { element ->
         when (element) {
             is KtCallExpression -> {
-                val constructor = element.getResolvedCall(context)?.resultingDescriptor as? ClassConstructorDescriptor
-                constructor?.run { constructedClass.original to element.callValue() }
+                val call = element.getResolvedCall(context)
+                val constructor = call?.resultingDescriptor as? ClassConstructorDescriptor
+                constructor?.let {
+                    val allocation = element.callValue()
+                    if (call.dispatchReceiver != null) allocationsWithOuter.add(allocation)
+                    it.constructedClass.original to allocation
+                }
             }
             is KtObjectLiteralExpression -> {
                 val owner = element.objectDeclaration.reachabilityDescriptor(context) as? ClassDescriptor
@@ -341,7 +348,7 @@ internal class ReceiverDispatch(
     ): List<ReceiverCandidate> {
         val inner = (owner as? ClassDescriptor)?.let { use.innerClassOf(it) }
         val unbound = enclosingReceivers(owner, use, bounds)
-        return if (inner == null) unbound else outerReceivers(inner, use, unbound)
+        return if (inner == null) unbound else outerReceivers(inner, use, bounds, unbound)
     }
 
     // An outer receiver used inside an inner class is the instance that built the receiving inner instance. An inner
@@ -349,25 +356,23 @@ internal class ReceiverDispatch(
     private fun outerReceivers(
         inner: ClassDescriptor,
         use: KtElement,
+        bounds: List<ClassDescriptor>,
         unbound: List<ReceiverCandidate>,
-    ): List<ReceiverCandidate> = contextualReceivers(inner, use).flatMap { receiver ->
-        val outers = receiver.instance.allocation?.let(::builtWith) ?: unbound
-        outers.map { outer ->
-            ReceiverCandidate(outer.instance, (receiver.prerequisites + outer.prerequisites).distinct())
+    ): List<ReceiverCandidate> {
+        val outers = possibleReceivers(bounds).flatMap { instances(it.type) }
+        // The construction site establishes each association. A use only requires the association, so nested
+        // constructions can share it without expanding all the paths that establish it.
+        return contextualReceivers(inner, use).flatMap { receiver ->
+            if (receiver.instance.allocation in allocationsWithOuter) {
+                outers.map { outer ->
+                    ReceiverCandidate(outer, receiver.prerequisites + InnerOuter(receiver.instance, outer))
+                }
+            } else {
+                unbound.map { outer ->
+                    ReceiverCandidate(outer.instance, (receiver.prerequisites + outer.prerequisites).distinct())
+                }
+            }
         }
-    }
-
-    // The outer receivers that the construction of an inner instance supplies, or null if it did not resolve.
-    private fun builtWith(allocation: KtExpression): List<ReceiverCandidate>? {
-        val call = ((allocation as? KtQualifiedExpression)?.selectorExpression ?: allocation) as? KtCallExpression
-        val outer = call?.getResolvedCall(context)?.dispatchReceiver ?: return null
-        val known = outersByAllocation[allocation]
-        // An inner instance built inside its own class comes back to this allocation while resolving its outer
-        // receiver. It finds no outer receiver there.
-        outersByAllocation[allocation] = known.orEmpty()
-        val outers = known ?: receivers(outer, call)
-        outersByAllocation[allocation] = outers
-        return outers
     }
 
     // The inner class through which a use inside it reaches this outer class, when it is declared directly in it.
