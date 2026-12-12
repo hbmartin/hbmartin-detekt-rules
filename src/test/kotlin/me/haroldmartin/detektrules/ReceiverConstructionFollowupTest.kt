@@ -1499,6 +1499,107 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         )
     }
 
+    @Test
+    fun `follows values that members of an escaped owner return`() {
+        val made = "object : Target { override fun go() { $REFLECTIVE_CALL } }"
+        val escape = "Published.retained = Holder()\ntrue"
+        reachability(
+            dormant = mapOf(
+                "owner kept local" to "class Holder {\nfun make(): Target = $made\n}\nHolder()\ntrue",
+                "private member never called" to "class Holder {\nprivate fun make(): Target = $made\n}\n$escape",
+            ),
+            active = mapOf(
+                "function result" to "class Holder {\nfun make(): Target = $made\n}\n$escape",
+                "getter result" to "class Holder {\nval made: Target get() = $made\n}\n$escape",
+                "result of a private helper" to
+                    "class Holder {\nfun make(): Target = build()\nprivate fun build(): Target = $made\n}\n$escape",
+            ),
+            fixture = Fixture(topLevel = "interface Target { fun go() }"),
+        )
+    }
+
+    @Test
+    fun `follows values returned to untracked callers`() {
+        val made = "object : Target { override fun go() { $REFLECTIVE_CALL } }"
+        val factory = """
+            interface Target { fun go() }
+            object Fixed : Target { override fun go() {} }
+            abstract class Factory {
+                abstract fun create(): Target
+                init { Published.retained = create() }
+            }
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "template returns an external value" to
+                    "class Impl : Factory() {\noverride fun create(): Target = Fixed\nfun other(): Target = $made\n}\n" +
+                    "Impl()\ntrue",
+                "anonymous function never called" to "val f = fun(): Target = $made\ntrue",
+            ),
+            active = mapOf(
+                "template returns a local object" to "class Impl : Factory() {\noverride fun create(): Target = $made\n}\nImpl()\ntrue",
+                "anonymous function result" to "val f = fun(): Target = $made\nPublished.retained = f()\ntrue",
+            ),
+            fixture = Fixture(topLevel = factory),
+        )
+        val holder = "class Holder {\nfun make(): Target = $made\n}\nHolder()"
+        reachability(
+            dormant = mapOf("member never referenced" to "$holder\ntrue"),
+            active = mapOf("unresolved call of a member" to "$holder\nmake()\ntrue"),
+            fixture = Fixture(topLevel = "interface Target { fun go() }", compiles = false),
+        )
+    }
+
+    @Test
+    fun `dispatches member results in lambdas with receivers and unresolved bodies`() {
+        val impl = "class Impl : Target { override fun go() { $REFLECTIVE_CALL } }"
+        val hook = "$impl\nclass Hook {\nfun make(): Target = Impl()\n}\nfun Hook.runOn(block: Hook.() -> Unit) = block()\n" +
+            "val h = Hook()\nh.make()"
+        reachability(
+            dormant = mapOf("result never dispatched" to "$hook\nh.runOn { make() }\ntrue"),
+            active = mapOf("lambda with receiver" to "$hook\nh.runOn { make().go() }\ntrue"),
+            fixture = Fixture(topLevel = "interface Target { fun go() }"),
+        )
+        val relay = "$impl\nclass Hook {\nfun make(): Target = Impl()\nfun relay() { make().go() }\n}\nHook().make()"
+        reachability(
+            dormant = mapOf("body never referenced" to "$relay\ntrue"),
+            active = mapOf("body run by an unresolved call" to "$relay\nrelay()\ntrue"),
+            fixture = Fixture(topLevel = "interface Target { fun go() }", compiles = false),
+        )
+    }
+
+    @Test
+    fun `keeps a cast's type when dispatching on it`() {
+        val hook = "class Hook\nfun Hook.helper() {\n$REFLECTIVE_CALL\n}\nfun Hook.go() {\nhelper()\n}"
+        reachability(
+            dormant = mapOf("cast never dispatched" to "$hook\nval h = identity(Hook()) as Hook\nh.hashCode()\ntrue"),
+            active = mapOf(
+                "cast" to "$hook\nval h = identity(Hook()) as Hook\nh.go()\ntrue",
+                "safe cast" to "$hook\nval h = identity(Hook()) as? Hook\nh?.go()\ntrue",
+                "parenthesized cast" to "$hook\n(identity(Hook()) as Hook).go()\ntrue",
+            ),
+            fixture = Fixture(topLevel = "fun identity(x: Any): Any = x"),
+        )
+    }
+
+    @Test
+    fun `does not run a private delegated setter of an escaped owner`() {
+        val operators = """
+            operator fun Int.getValue(owner: Any?, prop: kotlin.reflect.KProperty<*>): Int = this
+            operator fun Int.setValue(owner: Any?, prop: kotlin.reflect.KProperty<*>, value: Int) {
+                $REFLECTIVE_CALL
+            }
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "private setter" to "$operators\nclass Holder {\nvar v by 1\nprivate set\n}\nPublished.retained = Holder()\ntrue",
+            ),
+            active = mapOf(
+                "public setter" to "$operators\nclass Holder {\nvar v by 1\n}\nPublished.retained = Holder()\ntrue",
+            ),
+        )
+    }
+
     private fun registries(snippets: Map<String, String>, members: (String) -> String = { "" }): String =
         snippets.entries.joinToString("\n") { (name, snippet) -> registry(name, snippet.trimIndent(), members(name)) }
 

@@ -5,6 +5,7 @@ import org.jetbrains.kotlin.descriptors.CallableMemberDescriptor
 import org.jetbrains.kotlin.descriptors.ClassConstructorDescriptor
 import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
+import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.FunctionDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyAccessorDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
@@ -131,12 +132,14 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private val reflection = ReflectiveConstruction(context, uses)
         private val reachable = mutableMapOf<Set<KtElement>, Set<KtElement>>()
         private val escapingMembers = mutableMapOf<ClassDescriptor, List<KtDeclaration>>()
+        private val escapedCalls = mutableMapOf<KtElement, List<CallResult>>()
         private val ownerValues = OwnerValues(
             declarations = declarations,
             byDescriptor = byDescriptor,
             receiverDispatch = receiverDispatch,
             guards = ::guards,
             escapeEvidence = ::ownerEscapeEvidence,
+            escapedCallers = ::escapedCallers,
         )
         private val delegatedMembers = elements.filterIsInstance<KtProperty>().filter { property ->
             property.hasDelegate() && property.classBodyOwner()?.isLocalOwner() == true &&
@@ -665,7 +668,15 @@ internal class ReceiverReachability(private val context: BindingContext, private
                     null
                 }
             }
-            return name?.let(byName::get).orEmpty().filter { it.isVisibleFrom(element) }.map { siteFor(it, element) }
+            val visible = name?.let(byName::get).orEmpty().filter { it.isVisibleFrom(element) }
+            return visible.flatMap { declaration ->
+                val function = (declaration as? KtNamedFunction)?.descriptor() as? FunctionDescriptor
+                if (function == null) {
+                    listOf(siteFor(declaration, element))
+                } else {
+                    declaredEvidence(function, CallSite(element))
+                }
+            }
         }
 
         // A missing convention can still bind to a locally visible operator when analysis is incomplete.
@@ -673,31 +684,50 @@ internal class ReceiverReachability(private val context: BindingContext, private
             names.flatMap { name -> byName[name.asString()].orEmpty() }.flatMap { declaration ->
                 val function = declaration.descriptor() as? FunctionDescriptor
                 if (function?.isOperator == true && declaration.isVisibleFrom(site.use)) {
-                    // The operand did not resolve, so the operator may run on any instance its declaration accepts.
-                    callableEvidence(
-                        target = function,
-                        dispatch = receiverDispatch.declaredReceivers(function.dispatchReceiverParameter),
-                        extension = receiverDispatch.declaredReceivers(function.extensionReceiverParameter),
-                        site = site,
-                    )
+                    declaredEvidence(function, site)
                 } else {
                     emptyList()
                 }
             }
+
+        // A call that did not resolve may run a candidate on any instance its declaration accepts. Its result is not
+        // followed, so a value the candidate returns escapes there.
+        private fun declaredEvidence(function: FunctionDescriptor, site: CallSite): List<UseSite> = callableEvidence(
+            target = function,
+            dispatch = receiverDispatch.declaredReceivers(function.dispatchReceiverParameter),
+            extension = receiverDispatch.declaredReceivers(function.extensionReceiverParameter),
+            site = site,
+        )
 
         private fun KtDeclaration.isVisibleFrom(element: KtElement): Boolean =
             classBodyOwner() != null || parent.isAncestor(element, strict = false)
 
         // An instance that is not visible here may go anywhere, so it escapes where it is made.
         private fun escapedActivation(owner: ClassDescriptor): ReachabilityActivation? =
-            byDescriptor[owner.original]?.let {
-                ReachabilityActivation(it, ReceiverInstance(owner.original), isEscaped = true)
-            }
+            escapedActivation(ReceiverInstance(owner.original))
 
+        // The escape of one instance. For an instance made outside the region it is the escape of its type.
+        private fun escapedActivation(instance: ReceiverInstance): ReachabilityActivation? =
+            byDescriptor[instance.type.original]?.let { ReachabilityActivation(it, instance, isEscaped = true) }
+
+        // The type's escape exposes unbound handles and delegates. The instance's escape exposes the values its members
+        // return, so a `return this` stays bound to the instance that escaped.
         private fun ownerEscapeEvidence(owner: ReceiverInstance, site: CallSite): List<UseSite> {
             val exposure = escapedActivation(owner.type) ?: return emptyList()
-            val evidence = UseSite(exposure, (guards(site.use) + guards(site.source) + site.prerequisites).toSet())
-            return ownerMembers(owner.type).flatMap { execute(it, site, dispatch = owner) } + evidence
+            val needs = (guards(site.use) + guards(site.source) + site.prerequisites).toSet()
+            val escapes = listOfNotNull(exposure, escapedActivation(owner)).distinct().map { UseSite(it, needs) }
+            return ownerMembers(owner.type).flatMap { execute(it, site, dispatch = owner) } + escapes
+        }
+
+        // Code that receives an escaped instance can call the members it exposes and keep what they return.
+        private fun escapedCallers(body: KtElement): List<CallResult> = escapedCalls.getOrPut(body) {
+            byDescriptor.keys.filterIsInstance<ClassDescriptor>().filter { body in ownerMembers(it) }
+                .flatMap(receiverDispatch::instances)
+                .mapNotNull { instance ->
+                    escapedActivation(instance)?.let { escape ->
+                        CallResult(ReceiverCandidate(instance), null, CallSite(body, prerequisites = listOf(escape)))
+                    }
+                }
         }
 
         // A delegated member property has no accessor declaration, but code that receives an escaped owner can still
@@ -710,7 +740,10 @@ internal class ReceiverReachability(private val context: BindingContext, private
                         receiverDispatch.implementations(selected, owner).any { it.original == selected.original }
                     }
                     val site = CallSite(property, prerequisites = listOf(exposure))
-                    listOfNotNull(descriptor?.getter, descriptor?.setter).flatMap { escapedDelegateEvidence(it, site) }
+                    // Code outside the owner cannot call a private setter.
+                    listOfNotNull(descriptor?.getter, descriptor?.setter)
+                        .filterNot { DescriptorVisibilities.isPrivate(it.visibility) }
+                        .flatMap { escapedDelegateEvidence(it, site) }
                 }
             }
 
@@ -773,6 +806,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private val receiverDispatch: ReceiverDispatch,
         private val guards: (KtElement) -> List<ReachabilityActivation>,
         private val escapeEvidence: (ReceiverInstance, CallSite) -> List<UseSite>,
+        private val escapedCallers: (KtElement) -> List<CallResult>,
     ) {
         private val callResults = mutableMapOf<KtElement, MutableSet<CallResult>>()
         private val fieldReads = mutableMapOf<PropertyDescriptor, MutableSet<FieldRead>>()
@@ -874,7 +908,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private fun forwardOwnerValue(value: OwnerValue): List<UseSite> {
             val owner = value.owner
             val inputs = when (val slot = value.slot) {
-                is OwnerSlot.Return -> callResults[slot.body].orEmpty().filter { call ->
+                is OwnerSlot.Return -> (callResults[slot.body].orEmpty() + escapedCallers(slot.body)).filter { call ->
                     slot.bindings.all { binding ->
                         val receiver = if (binding.isExtension) call.extension else call.dispatch
                         receiver?.instance == binding.receiver
