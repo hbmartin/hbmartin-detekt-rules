@@ -474,6 +474,29 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         reachability(
             dormant = mapOf(
                 "base member never called" to "open class Base { open fun go() {} }\n$impl\nImpl()\ntrue",
+                "call on another instance" to "open class Base { open fun go() {} }\n$impl\nImpl()\nBase().go()\ntrue",
+                "nonvirtual super call" to """
+                    open class Base { open fun go() {} }
+                    class Impl : Base() {
+                        init { super.go() }
+                        override fun go() { $REFLECTIVE_CALL }
+                    }
+                    Impl()
+                    true
+                """.trimIndent(),
+                "Any method never called" to """
+                    class Impl {
+                        override fun toString(): String { $REFLECTIVE_CALL; return "" }
+                    }
+                    Impl()
+                    true
+                """.trimIndent(),
+                "shadowed base body" to """
+                    open class Base { open fun go() { $REFLECTIVE_CALL } }
+                    class Impl : Base() { override fun go() {} }
+                    Published.retained = Impl()
+                    true
+                """.trimIndent(),
             ),
             active = mapOf(
                 "call through a local supertype" to
@@ -495,6 +518,23 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `resolves inherited implementations independent of supertype order`() {
+        val base = "open class Base { fun go() {}; fun dormant() { $REFLECTIVE_CALL } }"
+        val active = "open class Base { fun go() { $REFLECTIVE_CALL } }"
+        reachability(
+            dormant = mapOf(
+                "class first" to "$base\nclass Impl : Base(), Contract\nImpl().go()\ntrue",
+                "interface first" to "$base\nclass Impl : Contract, Base()\nImpl().go()\ntrue",
+            ),
+            active = mapOf(
+                "class first" to "$active\nclass Impl : Base(), Contract\nImpl().go()\ntrue",
+                "interface first" to "$active\nclass Impl : Contract, Base()\nImpl().go()\ntrue",
+            ),
+            fixture = Fixture(members = "interface Contract { fun go() }"),
+        )
+    }
+
+    @Test
     fun `treats an owner that publishes itself as escaping`() {
         val fire = "fun fire() { $REFLECTIVE_CALL }"
         val inner = "inner class Inner { init { $REFLECTIVE_CALL } }"
@@ -502,6 +542,14 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             dormant = mapOf(
                 "owner never escapes" to "class Hook {\n$fire\n}\nHook()\ntrue",
                 "self-returning member never called" to "class Outer {\n$inner\nfun self(): Outer = this\n}\nOuter()\ntrue",
+                "discarded self-return" to "class Hook { $fire; fun self() = this }\nHook().self()\ntrue",
+                "self only stored on owner" to "class Hook { $fire; val self = this }\nHook()\ntrue",
+                "passive inherited call" to """
+                    open class Base { fun retain() {} }
+                    class Impl : Base() { $fire }
+                    Impl().retain()
+                    true
+                """.trimIndent(),
             ),
             active = mapOf(
                 "owner publishes itself from init" to
@@ -512,6 +560,12 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
                     "class Outer {\n$inner\nfun self(): Outer = this\n}\nPublished.retained = Outer().self()\ntrue",
                 "implicit receiver passed to a scope function" to
                     "class Hook {\ninit { also { Published.retained = it } }\n$fire\n}\nHook()\ntrue",
+                "inherited method publishes the concrete instance" to """
+                    open class Base { fun retain() { Published.retained = this } }
+                    class Impl : Base() { $fire }
+                    Impl().retain()
+                    true
+                """.trimIndent(),
             ),
         )
     }
@@ -543,14 +597,18 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             dormant = mapOf(
                 "read of the owner's own property" to "$outer\nOuter().size > 0",
                 "extension property on another value" to "$outer\nOuter()\n1.kept.hashCode() >= 0",
-                "bound reference never invoked on a kept owner" to
-                    "class Kept : Keeper() {\n$inner\n}\nval held = Kept()\ntrue",
+                "bound reference never invoked" to
+                    "class Kept : Keeper() {\n$inner\n}\nval held = Kept()::keep\ntrue",
+                "bound reference name only" to
+                    "class Kept : Keeper() {\n$inner\n}\nval held = Kept()::keep\nheld.name.isNotEmpty()",
             ),
             active = mapOf(
                 "extension property keeps the owner" to "$outer\nOuter().kept.hashCode() >= 0",
                 "extension property read as a statement" to "$outer\nOuter().kept\ntrue",
                 "bound reference to a non-local member" to
                     "class Kept : Keeper() {\n$inner\n}\nval kept = Kept()::keep\nkept()\ntrue",
+                "bound reference published" to
+                    "class Kept : Keeper() {\n$inner\n}\nPublished.retained = Kept()::keep\ntrue",
             ),
             fixture = fixture,
         )
