@@ -12,6 +12,7 @@ import org.jetbrains.kotlin.descriptors.FunctionDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyAccessorDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.PropertyGetterDescriptor
+import org.jetbrains.kotlin.descriptors.ReceiverParameterDescriptor
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.psi.KtAnonymousInitializer
@@ -76,7 +77,8 @@ internal class ReceiverReachability(private val context: BindingContext, private
     }
 
     // The receiver catalog is part of the graph: changing it also changes the cached resolution of `this` and
-    // the downstream edges. Seed all compatible bodies with each discovered type before rebuilding the graph.
+    // the downstream edges. Seed all compatible bodies with each discovered type that fits their receiver parameter
+    // before rebuilding the graph.
     private tailrec fun buildRegion(root: KtElement, callerTypes: Set<ClassDescriptor> = emptySet()): Region {
         val region = Region(root, callerTypes)
         if (callerTypes.containsAll(region.additionalExtensionTypes)) return region
@@ -1170,13 +1172,10 @@ internal class ReceiverReachability(private val context: BindingContext, private
             val parameter = extensionParameters[body]
             return when {
                 instance != null && !ErrorUtils.isError(instance.type) -> {
-                    val type = instance.type
-                    if (parameter != null && type !in byDescriptor &&
-                        !receiverDispatch.expectsExtensionReceiver(parameter, type)
-                    ) {
-                        additionalExtensionTypes.add(type)
-                    }
-                    listOf(ReachabilityActivation(body, instance, isExtension = true))
+                    listOfNotNull(
+                        ReachabilityActivation(body, instance, isExtension = true),
+                        parameter?.let { unknownCallerType(body, it, instance.type) },
+                    )
                 }
                 parameter == null -> {
                     emptyList()
@@ -1190,6 +1189,20 @@ internal class ReceiverReachability(private val context: BindingContext, private
                     }
                 }
             }
+        }
+
+        // A caller's type that fits the parameter but has no candidate in the body becomes one when the region is
+        // rebuilt. A type that does not fit, such as the static type of a value smart cast at the call, never can:
+        // the body then runs on a non-null value of a type it does not know.
+        private fun unknownCallerType(
+            body: KtElement,
+            parameter: ReceiverParameterDescriptor,
+            type: ClassDescriptor,
+        ): ExtensionReceiverValue? {
+            if (receiverDispatch.expectsExtensionReceiver(parameter, type)) return null
+            val isFitting = receiverDispatch.fitsExtensionReceiver(parameter, type)
+            if (isFitting && type !in byDescriptor) additionalExtensionTypes.add(type)
+            return ExtensionReceiverValue(body, isNull = false).takeUnless { isFitting }
         }
 
         private fun guards(element: KtElement): List<ReachabilityFact> = prerequisites.getOrPut(element) {
