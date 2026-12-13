@@ -1899,6 +1899,46 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         )
     }
 
+    @Test
+    fun `an inherited val does not expose an override var setter`() {
+        val operators = """
+            operator fun Int.getValue(owner: Any?, prop: kotlin.reflect.KProperty<*>): Int = this
+            operator fun Int.setValue(owner: Any?, prop: kotlin.reflect.KProperty<*>, value: Int) {
+                $REFLECTIVE_CALL
+            }
+        """.trimIndent()
+        val custom = """
+            class Hook : Parent() {
+                final override var value: Int = 0
+                    protected set(v) { $REFLECTIVE_CALL; field = v }
+            }
+        """.trimIndent()
+        val delegated = "$operators\nclass Hook : Parent() { final override var value: Int by 1\nprotected set\n}"
+        val exposed = "Published.retained = Hook()\ntrue"
+        reachability(
+            dormant = mapOf(
+                "custom protected setter" to "$custom\n$exposed",
+                "delegated protected setter" to "$delegated\n$exposed",
+            ),
+            active = emptyMap(),
+            fixture = Fixture(topLevel = "open class Parent { open val value: Int = 0 }"),
+        )
+        reachability(
+            dormant = emptyMap(),
+            active = mapOf(
+                "custom setter overrides a writable property" to "$custom\nHook().update()\ntrue",
+                "delegate setter overrides a writable property" to "$delegated\nHook().update()\ntrue",
+            ),
+            fixture = Fixture(topLevel = """
+                open class Parent {
+                    open var value: Int = 0
+                        protected set
+                    fun update() { value = 1 }
+                }
+            """.trimIndent()),
+        )
+    }
+
     private fun registries(snippets: Map<String, String>, members: (String) -> String = { "" }): String =
         snippets.entries.joinToString("\n") { (name, snippet) -> registry(name, snippet.trimIndent(), members(name)) }
 

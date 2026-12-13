@@ -939,13 +939,15 @@ internal class ReceiverReachability(private val context: BindingContext, private
         }
 
         private fun CallableMemberDescriptor.isCallableFromOutside(): Boolean {
-            val member = (this as? PropertyAccessorDescriptor)?.correspondingProperty ?: this
             return when {
                 DescriptorVisibilities.isPrivate(visibility) -> {
                     false
                 }
                 visibility.normalize() == DescriptorVisibilities.PROTECTED -> {
-                    member.overriddenTreeAsSequence(true).any { !it.isInRegion() }
+                    overriddenTreeAsSequence(true).any { ancestor ->
+                        val declaration = (ancestor as? PropertyAccessorDescriptor)?.correspondingProperty ?: ancestor
+                        ancestor.kind.isReal && !declaration.isInRegion()
+                    }
                 }
                 else -> {
                     true
