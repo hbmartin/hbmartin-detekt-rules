@@ -2096,6 +2096,27 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         )
     }
 
+    @Test
+    fun `preserves the Java ancestry of mapped cast operands`() {
+        reachability(
+            dormant = mapOf(
+                "unrelated interface" to
+                    "(java.lang.String(\"x\") as? Runnable)?.let { $REFLECTIVE_CALL }\ntrue",
+            ),
+            active = mapOf(
+                "serializable" to
+                    "(java.lang.String(\"x\") as? java.io.Serializable)?.let { $REFLECTIVE_CALL }\ntrue",
+                "constable" to
+                    "(java.lang.String(\"x\") as? java.lang.constant.Constable)?.let { $REFLECTIVE_CALL }\ntrue",
+                "reference array" to """
+                    val values = arrayOf(java.lang.String("x"))
+                    (values as? Array<java.io.Serializable>)?.let { $REFLECTIVE_CALL }
+                    true
+                """.trimIndent(),
+            ),
+        )
+    }
+
     // A result that derives from the receiver of a scope call already needs the path that produced the receiver.
     @Test
     fun `resolves chained scope results within the file visit budget`() {

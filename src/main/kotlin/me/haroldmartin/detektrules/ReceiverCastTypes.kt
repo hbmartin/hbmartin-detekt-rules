@@ -153,7 +153,8 @@ private object ReceiverRuntimeTypes {
     private fun componentSubtype(actual: KotlinType, expected: KotlinType): Boolean {
         val expectedClass = expected.runtimeClass()
         val actualClass = actual.runtimeClass()
-        return expectedClass != null && actualClass != null && expectedClass in actualClass.getAllSuperClassifiers()
+        return expectedClass != null && actualClass != null &&
+            expectedClass.runtimeEquivalent() in actualClass.castSupertypes()
     }
 
     fun arrayComponentsDisjoint(sources: List<KotlinType>, target: KotlinType?): Boolean =
@@ -174,14 +175,15 @@ private object ReceiverRuntimeTypes {
         val left = actual.runtimeClass()
         val right = expected.runtimeClass()
         if (left == null || right == null) return false
-        val areRelated = left in right.getAllSuperClassifiers() || right in left.getAllSuperClassifiers()
+        val areRelated = left.runtimeEquivalent() in right.castSupertypes() ||
+            right.runtimeEquivalent() in left.castSupertypes()
         val areBothClasses = left.kind != ClassKind.INTERFACE && right.kind != ClassKind.INTERFACE
         val isEitherFinal = left.modality == Modality.FINAL || right.modality == Modality.FINAL
         return !areRelated && (isEitherFinal || areBothClasses)
     }
 
     private fun KotlinType.runtimeClass(): ClassDescriptor? =
-        (constructor.declarationDescriptor as? ClassDescriptor)?.takeUnless(ErrorUtils::isError)?.runtimeEquivalent()
+        (constructor.declarationDescriptor as? ClassDescriptor)?.takeUnless(ErrorUtils::isError)
 
     private fun KotlinType.arrayComponent(): KotlinType? = arguments.singleOrNull()
         ?.takeUnless { it.isStarProjection || it.projectionKind == Variance.IN_VARIANCE }
@@ -233,10 +235,10 @@ internal class ReceiverCasts(
         target: CastTarget,
         sources: List<KotlinType>,
     ): ReceiverResolution {
-        val source = operand.type.runtimeEquivalent()
-        val supertypes = source.supertypes()
-        val isExact = isLocalClass(operand.type)
-        val hasIncompleteAncestry = source.hasUnresolvedSupertype(supertypes)
+        val source = operand.type
+        val supertypes = source.castSupertypes(classSupertypes)
+        val isExact = isLocalClass(source)
+        val hasIncompleteAncestry = source.hasUnresolvedSupertype(source.supertypes())
         val isNominalMatch = target.bounds.all { it in supertypes }
         val failure = listOf(operand.prerequisites).takeIf { target.isSafe }.orEmpty()
         val isComplete = !hasIncompleteAncestry && !target.isUnresolved
@@ -279,7 +281,8 @@ internal class ReceiverCasts(
         hasIncompleteType: Boolean,
         isGuaranteed: Boolean,
     ): List<ReceiverCandidate> {
-        val narrowed = exposedReceivers(targets).filter { source in it.type.supertypes() }
+        val sourceClass = source.runtimeEquivalent()
+        val narrowed = exposedReceivers(targets).filter { sourceClass in it.type.castSupertypes(classSupertypes) }
             .map { it.copy(prerequisites = (it.prerequisites + operand.prerequisites).distinct()) }
         return if (hasIncompleteType || isGuaranteed && narrowed.isEmpty()) {
             (narrowed + operand).distinct()
@@ -304,12 +307,14 @@ internal class ReceiverCasts(
 
     private fun ClassDescriptor.sealedReceiversMatch(bounds: List<ClassDescriptor>): Boolean =
         modality == Modality.SEALED && sealedSubclasses.isNotEmpty() && sealedSubclasses.all { subtype ->
-            val parents = subtype.supertypes()
+            val parents = subtype.castSupertypes(classSupertypes)
             bounds.all { it in parents } || subtype.sealedReceiversMatch(bounds)
         }
 
     private fun ClassDescriptor.isDisjointFrom(other: ClassDescriptor): Boolean {
-        if (other in supertypes() || this in other.supertypes()) return false
+        if (other in castSupertypes(classSupertypes) || runtimeEquivalent() in other.castSupertypes(classSupertypes)) {
+            return false
+        }
         return modality == Modality.FINAL ||
             !other.hasUnresolvedSupertype(other.supertypes()) &&
             (other.modality == Modality.FINAL || kind != ClassKind.INTERFACE && other.kind != ClassKind.INTERFACE)
@@ -325,6 +330,16 @@ internal class ReceiverCasts(
                 }
             }
         }
+}
+
+// Java descriptors can expose supertypes that their Kotlin counterparts omit.
+private fun ClassDescriptor.castSupertypes(
+    supertypes: (ClassDescriptor) -> Set<ClassDescriptor> = {
+        it.getAllSuperClassifiers().filterIsInstance<ClassDescriptor>().toSet()
+    },
+): Set<ClassDescriptor> {
+    val equivalent = runtimeEquivalent()
+    return if (equivalent == this) supertypes(this) else supertypes(this) + supertypes(equivalent)
 }
 
 // A Java class that the compiler maps to a Kotlin type, such as `java.lang.Object`, is that type's class at runtime.
