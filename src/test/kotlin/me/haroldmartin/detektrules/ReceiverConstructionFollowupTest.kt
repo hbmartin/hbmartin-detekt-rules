@@ -1817,6 +1817,158 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `keeps nullable extensions dormant when their receiver throws`() {
+        val setup = """
+            class Selected : Base()
+            fun Sibling?.ext() { $REFLECTIVE_CALL }
+            val base: Base = Selected()
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "hard cast" to "$setup\nval f = (base as Sibling)::ext\nf()\ntrue",
+                "throwing unbound cast" to "$setup\nval f = Sibling?::ext\nf(base as Sibling)\ntrue",
+                "throwing ordinary call" to "$setup\n(base as Sibling).ext()\ntrue",
+                "not null assertion" to "$setup\nval f = ((base as? Sibling)!!)::ext\nf()\ntrue",
+            ),
+            active = mapOf(
+                "nullable cast accepts null" to "$setup\nval f = (null as Sibling?)::ext\nf()\ntrue",
+                "skipped safe call returns null" to
+                    "$setup\nval skipped = (base as? Sibling)?.let { Sibling() }\nval f = skipped::ext\nf()\ntrue",
+            ),
+            fixture = Fixture(topLevel = "open class Base\nclass Sibling : Base()"),
+        )
+    }
+
+    @Test
+    fun `preserves exposed narrowing with or without an unresolved external superclass`() {
+        val body = """
+            class Hook : Broken(), Marker
+            fun Marker.go() {
+                fun Marker.helper() { $REFLECTIVE_CALL }
+                this.helper()
+            }
+            Published.retained = Hook()
+            val value: Broken = read()
+            (value as? Marker)?.go()
+            true
+        """.trimIndent()
+        val topLevel = "open class Broken : Missing()\ninterface Marker\nfun read(): Broken = Published.retained as Broken"
+        val expected = listOf("beforePublication", "ranBeforeClear")
+        findingsAfterConstructorPredicate(body, fixture = Fixture(topLevel = topLevel, compiles = false)) shouldBe expected
+        findingsAfterConstructorPredicate(body, fixture = Fixture(topLevel = "open class Missing\n$topLevel")) shouldBe
+            expected
+    }
+
+    @Test
+    fun `keeps an incompatible final target dormant despite incomplete ancestry`() {
+        val body = """
+            class Selected : Missing()
+            val x: Any = Selected()
+            (x as? FinalTarget)?.let { $REFLECTIVE_CALL }
+            true
+        """.trimIndent()
+        reachability(
+            dormant = mapOf("final target is impossible" to body),
+            active = emptyMap(),
+            fixture = Fixture(topLevel = "class FinalTarget", compiles = false),
+        )
+    }
+
+    @Test
+    fun `skips a property reference on a failed safe cast only`() {
+        val setup = """
+            class Selected
+            class Implemented : Slot {
+                override val x: Int
+                    get() {
+                        $REFLECTIVE_CALL
+                        return 1
+                    }
+            }
+        """.trimIndent()
+        val use = "(value as? Slot)?.let(Slot::x)\ntrue"
+        reachability(
+            dormant = mapOf("safe call skipped" to "$setup\nval value: Any = Selected()\n$use"),
+            active = mapOf("getter ran" to "$setup\nval value: Any = Implemented()\n$use"),
+            fixture = Fixture(topLevel = "interface Slot { val x: Int }"),
+        )
+    }
+
+    @Test
+    fun `keeps a null extension receiver out of a nested safe scope`() {
+        val setup = """
+            class Selected : Base()
+            fun Sibling?.ext() {
+                this?.let { $REFLECTIVE_CALL }
+            }
+            val base: Base = Selected()
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "bound" to "$setup\nval f = (base as? Sibling)::ext\nf()\ntrue",
+                "unbound" to "$setup\n(base as? Sibling).let(Sibling?::ext)\ntrue",
+            ),
+            active = mapOf(
+                "actual non-null receiver" to "$setup\nval f = Sibling()::ext\nf()\ntrue",
+            ),
+            fixture = Fixture(topLevel = "open class Base\nclass Sibling : Base()"),
+        )
+    }
+
+    @Test
+    fun `skips references only at safe call uses that do not run`() {
+        val setup = """
+            class Selected : Base()
+            fun Sibling?.ext(candidate: Sibling): Boolean {
+                $REFLECTIVE_CALL
+                return true
+            }
+            val base: Base = Selected()
+            val absent = base as? Sibling
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "takeIf argument" to "$setup\nabsent?.takeIf(absent::ext)\ntrue",
+                "conditional argument" to "$setup\nabsent?.let(if (handle.parameters.isEmpty()) " +
+                    "absent::ext else absent::ext)\ntrue",
+                "member argument" to "$setup\nabsent?.consume(absent::ext)\ntrue",
+            ),
+            active = mapOf(
+                "same reference has a reachable use" to
+                    "$setup\nval f = absent::ext\nabsent?.consume(f)\nSibling().consume(f)\ntrue",
+            ),
+            fixture = Fixture(
+                topLevel = "open class Base\nclass Sibling : Base() { " +
+                    "fun consume(predicate: (Sibling) -> Boolean) = predicate(this) }",
+            ),
+        )
+    }
+
+    @Test
+    fun `recognizes a safe call on class this when starting inside a local member`() {
+        val file = compileContentForTest(
+            """
+            fun origin() {}
+            fun report() {}
+            fun host() {
+                class Owner {
+                    fun probe() {
+                        origin()
+                        val self = this
+                        self?.let { report() }
+                    }
+                }
+            }
+            """.trimIndent(),
+        )
+        val context = env.getContextForPaths(listOf(file))
+        val calls = file.collectDescendantsOfType<KtCallExpression>()
+        val origin = calls.single { it.calleeExpression?.text == "origin" }
+        val report = calls.single { it.calleeExpression?.text == "report" }
+        ReceiverValueUses(context).isInDormantCode(report, origin) shouldBe false
+    }
+
+    @Test
     fun `keeps casts with unresolved types undecided`() {
         val base = "open class Base\nclass Selected : Base()\nclass Sibling : Base()\nval base: Base = Selected()"
         val ext = "fun Base.ext() {\n$REFLECTIVE_CALL\n}"
