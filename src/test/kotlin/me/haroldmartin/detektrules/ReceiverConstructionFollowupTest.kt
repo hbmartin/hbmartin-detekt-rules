@@ -1969,6 +1969,32 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `keeps callbacks dormant when the receiver of an ordinary call throws`() {
+        val setup = """
+            class Selected : Base()
+            fun Sibling.ext(candidate: Sibling): Boolean {
+                $REFLECTIVE_CALL
+                return true
+            }
+            val base: Base = Selected()
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "hard cast lambda" to "$setup\n(base as Sibling).let { $REFLECTIVE_CALL }\ntrue",
+                "not null assertion lambda" to "$setup\n(base as? Sibling)!!.apply { $REFLECTIVE_CALL }\ntrue",
+                "hard cast scope reference" to "$setup\n(base as Sibling).let(Sibling()::ext)\ntrue",
+                "hard cast argument reference" to "$setup\n(base as Sibling).takeIf(Sibling()::ext)\ntrue",
+            ),
+            active = mapOf(
+                "upcast lambda" to "$setup\n(base as Base).let { $REFLECTIVE_CALL }\ntrue",
+                "scope reference on a value" to "$setup\nSibling().let(Sibling()::ext)\ntrue",
+                "argument reference on a value" to "$setup\nSibling().takeIf(Sibling()::ext)\ntrue",
+            ),
+            fixture = Fixture(topLevel = "open class Base\nclass Sibling : Base()"),
+        )
+    }
+
+    @Test
     fun `keeps casts with unresolved types undecided`() {
         val base = "open class Base\nclass Selected : Base()\nclass Sibling : Base()\nval base: Base = Selected()"
         val ext = "fun Base.ext() {\n$REFLECTIVE_CALL\n}"

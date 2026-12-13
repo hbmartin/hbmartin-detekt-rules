@@ -238,7 +238,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
             is KtFunctionLiteral, is KtNamedFunction -> {
                 val function = element as? KtFunction
                 if (function != null && (function as? KtNamedFunction)?.name == null) {
-                    uses.functionUseSites(function).map { use ->
+                    uses.functionUseSites(function).filterNot(::isSkipped).map { use ->
                         siteFor(function, use ?: function)
                     }.toList()
                 } else {
@@ -711,8 +711,19 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private fun callableReferenceEvidence(
             reference: KtCallableReferenceExpression,
             target: CallableDescriptor,
-        ): List<UseSite> = referenceTerminals[reference].orEmpty().flatMap { terminal ->
+        ): List<UseSite> = referenceTerminals[reference].orEmpty().filterNot(::isSkipped).flatMap { terminal ->
             referenceInvocation(reference, target, terminal)
+        }
+
+        // A function value runs only when the call it is given to runs. A safe call has its selector as a guard.
+        // Any other call never runs, or evaluates its arguments, when its receiver cannot produce a value.
+        private fun isSkipped(use: KtExpression?): Boolean {
+            val invocation = use?.let(uses::invocation)?.valueCall() ?: use?.argumentCall()?.first
+            val call = invocation?.getResolvedCall(context)
+            return call != null && (
+                receiverDispatch.resolve(call.dispatchReceiver, invocation).withoutNull().isImpossible ||
+                    receiverDispatch.resolveExtension(call, invocation).isImpossible
+                )
         }
 
         private fun referenceResult(
@@ -769,7 +780,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private fun propertyReferenceEvidence(
             reference: KtCallableReferenceExpression,
             property: PropertyDescriptor,
-        ): List<UseSite> = uses.propertyReferenceUses(reference).flatMap { operation ->
+        ): List<UseSite> = uses.propertyReferenceUses(reference).filterNot { isSkipped(it.use) }.flatMap { operation ->
             propertyReferenceOperation(reference, property, operation).asSequence()
         }.toList()
 
