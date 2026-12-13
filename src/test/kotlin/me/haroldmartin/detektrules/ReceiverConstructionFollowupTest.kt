@@ -2082,6 +2082,20 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         )
     }
 
+    @Test
+    fun `treats a Java class and the Kotlin type it maps to as one runtime class`() {
+        reachability(
+            dormant = mapOf("unrelated mapped class" to "(1 as java.lang.String).let { $REFLECTIVE_CALL }\ntrue"),
+            active = mapOf(
+                "object" to "class Lock {}\n(Lock() as java.lang.Object).let { $REFLECTIVE_CALL }\ntrue",
+                "string" to "(\"a\" as java.lang.String).let { $REFLECTIVE_CALL }\ntrue",
+                "boxed primitive" to "(1 as java.lang.Integer).let { $REFLECTIVE_CALL }\ntrue",
+                "boxed array" to
+                    "val values = arrayOf(1)\n(values as Array<java.lang.Integer>).let { $REFLECTIVE_CALL }\ntrue",
+            ),
+        )
+    }
+
     // A result that derives from the receiver of a scope call already needs the path that produced the receiver.
     @Test
     fun `resolves chained scope results within the file visit budget`() {
