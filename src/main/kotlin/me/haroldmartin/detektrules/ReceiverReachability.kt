@@ -198,13 +198,20 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private val dependents = sites.flatMap { site -> site.prerequisites.map { it to site } }
             .groupBy({ it.first }, { it.second })
 
+        // The receiver bindings that uses in the region wait for, by the body that they bind.
+        private val receiverBindings = dependents.keys.filterIsInstance<ReachabilityActivation>()
+            .filter { it.receiver != null && !it.isEscaped }
+            .groupBy { it.declaration }
+
         // Every use needs all its enclosing declarations. A declaration needs any one reachable use.
         // A cycle only starts running when a use outside the cycle makes a member reachable.
+        // A body that is already executing runs on a receiver that the analysis cannot identify, so it can be any.
         fun reachableFrom(executing: Set<KtElement>, origin: KtExpression): Set<KtElement> {
             val initial = buildSet<ReachabilityFact> {
                 if (safeCalls.isNotEmpty()) addAll(safeSelectors(origin))
                 executing.forEach { body ->
                     add(ReachabilityActivation(body))
+                    addAll(receiverBindings[body].orEmpty())
                     addAll(extensionBindings(body, instance = null, isNull = false))
                 }
             }

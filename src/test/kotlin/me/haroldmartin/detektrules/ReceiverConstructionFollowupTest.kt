@@ -1995,6 +1995,37 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `runs a safe call on a member read when starting inside a local member`() {
+        val results = listOf("", "Owner(null)").map { construction ->
+            val file = compileContentForTest(
+                """
+                fun origin() {}
+                fun report() {}
+                fun unused() {}
+                fun host() {
+                    class Owner(val next: Owner?) {
+                        fun probe() {
+                            origin()
+                            next?.let { report() }
+                            val never = { unused() }
+                        }
+                    }
+                    $construction
+                }
+                """.trimIndent(),
+            )
+            val context = env.getContextForPaths(listOf(file))
+            val calls = file.collectDescendantsOfType<KtCallExpression>()
+            val origin = calls.single { it.calleeExpression?.text == "origin" }
+            val uses = ReceiverValueUses(context)
+            listOf("report", "unused").map { name ->
+                uses.isInDormantCode(calls.single { it.calleeExpression?.text == name }, origin)
+            }
+        }
+        results shouldBe listOf(listOf(false, true), listOf(false, true))
+    }
+
+    @Test
     fun `keeps casts with unresolved types undecided`() {
         val base = "open class Base\nclass Selected : Base()\nclass Sibling : Base()\nval base: Base = Selected()"
         val ext = "fun Base.ext() {\n$REFLECTIVE_CALL\n}"
