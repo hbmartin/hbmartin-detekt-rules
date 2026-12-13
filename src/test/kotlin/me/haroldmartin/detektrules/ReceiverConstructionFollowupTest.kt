@@ -2117,6 +2117,34 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         )
     }
 
+    @Test
+    fun `matches cast targets to raw Java ancestors`() {
+        val setup = """
+            class Raw : java.lang.Comparable<Int> {
+                override fun compareTo(other: Int): Int = 0
+            }
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "unrelated mapped interface" to
+                    "$setup\n(Raw() as? java.lang.CharSequence)?.let { $REFLECTIVE_CALL }\ntrue",
+            ),
+            active = mapOf(
+                "raw interface" to "$setup\n(Raw() as? java.lang.Comparable<*>)?.let { $REFLECTIVE_CALL }\ntrue",
+                "mapped Java downcast" to """
+                    fun source(): java.io.Serializable = java.lang.String("x")
+                    (source() as? java.lang.String)?.let { $REFLECTIVE_CALL }
+                    true
+                """.trimIndent(),
+                "raw interface array" to "$setup\n" + """
+                    val values = arrayOf(Raw())
+                    (values as? Array<java.lang.Comparable<*>>)?.let { $REFLECTIVE_CALL }
+                    true
+                """.trimIndent(),
+            ),
+        )
+    }
+
     // A result that derives from the receiver of a scope call already needs the path that produced the receiver.
     @Test
     fun `resolves chained scope results within the file visit budget`() {

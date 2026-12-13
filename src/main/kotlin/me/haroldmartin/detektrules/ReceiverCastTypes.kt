@@ -199,12 +199,13 @@ internal class ReceiverCasts(
     private val classSupertypes: (ClassDescriptor) -> Set<ClassDescriptor>,
 ) {
     private val unresolvedAncestry = mutableMapOf<ClassDescriptor, Boolean>()
+    private val runtimeAncestry = mutableMapOf<ClassDescriptor, Set<ClassDescriptor>>()
 
     // Local candidates are exact instances. An external candidate can also stand for an exposed subtype.
     fun resolve(cast: KtBinaryExpressionWithTypeRHS, operands: ReceiverResolution): ReceiverResolution {
         val type = cast.right?.let { context[BindingContext.TYPE, it] } ?: context.getType(cast)
         val allBounds = type.receiverBounds()
-        val targets = allBounds.filterNot(ErrorUtils::isError).map { it.runtimeEquivalent() }
+        val targets = allBounds.filterNot(ErrorUtils::isError)
         val isUnresolved = targets.isEmpty() || targets.size != allBounds.size || type?.isError == true
         val sources = castTypes.atCast(cast)
         val isSafe = cast.operationReference.getReferencedNameElementType() == KtTokens.AS_SAFE
@@ -236,15 +237,17 @@ internal class ReceiverCasts(
         sources: List<KotlinType>,
     ): ReceiverResolution {
         val source = operand.type
-        val supertypes = source.castSupertypes(classSupertypes)
+        val supertypes = source.runtimeSupertypes()
         val isExact = isLocalClass(source)
         val hasIncompleteAncestry = source.hasUnresolvedSupertype(source.supertypes())
-        val isNominalMatch = target.bounds.all { it in supertypes }
+        val isNominalMatch = target.bounds.all { it.runtimeEquivalent() in supertypes }
         val failure = listOf(operand.prerequisites).takeIf { target.isSafe }.orEmpty()
         val isComplete = !hasIncompleteAncestry && !target.isUnresolved
         val isNominalMismatch = when {
             isNominalMatch -> false
-            isExact -> isComplete || target.bounds.any { it !in supertypes && it.modality == Modality.FINAL }
+            isExact -> isComplete || target.bounds.any {
+                it.modality == Modality.FINAL && it.runtimeEquivalent() !in supertypes
+            }
             else -> !hasIncompleteAncestry && target.bounds.any { source.isDisjointFrom(it) }
         }
         if (isNominalMismatch || ReceiverRuntimeTypes.arrayComponentsDisjoint(sources, target.type)) {
@@ -282,7 +285,7 @@ internal class ReceiverCasts(
         isGuaranteed: Boolean,
     ): List<ReceiverCandidate> {
         val sourceClass = source.runtimeEquivalent()
-        val narrowed = exposedReceivers(targets).filter { sourceClass in it.type.castSupertypes(classSupertypes) }
+        val narrowed = exposedReceivers(targets).filter { sourceClass in it.type.runtimeSupertypes() }
             .map { it.copy(prerequisites = (it.prerequisites + operand.prerequisites).distinct()) }
         return if (hasIncompleteType || isGuaranteed && narrowed.isEmpty()) {
             (narrowed + operand).distinct()
@@ -305,14 +308,17 @@ internal class ReceiverCasts(
 
     private fun ClassDescriptor.supertypes(): Set<ClassDescriptor> = classSupertypes(this)
 
+    private fun ClassDescriptor.runtimeSupertypes(): Set<ClassDescriptor> =
+        runtimeAncestry.getOrPut(original) { original.castSupertypes(classSupertypes) }
+
     private fun ClassDescriptor.sealedReceiversMatch(bounds: List<ClassDescriptor>): Boolean =
         modality == Modality.SEALED && sealedSubclasses.isNotEmpty() && sealedSubclasses.all { subtype ->
-            val parents = subtype.castSupertypes(classSupertypes)
-            bounds.all { it in parents } || subtype.sealedReceiversMatch(bounds)
+            val parents = subtype.runtimeSupertypes()
+            bounds.all { it.runtimeEquivalent() in parents } || subtype.sealedReceiversMatch(bounds)
         }
 
     private fun ClassDescriptor.isDisjointFrom(other: ClassDescriptor): Boolean {
-        if (other in castSupertypes(classSupertypes) || runtimeEquivalent() in other.castSupertypes(classSupertypes)) {
+        if (other.runtimeEquivalent() in runtimeSupertypes() || runtimeEquivalent() in other.runtimeSupertypes()) {
             return false
         }
         return modality == Modality.FINAL ||
@@ -339,11 +345,14 @@ private fun ClassDescriptor.castSupertypes(
     },
 ): Set<ClassDescriptor> {
     val equivalent = runtimeEquivalent()
-    return if (equivalent == this) supertypes(this) else supertypes(this) + supertypes(equivalent)
+    return buildSet {
+        supertypes(this@castSupertypes).mapTo(this, ClassDescriptor::runtimeEquivalent)
+        if (equivalent != original) supertypes(equivalent).mapTo(this, ClassDescriptor::runtimeEquivalent)
+    }
 }
 
 // A Java class that the compiler maps to a Kotlin type, such as `java.lang.Object`, is that type's class at runtime.
-private fun ClassDescriptor.runtimeEquivalent(): ClassDescriptor {
+internal fun ClassDescriptor.runtimeEquivalent(): ClassDescriptor {
     val kotlinId = JavaToKotlinClassMap.mapJavaToKotlin(fqNameSafe)
-    return kotlinId?.let { builtIns.getBuiltInClassByFqName(it.asSingleFqName()) } ?: this
+    return kotlinId?.let { builtIns.getBuiltInClassByFqName(it.asSingleFqName()).original } ?: original
 }
