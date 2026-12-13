@@ -33,7 +33,6 @@ import org.jetbrains.kotlin.psi.KtTryExpression
 import org.jetbrains.kotlin.psi.KtWhenEntry
 import org.jetbrains.kotlin.psi.KtWhenExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
-import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
@@ -268,11 +267,21 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
     }
 
     private fun KtFunctionLiteral.forwardedResult(): KtExpression? {
+        val call = scopeResultCall() ?: return null
+        return call.takeUnless { it.getResolvedCall(bindingContext)?.hasUnitScopeResult() == true }
+            ?.callValue()
+    }
+
+    private fun KtFunctionLiteral.scopeResultCall(): KtCallExpression? {
         val (call, argument) = (parent as? KtLambdaExpression)?.argumentCall() ?: return null
         return call.takeIf {
             it.returnsOnlyLambdaResult(bindingContext) && it.returnsResultOf(argument, bindingContext)
-        }?.let { it.getQualifiedExpressionForSelector() ?: it }
+        }
     }
+
+    private fun KtFunctionLiteral.discardsScopeResult(expression: KtExpression): Boolean =
+        bodyExpression == expression &&
+            scopeResultCall()?.getResolvedCall(bindingContext)?.hasUnitScopeResult() == true
 
     private fun KtFunction.isDormantFunction(): Boolean = dormantFunctions.getOrPut(this) { isDormant() }
 
@@ -373,6 +382,9 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
         }
         is KtBlockExpression -> {
             bindingContext[BindingContext.USED_AS_EXPRESSION, this] != true
+        }
+        is KtFunctionLiteral -> {
+            enclosing.discardsScopeResult(this)
         }
         is KtQualifiedExpression -> {
             val selector = enclosing.selectorExpression

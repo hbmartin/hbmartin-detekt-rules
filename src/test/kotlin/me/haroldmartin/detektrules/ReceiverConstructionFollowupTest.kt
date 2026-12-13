@@ -1340,12 +1340,64 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         reachability(
             dormant = mapOf(
                 "inner member calls the outer" to "$invoking\nOther()\nOuter().Inner().invokeOuter()\ntrue",
+                "parenthesized inner receiver" to "$invoking\nOther()\n(Outer().Inner()).invokeOuter()\ntrue",
                 "escaped inner returns the outer" to "$returning\nOther()\nPublished.retained = Outer().Inner()\ntrue",
             ),
             active = mapOf(
                 "inner member calls the outer" to "$invoking\nOther().Inner().invokeOuter()\ntrue",
+                "parenthesized inner receiver" to "$invoking\n(Other().Inner()).invokeOuter()\ntrue",
                 "escaped inner returns the outer" to "$returning\nPublished.retained = Other().Inner()\ntrue",
             ),
+        )
+    }
+
+    @Test
+    fun `bounds outer receiver resolution for dormant inner allocations`() {
+        val allocations = List(16) { "Inner()" }.joinToString("\n")
+        val code = constructionCode(
+            """
+                class Local { init { publish() } }
+                Local::class.constructors.count { handle ->
+                    open class Outer {
+                        open fun go() {}
+                        inner class Inner {
+                            private fun dormant() {
+                                $allocations
+                            }
+                            fun invokeOuter() { go() }
+                        }
+                    }
+                    class Other : Outer() { override fun go() { $REFLECTIVE_CALL } }
+                    Other()
+                    Outer().Inner().invokeOuter()
+                    true
+                }
+            """.trimIndent(),
+            members = "",
+        )
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
+        assertTimeoutPreemptively(Duration.ofSeconds(5)) { rule.visitFile(file, context) }
+        rule.findings.mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
+            listOf("beforePublication")
+    }
+
+    @Test
+    fun `passes the outer receiver into inner allocations made by a live inner member`() {
+        val types = """
+            open class Outer {
+                open fun go() {}
+                inner class Inner {
+                    fun invokeOuter() { go() }
+                    fun buildAndInvoke() { Inner().invokeOuter() }
+                }
+            }
+            class Other : Outer() { override fun go() { $REFLECTIVE_CALL } }
+        """.trimIndent()
+        reachability(
+            dormant = mapOf("unrelated outer" to "$types\nOther()\nOuter().Inner().buildAndInvoke()\ntrue"),
+            active = mapOf("actual outer" to "$types\nOther().Inner().buildAndInvoke()\ntrue"),
         )
     }
 
@@ -1470,15 +1522,25 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
                 override fun setValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>, value: Int) {}
             }
         """.trimIndent()
+        val hook = "class Hook { var v: Int by $notNull<Int>(); $fire }\nval h = Hook()"
+        val passThrough = provider.replace("= Keeper()", "= this")
+        val fresh = provider.replace(
+            "= Keeper()",
+            "{ val standard = $notNull<Int>(); return if (thisRef == null) this else standard }",
+        )
         reachability(
             dormant = mapOf(
                 "provider does not apply" to
                     "$provider\nclass Hook { var v: String by $notNull<String>(); $fire }\nval h = Hook()\n" +
                     "h.v = \"\"\nh.v.isEmpty()",
+                "provided setter is passive" to "$provider\n$hook\nh.v = 1\ntrue",
+                "provider returns the original delegate" to "$passThrough\n$hook\nh.v = 1\nh.v == 1",
+                "provider returns standard delegates from either branch" to "$fresh\n$hook\nh.v = 1\nh.v == 1",
             ),
             active = mapOf(
-                "provider replaces the delegate" to
-                    "$provider\nclass Hook { var v: Int by $notNull<Int>(); $fire }\nval h = Hook()\nh.v = 1\nh.v == 1",
+                "provided getter publishes the owner" to "$provider\n$hook\nh.v == 0",
+                "provider itself publishes the owner" to
+                    "${passThrough.replace("= this", "{ Published.retained = thisRef; return this }")}\n$hook\ntrue",
             ),
             fixture = Fixture(topLevel = keeper),
         )
@@ -1712,8 +1774,21 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             val candidate: Base = if (flag) Selected() else Sibling()
         """.trimIndent()
         reachability(
-            dormant = mapOf("failed safe cast" to "$candidate\nval selected = candidate as? Selected\nselected?.go()\ntrue"),
-            active = mapOf("successful safe cast" to "$candidate\nval sibling = candidate as? Sibling\nsibling?.go()\ntrue"),
+            dormant = mapOf(
+                "failed safe cast" to "$candidate\nval selected = candidate as? Selected\nselected?.go()\ntrue",
+                "failed cast to the reporting type" to "$candidate\nSibling()\nval base: Base = Selected()\n(base as? Sibling)?.go()\ntrue",
+                "failed cast through a value join" to "$candidate\nSibling()\nval base: Base = Selected()\n" +
+                    "val result = if (flag) (base as? Sibling) else (base as? Sibling)\nresult?.go()\ntrue",
+                "scope on a failed safe cast" to "$candidate\nval base: Base = Selected()\n" +
+                    "(base as? Sibling)?.let { $REFLECTIVE_CALL }\ntrue",
+            ),
+            active = mapOf(
+                "successful safe cast" to "$candidate\nval sibling = candidate as? Sibling\nsibling?.go()\ntrue",
+                "elvis retains a reachable alternative" to "$candidate\nval base: Base = Selected()\n" +
+                    "((base as? Sibling) ?: Sibling()).go()\ntrue",
+                "ordinary nullable extension receives the failed cast result" to
+                    "$candidate\nval base: Base = Selected()\n(base as? Sibling).let { $REFLECTIVE_CALL }\ntrue",
+            ),
         )
     }
 
@@ -1756,6 +1831,55 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `consumes Unit scope results without consuming the discarded value`() {
+        val hook = "class Hook { override fun hashCode(): Int { $REFLECTIVE_CALL; return 0 } }"
+        val constructing = "class Hook { init { $REFLECTIVE_CALL } }"
+        reachability(
+            dormant = mapOf(
+                "run" to "$hook\nrun<Unit> { Hook() }.hashCode()\ntrue",
+                "let" to "$hook\nUnit.let<Unit, Unit> { Hook() }.hashCode()\ntrue",
+                "with" to "$hook\nwith<Unit, Unit>(Unit) { Hook() }.hashCode()\ntrue",
+                "published Unit result" to "$hook\nPublished.retained = run<Unit> { Hook() }\ntrue",
+            ),
+            active = mapOf("initializer is still executed" to "$constructing\nrun<Unit> { Hook() }.hashCode()\ntrue"),
+        )
+    }
+
+    @Test
+    fun `dispatches on a callable reference result at the call that returned it`() {
+        val hook = "class Hook : Target { override fun go() { $REFLECTIVE_CALL } }"
+        val factory = "$hook\nfun make(): Target = Hook()"
+        val takingInput = "$hook\nfun make(input: Int): Target = Hook()"
+        val inners = """
+            open class Outer {
+                open fun go() {}
+                inner class Inner { fun invokeOuter() { go() } }
+            }
+            class Other : Outer() { override fun go() { $REFLECTIVE_CALL } }
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "discarded local callable result" to "$factory\nrun(::make)\ntrue",
+                "discarded constructor result" to "$hook\nval make = ::Hook\nmake()\ntrue",
+                "bound inner constructor on unrelated outer" to
+                    "$inners\nOther()\nval make = Outer()::Inner\nmake().invokeOuter()\ntrue",
+            ),
+            active = mapOf(
+                "constructor reference directly invoked" to "$hook\n(::Hook)().go()\ntrue",
+                "constructor reference through a widened alias" to "$hook\nval make: () -> Target = ::Hook\nmake().go()\ntrue",
+                "local factory reference" to "$factory\nval build = ::make\nbuild().go()\ntrue",
+                "bound member factory" to "$hook\nclass Holder { fun make(): Target = Hook() }\n" +
+                    "run(Holder()::make).go()\ntrue",
+                "run" to "$factory\nrun(::make).go()\ntrue",
+                "let" to "$takingInput\n1.let(::make).go()\ntrue",
+                "with" to "$takingInput\nwith(1, ::make).go()\ntrue",
+                "bound inner constructor" to "$inners\nval make = Other()::Inner\nmake().invokeOuter()\ntrue",
+            ),
+            fixture = Fixture(topLevel = "interface Target { fun go() }"),
+        )
+    }
+
+    @Test
     fun `does not run a private delegated setter of an escaped owner`() {
         val operators = """
             operator fun Int.getValue(owner: Any?, prop: kotlin.reflect.KProperty<*>): Int = this
@@ -1772,6 +1896,46 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             active = mapOf(
                 "public setter" to "$operators\nclass Holder {\nvar v by 1\n}\nPublished.retained = Holder()\ntrue",
             ),
+        )
+    }
+
+    @Test
+    fun `an inherited val does not expose an override var setter`() {
+        val operators = """
+            operator fun Int.getValue(owner: Any?, prop: kotlin.reflect.KProperty<*>): Int = this
+            operator fun Int.setValue(owner: Any?, prop: kotlin.reflect.KProperty<*>, value: Int) {
+                $REFLECTIVE_CALL
+            }
+        """.trimIndent()
+        val custom = """
+            class Hook : Parent() {
+                final override var value: Int = 0
+                    protected set(v) { $REFLECTIVE_CALL; field = v }
+            }
+        """.trimIndent()
+        val delegated = "$operators\nclass Hook : Parent() { final override var value: Int by 1\nprotected set\n}"
+        val exposed = "Published.retained = Hook()\ntrue"
+        reachability(
+            dormant = mapOf(
+                "custom protected setter" to "$custom\n$exposed",
+                "delegated protected setter" to "$delegated\n$exposed",
+            ),
+            active = emptyMap(),
+            fixture = Fixture(topLevel = "open class Parent { open val value: Int = 0 }"),
+        )
+        reachability(
+            dormant = emptyMap(),
+            active = mapOf(
+                "custom setter overrides a writable property" to "$custom\nHook().update()\ntrue",
+                "delegate setter overrides a writable property" to "$delegated\nHook().update()\ntrue",
+            ),
+            fixture = Fixture(topLevel = """
+                open class Parent {
+                    open var value: Int = 0
+                        protected set
+                    fun update() { value = 1 }
+                }
+            """.trimIndent()),
         )
     }
 
