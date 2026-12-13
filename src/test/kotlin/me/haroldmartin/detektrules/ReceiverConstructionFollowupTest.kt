@@ -1793,6 +1793,51 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `runs nullable-receiver extension references on a failed safe cast`() {
+        // A local class here captures the registry's type parameter, so a type on the left of `::` is top-level.
+        val setup = """
+            class Selected : Base()
+            fun Sibling?.ext() {
+                $REFLECTIVE_CALL
+            }
+            val base: Base = Selected()
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "safe scope call skips the reference" to "$setup\n(base as? Sibling)?.let(Sibling?::ext)\ntrue",
+                "bound reference never invoked" to "$setup\nval f = (base as? Sibling)::ext\ntrue",
+            ),
+            active = mapOf(
+                "bound reference" to "$setup\nval f = (base as? Sibling)::ext\nf()\ntrue",
+                "scope call passes null" to "$setup\n(base as? Sibling).let(Sibling?::ext)\ntrue",
+                "invoked handle receives null" to "$setup\nval f = Sibling?::ext\nf(base as? Sibling)\ntrue",
+            ),
+            fixture = Fixture(topLevel = "open class Base\nclass Sibling : Base()"),
+        )
+    }
+
+    @Test
+    fun `keeps casts with unresolved types undecided`() {
+        val base = "open class Base\nclass Selected : Base()\nclass Sibling : Base()\nval base: Base = Selected()"
+        val ext = "fun Base.ext() {\n$REFLECTIVE_CALL\n}"
+        val hidden = "class Hidden : MissingBase()"
+        reachability(
+            dormant = mapOf(
+                "resolved cast beside an unresolved call" to
+                    "$base\n$ext\nval missing = MissingLibrary.create()\n(base as? Sibling)?.ext()\ntrue",
+                "resolved hierarchy beside an unresolved one" to
+                    "$hidden\nclass Plain\nval value: Any = Plain()\n(value as? Marker)?.let { $REFLECTIVE_CALL }\ntrue",
+            ),
+            active = mapOf(
+                "unresolved cast type" to "$base\n$ext\nval cast: Base? = base as? MissingType\ncast?.ext()\ntrue",
+                "operand with an unresolved supertype" to
+                    "$hidden\nval value: Any = Hidden()\n(value as? Marker)?.let { $REFLECTIVE_CALL }\ntrue",
+            ),
+            fixture = Fixture(topLevel = "interface Marker", compiles = false),
+        )
+    }
+
+    @Test
     fun `binds the lambda of a scope call to the value the call passes it`() {
         val types = "open class Base { open fun go() {} }\nclass Impl : Base() { override fun go() { $REFLECTIVE_CALL } }"
         val on = "fun Base.on(block: Base.() -> Unit) {\nblock()\n}"

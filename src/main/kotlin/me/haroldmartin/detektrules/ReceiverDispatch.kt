@@ -49,6 +49,8 @@ import org.jetbrains.kotlin.resolve.scopes.receivers.ReceiverValue
 import org.jetbrains.kotlin.resolve.scopes.receivers.SuperCallReceiverValue
 import org.jetbrains.kotlin.types.KotlinType
 import org.jetbrains.kotlin.types.TypeUtils
+import org.jetbrains.kotlin.types.error.ErrorUtils
+import org.jetbrains.kotlin.types.isError
 import org.jetbrains.kotlin.types.typeUtil.isTypeParameter
 
 internal interface ReachabilityFact
@@ -91,6 +93,14 @@ internal data class ReceiverResolution(
 )
 
 private val NO_RECEIVER_VALUE = ReceiverResolution(emptyList(), isImpossible = true)
+
+// A value that is always null still reaches a receiver parameter that accepts null.
+internal fun ReceiverResolution.passedTo(parameter: ReceiverParameterDescriptor?): ReceiverResolution =
+    if (isImpossible && parameter?.let { TypeUtils.isNullableType(it.type) } == true) {
+        ReceiverResolution(emptyList())
+    } else {
+        this
+    }
 
 @Suppress("AvoidMutableCollections", "TooManyFunctions")
 internal class ReceiverDispatch(
@@ -205,15 +215,12 @@ internal class ReceiverDispatch(
     // An ordinary extension call can accept null. A safe call still requires a non-null receiver.
     fun resolveExtension(call: ResolvedCall<*>, use: KtElement): ReceiverResolution {
         val resolution = resolve(call.extensionReceiver, use)
-        if (!resolution.isImpossible) return resolution
-        val parameter = call.resultingDescriptor.extensionReceiverParameter
         val element = call.call.callElement
         val qualifier = (element as? KtExpression)?.getQualifiedExpressionForSelector() ?: element
-        val isNullableParameter = parameter?.let { TypeUtils.isNullableType(it.type) } == true
-        return if (qualifier !is KtSafeQualifiedExpression && isNullableParameter) {
-            ReceiverResolution(emptyList())
-        } else {
+        return if (qualifier is KtSafeQualifiedExpression) {
             resolution
+        } else {
+            resolution.passedTo(call.resultingDescriptor.extensionReceiverParameter)
         }
     }
 
@@ -365,14 +372,16 @@ internal class ReceiverDispatch(
     // A cast passes on only the operand's instances of its own type, which can be narrower than the operand's type and
     // than the type of a variable that holds the result. A local candidate has exactly its type, so the cast fails on
     // any other. An operand of a wider external type can be any instance of the cast's type that external code has.
+    // A type that does not resolve can be any type, so a cast that involves one can pass the operand on.
     private fun castReceivers(cast: KtBinaryExpressionWithTypeRHS): ReceiverResolution {
         val targets = context.getType(cast).receiverBounds()
+        val isTargetUnresolved = targets.any(ErrorUtils::isError)
         val operands = resolve(cast.left)
         if (operands.isImpossible) return NO_RECEIVER_VALUE
         val candidates = operands.candidates.flatMap { operand ->
             val supertypes = operand.type.supertypes()
             when {
-                targets.all { it in supertypes } -> {
+                targets.all { it in supertypes } || isTargetUnresolved || operand.type.hasUnresolvedSupertype() -> {
                     listOf(operand)
                 }
                 operand.type in byDescriptor -> {
@@ -391,6 +400,15 @@ internal class ReceiverDispatch(
             NO_RECEIVER_VALUE
         } else {
             ReceiverResolution(candidates.distinct())
+        }
+    }
+
+    // K1 leaves a supertype that does not resolve, and every type above it, out of a class's descriptor. Only the
+    // supertype list of the class's source shows that the hierarchy is incomplete.
+    private fun ClassDescriptor.hasUnresolvedSupertype(): Boolean = supertypes().any { type ->
+        val declaration = DescriptorToSourceUtils.descriptorToDeclaration(type) as? KtClassOrObject
+        declaration?.superTypeListEntries.orEmpty().any { entry ->
+            entry.typeReference?.let { context[BindingContext.TYPE, it] }?.isError == true
         }
     }
 
