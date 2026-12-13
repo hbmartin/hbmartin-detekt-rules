@@ -2013,6 +2013,35 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         findingsAfterConstruction("$setup\nSibling().probe()", fixture) shouldBe listOf("beforePublication", "ranBeforeClear")
     }
 
+    // A result that derives from the receiver of a scope call already needs the path that produced the receiver.
+    @Test
+    fun `resolves chained scope results within the file visit budget`() {
+        val sites = List(CHAINED_SCOPE_SITES) { "Node()" }.joinToString("\n")
+        val chain = List(CHAINED_SCOPE_CALLS) { ".let { it.self() }" }.joinToString("")
+        val code = constructionCode(
+            """
+                class Local { init { publish() } }
+                Local::class.constructors.count { handle ->
+                    class Idle { fun late() { $REFLECTIVE_CALL } }
+                    class Node {
+                        fun self() = this
+                        fun chain() = this$chain
+                    }
+                    $sites
+                    Node().chain()
+                    true
+                }
+            """.trimIndent(),
+            members = "",
+        )
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
+        assertTimeoutPreemptively(Duration.ofSeconds(5)) { rule.visitFile(file, context) }
+        rule.findings.mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
+            listOf("beforePublication")
+    }
+
     @Test
     fun `retains the type and nullability of an external extension receiver through another extension`() {
         val setup = """
@@ -2080,6 +2109,8 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
                     "$setup\nfun make(): Base = Selected()\n(make() as Sibling).let { $REFLECTIVE_CALL }\ntrue",
                 "result of a skipped call" to
                     "$setup\nfun make(): Base = Selected()\n(make() as Sibling).let { Result() }.use()\ntrue",
+                "chained result of a skipped call" to
+                    "$setup\nfun make(): Base = Selected()\n(make() as Sibling).let { Result() }.let { it }.use()\ntrue",
                 "disjoint external cast" to "(1 as String).let { $REFLECTIVE_CALL }\ntrue",
                 "disjoint external safe cast" to "(1 as? String)?.let { $REFLECTIVE_CALL }\ntrue",
             ),
@@ -2088,6 +2119,8 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
                     "$setup\nfun make(): Base = Sibling()\n(make() as Sibling).let { $REFLECTIVE_CALL }\ntrue",
                 "result of a reachable call" to
                     "$setup\nfun make(): Base = Sibling()\n(make() as Sibling).let { Result() }.use()\ntrue",
+                "chained result of a reachable call" to
+                    "$setup\nfun make(): Base = Sibling()\n(make() as Sibling).let { Result() }.let { it }.use()\ntrue",
                 "nullable extension" to "$setup\n(base as? Sibling).nullable { $REFLECTIVE_CALL; 0 }\ntrue",
             ),
         )
@@ -2540,5 +2573,9 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
 }
 
 private const val WIDE_ALLOCATIONS = 400
+
+private const val CHAINED_SCOPE_SITES = 9
+
+private const val CHAINED_SCOPE_CALLS = 4
 
 private const val REFLECTIVE_CALL = "handle.isAccessible = true; handle.call(this@Registry.apply {})"
