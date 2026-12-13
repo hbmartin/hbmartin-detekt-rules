@@ -1139,14 +1139,26 @@ internal class ReceiverReachability(private val context: BindingContext, private
             instance: ReceiverInstance?,
             isNull: Boolean?,
         ): List<ReachabilityFact> {
-            if (instance != null) return listOf(ReachabilityActivation(body, instance, isExtension = true))
             val parameter = extensionParameters[body]
-            return if (parameter == null) {
-                emptyList()
-            } else {
-                buildList {
-                    if (isNull != true) add(ExtensionReceiverValue(body, isNull = false))
-                    if (isNull != false && parameter.acceptsNull()) add(ExtensionReceiverValue(body, isNull = true))
+            return when {
+                instance != null -> {
+                    // The body tells apart the receiver types it has candidates for. A value of any other type is
+                    // still a non-null value, of a type the body does not know.
+                    val isExpected = parameter == null ||
+                        receiverDispatch.expectsExtensionReceiver(parameter, instance.type)
+                    listOfNotNull(
+                        ReachabilityActivation(body, instance, isExtension = true),
+                        ExtensionReceiverValue(body, isNull = false).takeUnless { isExpected },
+                    )
+                }
+                parameter == null -> {
+                    emptyList()
+                }
+                else -> {
+                    buildList {
+                        if (isNull != true) add(ExtensionReceiverValue(body, isNull = false))
+                        if (isNull != false && parameter.acceptsNull()) add(ExtensionReceiverValue(body, isNull = true))
+                    }
                 }
             }
         }

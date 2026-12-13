@@ -704,6 +704,11 @@ internal class ReceiverDispatch(
             (possibleReceivers(bounds) + external.map { ReceiverCandidate(it) }).distinct()
         }
 
+    // Whether a body with this receiver parameter has a candidate for a receiver of this type. A call can bind a type
+    // that no expression in the region has, such as that of a value made outside it.
+    fun expectsExtensionReceiver(parameter: ReceiverParameterDescriptor, type: ClassDescriptor): Boolean =
+        extensionReceivers(parameter.type.receiverBounds()).any { it.type == type }
+
     // The instances that a call can supply to this receiver parameter when its own receiver did not resolve.
     fun declaredReceivers(parameter: ReceiverParameterDescriptor?): ReceiverResolution =
         parameter?.run { possibleValue(type.receiverBounds(), type) } ?: UNKNOWN_RECEIVER_VALUE

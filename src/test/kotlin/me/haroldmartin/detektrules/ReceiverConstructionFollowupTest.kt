@@ -2013,6 +2013,30 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         findingsAfterConstruction("$setup\nSibling().probe()", fixture) shouldBe listOf("beforePublication", "ranBeforeClear")
     }
 
+    @Test
+    fun `runs an extension body on a receiver type that only its caller knows`() {
+        val setup = "fun Listener?.attach() {\nthis?.let { $REFLECTIVE_CALL }\n}"
+        val topLevel = """
+            interface Listener
+            class Quiet : Listener
+            val shared: Listener = Quiet()
+            fun build(block: Quiet.() -> Unit) = Quiet().block()
+            fun source(): Any = Quiet()
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "never called" to "$setup\ntrue",
+                "null receiver" to "$setup\n(null as Listener?).attach()\ntrue",
+            ),
+            active = mapOf(
+                "origin outside the block" to "$setup\nshared.attach()\ntrue",
+                "implicit lambda receiver" to "$setup\nbuild { attach() }\ntrue",
+                "smart cast" to "$setup\nval x = source()\nif (x is Quiet) x.attach()\ntrue",
+            ),
+            fixture = Fixture(topLevel = topLevel),
+        )
+    }
+
     // A result that derives from the receiver of a scope call already needs the path that produced the receiver.
     @Test
     fun `resolves chained scope results within the file visit budget`() {
