@@ -1103,7 +1103,14 @@ internal class ReceiverReachability(private val context: BindingContext, private
             val parameter = extensionParameters[body]
             return when {
                 instance != null -> {
-                    listOf(ReachabilityActivation(body, instance, isExtension = true))
+                    // The body only expects instances of its declared receiver type. A value of an external subtype
+                    // is none of them, but it is still a value.
+                    val isExpected = parameter == null ||
+                        receiverDispatch.declaredReceivers(parameter).candidates.any { it.type == instance.type }
+                    listOfNotNull(
+                        ReachabilityActivation(body, instance, isExtension = true),
+                        ExtensionReceiverValue(body, isNull = false).takeUnless { isExpected },
+                    )
                 }
                 parameter == null -> {
                     emptyList()

@@ -2026,6 +2026,41 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `runs a safe call on an extension receiver of an external subtype`() {
+        val setup = """
+            fun Any?.dump() {
+                this?.let { $REFLECTIVE_CALL }
+            }
+        """.trimIndent()
+        reachability(
+            dormant = mapOf("null receiver" to "$setup\n(null as Any?).dump()\ntrue"),
+            active = mapOf("external subtype" to "$setup\n\"text\".dump()\ntrue"),
+        )
+    }
+
+    @Test
+    fun `dispatches on an extension receiver to the bound instance only`() {
+        // A local base keeps the construction of `Sibling` from exposing it to an external constructor.
+        val setup = """
+            open class Base {
+                open fun fire() {}
+            }
+            class Selected : Base()
+            class Sibling : Base() {
+                override fun fire() { $REFLECTIVE_CALL }
+            }
+            fun Base.go() {
+                this.fire()
+            }
+            val other = Sibling()
+        """.trimIndent()
+        reachability(
+            dormant = mapOf("other instance" to "$setup\nSelected().go()\ntrue"),
+            active = mapOf("overriding instance" to "$setup\nother.go()\ntrue"),
+        )
+    }
+
+    @Test
     fun `keeps casts with unresolved types undecided`() {
         val base = "open class Base\nclass Selected : Base()\nclass Sibling : Base()\nval base: Base = Selected()"
         val ext = "fun Base.ext() {\n$REFLECTIVE_CALL\n}"
