@@ -676,8 +676,10 @@ internal class ReceiverReachability(private val context: BindingContext, private
             )
             return if (target is ClassConstructorDescriptor) {
                 val call = reference.callableReference.getResolvedCall(context)
+                // Only an inner constructor takes an outer instance. A nested one takes its first argument as a
+                // parameter.
                 val input = reference.boundReceiver() ?: terminal?.let(uses::invocation)
-                    ?.takeIf { reference.receiverExpression != null }
+                    ?.takeIf { reference.receiverExpression != null && target.constructedClass.isInner }
                     ?.let { suppliedReceiver(it, terminal) }
                 val outer = input?.let(receiverDispatch::resolve)
                     ?: receiverDispatch.resolve(call?.dispatchReceiver, reference)
