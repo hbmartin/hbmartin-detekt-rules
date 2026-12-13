@@ -2061,6 +2061,34 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `falls back from a safe cast that can fail`() {
+        val fallback = "object : Listener {\noverride fun on() { $REFLECTIVE_CALL }\n}"
+        val topLevel = """
+            interface Listener { fun on() }
+            open class SpecialListener : Listener { override fun on() {} }
+            fun source(): Listener = SpecialListener()
+            fun special(): SpecialListener = SpecialListener()
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "guaranteed upcast" to "val l: Listener = (special() as? Listener) ?: $fallback\nl.on()\ntrue",
+            ),
+            active = mapOf(
+                "external operand" to "val l: Listener = (source() as? SpecialListener) ?: $fallback\nl.on()\ntrue",
+            ),
+            fixture = Fixture(topLevel = topLevel),
+        )
+        val local = "val x: Any = Selected()\nval l: Listener = (x as? Listener) ?: $fallback\nl.on()\ntrue"
+        reachability(
+            dormant = mapOf(
+                "local upcast" to "class Selected : Listener {\noverride fun on() {}\n}\n$local",
+            ),
+            active = mapOf("incomplete ancestry" to "class Selected : Missing()\n$local"),
+            fixture = Fixture(topLevel = topLevel, compiles = false),
+        )
+    }
+
+    @Test
     fun `keeps casts with unresolved types undecided`() {
         val base = "open class Base\nclass Selected : Base()\nclass Sibling : Base()\nval base: Base = Selected()"
         val ext = "fun Base.ext() {\n$REFLECTIVE_CALL\n}"
