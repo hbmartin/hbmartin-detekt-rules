@@ -1793,6 +1793,30 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `runs nullable-receiver extension references on a failed safe cast`() {
+        // A local class here captures the registry's type parameter, so a type on the left of `::` is top-level.
+        val setup = """
+            class Selected : Base()
+            fun Sibling?.ext() {
+                $REFLECTIVE_CALL
+            }
+            val base: Base = Selected()
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "safe scope call skips the reference" to "$setup\n(base as? Sibling)?.let(Sibling?::ext)\ntrue",
+                "bound reference never invoked" to "$setup\nval f = (base as? Sibling)::ext\ntrue",
+            ),
+            active = mapOf(
+                "bound reference" to "$setup\nval f = (base as? Sibling)::ext\nf()\ntrue",
+                "scope call passes null" to "$setup\n(base as? Sibling).let(Sibling?::ext)\ntrue",
+                "invoked handle receives null" to "$setup\nval f = Sibling?::ext\nf(base as? Sibling)\ntrue",
+            ),
+            fixture = Fixture(topLevel = "open class Base\nclass Sibling : Base()"),
+        )
+    }
+
+    @Test
     fun `keeps casts with unresolved types undecided`() {
         val base = "open class Base\nclass Selected : Base()\nclass Sibling : Base()\nval base: Base = Selected()"
         val ext = "fun Base.ext() {\n$REFLECTIVE_CALL\n}"

@@ -203,13 +203,8 @@ internal class ReceiverReachability(private val context: BindingContext, private
             is KtFunctionLiteral, is KtNamedFunction -> {
                 val function = element as? KtFunction
                 if (function != null && (function as? KtNamedFunction)?.name == null) {
-                    uses.functionUseSites(function).mapNotNull { use ->
-                        val call = use?.let(uses::invocation)?.valueCall()?.getResolvedCall(context)
-                        if (call != null && receiverDispatch.resolveExtension(call, use).isImpossible) {
-                            null
-                        } else {
-                            siteFor(function, use ?: function)
-                        }
+                    uses.functionUseSites(function).filterNot(::isSkipped).map { use ->
+                        siteFor(function, use ?: function)
                     }.toList()
                 } else {
                     unresolvedDeclaration(element)
@@ -634,8 +629,15 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private fun callableReferenceEvidence(
             reference: KtCallableReferenceExpression,
             target: CallableDescriptor,
-        ): List<UseSite> = referenceTerminals[reference].orEmpty().flatMap { terminal ->
+        ): List<UseSite> = referenceTerminals[reference].orEmpty().filterNot(::isSkipped).flatMap { terminal ->
             referenceInvocation(reference, target, terminal)
+        }
+
+        // A function value runs only when the call it is given to runs. A safe call on a value that is always null
+        // never does.
+        private fun isSkipped(use: KtExpression?): Boolean {
+            val call = use?.let(uses::invocation)?.valueCall()?.getResolvedCall(context)
+            return call != null && receiverDispatch.resolveExtension(call, use).isImpossible
         }
 
         private fun referenceResult(
@@ -689,7 +691,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private fun propertyReferenceEvidence(
             reference: KtCallableReferenceExpression,
             property: PropertyDescriptor,
-        ): List<UseSite> = uses.propertyReferenceUses(reference).flatMap { operation ->
+        ): List<UseSite> = uses.propertyReferenceUses(reference).filterNot { isSkipped(it.use) }.flatMap { operation ->
             propertyReferenceOperation(reference, property, operation).asSequence()
         }.toList()
 
@@ -729,14 +731,16 @@ internal class ReceiverReachability(private val context: BindingContext, private
             val isUnbound = reference.receiverExpression != null && bound == null
             val input = bound ?: invocation?.takeIf { isUnbound }?.let { suppliedReceiver(it, use) }
             val resolved = reference.callableReference.getResolvedCall(context)
-            val actual = input?.let(receiverDispatch::resolve)
+            // An extension that accepts a null receiver still runs on a value that is always null.
+            val parameter = target.extensionReceiverParameter
+            val actual = input?.let { receiverDispatch.resolve(it).passedTo(parameter) }
             val dispatch = receiverDispatch.resolve(resolved?.dispatchReceiver, reference)
             if (actual?.isImpossible == true || dispatch.isImpossible) return null
-            return if (target.dispatchReceiverParameter != null && target.extensionReceiverParameter == null) {
+            return if (target.dispatchReceiverParameter != null && parameter == null) {
                 memberReferenceReceivers(actual, dispatch.candidates, isUnbound)
             } else {
-                val extension = target.extensionReceiverParameter?.let {
-                    actual ?: receiverDispatch.resolve(resolved?.extensionReceiver, reference)
+                val extension = parameter?.let {
+                    actual ?: receiverDispatch.resolve(resolved?.extensionReceiver, reference).passedTo(it)
                 }
                 (dispatch.candidates to extension?.candidates.orEmpty()).takeUnless { extension?.isImpossible == true }
             }

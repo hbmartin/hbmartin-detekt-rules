@@ -94,6 +94,14 @@ internal data class ReceiverResolution(
 
 private val NO_RECEIVER_VALUE = ReceiverResolution(emptyList(), isImpossible = true)
 
+// A value that is always null still reaches a receiver parameter that accepts null.
+internal fun ReceiverResolution.passedTo(parameter: ReceiverParameterDescriptor?): ReceiverResolution =
+    if (isImpossible && parameter?.let { TypeUtils.isNullableType(it.type) } == true) {
+        ReceiverResolution(emptyList())
+    } else {
+        this
+    }
+
 @Suppress("AvoidMutableCollections", "TooManyFunctions")
 internal class ReceiverDispatch(
     private val context: BindingContext,
@@ -207,15 +215,12 @@ internal class ReceiverDispatch(
     // An ordinary extension call can accept null. A safe call still requires a non-null receiver.
     fun resolveExtension(call: ResolvedCall<*>, use: KtElement): ReceiverResolution {
         val resolution = resolve(call.extensionReceiver, use)
-        if (!resolution.isImpossible) return resolution
-        val parameter = call.resultingDescriptor.extensionReceiverParameter
         val element = call.call.callElement
         val qualifier = (element as? KtExpression)?.getQualifiedExpressionForSelector() ?: element
-        val isNullableParameter = parameter?.let { TypeUtils.isNullableType(it.type) } == true
-        return if (qualifier !is KtSafeQualifiedExpression && isNullableParameter) {
-            ReceiverResolution(emptyList())
-        } else {
+        return if (qualifier is KtSafeQualifiedExpression) {
             resolution
+        } else {
+            resolution.passedTo(call.resultingDescriptor.extensionReceiverParameter)
         }
     }
 
