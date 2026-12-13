@@ -2013,6 +2013,118 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         findingsAfterConstruction("$setup\nSibling().probe()", fixture) shouldBe listOf("beforePublication", "ranBeforeClear")
     }
 
+    // A call that the member makes while it runs binds a later invocation, not the one that is already running.
+    @Test
+    fun `does not take a call made inside an executing member for its caller`() {
+        fun isDormant(reentry: String, members: String = "", caller: String = ""): Boolean {
+            val file = compileContentForTest(
+                """
+                fun origin() {}
+                fun report() {}
+                interface Marker
+                fun host() {
+                    open class Owner {
+                        fun probe(again: Boolean) {
+                            origin()
+                            if (again) $reentry
+                            (this as? Marker)?.let { report() }
+                        }
+                        $members
+                    }
+                    class Sibling : Owner(), Marker
+                    Sibling()
+                    $caller
+                }
+                """.trimIndent(),
+            )
+            val context = env.getContextForPaths(listOf(file))
+            val calls = file.collectDescendantsOfType<KtCallExpression>()
+            val origin = calls.single { it.calleeExpression?.text == "origin" }
+            val report = calls.single { it.calleeExpression?.text == "report" }
+            return ReceiverValueUses(context).isInDormantCode(report, origin)
+        }
+        val relay = "fun relay() { Owner().probe(false) }"
+        val dormant = mapOf(
+            "direct with a caller" to isDormant("Owner().probe(false)", caller = "Owner().probe(true)"),
+            "direct" to isDormant("Owner().probe(false)"),
+            "relayed" to isDormant("Owner().relay()", members = relay),
+            "relayed with a caller" to isDormant("Owner().relay()", members = relay, caller = "Owner().probe(true)"),
+        )
+        dormant shouldBe mapOf(
+            "direct with a caller" to true,
+            "direct" to false,
+            "relayed" to false,
+            "relayed with a caller" to true,
+        )
+    }
+
+    @Test
+    fun `runs an extension body on a receiver type that only its caller knows`() {
+        val setup = "fun Listener?.attach() {\nthis?.let { $REFLECTIVE_CALL }\n}"
+        val topLevel = """
+            interface Listener
+            class Quiet : Listener
+            val shared: Listener = Quiet()
+            fun build(block: Quiet.() -> Unit) = Quiet().block()
+            fun source(): Any = Quiet()
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "never called" to "$setup\ntrue",
+                "null receiver" to "$setup\n(null as Listener?).attach()\ntrue",
+            ),
+            active = mapOf(
+                "origin outside the block" to "$setup\nshared.attach()\ntrue",
+                "implicit lambda receiver" to "$setup\nbuild { attach() }\ntrue",
+                "smart cast" to "$setup\nval x = source()\nif (x is Quiet) x.attach()\ntrue",
+            ),
+            fixture = Fixture(topLevel = topLevel),
+        )
+    }
+
+    @Test
+    fun `treats a Java class and the Kotlin type it maps to as one runtime class`() {
+        reachability(
+            dormant = mapOf("unrelated mapped class" to "(1 as java.lang.String).let { $REFLECTIVE_CALL }\ntrue"),
+            active = mapOf(
+                "object" to "class Lock {}\n(Lock() as java.lang.Object).let { $REFLECTIVE_CALL }\ntrue",
+                "string" to "(\"a\" as java.lang.String).let { $REFLECTIVE_CALL }\ntrue",
+                "boxed primitive" to "(1 as java.lang.Integer).let { $REFLECTIVE_CALL }\ntrue",
+                "boxed array" to
+                    "val values = arrayOf(1)\n(values as Array<java.lang.Integer>).let { $REFLECTIVE_CALL }\ntrue",
+            ),
+        )
+    }
+
+    // A result that derives from the receiver of a scope call already needs the path that produced the receiver.
+    @Test
+    fun `resolves chained scope results within the file visit budget`() {
+        val sites = List(CHAINED_SCOPE_SITES) { "Node()" }.joinToString("\n")
+        val chain = List(CHAINED_SCOPE_CALLS) { ".let { it.self() }" }.joinToString("")
+        val code = constructionCode(
+            """
+                class Local { init { publish() } }
+                Local::class.constructors.count { handle ->
+                    class Idle { fun late() { $REFLECTIVE_CALL } }
+                    class Node {
+                        fun self() = this
+                        fun chain() = this$chain
+                    }
+                    $sites
+                    Node().chain()
+                    true
+                }
+            """.trimIndent(),
+            members = "",
+        )
+        val file = compileContentForTest(code)
+        val context = env.getContextForPaths(listOf(file))
+        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
+        assertTimeoutPreemptively(Duration.ofSeconds(5)) { rule.visitFile(file, context) }
+        rule.findings.mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
+            listOf("beforePublication")
+    }
+
     @Test
     fun `retains the type and nullability of an external extension receiver through another extension`() {
         val setup = """
@@ -2080,6 +2192,8 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
                     "$setup\nfun make(): Base = Selected()\n(make() as Sibling).let { $REFLECTIVE_CALL }\ntrue",
                 "result of a skipped call" to
                     "$setup\nfun make(): Base = Selected()\n(make() as Sibling).let { Result() }.use()\ntrue",
+                "chained result of a skipped call" to
+                    "$setup\nfun make(): Base = Selected()\n(make() as Sibling).let { Result() }.let { it }.use()\ntrue",
                 "disjoint external cast" to "(1 as String).let { $REFLECTIVE_CALL }\ntrue",
                 "disjoint external safe cast" to "(1 as? String)?.let { $REFLECTIVE_CALL }\ntrue",
             ),
@@ -2088,6 +2202,8 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
                     "$setup\nfun make(): Base = Sibling()\n(make() as Sibling).let { $REFLECTIVE_CALL }\ntrue",
                 "result of a reachable call" to
                     "$setup\nfun make(): Base = Sibling()\n(make() as Sibling).let { Result() }.use()\ntrue",
+                "chained result of a reachable call" to
+                    "$setup\nfun make(): Base = Sibling()\n(make() as Sibling).let { Result() }.let { it }.use()\ntrue",
                 "nullable extension" to "$setup\n(base as? Sibling).nullable { $REFLECTIVE_CALL; 0 }\ntrue",
             ),
         )
@@ -2540,5 +2656,9 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
 }
 
 private const val WIDE_ALLOCATIONS = 400
+
+private const val CHAINED_SCOPE_SITES = 9
+
+private const val CHAINED_SCOPE_CALLS = 4
 
 private const val REFLECTIVE_CALL = "handle.isAccessible = true; handle.call(this@Registry.apply {})"

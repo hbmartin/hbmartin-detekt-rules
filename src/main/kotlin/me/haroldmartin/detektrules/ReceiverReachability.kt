@@ -204,15 +204,15 @@ internal class ReceiverReachability(private val context: BindingContext, private
             .groupBy { it.declaration to it.isExtension }
 
         fun reachableFrom(executing: Set<KtElement>, origin: KtExpression): Set<KtElement> {
+            val selectors = if (safeCalls.isEmpty()) emptyList() else safeSelectors(origin)
             val initial = buildSet<ReachabilityFact> {
-                if (safeCalls.isNotEmpty()) addAll(safeSelectors(origin))
+                addAll(selectors)
                 executing.mapTo(this, ::ReachabilityActivation)
             }
             return reachable.getOrPut(initial) {
-                val traversal = Traversal(ready + initial)
-                traversal.drain()
+                val traversal = Traversal(ready + selectors)
                 // A caller can bind an inner body after an outer body's receiver is supplied.
-                executing.sortedByDescending { it.textLength }.forEach(traversal::supplyOriginReceivers)
+                executing.sortedByDescending { it.textLength }.forEach(traversal::enter)
                 traversal.reachedDeclarations()
             }
         }
@@ -221,44 +221,60 @@ internal class ReceiverReachability(private val context: BindingContext, private
             private val pending = ArrayDeque(initial)
             private val remaining = mutableMapOf<UseSite, Int>()
             private val active = mutableSetOf<ReachabilityFact>()
-            private val boundReceivers = mutableSetOf<Pair<KtElement, Boolean>>()
 
-            fun drain() {
+            // The bodies that have a receiver from a call outside them, with whether it is the extension receiver.
+            private val callerBound = initial.mapNotNullTo(mutableSetOf()) { it.boundBody() }
+
+            init {
+                drain()
+            }
+
+            private fun drain() {
                 while (pending.isNotEmpty()) {
                     val fact = pending.removeFirst()
                     if (!active.add(fact)) continue
-                    when (fact) {
-                        is ReachabilityActivation -> if (fact.receiver != null && !fact.isEscaped) {
-                            boundReceivers.add(fact.declaration to fact.isExtension)
-                        }
-                        is ExtensionReceiverValue -> boundReceivers.add(fact.body to true)
-                    }
                     // Each site needs every prerequisite. Any live site can supply the target fact.
                     dependents[fact].orEmpty().forEach { site ->
                         val count = remaining.getOrPut(site) { site.prerequisites.size } - 1
                         remaining[site] = count
-                        if (count == 0) pending.addLast(site.target)
+                        if (count == 0) supply(site)
                     }
                 }
             }
 
-            fun supplyOriginReceivers(body: KtElement) {
+            // A call that a body makes while it runs binds another invocation of it, not the one making the call.
+            private fun supply(site: UseSite) {
+                pending.addLast(site.target)
+                val bound = site.target.boundBody()
+                if (bound != null && ReachabilityActivation(bound.first) !in site.prerequisites) callerBound.add(bound)
+            }
+
+            // A body that is already executing runs on a receiver that its caller chose. Only what is reachable
+            // before the body is assumed to run can show who that caller is. Without one, the receiver can be any.
+            fun enter(body: KtElement) {
                 val dispatch = body to false
-                if (dispatch !in boundReceivers) {
-                    pending.addAll(receiverBindings[dispatch].orEmpty())
-                    drain()
-                }
                 val extension = body to true
-                if (extension !in boundReceivers) {
+                val hasDispatchCaller = dispatch in callerBound
+                val hasExtensionCaller = extension in callerBound
+                pending.add(ReachabilityActivation(body))
+                if (!hasDispatchCaller) pending.addAll(receiverBindings[dispatch].orEmpty())
+                if (!hasExtensionCaller) {
                     pending.addAll(receiverBindings[extension].orEmpty())
                     pending.addAll(extensionBindings(body, instance = null, isNull = null))
-                    drain()
                 }
+                drain()
             }
 
             fun reachedDeclarations(): Set<KtElement> = active.filterIsInstance<ReachabilityActivation>()
                 .filter { it.receiver == null }
                 .mapTo(mutableSetOf()) { it.declaration }
+        }
+
+        // The body that a fact supplies a receiver to, with whether it is the extension receiver.
+        private fun ReachabilityFact.boundBody(): Pair<KtElement, Boolean>? = when (this) {
+            is ReachabilityActivation -> (declaration to isExtension).takeIf { receiver != null && !isEscaped }
+            is ExtensionReceiverValue -> body to true
+            else -> null
         }
 
         private fun evidenceAt(element: KtElement): List<UseSite> = when (element) {
@@ -1139,14 +1155,26 @@ internal class ReceiverReachability(private val context: BindingContext, private
             instance: ReceiverInstance?,
             isNull: Boolean?,
         ): List<ReachabilityFact> {
-            if (instance != null) return listOf(ReachabilityActivation(body, instance, isExtension = true))
             val parameter = extensionParameters[body]
-            return if (parameter == null) {
-                emptyList()
-            } else {
-                buildList {
-                    if (isNull != true) add(ExtensionReceiverValue(body, isNull = false))
-                    if (isNull != false && parameter.acceptsNull()) add(ExtensionReceiverValue(body, isNull = true))
+            return when {
+                instance != null -> {
+                    // The body tells apart the receiver types it has candidates for. A value of any other type is
+                    // still a non-null value, of a type the body does not know.
+                    val isExpected = parameter == null ||
+                        receiverDispatch.expectsExtensionReceiver(parameter, instance.type)
+                    listOfNotNull(
+                        ReachabilityActivation(body, instance, isExtension = true),
+                        ExtensionReceiverValue(body, isNull = false).takeUnless { isExpected },
+                    )
+                }
+                parameter == null -> {
+                    emptyList()
+                }
+                else -> {
+                    buildList {
+                        if (isNull != true) add(ExtensionReceiverValue(body, isNull = false))
+                        if (isNull != false && parameter.acceptsNull()) add(ExtensionReceiverValue(body, isNull = true))
+                    }
                 }
             }
         }

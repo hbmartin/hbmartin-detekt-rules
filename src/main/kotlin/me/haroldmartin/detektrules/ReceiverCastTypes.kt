@@ -1,6 +1,7 @@
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.builtins.KotlinBuiltIns
+import org.jetbrains.kotlin.builtins.jvm.JavaToKotlinClassMap
 import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
@@ -23,6 +24,8 @@ import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
+import org.jetbrains.kotlin.resolve.descriptorUtil.builtIns
+import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
 import org.jetbrains.kotlin.resolve.descriptorUtil.getAllSuperClassifiers
 import org.jetbrains.kotlin.types.KotlinType
 import org.jetbrains.kotlin.types.TypeUtils
@@ -178,7 +181,7 @@ private object ReceiverRuntimeTypes {
     }
 
     private fun KotlinType.runtimeClass(): ClassDescriptor? =
-        (constructor.declarationDescriptor as? ClassDescriptor)?.takeUnless(ErrorUtils::isError)
+        (constructor.declarationDescriptor as? ClassDescriptor)?.takeUnless(ErrorUtils::isError)?.runtimeEquivalent()
 
     private fun KotlinType.arrayComponent(): KotlinType? = arguments.singleOrNull()
         ?.takeUnless { it.isStarProjection || it.projectionKind == Variance.IN_VARIANCE }
@@ -199,7 +202,7 @@ internal class ReceiverCasts(
     fun resolve(cast: KtBinaryExpressionWithTypeRHS, operands: ReceiverResolution): ReceiverResolution {
         val type = cast.right?.let { context[BindingContext.TYPE, it] } ?: context.getType(cast)
         val allBounds = type.receiverBounds()
-        val targets = allBounds.filterNot(ErrorUtils::isError)
+        val targets = allBounds.filterNot(ErrorUtils::isError).map { it.runtimeEquivalent() }
         val isUnresolved = targets.isEmpty() || targets.size != allBounds.size || type?.isError == true
         val sources = castTypes.atCast(cast)
         val isSafe = cast.operationReference.getReferencedNameElementType() == KtTokens.AS_SAFE
@@ -230,22 +233,23 @@ internal class ReceiverCasts(
         target: CastTarget,
         sources: List<KotlinType>,
     ): ReceiverResolution {
-        val supertypes = operand.type.supertypes()
+        val source = operand.type.runtimeEquivalent()
+        val supertypes = source.supertypes()
         val isExact = isLocalClass(operand.type)
-        val hasIncompleteAncestry = operand.type.hasUnresolvedSupertype(supertypes)
+        val hasIncompleteAncestry = source.hasUnresolvedSupertype(supertypes)
         val isNominalMatch = target.bounds.all { it in supertypes }
         val failure = listOf(operand.prerequisites).takeIf { target.isSafe }.orEmpty()
         val isComplete = !hasIncompleteAncestry && !target.isUnresolved
         val isNominalMismatch = when {
             isNominalMatch -> false
             isExact -> isComplete || target.bounds.any { it !in supertypes && it.modality == Modality.FINAL }
-            else -> !hasIncompleteAncestry && target.bounds.any { operand.type.isDisjointFrom(it) }
+            else -> !hasIncompleteAncestry && target.bounds.any { source.isDisjointFrom(it) }
         }
         if (isNominalMismatch || ReceiverRuntimeTypes.arrayComponentsDisjoint(sources, target.type)) {
             return NO_RECEIVER_VALUE.copy(nullPaths = failure)
         }
         val isGuaranteed = castIsGuaranteed(
-            operand = operand.type,
+            operand = source,
             target = target,
             sources = sources,
             isNominalMatch = isNominalMatch,
@@ -255,6 +259,7 @@ internal class ReceiverCasts(
         } else {
             narrowedCastReceivers(
                 operand = operand,
+                source = source,
                 targets = target.bounds,
                 hasIncompleteType = target.isUnresolved || hasIncompleteAncestry,
                 isGuaranteed = isGuaranteed,
@@ -269,11 +274,12 @@ internal class ReceiverCasts(
 
     private fun narrowedCastReceivers(
         operand: ReceiverCandidate,
+        source: ClassDescriptor,
         targets: List<ClassDescriptor>,
         hasIncompleteType: Boolean,
         isGuaranteed: Boolean,
     ): List<ReceiverCandidate> {
-        val narrowed = exposedReceivers(targets).filter { operand.type in it.type.supertypes() }
+        val narrowed = exposedReceivers(targets).filter { source in it.type.supertypes() }
             .map { it.copy(prerequisites = (it.prerequisites + operand.prerequisites).distinct()) }
         return if (hasIncompleteType || isGuaranteed && narrowed.isEmpty()) {
             (narrowed + operand).distinct()
@@ -319,4 +325,10 @@ internal class ReceiverCasts(
                 }
             }
         }
+}
+
+// A Java class that the compiler maps to a Kotlin type, such as `java.lang.Object`, is that type's class at runtime.
+private fun ClassDescriptor.runtimeEquivalent(): ClassDescriptor {
+    val kotlinId = JavaToKotlinClassMap.mapJavaToKotlin(fqNameSafe)
+    return kotlinId?.let { builtIns.getBuiltInClassByFqName(it.asSingleFqName()) } ?: this
 }
