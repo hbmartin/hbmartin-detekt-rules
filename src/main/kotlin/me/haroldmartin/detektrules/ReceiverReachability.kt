@@ -151,6 +151,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
             referenceResults = referenceResults,
         )
         private val prerequisites = mutableMapOf<KtElement, List<ReachabilityFact>>()
+        private val invocationPaths = mutableMapOf<KtCallExpression, List<List<ReachabilityFact>>>()
         private val providedDelegates = mutableMapOf<KtProperty, List<KtExpression?>>()
         private val reflection = ReflectiveConstruction(context, uses)
         private val reachable = mutableMapOf<Set<ReachabilityFact>, Set<KtElement>>()
@@ -198,41 +199,66 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private val dependents = sites.flatMap { site -> site.prerequisites.map { it to site } }
             .groupBy({ it.first }, { it.second })
 
-        // The receiver bindings that uses in the region wait for, by the body that they bind.
         private val receiverBindings = dependents.keys.filterIsInstance<ReachabilityActivation>()
             .filter { it.receiver != null && !it.isEscaped }
-            .groupBy { it.declaration }
+            .groupBy { it.declaration to it.isExtension }
 
-        // Every use needs all its enclosing declarations. A declaration needs any one reachable use.
-        // A cycle only starts running when a use outside the cycle makes a member reachable.
-        // A body that is already executing runs on a receiver that the analysis cannot identify, so it can be any.
         fun reachableFrom(executing: Set<KtElement>, origin: KtExpression): Set<KtElement> {
             val initial = buildSet<ReachabilityFact> {
                 if (safeCalls.isNotEmpty()) addAll(safeSelectors(origin))
-                executing.forEach { body ->
-                    add(ReachabilityActivation(body))
-                    addAll(receiverBindings[body].orEmpty())
-                    addAll(extensionBindings(body, instance = null, isNull = false))
-                }
+                executing.mapTo(this, ::ReachabilityActivation)
             }
             return reachable.getOrPut(initial) {
-                val pending = ArrayDeque(ready + initial)
-                val remaining = mutableMapOf<UseSite, Int>()
-                val active = buildSet {
-                    while (pending.isNotEmpty()) {
-                        val declaration = pending.removeFirst()
-                        if (!add(declaration)) continue
-                        val enabled = dependents[declaration].orEmpty().filter { site ->
-                            val count = remaining.getOrPut(site) { site.prerequisites.size } - 1
-                            remaining[site] = count
-                            count == 0
+                val traversal = Traversal(ready + initial)
+                traversal.drain()
+                // A caller can bind an inner body after an outer body's receiver is supplied.
+                executing.sortedByDescending { it.textLength }.forEach(traversal::supplyOriginReceivers)
+                traversal.reachedDeclarations()
+            }
+        }
+
+        private inner class Traversal(initial: Collection<ReachabilityFact>) {
+            private val pending = ArrayDeque(initial)
+            private val remaining = mutableMapOf<UseSite, Int>()
+            private val active = mutableSetOf<ReachabilityFact>()
+            private val boundReceivers = mutableSetOf<Pair<KtElement, Boolean>>()
+
+            fun drain() {
+                while (pending.isNotEmpty()) {
+                    val fact = pending.removeFirst()
+                    if (!active.add(fact)) continue
+                    when (fact) {
+                        is ReachabilityActivation -> if (fact.receiver != null && !fact.isEscaped) {
+                            boundReceivers.add(fact.declaration to fact.isExtension)
                         }
-                        pending.addAll(enabled.map { it.target })
+                        is ExtensionReceiverValue -> boundReceivers.add(fact.body to true)
+                    }
+                    // Each site needs every prerequisite. Any live site can supply the target fact.
+                    dependents[fact].orEmpty().forEach { site ->
+                        val count = remaining.getOrPut(site) { site.prerequisites.size } - 1
+                        remaining[site] = count
+                        if (count == 0) pending.addLast(site.target)
                     }
                 }
-                active.filterIsInstance<ReachabilityActivation>().filter { it.receiver == null }
-                    .mapTo(mutableSetOf()) { it.declaration }
             }
+
+            fun supplyOriginReceivers(body: KtElement) {
+                val dispatch = body to false
+                if (dispatch !in boundReceivers) {
+                    pending.addAll(receiverBindings[dispatch].orEmpty())
+                    drain()
+                }
+                val extension = body to true
+                if (extension !in boundReceivers) {
+                    pending.addAll(receiverBindings[extension].orEmpty())
+                    pending.addAll(extensionBindings(body, instance = null, isNull = null))
+                    drain()
+                }
+            }
+
+            fun reachedDeclarations(): Set<KtElement> = active.filterIsInstance<ReachabilityActivation>()
+                .filter { it.receiver == null }
+                .mapTo(mutableSetOf()) { it.declaration }
         }
 
         private fun evidenceAt(element: KtElement): List<UseSite> = when (element) {
@@ -245,8 +271,10 @@ internal class ReceiverReachability(private val context: BindingContext, private
             is KtFunctionLiteral, is KtNamedFunction -> {
                 val function = element as? KtFunction
                 if (function != null && (function as? KtNamedFunction)?.name == null) {
-                    uses.functionUseSites(function).filterNot(::isSkipped).map { use ->
-                        siteFor(function, use ?: function)
+                    uses.functionUseSites(function).flatMap { use ->
+                        callbackPaths(use).asSequence().map { path ->
+                            siteFor(function, use ?: function, prerequisites = path)
+                        }
                     }.toList()
                 } else {
                     unresolvedDeclaration(element)
@@ -718,19 +746,17 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private fun callableReferenceEvidence(
             reference: KtCallableReferenceExpression,
             target: CallableDescriptor,
-        ): List<UseSite> = referenceTerminals[reference].orEmpty().filterNot(::isSkipped).flatMap { terminal ->
-            referenceInvocation(reference, target, terminal)
+        ): List<UseSite> = referenceTerminals[reference].orEmpty().flatMap { terminal ->
+            callbackPaths(terminal).flatMap { path ->
+                referenceInvocation(reference = reference, target = target, terminal = terminal, prerequisites = path)
+            }
         }
 
-        // A function value runs only when the call it is given to runs. A safe call has its selector as a guard.
-        // Any other call never runs, or evaluates its arguments, when its receiver cannot produce a value.
-        private fun isSkipped(use: KtExpression?): Boolean {
+        private fun callbackPaths(use: KtExpression?): List<List<ReachabilityFact>> {
             val invocation = use?.let(uses::invocation)?.valueCall() ?: use?.argumentCall()?.first
-            val call = invocation?.getResolvedCall(context)
-            return call != null && (
-                receiverDispatch.resolve(call.dispatchReceiver, invocation).withoutNull().isImpossible ||
-                    receiverDispatch.resolveExtension(call, invocation).isImpossible
-                )
+            return invocation?.let {
+                invocationPaths.getOrPut(it) { receiverDispatch.invocationPaths(it) }
+            } ?: listOf(emptyList())
         }
 
         private fun referenceResult(
@@ -758,6 +784,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
             reference: KtCallableReferenceExpression,
             target: CallableDescriptor,
             terminal: KtExpression?,
+            prerequisites: List<ReachabilityFact>,
         ): List<UseSite> {
             val tracked = referenceResult(reference, terminal)
             val result = tracked?.expression ?: terminal?.let(uses::invocation)
@@ -765,6 +792,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
                 use = terminal ?: reference,
                 source = reference,
                 result = result,
+                prerequisites = prerequisites,
                 isResultDiscarded = tracked?.isResultDiscarded == true,
             )
             return if (target is ClassConstructorDescriptor) {
@@ -787,14 +815,22 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private fun propertyReferenceEvidence(
             reference: KtCallableReferenceExpression,
             property: PropertyDescriptor,
-        ): List<UseSite> = uses.propertyReferenceUses(reference).filterNot { isSkipped(it.use) }.flatMap { operation ->
-            propertyReferenceOperation(reference, property, operation).asSequence()
+        ): List<UseSite> = uses.propertyReferenceUses(reference).flatMap { operation ->
+            callbackPaths(operation.use).asSequence().flatMap { path ->
+                propertyReferenceOperation(
+                    reference = reference,
+                    property = property,
+                    operation = operation,
+                    prerequisites = path,
+                )
+            }
         }.toList()
 
         private fun propertyReferenceOperation(
             reference: KtCallableReferenceExpression,
             property: PropertyDescriptor,
             operation: PropertyReferenceUse,
+            prerequisites: List<ReachabilityFact>,
         ): List<UseSite> {
             val terminal = operation.use
             val (dispatch, extension) = referenceReceivers(reference, property, terminal) ?: return emptyList()
@@ -803,7 +839,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
                 ReceiverUse.RETAINED -> listOf(Access.READ, Access.WRITE)
                 ReceiverUse.READ, ReceiverUse.READ_CALLBACK, ReceiverUse.READ_RESULT -> listOf(Access.READ)
             }
-            val needs = operation.accessor?.let(::guards).orEmpty()
+            val needs = prerequisites + operation.accessor?.let(::guards).orEmpty()
             val result = terminal?.let(uses::invocation)
             val site = CallSite(use = terminal ?: reference, source = reference, result = result, prerequisites = needs)
             return propertyEvidence(
@@ -836,7 +872,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
                 memberReferenceReceivers(actual, dispatch, isUnbound)
             } else {
                 val extension = parameter?.let {
-                    actual ?: receiverDispatch.resolve(resolved?.extensionReceiver, reference).passedTo(it)
+                    actual ?: receiverDispatch.resolveExtensionReceiver(resolved?.extensionReceiver, reference, it)
                 }
                 (dispatch to (extension ?: ReceiverResolution(emptyList())))
                     .takeUnless { extension?.isImpossible == true }
@@ -1077,15 +1113,18 @@ internal class ReceiverReachability(private val context: BindingContext, private
             return source != null && root.isAncestor(source, strict = false)
         }
 
-        private fun siteFor(target: KtElement, use: KtElement, source: KtElement = use): UseSite =
-            UseSite(ReachabilityActivation(target), (guards(use) + guards(source) + guards(target)).toSet())
+        private fun siteFor(
+            target: KtElement,
+            use: KtElement,
+            prerequisites: List<ReachabilityFact> = emptyList(),
+        ): UseSite = UseSite(ReachabilityActivation(target), (guards(use) + guards(target) + prerequisites).toSet())
 
         private fun execute(
             body: KtElement,
             site: CallSite,
             dispatch: ReceiverInstance? = null,
             extension: ReceiverInstance? = null,
-            isNullExtension: Boolean = false,
+            isNullExtension: Boolean? = null,
         ): List<UseSite> {
             val prerequisites = (guards(site.use) + guards(site.source) + guards(body) + site.prerequisites).toSet()
             return buildList {
@@ -1098,31 +1137,16 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private fun extensionBindings(
             body: KtElement,
             instance: ReceiverInstance?,
-            isNull: Boolean,
+            isNull: Boolean?,
         ): List<ReachabilityFact> {
+            if (instance != null) return listOf(ReachabilityActivation(body, instance, isExtension = true))
             val parameter = extensionParameters[body]
-            return when {
-                instance != null -> {
-                    // The body only expects instances of its declared receiver type. A value of an external subtype
-                    // is none of them, but it is still a value.
-                    val isExpected = parameter == null ||
-                        receiverDispatch.declaredReceivers(parameter).candidates.any { it.type == instance.type }
-                    listOfNotNull(
-                        ReachabilityActivation(body, instance, isExtension = true),
-                        ExtensionReceiverValue(body, isNull = false).takeUnless { isExpected },
-                    )
-                }
-                parameter == null -> {
-                    emptyList()
-                }
-                isNull -> {
-                    listOf(ExtensionReceiverValue(body, isNull = true))
-                }
-                else -> {
-                    buildList {
-                        add(ExtensionReceiverValue(body, isNull = false))
-                        if (parameter.acceptsNull()) add(ExtensionReceiverValue(body, isNull = true))
-                    }
+            return if (parameter == null) {
+                emptyList()
+            } else {
+                buildList {
+                    if (isNull != true) add(ExtensionReceiverValue(body, isNull = false))
+                    if (isNull != false && parameter.acceptsNull()) add(ExtensionReceiverValue(body, isNull = true))
                 }
             }
         }

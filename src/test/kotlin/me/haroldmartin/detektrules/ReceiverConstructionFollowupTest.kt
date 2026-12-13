@@ -1995,6 +1995,179 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `uses the caller binding when reflection starts inside an already reachable member`() {
+        val setup = """
+            open class Owner {
+                fun probe() {
+                    class Reflected { init { publish() } }
+                    val handle = Reflected::class.constructors.single()
+                    (this as? Marker)?.let { $REFLECTIVE_CALL }
+                }
+            }
+            class Sibling : Owner(), Marker
+            Sibling()
+        """.trimIndent()
+        // The script backend cannot lower the reflected class inside the local member.
+        val fixture = Fixture(topLevel = "interface Marker", compiles = false)
+        findingsAfterConstruction("$setup\nOwner().probe()", fixture) shouldBe listOf("beforePublication")
+        findingsAfterConstruction("$setup\nSibling().probe()", fixture) shouldBe listOf("beforePublication", "ranBeforeClear")
+    }
+
+    @Test
+    fun `retains the type and nullability of an external extension receiver through another extension`() {
+        val setup = """
+            class Fallback : Listener { override fun on() { $REFLECTIVE_CALL } }
+            fun Listener?.dump() {
+                val actual = this ?: Fallback()
+                actual.on()
+            }
+            fun Listener?.relay() = this.dump()
+        """.trimIndent()
+        val topLevel = """
+            interface Listener { fun on() }
+            class External : Listener { override fun on() {} }
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "non-null direct" to "$setup\nExternal().dump()\ntrue",
+                "non-null forwarded" to "$setup\nExternal().relay()\ntrue",
+                "incompatible external subtype" to """
+                    class Local
+                    fun Any?.dump() {
+                        (this as? Local)?.let { $REFLECTIVE_CALL }
+                    }
+                    "text".dump()
+                    true
+                """.trimIndent(),
+            ),
+            active = mapOf(
+                "null direct" to "$setup\n(null as Listener?).dump()\ntrue",
+                "null forwarded" to "$setup\n(null as Listener?).relay()\ntrue",
+            ),
+            fixture = Fixture(topLevel = topLevel),
+        )
+    }
+
+    @Test
+    fun `requires direct callback invocations to produce a receiver`() {
+        val setup = """
+            open class Base
+            class Selected : Base()
+            class Sibling : Base() {
+                val each: (() -> Int) -> Int = { it() }
+                fun eachMember(block: () -> Int) = block()
+            }
+            class Holder {
+                val value: Int get() { $REFLECTIVE_CALL; return 0 }
+            }
+            val holder = Holder()
+            class Result { fun use() { $REFLECTIVE_CALL } }
+            fun action(): Int { $REFLECTIVE_CALL; return 0 }
+            fun Sibling?.nullable(block: () -> Int) = block()
+            val base: Base = Selected()
+        """.trimIndent()
+        val calls = mapOf(
+            "lambda" to "each { $REFLECTIVE_CALL; 0 }",
+            "function reference" to "each(::action)",
+            "property reference" to "each(holder::value)",
+            "regular method" to "eachMember { $REFLECTIVE_CALL; 0 }",
+        )
+        val dormant = calls.mapValues { (_, call) -> "$setup\n(base as Sibling).$call\ntrue" }
+        val active = calls.mapValues { (_, call) -> "$setup\nSibling().$call\ntrue" }
+        reachability(
+            dormant = dormant + mapOf(
+                "unconstructed receiver" to
+                    "$setup\nfun make(): Base = Selected()\n(make() as Sibling).let { $REFLECTIVE_CALL }\ntrue",
+                "result of a skipped call" to
+                    "$setup\nfun make(): Base = Selected()\n(make() as Sibling).let { Result() }.use()\ntrue",
+                "disjoint external cast" to "(1 as String).let { $REFLECTIVE_CALL }\ntrue",
+                "disjoint external safe cast" to "(1 as? String)?.let { $REFLECTIVE_CALL }\ntrue",
+            ),
+            active = active + mapOf(
+                "constructed receiver" to
+                    "$setup\nfun make(): Base = Sibling()\n(make() as Sibling).let { $REFLECTIVE_CALL }\ntrue",
+                "result of a reachable call" to
+                    "$setup\nfun make(): Base = Sibling()\n(make() as Sibling).let { Result() }.use()\ntrue",
+                "nullable extension" to "$setup\n(base as? Sibling).nullable { $REFLECTIVE_CALL; 0 }\ntrue",
+            ),
+        )
+    }
+
+    @Test
+    fun `honors the runtime types a safe cast can test`() {
+        val topLevel = """
+            interface Listener { fun on() }
+            open class Base : Listener { override fun on() {} }
+            class Only : Base()
+            fun source(): Base = Base()
+            fun nullableSource(): Base? = Only()
+            fun only(): Only = Only()
+            interface Marker
+            fun marked(): Marker = object : Marker, Listener { override fun on() {} }
+            sealed class Closed : Listener
+            class Leaf : Closed() { override fun on() {} }
+            fun closed(): Closed = Leaf()
+        """.trimIndent()
+        val fallback = "object : Listener { override fun on() { $REFLECTIVE_CALL } }"
+        val branch = "val l: Listener = (alias as? Only) ?: $fallback\nl.on()"
+        val array = "val values = arrayOf(1)\nval l: Listener = (values as? Array<ELEMENT>)?.let { only() } ?: $fallback\nl.on()\ntrue"
+        reachability(
+            dormant = mapOf(
+                "widened immutable alias" to "val alias: Base = only()\n$branch\ntrue",
+                "dominating type check" to "val alias = nullableSource()\nif (alias is Only) {\n$branch\n}\ntrue",
+                "exiting guard" to "val alias = source()\nif (alias !is Only) return@count true\n$branch\ntrue",
+                "overlapping interfaces" to """
+                    val alias = marked()
+                    if (alias is Listener) {
+                        val l = (alias as? Listener) ?: $fallback
+                        l.on()
+                    }
+                    true
+                """.trimIndent(),
+                "sealed hierarchy" to "val l: Listener = (closed() as? Leaf) ?: $fallback\nl.on()\ntrue",
+                "matching array" to array.replace("ELEMENT", "Int"),
+            ),
+            active = mapOf(
+                "disjoint array" to array.replace("ELEMENT", "String"),
+                "type check without exit" to "val alias = source()\nif (alias is Only) Unit\n$branch\ntrue",
+            ),
+            fixture = Fixture(topLevel = topLevel),
+        )
+        reachability(
+            dormant = emptyMap(),
+            active = mapOf("unresolved target" to "val l: Listener = (Only() as? Missing) ?: $fallback\nl.on()\ntrue"),
+            fixture = Fixture(topLevel = topLevel, compiles = false),
+        )
+    }
+
+    @Test
+    fun `keeps the Elvis fallback of a reified safe cast reachable`() {
+        val file = compileContentForTest(
+            """
+            fun origin() {}
+            fun report() {}
+            interface Listener { fun on() }
+            open class Base : Listener { override fun on() {} }
+            class Special : Base()
+            fun source(): Base = Base()
+            inline fun <reified T : Base> probe() {
+                origin()
+                val value: Listener = (source() as? T) ?: object : Listener {
+                    override fun on() { report() }
+                }
+                value.on()
+            }
+            fun host() = probe<Special>()
+            """.trimIndent(),
+        )
+        val context = env.getContextForPaths(listOf(file))
+        val calls = file.collectDescendantsOfType<KtCallExpression>()
+        val origin = calls.single { it.calleeExpression?.text == "origin" }
+        val report = calls.single { it.calleeExpression?.text == "report" }
+        ReceiverValueUses(context).isInDormantCode(report, origin) shouldBe false
+    }
+
+    @Test
     fun `runs a safe call on a member read when starting inside a local member`() {
         val results = listOf("", "Owner(null)").map { construction ->
             val file = compileContentForTest(
