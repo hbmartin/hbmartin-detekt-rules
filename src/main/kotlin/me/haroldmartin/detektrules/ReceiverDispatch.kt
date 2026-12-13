@@ -83,7 +83,9 @@ internal data class ReachabilityActivation(
     val receiver: ReceiverInstance? = null,
     val isExtension: Boolean = false,
     val isEscaped: Boolean = false,
-) : ReachabilityFact
+) : ReachabilityFact {
+    val hasReceiverBinding: Boolean get() = receiver != null && !isEscaped
+}
 
 internal data class ReceiverCandidate(
     val instance: ReceiverInstance,
@@ -474,29 +476,6 @@ internal class ReceiverDispatch(
             unknownPaths = if (candidates.isEmpty()) owners.nonNullPaths.distinct() else emptyList(),
         )
         return result.requiringAny(extensionPaths)
-    }
-
-    // A value that already needs one of the paths gains nothing from the others. Crossing it with them anyway would
-    // square the number of values at each call in a chain of scope calls.
-    private fun ReceiverResolution.requiringAny(paths: List<List<ReachabilityFact>>): ReceiverResolution {
-        val alternatives = paths.distinct()
-        if (alternatives.any { it.isEmpty() }) return this
-        val expand = { needs: List<ReachabilityFact> ->
-            val required = needs.toSet()
-            if (alternatives.any(required::containsAll)) {
-                listOf(needs)
-            } else {
-                alternatives.map { (needs + it).distinct() }
-            }
-        }
-        val expanded = candidates.flatMap { candidate ->
-            expand(candidate.prerequisites).map { candidate.copy(prerequisites = it) }
-        }
-        return ReceiverResolution(
-            expanded.distinct(),
-            nullPaths.flatMap(expand).distinct(),
-            unknownPaths.flatMap(expand).distinct(),
-        )
     }
 
     private fun callableResultReceivers(origin: KtExpression, bounds: List<ClassDescriptor>): List<ReceiverCandidate> {

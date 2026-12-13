@@ -212,7 +212,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
             .groupBy({ it.first }, { it.second })
 
         private val receiverBindings = dependents.keys.filterIsInstance<ReachabilityActivation>()
-            .filter { it.receiver != null && !it.isEscaped }
+            .filter { it.hasReceiverBinding }
             .groupBy { it.declaration to it.isExtension }
 
         fun reachableFrom(executing: Set<KtElement>, origin: KtExpression): Set<KtElement> {
@@ -284,7 +284,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
 
         // The body that a fact supplies a receiver to, with whether it is the extension receiver.
         private fun ReachabilityFact.boundBody(): Pair<KtElement, Boolean>? = when (this) {
-            is ReachabilityActivation -> (declaration to isExtension).takeIf { receiver != null && !isEscaped }
+            is ReachabilityActivation -> (declaration to isExtension).takeIf { hasReceiverBinding }
             is ExtensionReceiverValue -> body to true
             else -> null
         }
@@ -1281,7 +1281,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
             val (body, use) = returned
             if (body !in declarations) return escapeEvidence(owner, site.copy(use = use))
             val bindings = site.prerequisites.filterIsInstance<ReachabilityActivation>().filter {
-                it.declaration == body && it.receiver != null && !it.isEscaped
+                it.declaration == body && it.hasReceiverBinding
             }.toSet()
             val slot = OwnerSlot.Return(body, bindings)
             return listOf(ownerValueSite(owner, slot, site.prerequisites + guards(use)))

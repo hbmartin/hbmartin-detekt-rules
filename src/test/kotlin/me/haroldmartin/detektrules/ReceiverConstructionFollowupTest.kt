@@ -2175,6 +2175,75 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             """.trimIndent(),
             members = "",
         )
+        assertScopeVisitBudget(code)
+    }
+
+    @Test
+    fun `resolves chained scope results that pass a captured receiver within the file visit budget`() {
+        val sites = List(CHAINED_SCOPE_SITES - 1) { "Node(); Input()" }.joinToString("\n")
+        val chain = List(CAPTURED_SCOPE_CALLS) { ".let { result }" }.joinToString("")
+        val code = constructionCode(
+            """
+                class Local { init { publish() } }
+                Local::class.constructors.count { handle ->
+                    class Idle { fun late() { $REFLECTIVE_CALL } }
+                    class Input
+                    class Node {
+                        fun self() = this
+                        fun Input.chain(): Node {
+                            val result = this@Node.self()
+                            return this$chain
+                        }
+                    }
+                    $sites
+                    Node().run { Input().chain() }
+                    true
+                }
+            """.trimIndent(),
+            members = "",
+        )
+        assertScopeVisitBudget(code)
+    }
+
+    @Test
+    fun `removes redundant receiver paths without merging invocation bindings`() {
+        val file = compileContentForTest("class Node; fun caller() { Node() }")
+        val context = env.getContextForPaths(listOf(file))
+        val node = file.collectDescendantsOfType<KtClass>().single()
+        val body = file.collectDescendantsOfType<KtNamedFunction>().single()
+        val allocation = file.collectDescendantsOfType<KtCallExpression>().single()
+        val type = requireNotNull(context[BindingContext.CLASS, node])
+        val instance = ReceiverInstance(type)
+        val allocated = ReceiverInstance(type, allocation)
+        val binding = ReachabilityActivation(body, instance)
+        val otherBinding = ReachabilityActivation(body, allocated)
+        val required = CallableResult(allocation, instance)
+        val extra = ReachabilityActivation(node)
+        val gate = ReachabilityActivation(body)
+        val paths = listOf(listOf(required, extra), listOf(required), listOf(extra, required))
+        val resolution = ReceiverResolution(
+            candidates = listOf(
+                ReceiverCandidate(instance, listOf(required, binding, extra)),
+                ReceiverCandidate(instance, listOf(binding, required)),
+                ReceiverCandidate(instance, listOf(required, binding)),
+                ReceiverCandidate(instance, listOf(required, binding, otherBinding)),
+                ReceiverCandidate(allocated, listOf(required, binding)),
+            ),
+            nullPaths = paths,
+            unknownPaths = paths,
+        )
+        val result = resolution.requiringAny(listOf(listOf(gate), listOf(extra, gate)))
+        result.candidates.map { it.instance to it.prerequisites.toSet() }.toSet() shouldBe setOf(
+            instance to setOf(required, binding, gate),
+            instance to setOf(required, binding, otherBinding, gate),
+            allocated to setOf(required, binding, gate),
+        )
+        result.candidates.size shouldBe 3
+        result.nullPaths.map { it.toSet() } shouldBe listOf(setOf(required, gate))
+        result.unknownPaths.map { it.toSet() } shouldBe listOf(setOf(required, gate))
+    }
+
+    private fun assertScopeVisitBudget(code: String) {
         val file = compileContentForTest(code)
         val context = env.getContextForPaths(listOf(file))
         val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
@@ -2718,5 +2787,7 @@ private const val WIDE_ALLOCATIONS = 400
 private const val CHAINED_SCOPE_SITES = 9
 
 private const val CHAINED_SCOPE_CALLS = 4
+
+private const val CAPTURED_SCOPE_CALLS = 6
 
 private const val REFLECTIVE_CALL = "handle.isAccessible = true; handle.call(this@Registry.apply {})"
