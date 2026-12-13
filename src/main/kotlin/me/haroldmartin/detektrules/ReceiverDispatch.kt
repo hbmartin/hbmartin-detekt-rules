@@ -686,17 +686,25 @@ internal class ReceiverDispatch(
 
     private fun extensionReceivers(bounds: List<ClassDescriptor>): List<ReceiverCandidate> =
         extensionCandidates.getOrPut(bounds) {
-            val external = externalExtensionReceivers[bounds.firstOrNull()].orEmpty().filter { type ->
-                val supertypes = type.supertypes()
-                bounds.all { it in supertypes }
-            }
+            val external = externalExtensionReceivers[bounds.firstOrNull()].orEmpty().filter { it.meetsBounds(bounds) }
             (possibleReceivers(bounds) + external.map { ReceiverCandidate(it) }).distinct()
         }
+
+    // An external type is an extension candidate only when it is a subtype of every bound.
+    private fun ClassDescriptor.meetsBounds(bounds: List<ClassDescriptor>): Boolean {
+        val supertypes = supertypes()
+        return bounds.isNotEmpty() && bounds.all { it in supertypes }
+    }
 
     // Whether a body with this receiver parameter has a candidate for a receiver of this type. A call can bind a type
     // that no expression in the region has, such as that of a value made outside it.
     fun expectsExtensionReceiver(parameter: ReceiverParameterDescriptor, type: ClassDescriptor): Boolean =
         extensionReceivers(parameter.type.receiverBounds()).any { it.type == type }
+
+    // Whether a caller's receiver type can become a candidate once the region knows it. A value whose tracked type is
+    // wider than the parameter, such as one that is smart cast at the call, never can.
+    fun fitsExtensionReceiver(parameter: ReceiverParameterDescriptor, type: ClassDescriptor): Boolean =
+        type.meetsBounds(parameter.type.receiverBounds())
 
     // The instances that a call can supply to this receiver parameter when its own receiver did not resolve.
     fun declaredReceivers(parameter: ReceiverParameterDescriptor?): ReceiverResolution =

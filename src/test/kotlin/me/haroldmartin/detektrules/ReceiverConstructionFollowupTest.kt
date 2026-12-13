@@ -2092,6 +2092,30 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `runs an extension body on a smart-cast receiver wider than its parameter`() {
+        val setup = "fun Quiet.attach() {\nthis.let { $REFLECTIVE_CALL }\n}"
+        val letCall = "provide().let { if (it is Quiet) it.attach() }"
+        val topLevel = """
+            interface Listener
+            class Quiet : Listener
+            fun provide(): Listener = Quiet()
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "never called" to "$setup\ntrue",
+                "smart cast in an uncalled local function" to "$setup\nfun later() {\n$letCall\n}\ntrue",
+            ),
+            active = mapOf(
+                "direct call" to "$setup\nQuiet().attach()\ntrue",
+                "smart-cast let parameter" to "$setup\n$letCall\ntrue",
+                "smart-cast with receiver" to "$setup\nwith(provide()) { if (this is Quiet) attach() }\ntrue",
+                "smart-cast run receiver" to "$setup\nprovide().run { if (this is Quiet) attach() }\ntrue",
+            ),
+            fixture = Fixture(topLevel = topLevel),
+        )
+    }
+
+    @Test
     fun `treats a Java class and the Kotlin type it maps to as one runtime class`() {
         reachability(
             dormant = mapOf("unrelated mapped class" to "(1 as java.lang.String).let { $REFLECTIVE_CALL }\ntrue"),
