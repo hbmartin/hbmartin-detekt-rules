@@ -2013,6 +2013,51 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         findingsAfterConstruction("$setup\nSibling().probe()", fixture) shouldBe listOf("beforePublication", "ranBeforeClear")
     }
 
+    // A call that the member makes while it runs binds a later invocation, not the one that is already running.
+    @Test
+    fun `does not take a call made inside an executing member for its caller`() {
+        fun isDormant(reentry: String, members: String = "", caller: String = ""): Boolean {
+            val file = compileContentForTest(
+                """
+                fun origin() {}
+                fun report() {}
+                interface Marker
+                fun host() {
+                    open class Owner {
+                        fun probe(again: Boolean) {
+                            origin()
+                            if (again) $reentry
+                            (this as? Marker)?.let { report() }
+                        }
+                        $members
+                    }
+                    class Sibling : Owner(), Marker
+                    Sibling()
+                    $caller
+                }
+                """.trimIndent(),
+            )
+            val context = env.getContextForPaths(listOf(file))
+            val calls = file.collectDescendantsOfType<KtCallExpression>()
+            val origin = calls.single { it.calleeExpression?.text == "origin" }
+            val report = calls.single { it.calleeExpression?.text == "report" }
+            return ReceiverValueUses(context).isInDormantCode(report, origin)
+        }
+        val relay = "fun relay() { Owner().probe(false) }"
+        val dormant = mapOf(
+            "direct with a caller" to isDormant("Owner().probe(false)", caller = "Owner().probe(true)"),
+            "direct" to isDormant("Owner().probe(false)"),
+            "relayed" to isDormant("Owner().relay()", members = relay),
+            "relayed with a caller" to isDormant("Owner().relay()", members = relay, caller = "Owner().probe(true)"),
+        )
+        dormant shouldBe mapOf(
+            "direct with a caller" to true,
+            "direct" to false,
+            "relayed" to false,
+            "relayed with a caller" to true,
+        )
+    }
+
     @Test
     fun `runs an extension body on a receiver type that only its caller knows`() {
         val setup = "fun Listener?.attach() {\nthis?.let { $REFLECTIVE_CALL }\n}"
