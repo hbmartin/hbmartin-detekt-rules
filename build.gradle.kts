@@ -82,6 +82,9 @@ tasks.withType<Test>().configureEach {
 tasks.named<Test>("test") {
     // Detekt's snippet compiler reads JAVA_HOME when it resolves JDK types.
     environment("JAVA_HOME", javaLauncher.get().metadata.installationPath.asFile.absolutePath)
+    // One JVM compiles every test snippet, and the script engine keeps what it compiled. Gradle's 512 MB default
+    // runs out before the suite ends.
+    maxHeapSize = "2g"
 }
 
 tasks.jacocoTestReport {
