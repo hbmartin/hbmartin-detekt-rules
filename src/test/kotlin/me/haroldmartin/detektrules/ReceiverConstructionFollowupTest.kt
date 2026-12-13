@@ -2061,9 +2061,12 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     @Test
     fun `runs an extension body on a receiver type that only its caller knows`() {
         val setup = "fun Listener?.attach() {\nthis?.let { $REFLECTIVE_CALL }\n}"
+        val disjoint = "fun Listener?.attach() {\n(this as? Loud)?.let { $REFLECTIVE_CALL }\n}"
+        val relay = "fun Listener?.relay() = this.attach()"
         val topLevel = """
             interface Listener
             class Quiet : Listener
+            class Loud : Listener
             val shared: Listener = Quiet()
             fun build(block: Quiet.() -> Unit) = Quiet().block()
             fun source(): Any = Quiet()
@@ -2072,10 +2075,16 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             dormant = mapOf(
                 "never called" to "$setup\ntrue",
                 "null receiver" to "$setup\n(null as Listener?).attach()\ntrue",
+                "incompatible caller type" to "$disjoint\nshared.attach()\ntrue",
+                "incompatible caller type with an unrelated allocation" to "$disjoint\nQuiet()\nshared.attach()\ntrue",
+                "incompatible type through a relay" to "$disjoint\n$relay\nshared.relay()\ntrue",
+                "incompatible implicit receiver" to "$disjoint\nbuild { attach() }\ntrue",
             ),
             active = mapOf(
                 "origin outside the block" to "$setup\nshared.attach()\ntrue",
+                "caller type through a relay" to "$setup\n$relay\nshared.relay()\ntrue",
                 "implicit lambda receiver" to "$setup\nbuild { attach() }\ntrue",
+                "compatible cast control" to "$disjoint\nLoud().attach()\ntrue",
                 "smart cast" to "$setup\nval x = source()\nif (x is Quiet) x.attach()\ntrue",
             ),
             fixture = Fixture(topLevel = topLevel),
@@ -2092,6 +2101,55 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
                 "boxed primitive" to "(1 as java.lang.Integer).let { $REFLECTIVE_CALL }\ntrue",
                 "boxed array" to
                     "val values = arrayOf(1)\n(values as Array<java.lang.Integer>).let { $REFLECTIVE_CALL }\ntrue",
+            ),
+        )
+    }
+
+    @Test
+    fun `preserves the Java ancestry of mapped cast operands`() {
+        reachability(
+            dormant = mapOf(
+                "unrelated interface" to
+                    "(java.lang.String(\"x\") as? Runnable)?.let { $REFLECTIVE_CALL }\ntrue",
+            ),
+            active = mapOf(
+                "serializable" to
+                    "(java.lang.String(\"x\") as? java.io.Serializable)?.let { $REFLECTIVE_CALL }\ntrue",
+                "constable" to
+                    "(java.lang.String(\"x\") as? java.lang.constant.Constable)?.let { $REFLECTIVE_CALL }\ntrue",
+                "reference array" to """
+                    val values = arrayOf(java.lang.String("x"))
+                    (values as? Array<java.io.Serializable>)?.let { $REFLECTIVE_CALL }
+                    true
+                """.trimIndent(),
+            ),
+        )
+    }
+
+    @Test
+    fun `matches cast targets to raw Java ancestors`() {
+        val setup = """
+            class Raw : java.lang.Comparable<Int> {
+                override fun compareTo(other: Int): Int = 0
+            }
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "unrelated mapped interface" to
+                    "$setup\n(Raw() as? java.lang.CharSequence)?.let { $REFLECTIVE_CALL }\ntrue",
+            ),
+            active = mapOf(
+                "raw interface" to "$setup\n(Raw() as? java.lang.Comparable<*>)?.let { $REFLECTIVE_CALL }\ntrue",
+                "mapped Java downcast" to """
+                    fun source(): java.io.Serializable = java.lang.String("x")
+                    (source() as? java.lang.String)?.let { $REFLECTIVE_CALL }
+                    true
+                """.trimIndent(),
+                "raw interface array" to "$setup\n" + """
+                    val values = arrayOf(Raw())
+                    (values as? Array<java.lang.Comparable<*>>)?.let { $REFLECTIVE_CALL }
+                    true
+                """.trimIndent(),
             ),
         )
     }
@@ -2117,6 +2175,75 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             """.trimIndent(),
             members = "",
         )
+        assertScopeVisitBudget(code)
+    }
+
+    @Test
+    fun `resolves chained scope results that pass a captured receiver within the file visit budget`() {
+        val sites = List(CHAINED_SCOPE_SITES - 1) { "Node(); Input()" }.joinToString("\n")
+        val chain = List(CAPTURED_SCOPE_CALLS) { ".let { result }" }.joinToString("")
+        val code = constructionCode(
+            """
+                class Local { init { publish() } }
+                Local::class.constructors.count { handle ->
+                    class Idle { fun late() { $REFLECTIVE_CALL } }
+                    class Input
+                    class Node {
+                        fun self() = this
+                        fun Input.chain(): Node {
+                            val result = this@Node.self()
+                            return this$chain
+                        }
+                    }
+                    $sites
+                    Node().run { Input().chain() }
+                    true
+                }
+            """.trimIndent(),
+            members = "",
+        )
+        assertScopeVisitBudget(code)
+    }
+
+    @Test
+    fun `removes redundant receiver paths without merging invocation bindings`() {
+        val file = compileContentForTest("class Node; fun caller() { Node() }")
+        val context = env.getContextForPaths(listOf(file))
+        val node = file.collectDescendantsOfType<KtClass>().single()
+        val body = file.collectDescendantsOfType<KtNamedFunction>().single()
+        val allocation = file.collectDescendantsOfType<KtCallExpression>().single()
+        val type = requireNotNull(context[BindingContext.CLASS, node])
+        val instance = ReceiverInstance(type)
+        val allocated = ReceiverInstance(type, allocation)
+        val binding = ReachabilityActivation(body, instance)
+        val otherBinding = ReachabilityActivation(body, allocated)
+        val required = CallableResult(allocation, instance)
+        val extra = ReachabilityActivation(node)
+        val gate = ReachabilityActivation(body)
+        val paths = listOf(listOf(required, extra), listOf(required), listOf(extra, required))
+        val resolution = ReceiverResolution(
+            candidates = listOf(
+                ReceiverCandidate(instance, listOf(required, binding, extra)),
+                ReceiverCandidate(instance, listOf(binding, required)),
+                ReceiverCandidate(instance, listOf(required, binding)),
+                ReceiverCandidate(instance, listOf(required, binding, otherBinding)),
+                ReceiverCandidate(allocated, listOf(required, binding)),
+            ),
+            nullPaths = paths,
+            unknownPaths = paths,
+        )
+        val result = resolution.requiringAny(listOf(listOf(gate), listOf(extra, gate)))
+        result.candidates.map { it.instance to it.prerequisites.toSet() }.toSet() shouldBe setOf(
+            instance to setOf(required, binding, gate),
+            instance to setOf(required, binding, otherBinding, gate),
+            allocated to setOf(required, binding, gate),
+        )
+        result.candidates.size shouldBe 3
+        result.nullPaths.map { it.toSet() } shouldBe listOf(setOf(required, gate))
+        result.unknownPaths.map { it.toSet() } shouldBe listOf(setOf(required, gate))
+    }
+
+    private fun assertScopeVisitBudget(code: String) {
         val file = compileContentForTest(code)
         val context = env.getContextForPaths(listOf(file))
         val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
@@ -2660,5 +2787,7 @@ private const val WIDE_ALLOCATIONS = 400
 private const val CHAINED_SCOPE_SITES = 9
 
 private const val CHAINED_SCOPE_CALLS = 4
+
+private const val CAPTURED_SCOPE_CALLS = 6
 
 private const val REFLECTIVE_CALL = "handle.isAccessible = true; handle.call(this@Registry.apply {})"

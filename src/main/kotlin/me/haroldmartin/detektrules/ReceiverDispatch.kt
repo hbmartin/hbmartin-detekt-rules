@@ -83,7 +83,9 @@ internal data class ReachabilityActivation(
     val receiver: ReceiverInstance? = null,
     val isExtension: Boolean = false,
     val isEscaped: Boolean = false,
-) : ReachabilityFact
+) : ReachabilityFact {
+    val hasReceiverBinding: Boolean get() = receiver != null && !isEscaped
+}
 
 internal data class ReceiverCandidate(
     val instance: ReceiverInstance,
@@ -144,18 +146,25 @@ private val NULL_RECEIVER_VALUE = ReceiverResolution(emptyList(), nullPaths = li
 internal class ReceiverDispatch(
     private val context: BindingContext,
     private val byDescriptor: Map<DeclarationDescriptor, KtDeclaration>,
-    localClasses: List<KtClassOrObject>,
     private val region: KtElement,
     elements: List<KtElement>,
     referenceResults: List<ReferenceResult>,
+    callerExtensionTypes: Set<ClassDescriptor>,
 ) {
     private val declarations = byDescriptor.values.toSet()
-    private val localReceivers = localClasses.mapNotNull { it.reachabilityDescriptor(context) as? ClassDescriptor }
-        .flatMap { receiver -> receiver.getAllSuperClassifiers().map { it.original to receiver } }
+    private val localReceivers = byDescriptor.keys.filterIsInstance<ClassDescriptor>()
+        .flatMap { receiver ->
+            receiver.getAllSuperClassifiers().filterIsInstance<ClassDescriptor>().map { it.original to receiver }
+        }
         .groupBy({ it.first }, { it.second })
+    private val localCastReceivers by lazy(LazyThreadSafetyMode.NONE) {
+        localReceivers.entries.groupBy({ it.key.runtimeEquivalent() }, { it.value })
+            .mapValues { (_, owners) -> owners.flatten().distinct() }
+    }
     private val externalExtensionReceivers by lazy(LazyThreadSafetyMode.NONE) {
-        elements.asSequence().filterIsInstance<KtExpression>()
+        val expressionTypes = elements.asSequence().filterIsInstance<KtExpression>()
             .flatMap { context.getType(it).receiverBounds().asSequence() }
+        (expressionTypes + callerExtensionTypes)
             .filterNot { it in byDescriptor || ErrorUtils.isError(it) }
             .distinct()
             .flatMap { receiver -> receiver.supertypes().asSequence().map { it to receiver } }
@@ -167,7 +176,10 @@ internal class ReceiverDispatch(
         context = context,
         castTypes = castTypes,
         isLocalClass = { it in byDescriptor },
-        exposedReceivers = ::exposedReceivers,
+        exposedReceivers = { bounds ->
+            val local = localCastReceivers.matchingAll(bounds.map(ClassDescriptor::runtimeEquivalent))
+            possibleReceivers(bounds, local).withEscapeEvidence()
+        },
         classSupertypes = { it.supertypes() },
     )
     private val implementations =
@@ -466,29 +478,6 @@ internal class ReceiverDispatch(
         return result.requiringAny(extensionPaths)
     }
 
-    // A value that already needs one of the paths gains nothing from the others. Crossing it with them anyway would
-    // square the number of values at each call in a chain of scope calls.
-    private fun ReceiverResolution.requiringAny(paths: List<List<ReachabilityFact>>): ReceiverResolution {
-        val alternatives = paths.distinct()
-        if (alternatives.any { it.isEmpty() }) return this
-        val expand = { needs: List<ReachabilityFact> ->
-            val required = needs.toSet()
-            if (alternatives.any(required::containsAll)) {
-                listOf(needs)
-            } else {
-                alternatives.map { (needs + it).distinct() }
-            }
-        }
-        val expanded = candidates.flatMap { candidate ->
-            expand(candidate.prerequisites).map { candidate.copy(prerequisites = it) }
-        }
-        return ReceiverResolution(
-            expanded.distinct(),
-            nullPaths.flatMap(expand).distinct(),
-            unknownPaths.flatMap(expand).distinct(),
-        )
-    }
-
     private fun callableResultReceivers(origin: KtExpression, bounds: List<ClassDescriptor>): List<ReceiverCandidate> {
         val result = origin.valueCall()?.run { callValue().takeIf(::tracksCallableResult) } ?: return emptyList()
         return possibleReceivers(bounds).filter { it.type in byDescriptor }.flatMap { candidate ->
@@ -716,22 +705,30 @@ internal class ReceiverDispatch(
     // The instances that external code can hand back: a value of an external type, or a local instance that has
     // already escaped to it.
     private fun exposedReceivers(bounds: List<ClassDescriptor>): List<ReceiverCandidate> =
-        possibleReceivers(bounds).map { candidate ->
-            val escape = escape(ReceiverInstance(candidate.type))
-            escape?.let { ReceiverCandidate(candidate.instance, listOf(it)) } ?: candidate
-        }
+        possibleReceivers(bounds).withEscapeEvidence()
 
-    private fun possibleReceivers(bounds: List<ClassDescriptor>): List<ReceiverCandidate> {
-        val first = bounds.firstOrNull() ?: return emptyList()
-        val remaining = bounds.drop(1)
-        // A local candidate for an intersection must satisfy each bound.
-        val local = localReceivers[first].orEmpty().filter { receiver ->
-            remaining.all { receiver in localReceivers[it].orEmpty() }
-        }
+    private fun List<ReceiverCandidate>.withEscapeEvidence(): List<ReceiverCandidate> = map { candidate ->
+        val escape = escape(ReceiverInstance(candidate.type))
+        escape?.let { ReceiverCandidate(candidate.instance, listOf(it)) } ?: candidate
+    }
+
+    private fun possibleReceivers(
+        bounds: List<ClassDescriptor>,
+        local: List<ClassDescriptor> = localReceivers.matchingAll(bounds),
+    ): List<ReceiverCandidate> {
         val external = bounds.filterNot { it in byDescriptor }
         return (local + external).distinct().map { candidate ->
             ReceiverCandidate(candidate, listOfNotNull(byDescriptor[candidate]?.let { ReachabilityActivation(it) }))
         }
+    }
+
+    // A local candidate for an intersection must satisfy each bound.
+    private fun Map<ClassDescriptor, List<ClassDescriptor>>.matchingAll(
+        bounds: List<ClassDescriptor>,
+    ): List<ClassDescriptor> {
+        val first = bounds.firstOrNull() ?: return emptyList()
+        val remaining = bounds.drop(1)
+        return get(first).orEmpty().filter { receiver -> remaining.all { receiver in get(it).orEmpty() } }
     }
 }
 
