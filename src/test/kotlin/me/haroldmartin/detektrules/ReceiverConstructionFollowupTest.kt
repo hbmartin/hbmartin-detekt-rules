@@ -2061,9 +2061,12 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     @Test
     fun `runs an extension body on a receiver type that only its caller knows`() {
         val setup = "fun Listener?.attach() {\nthis?.let { $REFLECTIVE_CALL }\n}"
+        val disjoint = "fun Listener?.attach() {\n(this as? Loud)?.let { $REFLECTIVE_CALL }\n}"
+        val relay = "fun Listener?.relay() = this.attach()"
         val topLevel = """
             interface Listener
             class Quiet : Listener
+            class Loud : Listener
             val shared: Listener = Quiet()
             fun build(block: Quiet.() -> Unit) = Quiet().block()
             fun source(): Any = Quiet()
@@ -2072,10 +2075,16 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             dormant = mapOf(
                 "never called" to "$setup\ntrue",
                 "null receiver" to "$setup\n(null as Listener?).attach()\ntrue",
+                "incompatible caller type" to "$disjoint\nshared.attach()\ntrue",
+                "incompatible caller type with an unrelated allocation" to "$disjoint\nQuiet()\nshared.attach()\ntrue",
+                "incompatible type through a relay" to "$disjoint\n$relay\nshared.relay()\ntrue",
+                "incompatible implicit receiver" to "$disjoint\nbuild { attach() }\ntrue",
             ),
             active = mapOf(
                 "origin outside the block" to "$setup\nshared.attach()\ntrue",
+                "caller type through a relay" to "$setup\n$relay\nshared.relay()\ntrue",
                 "implicit lambda receiver" to "$setup\nbuild { attach() }\ntrue",
+                "compatible cast control" to "$disjoint\nLoud().attach()\ntrue",
                 "smart cast" to "$setup\nval x = source()\nif (x is Quiet) x.attach()\ntrue",
             ),
             fixture = Fixture(topLevel = topLevel),

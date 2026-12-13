@@ -144,13 +144,13 @@ private val NULL_RECEIVER_VALUE = ReceiverResolution(emptyList(), nullPaths = li
 internal class ReceiverDispatch(
     private val context: BindingContext,
     private val byDescriptor: Map<DeclarationDescriptor, KtDeclaration>,
-    localClasses: List<KtClassOrObject>,
     private val region: KtElement,
     elements: List<KtElement>,
     referenceResults: List<ReferenceResult>,
+    callerExtensionTypes: Set<ClassDescriptor>,
 ) {
     private val declarations = byDescriptor.values.toSet()
-    private val localReceivers = localClasses.mapNotNull { it.reachabilityDescriptor(context) as? ClassDescriptor }
+    private val localReceivers = byDescriptor.keys.filterIsInstance<ClassDescriptor>()
         .flatMap { receiver ->
             receiver.getAllSuperClassifiers().filterIsInstance<ClassDescriptor>().map { it.original to receiver }
         }
@@ -160,8 +160,9 @@ internal class ReceiverDispatch(
             .mapValues { (_, owners) -> owners.flatten().distinct() }
     }
     private val externalExtensionReceivers by lazy(LazyThreadSafetyMode.NONE) {
-        elements.asSequence().filterIsInstance<KtExpression>()
+        val expressionTypes = elements.asSequence().filterIsInstance<KtExpression>()
             .flatMap { context.getType(it).receiverBounds().asSequence() }
+        (expressionTypes + callerExtensionTypes)
             .filterNot { it in byDescriptor || ErrorUtils.isError(it) }
             .distinct()
             .flatMap { receiver -> receiver.supertypes().asSequence().map { it to receiver } }

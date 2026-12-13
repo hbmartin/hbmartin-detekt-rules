@@ -71,8 +71,16 @@ internal class ReceiverReachability(private val context: BindingContext, private
         val region = element.executionRegion()
         val current = origin.takeIf { it.isReachabilityDeclaration() }
         val executing = (origin.enclosingDeclarations() + listOfNotNull(current)).toSet()
-        val reachable = regions.getOrPut(region) { Region(region) }.reachableFrom(executing, origin)
+        val reachable = regions.getOrPut(region) { buildRegion(region) }.reachableFrom(executing, origin)
         return intervening.any { it !in reachable }
+    }
+
+    // The receiver catalog is part of the graph: changing it also changes the cached resolution of `this` and
+    // the downstream edges. Seed all compatible bodies with each discovered type before rebuilding the graph.
+    private tailrec fun buildRegion(root: KtElement, callerTypes: Set<ClassDescriptor> = emptySet()): Region {
+        val region = Region(root, callerTypes)
+        if (callerTypes.containsAll(region.additionalExtensionTypes)) return region
+        return buildRegion(root, callerTypes + region.additionalExtensionTypes)
     }
 
     private data class UseSite(val target: ReachabilityFact, val prerequisites: Set<ReachabilityFact>)
@@ -117,7 +125,11 @@ internal class ReceiverReachability(private val context: BindingContext, private
     private data class FieldRead(val receiver: ReceiverInstance, val site: CallSite)
 
     @Suppress("TooManyFunctions", "AvoidMutableCollections", "LargeClass")
-    private inner class Region(private val root: KtElement) {
+    private inner class Region(
+        private val root: KtElement,
+        callerExtensionTypes: Set<ClassDescriptor>,
+    ) {
+        val additionalExtensionTypes = mutableSetOf<ClassDescriptor>()
         private val elements = listOf(root) + root.collectDescendantsOfType<KtElement>()
         private val safeCalls = elements.filterIsInstance<KtSafeQualifiedExpression>().toSet()
         private val declarations = elements.filter { it.isReachabilityDeclaration() }.toSet()
@@ -145,10 +157,10 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private val receiverDispatch = ReceiverDispatch(
             context = context,
             byDescriptor = byDescriptor,
-            localClasses = elements.filterIsInstance<KtClassOrObject>().filter { it.isLocalOwner() },
             region = root,
             elements = elements,
             referenceResults = referenceResults,
+            callerExtensionTypes = callerExtensionTypes,
         )
         private val prerequisites = mutableMapOf<KtElement, List<ReachabilityFact>>()
         private val invocationPaths = mutableMapOf<KtCallExpression, List<List<ReachabilityFact>>>()
@@ -1157,15 +1169,14 @@ internal class ReceiverReachability(private val context: BindingContext, private
         ): List<ReachabilityFact> {
             val parameter = extensionParameters[body]
             return when {
-                instance != null -> {
-                    // The body tells apart the receiver types it has candidates for. A value of any other type is
-                    // still a non-null value, of a type the body does not know.
-                    val isExpected = parameter == null ||
-                        receiverDispatch.expectsExtensionReceiver(parameter, instance.type)
-                    listOfNotNull(
-                        ReachabilityActivation(body, instance, isExtension = true),
-                        ExtensionReceiverValue(body, isNull = false).takeUnless { isExpected },
-                    )
+                instance != null && !ErrorUtils.isError(instance.type) -> {
+                    val type = instance.type
+                    if (parameter != null && type !in byDescriptor &&
+                        !receiverDispatch.expectsExtensionReceiver(parameter, type)
+                    ) {
+                        additionalExtensionTypes.add(type)
+                    }
+                    listOf(ReachabilityActivation(body, instance, isExtension = true))
                 }
                 parameter == null -> {
                     emptyList()
@@ -1173,7 +1184,9 @@ internal class ReceiverReachability(private val context: BindingContext, private
                 else -> {
                     buildList {
                         if (isNull != true) add(ExtensionReceiverValue(body, isNull = false))
-                        if (isNull != false && parameter.acceptsNull()) add(ExtensionReceiverValue(body, isNull = true))
+                        if (instance == null && isNull != false && parameter.acceptsNull()) {
+                            add(ExtensionReceiverValue(body, isNull = true))
+                        }
                     }
                 }
             }
