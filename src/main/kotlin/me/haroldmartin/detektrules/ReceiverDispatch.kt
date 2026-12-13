@@ -498,6 +498,8 @@ internal class ReceiverDispatch(
         isSafe: Boolean,
     ): ReceiverResolution {
         val supertypes = operand.type.supertypes()
+        // A safe cast that is not an upcast can fail, even when the operand may pass.
+        val failure = listOf(operand.prerequisites).takeIf { isSafe }.orEmpty()
         return when {
             targets.all { it in supertypes } -> {
                 ReceiverResolution(listOf(operand))
@@ -506,7 +508,7 @@ internal class ReceiverDispatch(
                 val hasFinalMismatch = targets.any { it !in supertypes && it.modality == Modality.FINAL }
                 when {
                     !hasFinalMismatch && (isTargetUnresolved || operand.type.hasUnresolvedSupertype(supertypes)) -> {
-                        ReceiverResolution(listOf(operand))
+                        ReceiverResolution(listOf(operand), nullPaths = failure)
                     }
                     isSafe -> {
                         NULL_RECEIVER_VALUE.requiring(operand.prerequisites)
@@ -526,6 +528,7 @@ internal class ReceiverDispatch(
                 }
                 ReceiverResolution(
                     possible,
+                    nullPaths = failure,
                     unknownPaths = listOf(operand.prerequisites).takeIf { possible.isEmpty() }.orEmpty(),
                 )
             }

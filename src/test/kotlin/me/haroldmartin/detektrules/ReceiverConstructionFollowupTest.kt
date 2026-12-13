@@ -1969,6 +1969,126 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `keeps callbacks dormant when the receiver of an ordinary call throws`() {
+        val setup = """
+            class Selected : Base()
+            fun Sibling.ext(candidate: Sibling): Boolean {
+                $REFLECTIVE_CALL
+                return true
+            }
+            val base: Base = Selected()
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "hard cast lambda" to "$setup\n(base as Sibling).let { $REFLECTIVE_CALL }\ntrue",
+                "not null assertion lambda" to "$setup\n(base as? Sibling)!!.apply { $REFLECTIVE_CALL }\ntrue",
+                "hard cast scope reference" to "$setup\n(base as Sibling).let(Sibling()::ext)\ntrue",
+                "hard cast argument reference" to "$setup\n(base as Sibling).takeIf(Sibling()::ext)\ntrue",
+            ),
+            active = mapOf(
+                "upcast lambda" to "$setup\n(base as Base).let { $REFLECTIVE_CALL }\ntrue",
+                "scope reference on a value" to "$setup\nSibling().let(Sibling()::ext)\ntrue",
+                "argument reference on a value" to "$setup\nSibling().takeIf(Sibling()::ext)\ntrue",
+            ),
+            fixture = Fixture(topLevel = "open class Base\nclass Sibling : Base()"),
+        )
+    }
+
+    @Test
+    fun `runs a safe call on a member read when starting inside a local member`() {
+        val results = listOf("", "Owner(null)").map { construction ->
+            val file = compileContentForTest(
+                """
+                fun origin() {}
+                fun report() {}
+                fun unused() {}
+                fun host() {
+                    class Owner(val next: Owner?) {
+                        fun probe() {
+                            origin()
+                            next?.let { report() }
+                            val never = { unused() }
+                        }
+                    }
+                    $construction
+                }
+                """.trimIndent(),
+            )
+            val context = env.getContextForPaths(listOf(file))
+            val calls = file.collectDescendantsOfType<KtCallExpression>()
+            val origin = calls.single { it.calleeExpression?.text == "origin" }
+            val uses = ReceiverValueUses(context)
+            listOf("report", "unused").map { name ->
+                uses.isInDormantCode(calls.single { it.calleeExpression?.text == name }, origin)
+            }
+        }
+        results shouldBe listOf(listOf(false, true), listOf(false, true))
+    }
+
+    @Test
+    fun `runs a safe call on an extension receiver of an external subtype`() {
+        val setup = """
+            fun Any?.dump() {
+                this?.let { $REFLECTIVE_CALL }
+            }
+        """.trimIndent()
+        reachability(
+            dormant = mapOf("null receiver" to "$setup\n(null as Any?).dump()\ntrue"),
+            active = mapOf("external subtype" to "$setup\n\"text\".dump()\ntrue"),
+        )
+    }
+
+    @Test
+    fun `dispatches on an extension receiver to the bound instance only`() {
+        // A local base keeps the construction of `Sibling` from exposing it to an external constructor.
+        val setup = """
+            open class Base {
+                open fun fire() {}
+            }
+            class Selected : Base()
+            class Sibling : Base() {
+                override fun fire() { $REFLECTIVE_CALL }
+            }
+            fun Base.go() {
+                this.fire()
+            }
+            val other = Sibling()
+        """.trimIndent()
+        reachability(
+            dormant = mapOf("other instance" to "$setup\nSelected().go()\ntrue"),
+            active = mapOf("overriding instance" to "$setup\nother.go()\ntrue"),
+        )
+    }
+
+    @Test
+    fun `falls back from a safe cast that can fail`() {
+        val fallback = "object : Listener {\noverride fun on() { $REFLECTIVE_CALL }\n}"
+        val topLevel = """
+            interface Listener { fun on() }
+            open class SpecialListener : Listener { override fun on() {} }
+            fun source(): Listener = SpecialListener()
+            fun special(): SpecialListener = SpecialListener()
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "guaranteed upcast" to "val l: Listener = (special() as? Listener) ?: $fallback\nl.on()\ntrue",
+            ),
+            active = mapOf(
+                "external operand" to "val l: Listener = (source() as? SpecialListener) ?: $fallback\nl.on()\ntrue",
+            ),
+            fixture = Fixture(topLevel = topLevel),
+        )
+        val local = "val x: Any = Selected()\nval l: Listener = (x as? Listener) ?: $fallback\nl.on()\ntrue"
+        reachability(
+            dormant = mapOf(
+                "local upcast" to "class Selected : Listener {\noverride fun on() {}\n}\n$local",
+            ),
+            active = mapOf("incomplete ancestry" to "class Selected : Missing()\n$local"),
+            fixture = Fixture(topLevel = topLevel, compiles = false),
+        )
+    }
+
+    @Test
     fun `keeps casts with unresolved types undecided`() {
         val base = "open class Base\nclass Selected : Base()\nclass Sibling : Base()\nval base: Base = Selected()"
         val ext = "fun Base.ext() {\n$REFLECTIVE_CALL\n}"

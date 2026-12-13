@@ -198,13 +198,20 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private val dependents = sites.flatMap { site -> site.prerequisites.map { it to site } }
             .groupBy({ it.first }, { it.second })
 
+        // The receiver bindings that uses in the region wait for, by the body that they bind.
+        private val receiverBindings = dependents.keys.filterIsInstance<ReachabilityActivation>()
+            .filter { it.receiver != null && !it.isEscaped }
+            .groupBy { it.declaration }
+
         // Every use needs all its enclosing declarations. A declaration needs any one reachable use.
         // A cycle only starts running when a use outside the cycle makes a member reachable.
+        // A body that is already executing runs on a receiver that the analysis cannot identify, so it can be any.
         fun reachableFrom(executing: Set<KtElement>, origin: KtExpression): Set<KtElement> {
             val initial = buildSet<ReachabilityFact> {
                 if (safeCalls.isNotEmpty()) addAll(safeSelectors(origin))
                 executing.forEach { body ->
                     add(ReachabilityActivation(body))
+                    addAll(receiverBindings[body].orEmpty())
                     addAll(extensionBindings(body, instance = null, isNull = false))
                 }
             }
@@ -238,7 +245,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
             is KtFunctionLiteral, is KtNamedFunction -> {
                 val function = element as? KtFunction
                 if (function != null && (function as? KtNamedFunction)?.name == null) {
-                    uses.functionUseSites(function).map { use ->
+                    uses.functionUseSites(function).filterNot(::isSkipped).map { use ->
                         siteFor(function, use ?: function)
                     }.toList()
                 } else {
@@ -711,8 +718,19 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private fun callableReferenceEvidence(
             reference: KtCallableReferenceExpression,
             target: CallableDescriptor,
-        ): List<UseSite> = referenceTerminals[reference].orEmpty().flatMap { terminal ->
+        ): List<UseSite> = referenceTerminals[reference].orEmpty().filterNot(::isSkipped).flatMap { terminal ->
             referenceInvocation(reference, target, terminal)
+        }
+
+        // A function value runs only when the call it is given to runs. A safe call has its selector as a guard.
+        // Any other call never runs, or evaluates its arguments, when its receiver cannot produce a value.
+        private fun isSkipped(use: KtExpression?): Boolean {
+            val invocation = use?.let(uses::invocation)?.valueCall() ?: use?.argumentCall()?.first
+            val call = invocation?.getResolvedCall(context)
+            return call != null && (
+                receiverDispatch.resolve(call.dispatchReceiver, invocation).withoutNull().isImpossible ||
+                    receiverDispatch.resolveExtension(call, invocation).isImpossible
+                )
         }
 
         private fun referenceResult(
@@ -769,7 +787,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
         private fun propertyReferenceEvidence(
             reference: KtCallableReferenceExpression,
             property: PropertyDescriptor,
-        ): List<UseSite> = uses.propertyReferenceUses(reference).flatMap { operation ->
+        ): List<UseSite> = uses.propertyReferenceUses(reference).filterNot { isSkipped(it.use) }.flatMap { operation ->
             propertyReferenceOperation(reference, property, operation).asSequence()
         }.toList()
 
@@ -1085,7 +1103,14 @@ internal class ReceiverReachability(private val context: BindingContext, private
             val parameter = extensionParameters[body]
             return when {
                 instance != null -> {
-                    listOf(ReachabilityActivation(body, instance, isExtension = true))
+                    // The body only expects instances of its declared receiver type. A value of an external subtype
+                    // is none of them, but it is still a value.
+                    val isExpected = parameter == null ||
+                        receiverDispatch.declaredReceivers(parameter).candidates.any { it.type == instance.type }
+                    listOfNotNull(
+                        ReachabilityActivation(body, instance, isExtension = true),
+                        ExtensionReceiverValue(body, isNull = false).takeUnless { isExpected },
+                    )
                 }
                 parameter == null -> {
                     emptyList()
