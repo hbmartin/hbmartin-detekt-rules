@@ -43,6 +43,7 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
+import org.jetbrains.kotlin.resolve.calls.model.VariableAsFunctionResolvedCall
 import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.descriptorUtil.getAllSuperClassifiers
 import org.jetbrains.kotlin.resolve.descriptorUtil.overriddenTreeAsSequence
@@ -94,7 +95,8 @@ internal data class ReceiverCandidate(
         this(ReceiverInstance(type), prerequisites)
 }
 
-// Each path has its own prerequisites. A missing path cannot produce a value, even for a nullable parameter.
+// Each path has its own prerequisites. Unknown paths provide a non-null value of an unknown type.
+// A missing path cannot produce a value, even for a nullable parameter.
 internal data class ReceiverResolution(
     val candidates: List<ReceiverCandidate>,
     val nullPaths: List<List<ReachabilityFact>> = emptyList(),
@@ -125,10 +127,17 @@ private fun ReceiverResolution.requiring(prerequisites: List<ReachabilityFact>):
         )
     }
 
+internal fun List<ReceiverResolution>.mergeReceivers(): ReceiverResolution = ReceiverResolution(
+    flatMap { it.candidates }.distinct(),
+    flatMap { it.nullPaths }.distinct(),
+    flatMap { it.unknownPaths }.distinct(),
+)
+
 internal fun ReceiverParameterDescriptor?.acceptsNull(): Boolean = this?.run { TypeUtils.isNullableType(type) } == true
 
 private val UNKNOWN_RECEIVER_VALUE = ReceiverResolution(emptyList())
-private val NO_RECEIVER_VALUE = ReceiverResolution(emptyList(), unknownPaths = emptyList())
+private val UNRESOLVED_RECEIVER_VALUE = UNKNOWN_RECEIVER_VALUE.copy(nullPaths = listOf(emptyList()))
+internal val NO_RECEIVER_VALUE = ReceiverResolution(emptyList(), unknownPaths = emptyList())
 private val NULL_RECEIVER_VALUE = ReceiverResolution(emptyList(), nullPaths = listOf(emptyList()))
 
 @Suppress("AvoidMutableCollections", "TooManyFunctions")
@@ -144,10 +153,27 @@ internal class ReceiverDispatch(
     private val localReceivers = localClasses.mapNotNull { it.reachabilityDescriptor(context) as? ClassDescriptor }
         .flatMap { receiver -> receiver.getAllSuperClassifiers().map { it.original to receiver } }
         .groupBy({ it.first }, { it.second })
+    private val externalExtensionReceivers by lazy(LazyThreadSafetyMode.NONE) {
+        elements.asSequence().filterIsInstance<KtExpression>()
+            .flatMap { context.getType(it).receiverBounds().asSequence() }
+            .filterNot { it in byDescriptor || ErrorUtils.isError(it) }
+            .distinct()
+            .flatMap { receiver -> receiver.supertypes().asSequence().map { it to receiver } }
+            .groupBy({ it.first }, { it.second })
+    }
+    private val extensionCandidates = mutableMapOf<List<ClassDescriptor>, List<ReceiverCandidate>>()
+    private val castTypes = ReceiverCastTypes(context)
+    private val casts = ReceiverCasts(
+        context = context,
+        castTypes = castTypes,
+        isLocalClass = { it in byDescriptor },
+        exposedReceivers = ::exposedReceivers,
+        classSupertypes = { it.supertypes() },
+    )
     private val implementations =
         mutableMapOf<Pair<CallableMemberDescriptor, ClassDescriptor?>, List<CallableMemberDescriptor>>()
     private val receiversByExpression = mutableMapOf<KtExpression, ReceiverResolution>()
-    private val unresolvedAncestry = mutableMapOf<ClassDescriptor, Boolean>()
+    private val supertypesByClass = mutableMapOf<ClassDescriptor, Set<ClassDescriptor>>()
     private val callableResults = referenceResults.filterNot { it.isResultDiscarded }.map { it.expression }.toSet()
     private val allocationsWithOuter = referenceResults.filter { it.hasOuter }.mapTo(mutableSetOf()) { it.expression }
     private val directAllocations = elements.mapNotNull { element ->
@@ -177,6 +203,10 @@ internal class ReceiverDispatch(
         .filter { it.first in byDescriptor }
         .distinct()
         .groupBy({ it.first }, { it.second })
+
+    private fun ClassDescriptor.supertypes(): Set<ClassDescriptor> = supertypesByClass.getOrPut(original) {
+        getAllSuperClassifiers().filterIsInstance<ClassDescriptor>().map { it.original }.toSet()
+    }
 
     fun instance(type: ClassDescriptor, allocation: KtExpression?): ReceiverInstance =
         ReceiverInstance(type, allocation?.takeIf { it in allocations[type].orEmpty() })
@@ -239,15 +269,23 @@ internal class ReceiverDispatch(
             contextualResolution(receiver.declarationDescriptor.original, use, receiver.type.receiverBounds())
         }
         else -> {
-            ReceiverResolution(possibleReceivers(receiver.type.receiverBounds()))
+            possibleValue(receiver.type.receiverBounds(), receiver.type)
         }
     }
 
     fun receivers(expression: KtExpression): List<ReceiverCandidate> = resolve(expression).candidates
 
+    fun resolveExtensionReceiver(
+        receiver: ReceiverValue?,
+        use: KtElement,
+        parameter: ReceiverParameterDescriptor,
+    ): ReceiverResolution = (receiver?.let { resolve(it, use) } ?: UNRESOLVED_RECEIVER_VALUE).passedTo(parameter)
+
     // A safe qualifier checks its explicit receiver. An implicit extension receiver still has its own nullability.
     fun resolveExtension(call: ResolvedCall<*>, use: KtElement): ReceiverResolution {
-        val extension = call.extensionReceiver ?: return UNKNOWN_RECEIVER_VALUE
+        val parameter = call.resultingDescriptor.extensionReceiverParameter
+        val extension = call.extensionReceiver ?: return parameter?.let(UNRESOLVED_RECEIVER_VALUE::passedTo)
+            ?: UNKNOWN_RECEIVER_VALUE
         val resolution = resolve(extension, use)
         val element = call.call.callElement as? KtExpression
         val qualifier = (element?.getQualifiedExpressionForSelector() ?: element) as? KtSafeQualifiedExpression
@@ -258,23 +296,48 @@ internal class ReceiverDispatch(
         ) {
             resolution.withoutNull()
         } else {
-            resolution.passedTo(call.resultingDescriptor.extensionReceiverParameter)
+            resolution.passedTo(parameter)
         }
+    }
+
+    // A function-valued property is read before the synthetic invoke starts evaluating its arguments.
+    fun invocationPaths(expression: KtCallExpression): List<List<ReachabilityFact>> {
+        val call = expression.getResolvedCall(context) ?: return listOf(emptyList())
+        return receiverPaths(call, expression).alsoRequiring(variableReadPaths(call, expression))
+    }
+
+    private fun receiverPaths(call: ResolvedCall<*>, use: KtElement): List<List<ReachabilityFact>> {
+        val dispatch = resolve(call.dispatchReceiver, use).nonNullPaths
+        val extension = resolveExtension(call, use)
+        return dispatch.alsoRequiring(extension.nonNullPaths + extension.nullPaths)
+    }
+
+    private fun variableReadPaths(call: ResolvedCall<*>, use: KtElement): List<List<ReachabilityFact>> =
+        (call as? VariableAsFunctionResolvedCall)?.run { receiverPaths(variableCall, use) } ?: listOf(emptyList())
+
+    private fun List<List<ReachabilityFact>>.alsoRequiring(
+        other: List<List<ReachabilityFact>>,
+    ): List<List<ReachabilityFact>> = when {
+        isEmpty() || other.isEmpty() -> emptyList()
+        any { it.isEmpty() } -> other.distinct()
+        other.any { it.isEmpty() } -> distinct()
+        else -> flatMap { left -> other.map { right -> (left + right).distinct() } }.distinct()
     }
 
     fun resolve(expression: KtExpression): ReceiverResolution {
         receiversByExpression[expression]?.let { return it }
         val origin = KtPsiUtil.safeDeparenthesize(expression.stableOrigin(context))
-        val bounds = context.getType(expression).receiverBounds()
+        val type = castTypes.valueType(expression, origin)
+        val bounds = type.receiverBounds()
         // Calls can consult the receiver of another call while resolving its result.
-        receiversByExpression[expression] = ReceiverResolution(staticReceivers(bounds))
+        receiversByExpression[expression] = ReceiverResolution(staticReceivers(bounds)).withPossibleNull(type)
         val resolution = when (origin) {
             is KtSafeQualifiedExpression -> {
                 safeCallReceivers(origin, bounds)
             }
             is KtThisExpression -> {
                 origin.receiverOwner(context)?.let { contextualResolution(it, origin, bounds) }
-                    ?: ReceiverResolution(emptyList())
+                    ?: UNRESOLVED_RECEIVER_VALUE
             }
             is KtSuperExpression -> {
                 val owner = origin.parents.filterIsInstance<KtClassOrObject>().firstOrNull()
@@ -335,7 +398,7 @@ internal class ReceiverDispatch(
             NULL_RECEIVER_VALUE
         }
         origin is KtBinaryExpressionWithTypeRHS -> {
-            castReceivers(origin)
+            casts.resolve(origin, resolve(origin.left))
         }
         origin is KtPostfixExpression && origin.operationToken == KtTokens.EXCLEXCL -> {
             origin.baseExpression?.run { resolve(this).withoutNull() } ?: NO_RECEIVER_VALUE
@@ -350,22 +413,21 @@ internal class ReceiverDispatch(
     }
 
     private fun elvisReceivers(expression: KtBinaryExpression): ReceiverResolution {
-        val left = expression.left?.let(::resolve) ?: ReceiverResolution(emptyList())
+        val left = expression.left?.let(::resolve) ?: UNRESOLVED_RECEIVER_VALUE
         val right = expression.right?.let(::resolve) ?: NO_RECEIVER_VALUE
-        val fallback = (left.nullPaths + left.unknownPaths).map(right::requiring)
+        val fallback = left.nullPaths.map(right::requiring)
         return (listOf(left.withoutNull()) + fallback).mergeReceivers()
     }
 
-    private fun List<ReceiverResolution>.mergeReceivers(): ReceiverResolution = ReceiverResolution(
-        flatMap { it.candidates }.distinct(),
-        flatMap { it.nullPaths }.distinct(),
-        flatMap { it.unknownPaths }.distinct(),
-    )
-
     private fun possibleValue(bounds: List<ClassDescriptor>, type: KotlinType?): ReceiverResolution =
-        ReceiverResolution(possibleReceivers(bounds)).copy(
-            nullPaths = NULL_RECEIVER_VALUE.nullPaths.takeIf { type?.let(TypeUtils::isNullableType) == true }.orEmpty(),
-        )
+        ReceiverResolution(possibleReceivers(bounds)).withPossibleNull(type)
+
+    private fun ReceiverResolution.withPossibleNull(type: KotlinType?): ReceiverResolution =
+        if (type == null || type.isError || TypeUtils.isNullableType(type)) {
+            copy(nullPaths = NULL_RECEIVER_VALUE.nullPaths)
+        } else {
+            this
+        }
 
     private fun callResultReceivers(
         call: ResolvedCall<out CallableDescriptor>,
@@ -375,7 +437,9 @@ internal class ReceiverDispatch(
         val dispatch = call.dispatchReceiver
         val owners = resolve(dispatch, origin).withoutNull()
         val extension = resolveExtension(call, origin)
-        if (owners.isImpossible || extension.isImpossible) return NO_RECEIVER_VALUE
+        val extensionPaths = (extension.nonNullPaths + extension.nullPaths)
+            .alsoRequiring(variableReadPaths(call, origin))
+        if (owners.isImpossible || extensionPaths.isEmpty()) return NO_RECEIVER_VALUE
         val target = call.resultingDescriptor
         val isSuper = dispatch.isSuperReceiver()
         val ownedResults = owners.candidates.flatMap { owner ->
@@ -393,19 +457,17 @@ internal class ReceiverDispatch(
         }
         val tracked = callableResultReceivers(origin, bounds)
         val candidates = (tracked + ownedResults + unknownResults).distinct()
-        val isNullable = target.returnType?.let(TypeUtils::isNullableType) == true
+        val isNullable = target.returnType?.let { it.isError || TypeUtils.isNullableType(it) } != false
         val result = ReceiverResolution(
             candidates,
             nullPaths = if (isNullable) owners.nonNullPaths.distinct() else emptyList(),
             unknownPaths = if (candidates.isEmpty()) owners.nonNullPaths.distinct() else emptyList(),
         )
-        val extensionPaths = extension.nonNullPaths + extension.nullPaths
-        return if (extensionPaths.any { it.isEmpty() }) {
-            result
-        } else {
-            extensionPaths.distinct().map(result::requiring).mergeReceivers()
-        }
+        return result.requiringAny(extensionPaths)
     }
+
+    private fun ReceiverResolution.requiringAny(paths: List<List<ReachabilityFact>>): ReceiverResolution =
+        if (paths.any { it.isEmpty() }) this else paths.distinct().map(::requiring).mergeReceivers()
 
     private fun callableResultReceivers(origin: KtExpression, bounds: List<ClassDescriptor>): List<ReceiverCandidate> {
         val result = origin.valueCall()?.run { callValue().takeIf(::tracksCallableResult) } ?: return emptyList()
@@ -423,15 +485,18 @@ internal class ReceiverDispatch(
                 call.extensionReceiver?.let { resolveExtension(call, use) }
             }
             in LAMBDA_RESULT_SCOPES -> {
+                val paths = receiverPaths(call, use)
                 when {
-                    resolveExtension(call, use).isImpossible -> {
+                    paths.isEmpty() -> {
                         NO_RECEIVER_VALUE
                     }
                     call.hasUnitScopeResult() -> {
-                        ReceiverResolution(staticReceivers(call.resultingDescriptor.returnType.receiverBounds()))
+                        val bounds = call.resultingDescriptor.returnType.receiverBounds()
+                        val result = ReceiverResolution(staticReceivers(bounds))
+                        result.requiringAny(paths)
                     }
                     else -> {
-                        call.lambdaResults()?.run { map(::resolve).mergeReceivers() }
+                        call.lambdaResults()?.run { map(::resolve).mergeReceivers().requiringAny(paths) }
                     }
                 }
             }
@@ -466,85 +531,6 @@ internal class ReceiverDispatch(
         val literal = (declaration as? KtFunctionLiteral)?.takeIf { parameter.index == 0 }
         return literal?.let(::scopeInput)
     }
-
-    // Local candidates are exact instances. An external candidate can also stand for an exposed subtype.
-    private fun castReceivers(cast: KtBinaryExpressionWithTypeRHS): ReceiverResolution {
-        val target = cast.right?.let { context[BindingContext.TYPE, it] } ?: context.getType(cast)
-        val allBounds = target.receiverBounds()
-        val targets = allBounds.filterNot(ErrorUtils::isError)
-        val isTargetUnresolved = targets.size != allBounds.size || target?.isError == true
-        val operands = resolve(cast.left)
-        val isSafe = cast.operationReference.getReferencedNameElementType() == KtTokens.AS_SAFE
-        val isNullPreserved = isSafe || isTargetUnresolved || target?.let(TypeUtils::isNullableType) == true
-        val passthrough = NO_RECEIVER_VALUE.copy(
-            nullPaths = operands.nullPaths.takeIf { isNullPreserved }.orEmpty(),
-            unknownPaths = operands.unknownPaths,
-        )
-        val outcomes = operands.candidates.map { operand ->
-            castCandidate(
-                operand = operand,
-                targets = targets,
-                isTargetUnresolved = isTargetUnresolved,
-                isSafe = isSafe,
-            )
-        }
-        return (outcomes + passthrough).mergeReceivers()
-    }
-
-    private fun castCandidate(
-        operand: ReceiverCandidate,
-        targets: List<ClassDescriptor>,
-        isTargetUnresolved: Boolean,
-        isSafe: Boolean,
-    ): ReceiverResolution {
-        val supertypes = operand.type.supertypes()
-        // A safe cast that is not an upcast can fail, even when the operand may pass.
-        val failure = listOf(operand.prerequisites).takeIf { isSafe }.orEmpty()
-        return when {
-            targets.all { it in supertypes } -> {
-                ReceiverResolution(listOf(operand))
-            }
-            operand.type in byDescriptor -> {
-                val hasFinalMismatch = targets.any { it !in supertypes && it.modality == Modality.FINAL }
-                when {
-                    !hasFinalMismatch && (isTargetUnresolved || operand.type.hasUnresolvedSupertype(supertypes)) -> {
-                        ReceiverResolution(listOf(operand), nullPaths = failure)
-                    }
-                    isSafe -> {
-                        NULL_RECEIVER_VALUE.requiring(operand.prerequisites)
-                    }
-                    else -> {
-                        NO_RECEIVER_VALUE
-                    }
-                }
-            }
-            else -> {
-                val narrowed = exposedReceivers(targets).filter { operand.type in it.type.supertypes() }
-                    .map { it.copy(prerequisites = (it.prerequisites + operand.prerequisites).distinct()) }
-                val possible = if (isTargetUnresolved || operand.type.hasUnresolvedSupertype(supertypes)) {
-                    (narrowed + operand).distinct()
-                } else {
-                    narrowed
-                }
-                ReceiverResolution(
-                    possible,
-                    nullPaths = failure,
-                    unknownPaths = listOf(operand.prerequisites).takeIf { possible.isEmpty() }.orEmpty(),
-                )
-            }
-        }
-    }
-
-    // K1 drops unresolved supertypes from the descriptor, but leaves their error types in the source list.
-    private fun ClassDescriptor.hasUnresolvedSupertype(supertypes: Set<ClassDescriptor>): Boolean =
-        unresolvedAncestry.getOrPut(this) {
-            supertypes.any { type ->
-                val declaration = DescriptorToSourceUtils.descriptorToDeclaration(type) as? KtClassOrObject
-                declaration?.superTypeListEntries.orEmpty().any { entry ->
-                    entry.typeReference?.let { context[BindingContext.TYPE, it] }?.isError == true
-                }
-            }
-        }
 
     private fun resultReceivers(
         target: CallableDescriptor,
@@ -649,45 +635,58 @@ internal class ReceiverDispatch(
                 !isExtension && ancestor !is KtClassOrObject &&
                 ancestor.classBodyOwner()?.reachabilityDescriptor(context) == owner.original
         }
-        val candidates = possibleReceivers(bounds)
         // Only a call of a named body supplies its receiver. A lambda gets its receiver from the code that calls it,
         // which for a scope function is the value it was given.
-        val isAnonymous = body is KtFunctionLiteral || body is KtNamedFunction && body.name == null
         return when {
             body is KtFunctionLiteral -> {
-                scopeInput(body) ?: ReceiverResolution(candidates)
+                scopeInput(body) ?: ReceiverResolution(possibleReceivers(bounds))
             }
-            body == null || isAnonymous -> {
-                ReceiverResolution(candidates)
+            body == null || body is KtNamedFunction && body.name == null -> {
+                ReceiverResolution(possibleReceivers(bounds))
             }
             else -> {
-                val bound = candidates.flatMap { candidate ->
-                    instances(candidate.type).map { instance ->
-                        val activation = ReachabilityActivation(body, instance, isExtension)
-                        ReceiverCandidate(instance, listOf(activation))
-                    }
-                }
-                if (isExtension) {
-                    val nullPath = listOf(ExtensionReceiverValue(body, isNull = true))
-                    val unknownPath = listOf(ExtensionReceiverValue(body, isNull = false))
-                    val bodyDescriptor = body.reachabilityDescriptor(context) as? CallableDescriptor
-                    val callable = bodyDescriptor ?: owner as? CallableDescriptor
-                    val parameter = callable?.extensionReceiverParameter
-                    ReceiverResolution(
-                        bound,
-                        nullPaths = listOf(nullPath).takeIf { parameter.acceptsNull() }.orEmpty(),
-                        unknownPaths = listOf(unknownPath),
-                    )
-                } else {
-                    ReceiverResolution(bound)
-                }
+                boundReceivers(body = body, owner = owner, bounds = bounds, isExtension = isExtension)
             }
         }
     }
 
+    private fun boundReceivers(
+        body: KtDeclaration,
+        owner: DeclarationDescriptor,
+        bounds: List<ClassDescriptor>,
+        isExtension: Boolean,
+    ): ReceiverResolution {
+        val candidates = if (isExtension) extensionReceivers(bounds) else possibleReceivers(bounds)
+        val bound = candidates.flatMap { candidate ->
+            instances(candidate.type).map { instance ->
+                val activation = ReachabilityActivation(body, instance, isExtension)
+                ReceiverCandidate(instance, listOf(activation))
+            }
+        }
+        if (!isExtension) return ReceiverResolution(bound)
+        val nullPath = listOf(ExtensionReceiverValue(body, isNull = true))
+        val unknownPath = listOf(ExtensionReceiverValue(body, isNull = false))
+        val bodyDescriptor = body.reachabilityDescriptor(context) as? CallableDescriptor
+        val callable = bodyDescriptor ?: owner as? CallableDescriptor
+        return ReceiverResolution(
+            bound,
+            nullPaths = listOf(nullPath).takeIf { callable?.extensionReceiverParameter.acceptsNull() }.orEmpty(),
+            unknownPaths = listOf(unknownPath),
+        )
+    }
+
+    private fun extensionReceivers(bounds: List<ClassDescriptor>): List<ReceiverCandidate> =
+        extensionCandidates.getOrPut(bounds) {
+            val external = externalExtensionReceivers[bounds.firstOrNull()].orEmpty().filter { type ->
+                val supertypes = type.supertypes()
+                bounds.all { it in supertypes }
+            }
+            (possibleReceivers(bounds) + external.map { ReceiverCandidate(it) }).distinct()
+        }
+
     // The instances that a call can supply to this receiver parameter when its own receiver did not resolve.
     fun declaredReceivers(parameter: ReceiverParameterDescriptor?): ReceiverResolution =
-        possibleValue(parameter?.type.receiverBounds(), parameter?.type)
+        parameter?.run { possibleValue(type.receiverBounds(), type) } ?: UNKNOWN_RECEIVER_VALUE
 
     // The instances that external code can hand back: a value of an external type, or a local instance that has
     // already escaped to it.
@@ -718,14 +717,11 @@ private val LAMBDA_RESULT_SCOPES = setOf("kotlin.let", "kotlin.run", "kotlin.wit
 internal fun ResolvedCall<*>.hasUnitScopeResult(): Boolean =
     callbackName in LAMBDA_RESULT_SCOPES && resultingDescriptor.returnType?.let(KotlinBuiltIns::isUnit) == true
 
-private fun ClassDescriptor.supertypes(): Set<ClassDescriptor> =
-    getAllSuperClassifiers().filterIsInstance<ClassDescriptor>().map { it.original }.toSet()
-
 private fun staticReceivers(bounds: List<ClassDescriptor>): List<ReceiverCandidate> =
     bounds.map { ReceiverCandidate(it) }
 
 @Suppress("AvoidMutableCollections")
-private fun KotlinType?.receiverBounds(): List<ClassDescriptor> {
+internal fun KotlinType?.receiverBounds(): List<ClassDescriptor> {
     val pending = ArrayDeque(listOfNotNull(this))
     val visited = mutableSetOf<TypeParameterDescriptor>()
     return buildSet {
