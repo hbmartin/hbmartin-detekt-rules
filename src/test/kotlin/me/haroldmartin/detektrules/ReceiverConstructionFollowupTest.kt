@@ -1793,6 +1793,27 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `keeps casts with unresolved types undecided`() {
+        val base = "open class Base\nclass Selected : Base()\nclass Sibling : Base()\nval base: Base = Selected()"
+        val ext = "fun Base.ext() {\n$REFLECTIVE_CALL\n}"
+        val hidden = "class Hidden : MissingBase()"
+        reachability(
+            dormant = mapOf(
+                "resolved cast beside an unresolved call" to
+                    "$base\n$ext\nval missing = MissingLibrary.create()\n(base as? Sibling)?.ext()\ntrue",
+                "resolved hierarchy beside an unresolved one" to
+                    "$hidden\nclass Plain\nval value: Any = Plain()\n(value as? Marker)?.let { $REFLECTIVE_CALL }\ntrue",
+            ),
+            active = mapOf(
+                "unresolved cast type" to "$base\n$ext\nval cast: Base? = base as? MissingType\ncast?.ext()\ntrue",
+                "operand with an unresolved supertype" to
+                    "$hidden\nval value: Any = Hidden()\n(value as? Marker)?.let { $REFLECTIVE_CALL }\ntrue",
+            ),
+            fixture = Fixture(topLevel = "interface Marker", compiles = false),
+        )
+    }
+
+    @Test
     fun `binds the lambda of a scope call to the value the call passes it`() {
         val types = "open class Base { open fun go() {} }\nclass Impl : Base() { override fun go() { $REFLECTIVE_CALL } }"
         val on = "fun Base.on(block: Base.() -> Unit) {\nblock()\n}"
