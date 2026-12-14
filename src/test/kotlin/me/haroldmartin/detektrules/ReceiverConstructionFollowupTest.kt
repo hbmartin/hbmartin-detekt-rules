@@ -2388,6 +2388,61 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         )
     }
 
+    // Kotlin marks a class that implements only read-only collections, so mutable collection checks fail at runtime
+    // even though its JVM class implements `java.util.List`. Array casts check only the JVM component class.
+    @Test
+    fun `keeps read-only collection classes out of mutable collection casts`() {
+        val setup = """
+            class Values : List<Int> by emptyList() {
+                fun publishFromExtension() { $REFLECTIVE_CALL }
+            }
+            class Items : List<Int> by emptyList()
+            val value: Any = Values()
+            val item: Any = Items()
+        """.trimIndent()
+        fun predicate(body: String): String = "$setup\n${body.trimIndent()}\ntrue"
+        fun fallback(operand: String, target: String): String = predicate(
+            """
+            val list: List<Int> = emptyList()
+            val shown: Any = ($operand as? $target) ?: object {
+                override fun toString(): String { $REFLECTIVE_CALL; return "" }
+            }
+            shown.toString()
+            """,
+        )
+
+        reachability(
+            dormant = mapOf(
+                "safe cast to a mutable collection" to
+                    predicate("(value as? MutableCollection<Int>)?.let { $REFLECTIVE_CALL }"),
+                "concrete receiver of a mutable collection extension" to predicate(
+                    """
+                    fun MutableIterable<*>.attach() { (this as? Values)?.publishFromExtension() }
+                    if (value is MutableIterable<*>) value.attach()
+                    """,
+                ),
+                "fallback of a read-only cast" to fallback("item", "Collection<Int>"),
+                "fallback of a read-only cast of an unknown list" to fallback("list", "Collection<Int>"),
+                "array of an unrelated interface" to
+                    predicate("(arrayOf(Items()) as? Array<Audible>)?.let { $REFLECTIVE_CALL }"),
+            ),
+            active = mapOf(
+                "fallback of a mutable collection cast" to fallback("item", "MutableCollection<Int>"),
+                "class that implements a mutable collection" to predicate(
+                    """
+                    class Mutables : MutableList<Int> by mutableListOf()
+                    val mutable: Any = Mutables()
+                    (mutable as? MutableCollection<Int>)?.let { $REFLECTIVE_CALL }
+                    """,
+                ),
+                "array of a mutable collection" to
+                    predicate("(arrayOf(Items()) as? Array<MutableCollection<Int>>)?.let { $REFLECTIVE_CALL }"),
+                "unknown read-only list" to fallback("list", "MutableCollection<Int>"),
+            ),
+            fixture = Fixture(topLevel = "interface Audible"),
+        )
+    }
+
     @Test
     fun `matches cast targets to raw Java ancestors`() {
         val setup = """
