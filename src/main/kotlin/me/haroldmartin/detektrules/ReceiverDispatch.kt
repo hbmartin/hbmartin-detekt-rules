@@ -167,9 +167,10 @@ internal class ReceiverDispatch(
             receiver.getAllSuperClassifiers().filterIsInstance<ClassDescriptor>().map { it.original to receiver }
         }
         .groupBy({ it.first }, { it.second })
-    private val localCastReceivers by lazy(LazyThreadSafetyMode.NONE) {
-        localReceivers.entries.groupBy({ it.key.runtimeEquivalent() }, { it.value })
-            .mapValues { (_, owners) -> owners.flatten().distinct() }
+    private val localRuntimeReceivers: Map<ClassDescriptor, List<ClassDescriptor>> by lazy(LazyThreadSafetyMode.NONE) {
+        byDescriptor.keys.filterIsInstance<ClassDescriptor>()
+            .flatMap { receiver -> runtimeSupertypes(receiver).map { it to receiver } }
+            .groupBy({ it.first }, { it.second })
     }
     private val externalExtensionReceivers by lazy(LazyThreadSafetyMode.NONE) {
         val expressionTypes = elements.asSequence().filterIsInstance<KtExpression>()
@@ -177,7 +178,7 @@ internal class ReceiverDispatch(
         (expressionTypes + callerExtensionTypes)
             .filterNot { it in byDescriptor || ErrorUtils.isError(it) }
             .distinct()
-            .flatMap { receiver -> receiver.supertypes().asSequence().map { it to receiver } }
+            .flatMap { receiver -> runtimeSupertypes(receiver).asSequence().map { it to receiver } }
             .groupBy({ it.first }, { it.second })
     }
     private val extensionCandidates = mutableMapOf<List<ClassDescriptor>, List<ReceiverCandidate>>()
@@ -187,7 +188,7 @@ internal class ReceiverDispatch(
         castTypes = castTypes,
         isLocalClass = { it in byDescriptor },
         exposedReceivers = { bounds ->
-            val local = localCastReceivers.matchingAll(bounds.map(ClassDescriptor::runtimeEquivalent))
+            val local = localRuntimeReceivers.matchingAll(bounds.map(ClassDescriptor::runtimeEquivalent))
             possibleReceivers(bounds, local).withEscapeEvidence()
         },
         classSupertypes = { it.supertypes() },
@@ -229,6 +230,9 @@ internal class ReceiverDispatch(
     private fun ClassDescriptor.supertypes(): Set<ClassDescriptor> = supertypesByClass.getOrPut(original) {
         getAllSuperClassifiers().filterIsInstance<ClassDescriptor>().map { it.original }.toSet()
     }
+
+    private fun runtimeSupertypes(receiver: ClassDescriptor): Set<ClassDescriptor> =
+        casts.run { receiver.runtimeSupertypes() }
 
     fun instance(type: ClassDescriptor, allocation: KtExpression?): ReceiverInstance =
         ReceiverInstance(type, allocation?.takeIf { it in allocations[type].orEmpty() })
@@ -736,16 +740,17 @@ internal class ReceiverDispatch(
 
     private fun extensionReceivers(bounds: List<ClassDescriptor>): List<ReceiverCandidate> =
         extensionCandidates.getOrPut(bounds) {
-            val external = externalExtensionReceivers[bounds.firstOrNull()].orEmpty().filter { it.meetsBounds(bounds) }
-            val declared = possibleReceivers(bounds).filter { it.type.meetsBounds(bounds) }
+            val runtimeBounds = bounds.map(ClassDescriptor::runtimeEquivalent)
+            val external = externalExtensionReceivers[runtimeBounds.firstOrNull()].orEmpty()
+                .filter { it.meetsRuntimeBounds(runtimeBounds) }
+            val local = localRuntimeReceivers.matchingAll(runtimeBounds)
+            val declared = possibleReceivers(bounds, local).filter { it.type.meetsRuntimeBounds(runtimeBounds) }
             (declared + external.map { ReceiverCandidate(it) }).distinct()
         }
 
-    // An external type is an extension candidate only when it is a subtype of every bound.
-    private fun ClassDescriptor.meetsBounds(bounds: List<ClassDescriptor>): Boolean {
-        val supertypes = supertypes()
-        return bounds.isNotEmpty() && bounds.all { it in supertypes }
-    }
+    // A concrete extension receiver has every normalized bound in its JVM ancestry.
+    private fun ClassDescriptor.meetsRuntimeBounds(bounds: List<ClassDescriptor>): Boolean =
+        bounds.isNotEmpty() && runtimeSupertypes(this).containsAll(bounds)
 
     // Whether a body with this receiver parameter has a candidate for a receiver of this type. A call can bind a type
     // that no expression in the region has, such as that of a value made outside it.
@@ -755,7 +760,7 @@ internal class ReceiverDispatch(
     // Whether a caller's receiver type can become a candidate once the region knows it. A value whose tracked type is
     // wider than the parameter, such as one that is smart cast at the call, never can.
     fun fitsExtensionReceiver(parameter: ReceiverParameterDescriptor, type: ClassDescriptor): Boolean =
-        type.meetsBounds(parameter.type.receiverBounds())
+        type.meetsRuntimeBounds(parameter.type.receiverBounds().map(ClassDescriptor::runtimeEquivalent))
 
     // The instances that a call can supply to this receiver parameter when its own receiver did not resolve.
     fun declaredReceivers(parameter: ReceiverParameterDescriptor?): ReceiverResolution =

@@ -2314,6 +2314,81 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `keeps the concrete String receiver inside JVM interface extensions`() {
+        fun extension(receiver: String, target: String, call: String): String = """
+            fun $receiver.attach() {
+                (this as? $target)?.let { $REFLECTIVE_CALL }
+            }
+            $call
+            true
+        """.trimIndent()
+
+        val constable = "java.lang.constant.Constable"
+        val smartCastCall = """
+            val value: Any = "id"
+            value.let { if (it is $constable) it.attach() }
+        """.trimIndent()
+        val serializable = "java.io.Serializable"
+        val directCall = "\"id\".attach()"
+        reachability(
+            dormant = mapOf(
+                "String cannot become Int inside a Constable extension" to extension(constable, "Int", smartCastCall),
+                "String cannot become Int inside a Serializable extension" to
+                    extension(serializable, "Int", directCall),
+            ),
+            active = mapOf(
+                "String stays String inside a Constable extension" to extension(constable, "String", smartCastCall),
+                "String stays String inside a Serializable extension" to extension(serializable, "String", directCall),
+            ),
+        )
+    }
+
+    @Test
+    fun `sees JVM interfaces inherited by enum values and array components`() {
+        fun cast(setup: String, target: String): String =
+            "$setup\n(value as? $target)?.let { $REFLECTIVE_CALL }\ntrue"
+
+        val constable = "java.lang.constant.Constable"
+        reachability(
+            dormant = mapOf(
+                "enum to an unrelated interface" to cast("val value: Any = Choice.ONE", "Audible"),
+                "enum array to an array of an unrelated interface" to
+                    cast("val value = arrayOf(Choice.ONE)", "Array<Audible>"),
+            ),
+            active = mapOf(
+                "Kotlin enum" to cast("val value: Any = Choice.ONE", constable),
+                "Java enum" to cast("val value: Any = java.time.DayOfWeek.MONDAY", constable),
+                "Kotlin enum array" to cast("val value = arrayOf(Choice.ONE)", "Array<$constable>"),
+                "Java enum array" to cast("val value = arrayOf(java.time.DayOfWeek.MONDAY)", "Array<$constable>"),
+            ),
+            fixture = Fixture(topLevel = "enum class Choice { ONE }\ninterface Audible"),
+        )
+    }
+
+    @Test
+    fun `sees the inherited JVM interface of a local List delegate`() {
+        val setup = """
+            class Values : List<Int> by emptyList() {
+                fun publishFromExtension() { $REFLECTIVE_CALL }
+            }
+            val value: Any = Values()
+        """.trimIndent()
+        val sequenced = "java.util.SequencedCollection<*>"
+        reachability(
+            dormant = mapOf("unrelated interface" to "$setup\n(value as? Audible)?.let { $REFLECTIVE_CALL }\ntrue"),
+            active = mapOf(
+                "successful cast" to "$setup\n(value as? $sequenced)?.let { $REFLECTIVE_CALL }\ntrue",
+                "concrete receiver inside an extension" to "$setup\n" + """
+                    fun $sequenced.attach() { (this as? Values)?.publishFromExtension() }
+                    if (value is $sequenced) value.attach()
+                    true
+                """.trimIndent(),
+            ),
+            fixture = Fixture(topLevel = "interface Audible"),
+        )
+    }
+
+    @Test
     fun `matches cast targets to raw Java ancestors`() {
         val setup = """
             class Raw : java.lang.Comparable<Int> {
