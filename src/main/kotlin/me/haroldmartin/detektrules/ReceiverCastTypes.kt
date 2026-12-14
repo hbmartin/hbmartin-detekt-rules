@@ -332,7 +332,7 @@ internal class ReceiverCasts(
         return isRuntimeMatch || isNominal && (isNominalMatch || operand.sealedReceiversMatch(target.bounds))
     }
 
-    private fun ClassDescriptor.runtimeSupertypes(): Set<ClassDescriptor> =
+    fun ClassDescriptor.runtimeSupertypes(): Set<ClassDescriptor> =
         runtimeAncestry.getOrPut(original) { original.castSupertypes(classSupertypes) }
 
     private fun ClassDescriptor.sealedReceiversMatch(bounds: List<ClassDescriptor>): Boolean =
@@ -381,16 +381,26 @@ internal class ReceiverCasts(
 
 // A Java class and the Kotlin type it maps to are one class at runtime, and each can omit supertypes of the other:
 // `kotlin.String` does not declare `java.lang.constant.Constable`, which `java.lang.String` implements.
+@Suppress("AvoidMutableCollections")
 private fun ClassDescriptor.castSupertypes(
     supertypes: (ClassDescriptor) -> Set<ClassDescriptor> = {
         it.getAllSuperClassifiers().filterIsInstance<ClassDescriptor>().toSet()
     },
 ): Set<ClassDescriptor> {
-    val equivalent = runtimeEquivalent()
-    val counterpart = if (equivalent != original) equivalent else jvmClass()
+    val pending = ArrayDeque(supertypes(original))
+    val visited = mutableSetOf<ClassDescriptor>()
     return buildSet {
-        supertypes(this@castSupertypes).mapTo(this, ClassDescriptor::runtimeEquivalent)
-        counterpart?.let { supertypes(it).mapTo(this, ClassDescriptor::runtimeEquivalent) }
+        while (pending.isNotEmpty()) {
+            val ancestor = pending.removeFirst().original
+            // Both descriptors can contribute ancestry even when they match the same runtime class.
+            if (!visited.add(ancestor)) continue
+            val equivalent = ancestor.runtimeEquivalent()
+            add(equivalent)
+            val counterpart = if (equivalent != ancestor) equivalent else ancestor.jvmClass()
+            if (counterpart != null && counterpart !in visited) {
+                pending.addAll(supertypes(counterpart))
+            }
+        }
     }
 }
 
