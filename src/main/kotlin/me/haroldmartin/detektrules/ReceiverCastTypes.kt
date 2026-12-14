@@ -8,7 +8,11 @@ import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.TypeParameterDescriptor
 import org.jetbrains.kotlin.descriptors.ValueParameterDescriptor
+import org.jetbrains.kotlin.descriptors.findClassAcrossModuleDependencies
 import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.load.java.descriptors.JavaClassDescriptor
+import org.jetbrains.kotlin.name.FqName
+import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtClassOrObject
@@ -25,8 +29,11 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
 import org.jetbrains.kotlin.resolve.descriptorUtil.builtIns
+import org.jetbrains.kotlin.resolve.descriptorUtil.classId
 import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
+import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameUnsafe
 import org.jetbrains.kotlin.resolve.descriptorUtil.getAllSuperClassifiers
+import org.jetbrains.kotlin.resolve.descriptorUtil.module
 import org.jetbrains.kotlin.types.KotlinType
 import org.jetbrains.kotlin.types.TypeUtils
 import org.jetbrains.kotlin.types.Variance
@@ -372,21 +379,40 @@ internal class ReceiverCasts(
         }
 }
 
-// Java descriptors can expose supertypes that their Kotlin counterparts omit.
+// A Java class and the Kotlin type it maps to are one class at runtime, and each can omit supertypes of the other:
+// `kotlin.String` does not declare `java.lang.constant.Constable`, which `java.lang.String` implements.
 private fun ClassDescriptor.castSupertypes(
     supertypes: (ClassDescriptor) -> Set<ClassDescriptor> = {
         it.getAllSuperClassifiers().filterIsInstance<ClassDescriptor>().toSet()
     },
 ): Set<ClassDescriptor> {
     val equivalent = runtimeEquivalent()
+    val counterpart = if (equivalent != original) equivalent else jvmClass()
     return buildSet {
         supertypes(this@castSupertypes).mapTo(this, ClassDescriptor::runtimeEquivalent)
-        if (equivalent != original) supertypes(equivalent).mapTo(this, ClassDescriptor::runtimeEquivalent)
+        counterpart?.let { supertypes(it).mapTo(this, ClassDescriptor::runtimeEquivalent) }
     }
 }
 
+// The JDK class that a Kotlin builtin compiles to, such as `java.lang.Integer` for `Int`.
+private fun ClassDescriptor.jvmClass(): ClassDescriptor? =
+    JavaToKotlinClassMap.mapKotlinToJava(fqNameUnsafe)?.let(module::findClassAcrossModuleDependencies)?.original
+
 // A Java class that the compiler maps to a Kotlin type, such as `java.lang.Object`, is that type's class at runtime.
 internal fun ClassDescriptor.runtimeEquivalent(): ClassDescriptor {
-    val kotlinId = JavaToKotlinClassMap.mapJavaToKotlin(fqNameSafe)
-    return kotlinId?.let { builtIns.getBuiltInClassByFqName(it.asSingleFqName()).original } ?: original
+    val fqName = fqNameSafe
+    val kotlinId = JavaToKotlinClassMap.mapJavaToKotlin(fqName)
+    return kotlinId?.let { builtIns.getBuiltInClassByFqName(it.asSingleFqName()).original }
+        ?: jdkClass(fqName)
+        ?: original
 }
+
+// K1 gives arrays and builtins such as `String` a stand-in `java.io.Serializable`. Only the JDK declares classes in a
+// `java` package, so a class there that Java resolution did not load stands for the JDK's class.
+private fun ClassDescriptor.jdkClass(fqName: FqName): ClassDescriptor? =
+    takeIf { it !is JavaClassDescriptor && fqName.startsWith(JAVA_PACKAGE) }
+        ?.classId
+        ?.let(module::findClassAcrossModuleDependencies)
+        ?.original
+
+private val JAVA_PACKAGE = Name.identifier("java")
