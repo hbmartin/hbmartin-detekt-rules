@@ -408,7 +408,7 @@ private fun PropertyDescriptor.hasKnownDispatch(call: ResolvedCall<*>): Boolean 
 internal fun KtThisExpression.receiverOwner(bindingContext: BindingContext): DeclarationDescriptor? =
     bindingContext[BindingContext.THIS_REFERENCE_TARGET, instanceReference]?.containingDeclaration
 
-private fun DeclarationDescriptor.receiverOwner(): DeclarationDescriptor =
+internal fun DeclarationDescriptor.receiverOwner(): DeclarationDescriptor =
     (this as? PropertyAccessorDescriptor)?.run { correspondingProperty.original } ?: original
 
 internal fun ReceiverValue?.receiverOwner(bindingContext: BindingContext): DeclarationDescriptor? = when (this) {
