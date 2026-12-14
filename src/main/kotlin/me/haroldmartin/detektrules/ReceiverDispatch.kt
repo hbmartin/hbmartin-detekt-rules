@@ -193,7 +193,8 @@ internal class ReceiverDispatch(
     private val implementations =
         mutableMapOf<Pair<CallableMemberDescriptor, ClassDescriptor?>, List<CallableMemberDescriptor>>()
     private val receiversByExpression = mutableMapOf<KtExpression, ReceiverResolution>()
-    private val implicitChecks = mutableMapOf<Pair<KtElement, DeclarationDescriptor>, List<KotlinType>>()
+    private val implicitChecksByCall =
+        mutableMapOf<Triple<KtElement, ResolvedCall<*>?, ReceiverValue>, List<KotlinType>>()
     private val supertypesByClass = mutableMapOf<ClassDescriptor, Set<ClassDescriptor>>()
     private val callableResults = referenceResults.filterNot { it.isResultDiscarded }.map { it.expression }.toSet()
     private val allocationsWithOuter = referenceResults.filter { it.hasOuter }.mapTo(mutableSetOf()) { it.expression }
@@ -305,13 +306,14 @@ internal class ReceiverDispatch(
         use: KtElement,
         call: ResolvedCall<*>?,
     ): ReceiverResolution {
-        val checks = call?.let { resolved ->
-            implicitChecks.getOrPut(resolved.call.callElement to receiver.declarationDescriptor.original) {
-                castTypes.implicitChecks(resolved, receiver)
-            }
-        }.orEmpty()
-        val bounds = (receiver.type.receiverBounds() + checks.flatMap { it.receiverBounds() }).distinct()
-        val resolution = contextualResolution(receiver.declarationDescriptor.original, use, bounds)
+        val checks = implicitChecksByCall.getOrPut(Triple(use, call, receiver.original)) {
+            castTypes.implicitChecks(use, call, receiver)
+        }
+        val resolution = contextualResolution(
+            receiver.declarationDescriptor.original,
+            use,
+            receiver.type.receiverBounds(),
+        )
         return casts.afterTypeChecks(resolution, checks)
     }
 
@@ -321,8 +323,9 @@ internal class ReceiverDispatch(
         receiver: ReceiverValue?,
         use: KtElement,
         parameter: ReceiverParameterDescriptor,
+        call: ResolvedCall<*>? = null,
     ): ReceiverResolution = extensionArgument(
-        receiver?.let { resolve(it, use) } ?: UNRESOLVED_RECEIVER_VALUE,
+        receiver?.let { resolve(it, use, call) } ?: UNRESOLVED_RECEIVER_VALUE,
         parameter,
     )
 
@@ -733,7 +736,7 @@ internal class ReceiverDispatch(
         val bodyDescriptor = body.reachabilityDescriptor(context) as? CallableDescriptor
         val callable = bodyDescriptor ?: owner as? CallableDescriptor
         val parameter = callable?.extensionReceiverParameter
-        val extensionBounds = parameter?.run { type.erasedUnlessNarrowed(bounds) } ?: bounds
+        val extensionBounds = parameter?.run { type.extensionReceiverBounds() } ?: bounds
         val candidates = if (isExtension) extensionReceivers(extensionBounds) else possibleReceivers(bounds)
         val bound = candidates.flatMap { candidate ->
             instances(candidate.type).map { instance ->
@@ -755,11 +758,6 @@ internal class ReceiverDispatch(
             unknownPaths = listOf(unknown),
         )
     }
-
-    // A smart cast of the receiver narrows the bounds that the caller passes. Without one, the body takes any value
-    // that the parameter's JVM type admits.
-    private fun KotlinType.erasedUnlessNarrowed(bounds: List<ClassDescriptor>): List<ClassDescriptor> =
-        if (bounds.isEmpty() || bounds.toSet() == receiverBounds().toSet()) extensionReceiverBounds() else bounds
 
     private fun extensionReceivers(bounds: List<ClassDescriptor>): List<ReceiverCandidate> =
         extensionCandidates.getOrPut(bounds) {
@@ -852,10 +850,14 @@ internal fun KotlinType?.receiverBounds(): List<ClassDescriptor> {
     val visited = mutableSetOf<TypeParameterDescriptor>()
     return buildSet {
         while (pending.isNotEmpty()) {
-            when (val descriptor = pending.removeFirst().constructor.declarationDescriptor) {
+            val constructor = pending.removeFirst().constructor
+            when (val descriptor = constructor.declarationDescriptor) {
                 is ClassDescriptor -> add(descriptor.original)
                 is TypeParameterDescriptor -> if (visited.add(descriptor.original)) {
                     pending.addAll(descriptor.upperBounds)
+                }
+                null -> if (constructor is IntersectionTypeConstructor) {
+                    pending.addAll(constructor.supertypes)
                 }
             }
         }

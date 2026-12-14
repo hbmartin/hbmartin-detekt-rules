@@ -244,8 +244,12 @@ internal class ReceiverValueUses(private val bindingContext: BindingContext) {
             val target = bindingContext[BindingContext.REFERENCE_TARGET, handle.callableReference]
             handle.receiverExpression == this && target != null
         }
+        val invoke = (parent as? KtCallExpression)?.takeIf { call ->
+            call.calleeExpression == this && call.getResolvedCall(bindingContext) is VariableAsFunctionResolvedCall
+        }
         val access = (parent as? KtQualifiedExpression)?.takeIf { it.receiverExpression == this }
-        return reference == null && !observesOnly(this) && (access == null || access.hasOpaqueSelector())
+        return reference == null && invoke == null && !observesOnly(this) &&
+            (access == null || access.hasOpaqueSelector())
     }
 
     // A resolved selector has its own use site, where the operation and actual receivers are available.

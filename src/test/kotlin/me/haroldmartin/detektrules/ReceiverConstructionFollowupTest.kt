@@ -2669,12 +2669,373 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             dormant = mapOf(
                 "Kotlin mutable class" to predicate("CheckedMutable"),
                 "Kotlin ArrayDeque" to predicate("ArrayDeque<*>"),
+                "Java ArrayList" to predicate("java.util.ArrayList<*>"),
+                "Kotlin mutable interface" to predicate("CustomMutable"),
             ),
-            active = mapOf("Java List" to predicate("java.util.List<*>")),
+            active = mapOf(
+                "Java List" to predicate("java.util.List<*>"),
+                "read-only Kotlin List" to predicate("List<*>"),
+            ),
             fixture = Fixture(
-                topLevel = "class CheckedMutable : MutableList<Int> by mutableListOf()\nfun supplied(): Any = Any()",
+                topLevel = """
+                    interface CustomMutable : MutableList<Int>
+                    class CheckedMutable : MutableList<Int> by mutableListOf()
+                    fun supplied(): Any = Any()
+                """.trimIndent(),
             ),
         )
+    }
+
+    @Test
+    fun `keeps supertype and erased generic callers when an extension receiver is smart cast`() {
+        val itemsSetup = """
+            class Items : List<Int> by emptyList() {
+                fun publishFromExtension() { $REFLECTIVE_CALL }
+            }
+            val items: Any = Items()
+            fun MutableCollection<*>.attach() { (this as? Items)?.publishFromExtension() }
+        """.trimIndent()
+        fun supertype(call: String): String = """
+            fun Sub.probe() { $REFLECTIVE_CALL }
+            fun Base.forward() {
+                if (this is Sub) $call
+            }
+            suppliedBase().forward()
+            true
+        """.trimIndent()
+        fun extraGuard(body: String): String = """
+            class Other : Extra { override fun extra() { $REFLECTIVE_CALL } }
+            fun Extra.forward() {
+                ${body.trimIndent()}
+            }
+            Checked().forward()
+            Other().forward()
+            true
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "local non-matching subtype" to """
+                    class Other : Base()
+                    fun Sub.probe() { $REFLECTIVE_CALL }
+                    fun Base.forward() {
+                        if (this is Sub) probe()
+                    }
+                    Other().forward()
+                    true
+                """.trimIndent(),
+                "require guard on implicit extension receiver" to """
+                    $itemsSetup
+                    fun Collection<*>.forward() {
+                        require(this is MutableCollection<*>)
+                        attach()
+                    }
+                    val listed: Collection<Int> = Items()
+                    listed.forward()
+                    true
+                """.trimIndent(),
+                "error guard on implicit receiver without K1 smart cast" to extraGuard(
+                    """
+                    if (this !is Checked) error("no")
+                    extra()
+                    """,
+                ),
+                "subjectless when on implicit receiver without K1 smart cast" to extraGuard(
+                    "when { this is Checked -> extra() }",
+                ),
+            ),
+            active = mapOf(
+                "external supertype caller with explicit this" to supertype("this.probe()"),
+                "external supertype caller with implicit this" to supertype("probe()"),
+                "multi-bound generic receiver with implicit this" to """
+                    class Sneaky : List<Int> by emptyList(), Extra {
+                        override fun extra() { $REFLECTIVE_CALL }
+                    }
+                    fun <T> T.forward() where T : List<Int>, T : Marker {
+                        if (this is Extra) extra()
+                    }
+                    @Suppress("UNCHECKED_CAST")
+                    fun <T> dispatch(value: Any) where T : List<Int>, T : Marker {
+                        (value as T).forward()
+                    }
+                    dispatch<Both>(Sneaky())
+                    true
+                """.trimIndent(),
+                "nullable extension receiver checked against null with explicit this" to """
+                    $itemsSetup
+                    fun MutableCollection<*>?.forward() {
+                        if (this != null) this.attach()
+                    }
+                    val supplied: MutableCollection<*>? = items as? java.util.List<*>
+                    supplied.forward()
+                    true
+                """.trimIndent(),
+                "nullable extension receiver checked against null with implicit this" to """
+                    $itemsSetup
+                    fun MutableCollection<*>?.forward() {
+                        if (this != null) attach()
+                    }
+                    val supplied: MutableCollection<*>? = items as? java.util.List<*>
+                    supplied.forward()
+                    true
+                """.trimIndent(),
+            ),
+            fixture = Fixture(
+                topLevel = """
+                    open class Base
+                    class Sub : Base()
+                    fun suppliedBase(): Base = Sub()
+                    interface Extra { fun extra() }
+                    open class Checked : Extra { override fun extra() {} }
+                    interface Marker
+                    class Both : List<Int> by emptyList(), Marker
+                """.trimIndent(),
+            ),
+        )
+    }
+
+    @Test
+    fun `does not let Java collection interfaces prove mutable supertype casts`() {
+        fun predicate(check: String, target: String): String = """
+            val supplied: Any = supplied()
+            if (supplied is $check) {
+                val shown: Any = (supplied as? $target) ?: object {
+                    override fun toString(): String { $REFLECTIVE_CALL; return "" }
+                }
+                shown.toString()
+            }
+            true
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "Java ArrayList before MutableCollection cast" to predicate("java.util.ArrayList<*>", "MutableCollection<*>"),
+            ),
+            active = mapOf(
+                "Java List before MutableCollection cast" to predicate("java.util.List<*>", "MutableCollection<*>"),
+                "Java Set before MutableCollection cast" to predicate("java.util.Set<*>", "MutableCollection<*>"),
+                "Java SortedSet before MutableSet cast" to predicate("java.util.SortedSet<*>", "MutableSet<*>"),
+                "Java List on extension receiver before MutableCollection cast" to """
+                    fun Any.forward() {
+                        if (this is java.util.List<*>) {
+                            val shown: Any = (this as? MutableCollection<*>) ?: object {
+                                override fun toString(): String { $REFLECTIVE_CALL; return "" }
+                            }
+                            shown.toString()
+                        }
+                    }
+                    supplied().forward()
+                    true
+                """.trimIndent(),
+            ),
+            fixture = Fixture(topLevel = "fun supplied(): Any = emptyList<Int>()"),
+        )
+    }
+
+    @Test
+    fun `preserves dispatch receivers, invoke checks, aliases, and guards across smart casts`() {
+        val setup = """
+            class Items : List<Int> by emptyList() {
+                fun publishFromExtension() { $REFLECTIVE_CALL }
+            }
+            val items: Any = Items()
+            fun MutableCollection<*>.attach() { (this as? Items)?.publishFromExtension() }
+        """.trimIndent()
+        fun predicate(body: String): String = "$setup\n${body.trimIndent()}\ntrue"
+        reachability(
+            dormant = mapOf(
+                "error guard before operator invoke returning mutable collection" to predicate(
+                    """
+                    operator fun MutableCollection<*>.invoke(): MutableCollection<*> {
+                        (this as? Items)?.publishFromExtension()
+                        return this
+                    }
+                    if (items !is MutableCollection<*>) error("no")
+                    items()
+                    """,
+                ),
+                "alias of this inside type guard" to predicate(
+                    """
+                    fun Collection<*>.forward() {
+                        if (this is MutableCollection<*>) {
+                            val self = this
+                            self.attach()
+                        }
+                    }
+                    val listed: Collection<Int> = Items()
+                    listed.forward()
+                    """,
+                ),
+                "alias of local val after require guard" to predicate(
+                    """
+                    require(items is MutableCollection<*>)
+                    val alias = items
+                    alias.attach()
+                    """,
+                ),
+                "implicit scope receiver with mutable extension reference" to predicate(
+                    """
+                    fun Collection<*>.forward() {
+                        if (this is MutableCollection<*>) let(MutableCollection<*>::attach)
+                    }
+                    val listed: Collection<Int> = Items()
+                    listed.forward()
+                    """,
+                ),
+                "loop variable inside type guard" to """
+                    for (item in suppliedList()) {
+                        if (item is MutableList<*>) {
+                            val shown: Any = (item as? MutableList<*>) ?: object {
+                                override fun toString(): String { $REFLECTIVE_CALL; return "" }
+                            }
+                            shown.toString()
+                        }
+                    }
+                    true
+                """.trimIndent(),
+                "when subject variable inside type guard" to predicate(
+                    """
+                    when (val current = items) {
+                        is MutableCollection<*> -> current.attach()
+                        else -> Unit
+                    }
+                    """,
+                ),
+                "delegated property read inside type guard" to """
+                    class Other : Extra {
+                        override operator fun Del.getValue(thisRef: Any?, prop: kotlin.reflect.KProperty<*>): Int {
+                            $REFLECTIVE_CALL
+                            return 1
+                        }
+                    }
+                    fun Extra.forward() {
+                        val value by Del()
+                        if (this is Checked) value
+                    }
+                    Checked().forward()
+                    Other().forward()
+                    true
+                """.trimIndent(),
+                "property access on smart-cast implicit receiver" to """
+                    class Other : Extra {
+                        override val value: Int
+                            get() {
+                                $REFLECTIVE_CALL
+                                return 1
+                            }
+                    }
+                    fun Any.forward() {
+                        require(this is Checked)
+                        value
+                    }
+                    Checked().forward()
+                    Other().forward()
+                    true
+                """.trimIndent(),
+                "member reference on smart-cast implicit receiver" to """
+                    class Other : Extra { override fun extra() { $REFLECTIVE_CALL } }
+                    fun Any.forward() {
+                        require(this is Checked)
+                        val fn = ::extra
+                        fn()
+                    }
+                    Checked().forward()
+                    Other().forward()
+                    true
+                """.trimIndent(),
+            ),
+            active = mapOf(
+                "dispatch receiver checked as Java List" to """
+                    class Items : List<Int> by emptyList() {
+                        fun publish() { $REFLECTIVE_CALL }
+                        fun forward() {
+                            if (this is java.util.List<*>) publish()
+                        }
+                    }
+                    Items().forward()
+                    true
+                """.trimIndent(),
+                "null check before operator invoke" to predicate(
+                    """
+                    operator fun MutableCollection<*>.invoke() {
+                        (this as? Items)?.publishFromExtension()
+                    }
+                    val supplied: MutableCollection<*>? = items as? java.util.List<*>
+                    if (supplied != null) supplied()
+                    """,
+                ),
+                "nullable-bounded type parameter null check" to predicate(
+                    """
+                    fun <T : MutableCollection<Int>?> forward(value: Any) {
+                        @Suppress("UNCHECKED_CAST")
+                        val supplied: T = value as T
+                        if (supplied != null) supplied.attach()
+                    }
+                    forward<MutableCollection<Int>?>(items)
+                    """,
+                ),
+                "implicit scope receiver with unbound member reference" to """
+                    class Other : Extra { override fun extra() { $REFLECTIVE_CALL } }
+                    fun Any.forward() {
+                        if (this is Extra) let(Extra::extra)
+                    }
+                    Other().forward()
+                    true
+                """.trimIndent(),
+            ),
+            fixture = Fixture(
+                topLevel = """
+                    class Del
+                    interface Extra {
+                        val value: Int get() = 0
+                        fun extra() {}
+                        operator fun Del.getValue(thisRef: Any?, prop: kotlin.reflect.KProperty<*>): Int = 0
+                    }
+                    open class Checked : Extra
+                    fun suppliedList(): List<Any> = emptyList()
+                """.trimIndent(),
+            ),
+        )
+    }
+
+    @Test
+    fun `keeps reified type parameter checks sound on implicit receivers and marker casts`() {
+        val snippets = mapOf(
+            "reified dispatch receiver check" to """
+                fun origin() {}
+                fun report() {}
+                class Items : List<Int> by emptyList() {
+                    fun publish() { report() }
+                    inline fun <reified T : MutableCollection<*>> forward() {
+                        origin()
+                        if (this is T) publish()
+                    }
+                }
+                fun host() = Items().forward<java.util.List<*>>()
+            """.trimIndent(),
+            "reified type parameter before MutableList cast" to """
+                fun origin() {}
+                fun report() {}
+                fun supplied(): Any = emptyList<Int>()
+                inline fun <reified T : MutableList<*>> probe() {
+                    origin()
+                    val value = supplied()
+                    if (value is T) {
+                        val shown: Any = (value as? MutableList<*>) ?: object {
+                            override fun toString(): String { report(); return "" }
+                        }
+                        shown.toString()
+                    }
+                }
+                fun host() = probe<java.util.List<*>>()
+            """.trimIndent(),
+        )
+        snippets.mapValues { (_, code) ->
+            val file = compileContentForTest(code)
+            val context = env.getContextForPaths(listOf(file))
+            val calls = file.collectDescendantsOfType<KtCallExpression>()
+            val origin = calls.single { it.calleeExpression?.text == "origin" }
+            val report = calls.single { it.calleeExpression?.text == "report" }
+            ReceiverValueUses(context).isInDormantCode(report, origin)
+        } shouldBe snippets.mapValues { false }
     }
 
     @Test

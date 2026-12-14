@@ -834,10 +834,10 @@ internal class ReceiverReachability(private val context: BindingContext, private
                 val call = reference.callableReference.getResolvedCall(context)
                 // Only an inner constructor takes an outer instance. A nested one takes its first argument as a
                 // parameter.
-                val input = reference.boundReceiver() ?: terminal?.let(uses::invocation)
-                    ?.takeIf { reference.receiverExpression != null && target.constructedClass.isInner }
-                    ?.let { suppliedReceiver(it, terminal) }
-                val outer = input?.let(receiverDispatch::resolve)
+                val outer = reference.boundReceiver()?.let(receiverDispatch::resolve)
+                    ?: terminal?.let(uses::invocation)
+                        ?.takeIf { reference.receiverExpression != null && target.constructedClass.isInner }
+                        ?.let { suppliedReceiver(it, terminal) }
                     ?: receiverDispatch.resolve(call?.dispatchReceiver, reference, call)
                 val receivers = outer.withoutNull()
                 if (receivers.isImpossible) emptyList() else constructionEvidence(target, site, receivers.candidates)
@@ -896,18 +896,24 @@ internal class ReceiverReachability(private val context: BindingContext, private
             // Only a reference with a type on its left takes its receiver from the invocation. `::member` is bound to
             // an implicit receiver.
             val isUnbound = reference.receiverExpression != null && bound == null
-            val input = bound ?: invocation?.takeIf { isUnbound }?.let { suppliedReceiver(it, use) }
+            val input = bound?.let(receiverDispatch::resolve)
+                ?: invocation?.takeIf { isUnbound }?.let { suppliedReceiver(it, use) }
             val resolved = reference.callableReference.getResolvedCall(context)
             // An extension that accepts a null receiver still runs on a value that is always null.
             val parameter = target.extensionReceiverParameter
-            val actual = input?.let { receiverDispatch.extensionArgument(receiverDispatch.resolve(it), parameter) }
+            val actual = input?.let { receiverDispatch.extensionArgument(it, parameter) }
             val dispatch = receiverDispatch.resolve(resolved?.dispatchReceiver, reference, resolved).withoutNull()
             if (actual?.isImpossible == true || dispatch.isImpossible) return null
             return if (target.dispatchReceiverParameter != null && parameter == null) {
                 memberReferenceReceivers(actual, dispatch, isUnbound)
             } else {
-                val extension = parameter?.let {
-                    actual ?: receiverDispatch.resolveExtensionReceiver(resolved?.extensionReceiver, reference, it)
+                val extension = parameter?.let { receiverParameter ->
+                    actual ?: receiverDispatch.resolveExtensionReceiver(
+                        receiver = resolved?.extensionReceiver,
+                        use = reference,
+                        parameter = receiverParameter,
+                        call = resolved,
+                    )
                 }
                 (dispatch to (extension ?: ReceiverResolution(emptyList())))
                     .takeUnless { extension?.isImpossible == true }
@@ -939,14 +945,16 @@ internal class ReceiverReachability(private val context: BindingContext, private
 
         // A scope function passes its own receiver to the reference it is given. Other invocations pass their first
         // argument.
-        private fun suppliedReceiver(invocation: KtExpression, handle: KtExpression?): KtExpression? {
+        private fun suppliedReceiver(invocation: KtExpression, handle: KtExpression?): ReceiverResolution? {
             val call = invocation.valueCall()
             val resolved = call?.getResolvedCall(context)
             val arguments = call?.valueArguments.orEmpty().mapNotNull { it.getArgumentExpression() }
             return if (resolved?.callbackName in EXACT_SCOPE_CALLS) {
-                resolved?.expressionReceiver ?: arguments.firstOrNull { handle == null || !it.isAncestor(handle) }
+                resolved?.extensionReceiver?.let { receiverDispatch.resolve(it, invocation, resolved) }
+                    ?: arguments.firstOrNull { handle == null || !it.isAncestor(handle) }
+                        ?.let(receiverDispatch::resolve)
             } else {
-                arguments.firstOrNull()
+                arguments.firstOrNull()?.let(receiverDispatch::resolve)
             }
         }
 
