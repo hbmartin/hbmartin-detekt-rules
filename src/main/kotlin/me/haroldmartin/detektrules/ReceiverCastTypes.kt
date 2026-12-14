@@ -13,6 +13,7 @@ import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.load.java.descriptors.JavaClassDescriptor
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtClassOrObject
@@ -20,10 +21,15 @@ import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtIsExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtPrefixExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtThrowExpression
+import org.jetbrains.kotlin.psi.KtWhenConditionIsPattern
+import org.jetbrains.kotlin.psi.KtWhenEntry
+import org.jetbrains.kotlin.psi.KtWhenExpression
+import org.jetbrains.kotlin.psi.KtWhileExpression
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
@@ -40,9 +46,12 @@ import org.jetbrains.kotlin.types.Variance
 import org.jetbrains.kotlin.types.checker.KotlinTypeChecker
 import org.jetbrains.kotlin.types.error.ErrorUtils
 import org.jetbrains.kotlin.types.isError
+import org.jetbrains.kotlin.types.typeUtil.representativeUpperBound
 
 // The type information needed by a JVM cast is more precise than the class used for member dispatch.
 internal class ReceiverCastTypes(private val bindingContext: BindingContext) {
+    private val guards = ReceiverTypeGuards(bindingContext)
+
     fun valueType(expression: KtExpression, origin: KtExpression): KotlinType? {
         val type = bindingContext.getType(expression)
         val smart = bindingContext[BindingContext.SMARTCAST, expression]?.defaultType
@@ -53,66 +62,13 @@ internal class ReceiverCastTypes(private val bindingContext: BindingContext) {
     fun atCast(cast: KtBinaryExpressionWithTypeRHS): List<KotlinType> {
         val operand = KtPsiUtil.safeDeparenthesize(cast.left)
         val origin = KtPsiUtil.safeDeparenthesize(operand.stableOrigin(bindingContext))
-        val declared = listOfNotNull(valueType(operand, origin))
-        val reference = operand as? KtNameReferenceExpression ?: return declared
-        return declared + reference.checkedTypes()
+        return listOfNotNull(valueType(operand, origin))
     }
+
+    fun checkedTypes(expression: KtExpression): List<KotlinType> = guards.checkedTypes(expression)
 
     fun couldBeNull(types: List<KotlinType>): Boolean =
         types.all { ErrorUtils.containsErrorType(it) || TypeUtils.isNullableType(it) }
-
-    // Detekt's binding context can omit smart casts that the compiler did not need to type-check an explicit cast.
-    // An immutable local or parameter retains its type through a containing branch or an exiting guard.
-    private fun KtNameReferenceExpression.checkedTypes(): List<KotlinType> {
-        val variable = referencedVariable(bindingContext)?.takeUnless { it.isVar } ?: return emptyList()
-        val property = DescriptorToSourceUtils.descriptorToDeclaration(variable) as? KtProperty
-        val isStableLocal = property?.isLocal == true && !property.hasDelegate()
-        return if (variable is ValueParameterDescriptor || isStableLocal) {
-            checkedTypes(this, variable.original)
-        } else {
-            emptyList()
-        }
-    }
-
-    private fun checkedTypes(reference: KtNameReferenceExpression, variable: DeclarationDescriptor): List<KotlinType> =
-        reference.parents.flatMap { parent ->
-            when (parent) {
-                is KtIfExpression -> sequenceOf(parent.checkedTypeInBranch(reference, variable)).filterNotNull()
-                is KtBlockExpression -> parent.statements.asSequence()
-                    .takeWhile { it.textRange.endOffset <= reference.textOffset }
-                    .filterIsInstance<KtIfExpression>()
-                    .mapNotNull { it.checkedTypeAfterExit(variable) }
-                else -> emptySequence()
-            }
-        }.toList()
-
-    private fun KtIfExpression.checkedTypeInBranch(
-        reference: KtNameReferenceExpression,
-        variable: DeclarationDescriptor,
-    ): KotlinType? = when {
-        then?.isAncestor(reference) == true -> checkedType(variable, conditionHolds = true)
-        `else`?.isAncestor(reference) == true -> checkedType(variable, conditionHolds = false)
-        else -> null
-    }
-
-    private fun KtIfExpression.checkedTypeAfterExit(variable: DeclarationDescriptor): KotlinType? = when {
-        then.exitsBlock() -> checkedType(variable, conditionHolds = false)
-        `else`.exitsBlock() -> checkedType(variable, conditionHolds = true)
-        else -> null
-    }
-
-    private fun KtIfExpression.checkedType(variable: DeclarationDescriptor, conditionHolds: Boolean): KotlinType? {
-        val check = KtPsiUtil.deparenthesize(condition) as? KtIsExpression ?: return null
-        val name = KtPsiUtil.deparenthesize(check.leftHandSide) as? KtNameReferenceExpression
-        val checked = name?.referencedVariable(bindingContext)?.original
-        return check.typeReference?.takeIf { check.isNegated != conditionHolds && checked == variable }
-            ?.let { bindingContext[BindingContext.TYPE, it] }
-    }
-
-    private fun KtExpression?.exitsBlock(): Boolean {
-        val last = if (this is KtBlockExpression) statements.lastOrNull() else this
-        return last is KtReturnExpression || last is KtThrowExpression
-    }
 
     private fun narrow(type: KotlinType?, refinements: Iterable<KotlinType>): KotlinType? =
         refinements.fold(type) { current, refinement ->
@@ -123,6 +79,118 @@ internal class ReceiverCastTypes(private val bindingContext: BindingContext) {
                 else -> current
             }
         }
+}
+
+private class ReceiverTypeGuards(private val bindingContext: BindingContext) {
+    // Detekt's binding context can omit smart casts that the compiler did not need to type-check an explicit cast.
+    // An immutable local or parameter retains its type through a containing branch or an exiting guard.
+    fun checkedTypes(expression: KtExpression): List<KotlinType> {
+        val reference = KtPsiUtil.deparenthesize(expression) as? KtNameReferenceExpression ?: return emptyList()
+        val aliases = generateSequence<KtExpression>(reference) { it.stableInitializer(bindingContext) }
+            .take(MAX_ALIAS_STEPS)
+            .map { (KtPsiUtil.deparenthesize(it) as? KtNameReferenceExpression)?.stableVariable() }
+            .takeWhile { it != null }
+            .filterNotNull()
+            .toSet()
+        return if (aliases.isEmpty()) emptyList() else checkedTypes(reference, aliases)
+    }
+
+    private fun KtNameReferenceExpression.stableVariable(): DeclarationDescriptor? {
+        val variable = referencedVariable(bindingContext)?.takeUnless { it.isVar } ?: return null
+        val property = DescriptorToSourceUtils.descriptorToDeclaration(variable) as? KtProperty
+        val isStableLocal = property?.isLocal == true && !property.hasDelegate()
+        return variable.original.takeIf { variable is ValueParameterDescriptor || isStableLocal }
+    }
+
+    private fun checkedTypes(
+        reference: KtNameReferenceExpression,
+        aliases: Set<DeclarationDescriptor>,
+    ): List<KotlinType> = reference.parents.flatMap { parent ->
+        when (parent) {
+            is KtIfExpression -> parent.checkedTypesInBranch(reference, aliases)
+            is KtBinaryExpression -> parent.checkedTypesInRightOperand(reference, aliases)
+            is KtWhileExpression -> parent.condition?.takeIf { parent.body?.isAncestor(reference) == true }
+                .checkedTypes(aliases, conditionHolds = true)
+            is KtWhenEntry -> sequenceOf(parent.checkedSubjectType(reference, aliases)).filterNotNull()
+            is KtBlockExpression -> parent.statements.asSequence()
+                .takeWhile { it.textRange.endOffset <= reference.textOffset }
+                .filterIsInstance<KtIfExpression>()
+                .flatMap { it.checkedTypesAfterExit(aliases) }
+            else -> emptySequence()
+        }
+    }.toList()
+
+    private fun KtIfExpression.checkedTypesInBranch(
+        reference: KtNameReferenceExpression,
+        aliases: Set<DeclarationDescriptor>,
+    ): Sequence<KotlinType> = when {
+        then?.isAncestor(reference) == true -> condition.checkedTypes(aliases, conditionHolds = true)
+        `else`?.isAncestor(reference) == true -> condition.checkedTypes(aliases, conditionHolds = false)
+        else -> emptySequence()
+    }
+
+    private fun KtIfExpression.checkedTypesAfterExit(aliases: Set<DeclarationDescriptor>): Sequence<KotlinType> = when {
+        then.exitsBlock() -> condition.checkedTypes(aliases, conditionHolds = false)
+        `else`.exitsBlock() -> condition.checkedTypes(aliases, conditionHolds = true)
+        else -> emptySequence()
+    }
+
+    private fun KtBinaryExpression.checkedTypesInRightOperand(
+        reference: KtNameReferenceExpression,
+        aliases: Set<DeclarationDescriptor>,
+    ): Sequence<KotlinType> = when {
+        right?.isAncestor(reference, strict = false) != true -> emptySequence()
+        operationToken == KtTokens.ANDAND -> left.checkedTypes(aliases, conditionHolds = true)
+        operationToken == KtTokens.OROR -> left.checkedTypes(aliases, conditionHolds = false)
+        else -> emptySequence()
+    }
+
+    private fun KtWhenEntry.checkedSubjectType(
+        reference: KtNameReferenceExpression,
+        aliases: Set<DeclarationDescriptor>,
+    ): KotlinType? {
+        val pattern = conditions.singleOrNull() as? KtWhenConditionIsPattern
+        val subject = (parent as? KtWhenExpression)?.subjectExpression
+        val isCheckedSubject = expression?.isAncestor(reference) == true && subject.variable() in aliases
+        return pattern?.takeIf { !it.isNegated && isCheckedSubject }
+            ?.typeReference
+            ?.let { bindingContext[BindingContext.TYPE, it] }
+    }
+
+    private fun KtExpression?.checkedTypes(
+        aliases: Set<DeclarationDescriptor>,
+        conditionHolds: Boolean,
+    ): Sequence<KotlinType> = when (val check = KtPsiUtil.deparenthesize(this)) {
+        is KtIsExpression -> {
+            sequenceOf(
+                check.typeReference
+                    ?.takeIf { check.isNegated != conditionHolds && check.leftHandSide.variable() in aliases }
+                    ?.let { bindingContext[BindingContext.TYPE, it] },
+            ).filterNotNull()
+        }
+        is KtPrefixExpression -> {
+            check.baseExpression.takeIf { check.operationToken == KtTokens.EXCL }.checkedTypes(aliases, !conditionHolds)
+        }
+        is KtBinaryExpression -> {
+            val requiredOperator = if (conditionHolds) KtTokens.ANDAND else KtTokens.OROR
+            if (check.operationToken == requiredOperator) {
+                check.left.checkedTypes(aliases, conditionHolds) + check.right.checkedTypes(aliases, conditionHolds)
+            } else {
+                emptySequence()
+            }
+        }
+        else -> {
+            emptySequence()
+        }
+    }
+
+    private fun KtExpression?.variable(): DeclarationDescriptor? =
+        (KtPsiUtil.deparenthesize(this) as? KtNameReferenceExpression)?.referencedVariable(bindingContext)?.original
+
+    private fun KtExpression?.exitsBlock(): Boolean {
+        val last = if (this is KtBlockExpression) statements.lastOrNull() else this
+        return last is KtReturnExpression || last is KtThrowExpression
+    }
 }
 
 private object ReceiverRuntimeTypes {
@@ -161,7 +229,7 @@ private object ReceiverRuntimeTypes {
         val expectedClass = expected.runtimeClass()
         val actualClass = actual.runtimeClass()
         return expectedClass != null && actualClass != null &&
-            expectedClass.componentClass() in actualClass.componentAncestry()
+            expectedClass.jvmEquivalent() in actualClass.componentAncestry()
     }
 
     fun arrayComponentsDisjoint(sources: List<KotlinType>, target: KotlinType?): Boolean =
@@ -182,8 +250,8 @@ private object ReceiverRuntimeTypes {
         val left = actual.runtimeClass()
         val right = expected.runtimeClass()
         if (left == null || right == null) return false
-        val areRelated = left.componentClass() in right.componentAncestry() ||
-            right.componentClass() in left.componentAncestry()
+        val areRelated = left.jvmEquivalent() in right.componentAncestry() ||
+            right.jvmEquivalent() in left.componentAncestry()
         val areBothClasses = left.kind != ClassKind.INTERFACE && right.kind != ClassKind.INTERFACE
         val isEitherFinal = left.modality == Modality.FINAL || right.modality == Modality.FINAL
         return !areRelated && (isEitherFinal || areBothClasses)
@@ -197,37 +265,68 @@ private object ReceiverRuntimeTypes {
         ?.type
 }
 
-@Suppress("AvoidMutableCollections")
+internal enum class ReceiverTypeCheck {
+    KOTLIN,
+    JVM,
+    ;
+
+    fun key(type: ClassDescriptor): ClassDescriptor = when (this) {
+        KOTLIN -> type.runtimeEquivalent()
+        JVM -> type.jvmEquivalent()
+    }
+}
+
+@Suppress("AvoidMutableCollections", "TooManyFunctions")
 internal class ReceiverCasts(
     private val context: BindingContext,
     private val castTypes: ReceiverCastTypes,
     private val isLocalClass: (ClassDescriptor) -> Boolean,
-    private val exposedReceivers: (List<ClassDescriptor>) -> List<ReceiverCandidate>,
+    private val exposedReceivers: (List<ClassDescriptor>, ReceiverTypeCheck) -> List<ReceiverCandidate>,
     private val classSupertypes: (ClassDescriptor) -> Set<ClassDescriptor>,
 ) {
     private val unresolvedAncestry = mutableMapOf<ClassDescriptor, Boolean>()
     private val runtimeAncestry = mutableMapOf<ClassDescriptor, Set<ClassDescriptor>>()
+    private val jvmAncestry = mutableMapOf<ClassDescriptor, Set<ClassDescriptor>>()
 
     // Local candidates are exact instances. An external candidate can also stand for an exposed subtype.
     fun resolve(cast: KtBinaryExpressionWithTypeRHS, operands: ReceiverResolution): ReceiverResolution {
         val type = cast.right?.let { context[BindingContext.TYPE, it] } ?: context.getType(cast)
-        val allBounds = type.receiverBounds()
-        val targets = allBounds.filterNot(ErrorUtils::isError)
-        val isUnresolved = targets.isEmpty() || targets.size != allBounds.size || type?.isError == true
-        val sources = castTypes.atCast(cast)
         val isSafe = cast.operationReference.getReferencedNameElementType() == KtTokens.AS_SAFE
-        val target = CastTarget(type = type, bounds = targets, isUnresolved = isUnresolved, isSafe = isSafe)
-        val isNullAccepted = isSafe || isUnresolved || type?.let(TypeUtils::isNullableType) == true
+        val target = castTarget(type, isSafe)
+        val checkedTypes = castTypes.checkedTypes(cast.left)
+        val sources = castTypes.atCast(cast) + checkedTypes
+        // A type acquired by erasure or a platform call can have a mutable Kotlin type without its JVM marker.
+        val provenTypes = if (target.isCollectionMarkerCheck) {
+            checkedTypes.filter(KotlinType::isMutableCollectionType)
+        } else {
+            sources
+        }
+        val isStaticMatch = guarantees(provenTypes, target)
+        val isNullAccepted = isSafe || target.isUnresolved || type?.let(TypeUtils::isNullableType) == true
         val isNullPreserved = isNullAccepted && castTypes.couldBeNull(sources)
         val passthrough = NO_RECEIVER_VALUE.copy(
             nullPaths = operands.nullPaths.takeIf { isNullPreserved }.orEmpty(),
         )
         val outcomes = operands.candidates.map { operand ->
-            castCandidate(operand, target, sources)
+            castCandidate(operand = operand, target = target, sources = sources, isStaticMatch = isStaticMatch)
         }
-        val isStaticMatch = operands.unknownPaths.isNotEmpty() && ReceiverRuntimeTypes.guarantees(sources, type)
         val unknownOutcomes = operands.unknownPaths.map { castUnknown(it, target, isStaticMatch) }
         return (outcomes + unknownOutcomes + passthrough).mergeReceivers()
+    }
+
+    private fun castTarget(type: KotlinType?, isSafe: Boolean): CastTarget {
+        val parameter = (type?.run { constructor.declarationDescriptor } as? TypeParameterDescriptor)
+            ?.takeUnless { it.isReified }
+        val runtimeType = if (parameter == null) type else parameter.erasedUpperBound()
+        val allBounds = runtimeType.receiverBounds()
+        val targets = allBounds.filterNot(ErrorUtils::isError)
+        return CastTarget(
+            type = runtimeType,
+            bounds = targets,
+            isUnresolved = targets.isEmpty() || targets.size != allBounds.size || type?.isError == true,
+            isSafe = isSafe,
+            check = if (parameter == null) ReceiverTypeCheck.KOTLIN else ReceiverTypeCheck.JVM,
+        )
     }
 
     private data class CastTarget(
@@ -235,21 +334,34 @@ internal class ReceiverCasts(
         val bounds: List<ClassDescriptor>,
         val isUnresolved: Boolean,
         val isSafe: Boolean,
-    )
+        val check: ReceiverTypeCheck,
+    ) {
+        val isNominal: Boolean get() = !isUnresolved && ReceiverRuntimeTypes.isNominal(type)
+        val isCollectionMarkerCheck: Boolean get() = check == ReceiverTypeCheck.KOTLIN &&
+            type?.isMutableCollectionType() == true
+
+        val passedBounds: List<ClassDescriptor>
+            get() = when (check) {
+                ReceiverTypeCheck.KOTLIN -> bounds
+                ReceiverTypeCheck.JVM -> bounds.map(ClassDescriptor::jvmEquivalent)
+            }
+    }
 
     private fun castUnknown(
         path: UnknownReceiverPath,
         target: CastTarget,
         isStaticMatch: Boolean,
     ): ReceiverResolution {
-        val isImpossible = !target.isUnresolved && path.bounds.any { cannotMeetBounds(it, target.bounds) }
-        val isNominal = !target.isUnresolved && ReceiverRuntimeTypes.isNominal(target.type)
-        val hasMatchingBounds = isNominal && target.bounds.all { bound ->
-            path.bounds.any { bound.runtimeEquivalent() in it.runtimeSupertypes() }
+        val isImpossible = !target.isUnresolved && path.bounds.any {
+            cannotMeetBounds(it, target.bounds, check = target.check)
         }
-        val isFailurePossible = isImpossible || !isStaticMatch && !hasMatchingBounds
-        val success = if (isNominal && path.bounds.isNotEmpty()) {
-            path.copy(bounds = path.bounds + target.bounds)
+        val hasMatchingBounds = target.isNominal && target.bounds.all { bound ->
+            path.bounds.any { target.check.key(bound) in it.runtimeSupertypes(target.check) }
+        }
+        val isGuaranteed = hasMatchingBounds || isStaticMatch
+        val isFailurePossible = isImpossible || !isGuaranteed
+        val success = if (target.isNominal && (path.bounds.isNotEmpty() || target.check == ReceiverTypeCheck.JVM)) {
+            path.copy(bounds = path.bounds + target.passedBounds)
         } else {
             path
         }
@@ -263,18 +375,19 @@ internal class ReceiverCasts(
         operand: ReceiverCandidate,
         target: CastTarget,
         sources: List<KotlinType>,
+        isStaticMatch: Boolean,
     ): ReceiverResolution {
         val source = operand.type
-        val supertypes = source.runtimeSupertypes()
         val isExact = isLocalClass(source)
         val hasIncompleteAncestry = source.hasUnresolvedSupertype(classSupertypes(source))
-        val isNominalMatch = target.bounds.all { it.runtimeEquivalent() in supertypes }
+        val isNominalMatch = meetsBounds(source, target.bounds, target.check)
         val failure = listOf(operand.prerequisites).takeIf { target.isSafe }.orEmpty()
         val isNominalMismatch = !isNominalMatch && cannotMeetBounds(
             source = source,
             targets = target.bounds,
             isExact = isExact,
             isUnresolved = target.isUnresolved,
+            check = target.check,
         )
         if (isNominalMismatch || ReceiverRuntimeTypes.arrayComponentsDisjoint(sources, target.type)) {
             return NO_RECEIVER_VALUE.copy(nullPaths = failure)
@@ -282,7 +395,7 @@ internal class ReceiverCasts(
         val isGuaranteed = castIsGuaranteed(
             operand = source,
             target = target,
-            sources = sources,
+            isStaticMatch = isStaticMatch,
             isNominalMatch = isNominalMatch,
         )
         val possible = if (isNominalMatch || isExact) {
@@ -291,27 +404,35 @@ internal class ReceiverCasts(
             narrowedCastReceivers(
                 operand = operand,
                 source = source,
-                targets = target.bounds,
+                target = target,
                 hasIncompleteType = target.isUnresolved || hasIncompleteAncestry,
                 isGuaranteed = isGuaranteed,
             )
         }
+        val unknownBounds = if (target.isNominal && target.check == ReceiverTypeCheck.JVM) {
+            target.passedBounds.toSet()
+        } else {
+            emptySet()
+        }
         return ReceiverResolution(
             possible,
             nullPaths = failure.takeUnless { isGuaranteed }.orEmpty(),
-            unknownPaths = listOf(UnknownReceiverPath(operand.prerequisites)).takeIf { possible.isEmpty() }.orEmpty(),
+            unknownPaths = listOf(UnknownReceiverPath(operand.prerequisites, unknownBounds))
+                .takeIf { possible.isEmpty() }
+                .orEmpty(),
         )
     }
 
     private fun narrowedCastReceivers(
         operand: ReceiverCandidate,
         source: ClassDescriptor,
-        targets: List<ClassDescriptor>,
+        target: CastTarget,
         hasIncompleteType: Boolean,
         isGuaranteed: Boolean,
     ): List<ReceiverCandidate> {
-        val sourceClass = source.runtimeEquivalent()
-        val narrowed = exposedReceivers(targets).filter { sourceClass in it.type.runtimeSupertypes() }
+        val sourceClass = target.check.key(source)
+        val narrowed = exposedReceivers(target.bounds, target.check)
+            .filter { sourceClass in it.type.runtimeSupertypes(target.check) }
             .map { it.copy(prerequisites = (it.prerequisites + operand.prerequisites).distinct()) }
         return if (hasIncompleteType || isGuaranteed && narrowed.isEmpty()) {
             (narrowed + operand).distinct()
@@ -323,22 +444,37 @@ internal class ReceiverCasts(
     private fun castIsGuaranteed(
         operand: ClassDescriptor,
         target: CastTarget,
-        sources: List<KotlinType>,
+        isStaticMatch: Boolean,
         isNominalMatch: Boolean,
     ): Boolean {
         if (target.isUnresolved) return false
-        val isRuntimeMatch = ReceiverRuntimeTypes.guarantees(sources, target.type)
-        val isNominal = ReceiverRuntimeTypes.isNominal(target.type)
-        return isRuntimeMatch || isNominal && (isNominalMatch || operand.sealedReceiversMatch(target.bounds))
+        return isStaticMatch ||
+            target.isNominal && (isNominalMatch || operand.sealedReceiversMatch(target.bounds, target.check))
     }
 
-    fun ClassDescriptor.runtimeSupertypes(): Set<ClassDescriptor> =
-        runtimeAncestry.getOrPut(original) { original.castSupertypes(classSupertypes) }
+    private fun guarantees(sources: List<KotlinType>, target: CastTarget): Boolean =
+        ReceiverRuntimeTypes.guarantees(sources, target.type) ||
+            target.check == ReceiverTypeCheck.JVM && target.isNominal && sources.any { source ->
+                source.receiverBounds().filterNot(ErrorUtils::isError)
+                    .any { meetsBounds(it, target.bounds, target.check) }
+            }
 
-    private fun ClassDescriptor.sealedReceiversMatch(bounds: List<ClassDescriptor>): Boolean =
-        modality == Modality.SEALED && sealedSubclasses.isNotEmpty() && sealedSubclasses.all { subtype ->
-            val parents = subtype.runtimeSupertypes()
-            bounds.all { it.runtimeEquivalent() in parents } || subtype.sealedReceiversMatch(bounds)
+    fun ClassDescriptor.runtimeSupertypes(check: ReceiverTypeCheck): Set<ClassDescriptor> = when (check) {
+        ReceiverTypeCheck.KOTLIN -> runtimeAncestry.getOrPut(original) { original.castSupertypes(classSupertypes) }
+        ReceiverTypeCheck.JVM -> jvmAncestry.getOrPut(original) {
+            runtimeSupertypes(ReceiverTypeCheck.KOTLIN).map(ClassDescriptor::jvmEquivalent).toSet()
+        }
+    }
+
+    fun meetsBounds(source: ClassDescriptor, bounds: List<ClassDescriptor>, check: ReceiverTypeCheck): Boolean =
+        source.runtimeSupertypes(check).containsAll(bounds.map(check::key))
+
+    private fun ClassDescriptor.sealedReceiversMatch(
+        bounds: List<ClassDescriptor>,
+        check: ReceiverTypeCheck,
+    ): Boolean = modality == Modality.SEALED && sealedSubclasses.isNotEmpty() &&
+        sealedSubclasses.all { subtype ->
+            meetsBounds(subtype, bounds, check) || subtype.sealedReceiversMatch(bounds, check)
         }
 
     fun cannotMeetBounds(
@@ -346,20 +482,21 @@ internal class ReceiverCasts(
         targets: List<ClassDescriptor>,
         isExact: Boolean = false,
         isUnresolved: Boolean = false,
+        check: ReceiverTypeCheck = ReceiverTypeCheck.KOTLIN,
     ): Boolean {
-        val ancestry = source.runtimeSupertypes()
+        val ancestry = source.runtimeSupertypes(check)
         val hasIncompleteAncestry = source.hasUnresolvedSupertype(classSupertypes(source))
         return targets.any { target ->
-            target.runtimeEquivalent() !in ancestry && if (isExact) {
+            check.key(target) !in ancestry && if (isExact) {
                 !hasIncompleteAncestry && !isUnresolved || target.modality == Modality.FINAL
             } else {
-                !hasIncompleteAncestry && source.isDisjointFrom(target)
+                !hasIncompleteAncestry && source.isDisjointFrom(target, check)
             }
         }
     }
 
-    private fun ClassDescriptor.isDisjointFrom(other: ClassDescriptor): Boolean {
-        if (other.runtimeEquivalent() in runtimeSupertypes() || runtimeEquivalent() in other.runtimeSupertypes()) {
+    private fun ClassDescriptor.isDisjointFrom(other: ClassDescriptor, check: ReceiverTypeCheck): Boolean {
+        if (check.key(other) in runtimeSupertypes(check) || check.key(this) in other.runtimeSupertypes(check)) {
             return false
         }
         return modality == Modality.FINAL ||
@@ -377,6 +514,21 @@ internal class ReceiverCasts(
                 }
             }
         }
+}
+
+// The JVM checks the representative upper bound of an erased type parameter, including any chain of type parameters.
+internal tailrec fun TypeParameterDescriptor.erasedUpperBound(
+    visited: Set<TypeParameterDescriptor> = emptySet(),
+): KotlinType? = if (original in visited) {
+    null
+} else {
+    val bound = representativeUpperBound
+    val parameter = bound.constructor.declarationDescriptor as? TypeParameterDescriptor
+    if (parameter == null) {
+        bound
+    } else {
+        parameter.erasedUpperBound(visited + original)
+    }
 }
 
 // A Java class and the Kotlin type it maps to are one class at runtime, and each can omit supertypes of the other:
@@ -419,13 +571,15 @@ private fun ClassDescriptor.readOnlyUnlessIn(declared: Set<ClassDescriptor>): Cl
 private fun ClassDescriptor.readOnlyCollection(): ClassDescriptor? =
     JavaToKotlinClassMap.mutableToReadOnly(fqNameUnsafe)?.let { builtIns.getBuiltInClassByFqName(it).original }
 
-// A JVM array checks only its component class, and a mutable collection type compiles to the same JDK interface as its
-// read-only type.
-private fun ClassDescriptor.componentClass(): ClassDescriptor =
+internal fun KotlinType.isMutableCollectionType(): Boolean =
+    (constructor.declarationDescriptor as? ClassDescriptor)?.readOnlyCollection() != null
+
+// A mutable collection and its read-only counterpart compile to the same JVM interface.
+internal fun ClassDescriptor.jvmEquivalent(): ClassDescriptor =
     runtimeEquivalent().let { it.readOnlyCollection() ?: it }
 
 private fun ClassDescriptor.componentAncestry(): Set<ClassDescriptor> =
-    castSupertypes().map { it.componentClass() }.toSet()
+    castSupertypes().map(ClassDescriptor::jvmEquivalent).toSet()
 
 // A Java class that the compiler maps to a Kotlin type, such as `java.lang.Object`, is that type's class at runtime.
 internal fun ClassDescriptor.runtimeEquivalent(): ClassDescriptor {

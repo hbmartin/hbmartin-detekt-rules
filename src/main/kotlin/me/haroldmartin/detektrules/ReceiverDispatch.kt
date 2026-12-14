@@ -169,7 +169,7 @@ internal class ReceiverDispatch(
         .groupBy({ it.first }, { it.second })
     private val localRuntimeReceivers: Map<ClassDescriptor, List<ClassDescriptor>> by lazy(LazyThreadSafetyMode.NONE) {
         byDescriptor.keys.filterIsInstance<ClassDescriptor>()
-            .flatMap { receiver -> runtimeSupertypes(receiver).map { it to receiver } }
+            .flatMap { receiver -> jvmSupertypes(receiver).map { it to receiver } }
             .groupBy({ it.first }, { it.second })
     }
     private val externalExtensionReceivers by lazy(LazyThreadSafetyMode.NONE) {
@@ -178,7 +178,7 @@ internal class ReceiverDispatch(
         (expressionTypes + callerExtensionTypes)
             .filterNot { it in byDescriptor || ErrorUtils.isError(it) }
             .distinct()
-            .flatMap { receiver -> runtimeSupertypes(receiver).asSequence().map { it to receiver } }
+            .flatMap { receiver -> jvmSupertypes(receiver).asSequence().map { it to receiver } }
             .groupBy({ it.first }, { it.second })
     }
     private val extensionCandidates = mutableMapOf<List<ClassDescriptor>, List<ReceiverCandidate>>()
@@ -187,10 +187,7 @@ internal class ReceiverDispatch(
         context = context,
         castTypes = castTypes,
         isLocalClass = { it in byDescriptor },
-        exposedReceivers = { bounds ->
-            val local = localRuntimeReceivers.matchingAll(bounds.map(ClassDescriptor::runtimeEquivalent))
-            possibleReceivers(bounds, local).withEscapeEvidence()
-        },
+        exposedReceivers = ::exposedCastReceivers,
         classSupertypes = { it.supertypes() },
     )
     private val implementations =
@@ -231,8 +228,8 @@ internal class ReceiverDispatch(
         getAllSuperClassifiers().filterIsInstance<ClassDescriptor>().map { it.original }.toSet()
     }
 
-    private fun runtimeSupertypes(receiver: ClassDescriptor): Set<ClassDescriptor> =
-        casts.run { receiver.runtimeSupertypes() }
+    private fun jvmSupertypes(receiver: ClassDescriptor): Set<ClassDescriptor> =
+        casts.run { receiver.runtimeSupertypes(ReceiverTypeCheck.JVM) }
 
     fun instance(type: ClassDescriptor, allocation: KtExpression?): ReceiverInstance =
         ReceiverInstance(type, allocation?.takeIf { it in allocations[type].orEmpty() })
@@ -316,10 +313,7 @@ internal class ReceiverDispatch(
     ): ReceiverResolution {
         val value = if (parameter.acceptsNull()) resolution else resolution.withoutNull()
         val type = parameter?.type ?: return value
-        val intersection = type.constructor as? IntersectionTypeConstructor
-        val bounds = intersection?.run {
-            supertypes.flatMap { it.receiverBounds() }.distinct()
-        } ?: type.receiverBounds()
+        val bounds = type.extensionReceiverBounds()
         return if (bounds.isEmpty() || ErrorUtils.containsErrorType(type) || bounds.any(ErrorUtils::isError)) {
             value
         } else {
@@ -327,13 +321,14 @@ internal class ReceiverDispatch(
                 candidates = value.candidates.filterNot { candidate ->
                     val source = candidate.type
                     !ErrorUtils.isError(source) && casts.cannotMeetBounds(
-                        source,
-                        bounds,
+                        source = source,
+                        targets = bounds,
                         isExact = source in byDescriptor,
+                        check = ReceiverTypeCheck.JVM,
                     )
                 },
                 unknownPaths = value.unknownPaths.filterNot { path ->
-                    path.bounds.any { casts.cannotMeetBounds(it, bounds) }
+                    path.bounds.any { casts.cannotMeetBounds(it, bounds, check = ReceiverTypeCheck.JVM) }
                 },
             )
         }
@@ -410,8 +405,25 @@ internal class ReceiverDispatch(
                 valueReceivers(origin, bounds)
             }
         }
-        receiversByExpression[expression] = resolution
-        return resolution
+        val checked = resolution.afterCollectionChecks(expression)
+        receiversByExpression[expression] = checked
+        return checked
+    }
+
+    // Binding an extension argument does not perform a mutable collection check. A dominating Kotlin is-test does.
+    private fun ReceiverResolution.afterCollectionChecks(expression: KtExpression): ReceiverResolution {
+        val checks = castTypes.checkedTypes(expression).filter(KotlinType::isMutableCollectionType)
+        if (checks.isEmpty()) return this
+        val bounds = checks.flatMap { it.receiverBounds() }.distinct()
+        return copy(
+            candidates = candidates.filterNot { candidate ->
+                casts.cannotMeetBounds(candidate.type, bounds, isExact = candidate.type in byDescriptor)
+            },
+            nullPaths = nullPaths.takeIf { castTypes.couldBeNull(checks) }.orEmpty(),
+            unknownPaths = unknownPaths.filterNot { path ->
+                path.bounds.any { casts.cannotMeetBounds(it, bounds) }
+            }.map { it.copy(bounds = it.bounds + bounds) },
+        )
     }
 
     private fun safeCallReceivers(
@@ -715,7 +727,11 @@ internal class ReceiverDispatch(
         bounds: List<ClassDescriptor>,
         isExtension: Boolean,
     ): ReceiverResolution {
-        val candidates = if (isExtension) extensionReceivers(bounds) else possibleReceivers(bounds)
+        val bodyDescriptor = body.reachabilityDescriptor(context) as? CallableDescriptor
+        val callable = bodyDescriptor ?: owner as? CallableDescriptor
+        val parameter = callable?.extensionReceiverParameter
+        val extensionBounds = parameter?.run { type.extensionReceiverBounds() } ?: bounds
+        val candidates = if (isExtension) extensionReceivers(extensionBounds) else possibleReceivers(bounds)
         val bound = candidates.flatMap { candidate ->
             instances(candidate.type).map { instance ->
                 val activation = ReachabilityActivation(body, instance, isExtension)
@@ -724,12 +740,11 @@ internal class ReceiverDispatch(
         }
         if (!isExtension) return ReceiverResolution(bound)
         val nullPath = listOf(ExtensionReceiverValue(body, isNull = true))
-        val bodyDescriptor = body.reachabilityDescriptor(context) as? CallableDescriptor
-        val callable = bodyDescriptor ?: owner as? CallableDescriptor
-        val parameter = callable?.extensionReceiverParameter
         val unknown = UnknownReceiverPath(
             prerequisites = listOf(ExtensionReceiverValue(body, isNull = false)),
-            bounds = parameter?.type.receiverBounds().filterNot(ErrorUtils::isError).toSet(),
+            bounds = extensionBounds.filterNot(ErrorUtils::isError)
+                .map(ClassDescriptor::jvmEquivalent)
+                .toSet(),
         )
         return ReceiverResolution(
             bound,
@@ -740,7 +755,7 @@ internal class ReceiverDispatch(
 
     private fun extensionReceivers(bounds: List<ClassDescriptor>): List<ReceiverCandidate> =
         extensionCandidates.getOrPut(bounds) {
-            val runtimeBounds = bounds.map(ClassDescriptor::runtimeEquivalent)
+            val runtimeBounds = bounds.map(ClassDescriptor::jvmEquivalent)
             val external = externalExtensionReceivers[runtimeBounds.firstOrNull()].orEmpty()
                 .filter { it.meetsRuntimeBounds(runtimeBounds) }
             val local = localRuntimeReceivers.matchingAll(runtimeBounds)
@@ -750,21 +765,27 @@ internal class ReceiverDispatch(
 
     // A concrete extension receiver has every normalized bound in its JVM ancestry.
     private fun ClassDescriptor.meetsRuntimeBounds(bounds: List<ClassDescriptor>): Boolean =
-        bounds.isNotEmpty() && runtimeSupertypes(this).containsAll(bounds)
+        bounds.isNotEmpty() && jvmSupertypes(this).containsAll(bounds)
 
     // Whether a body with this receiver parameter has a candidate for a receiver of this type. A call can bind a type
     // that no expression in the region has, such as that of a value made outside it.
     fun expectsExtensionReceiver(parameter: ReceiverParameterDescriptor, type: ClassDescriptor): Boolean =
-        extensionReceivers(parameter.type.receiverBounds()).any { it.type == type }
+        extensionReceivers(parameter.type.extensionReceiverBounds()).any { it.type == type }
 
     // Whether a caller's receiver type can become a candidate once the region knows it. A value whose tracked type is
     // wider than the parameter, such as one that is smart cast at the call, never can.
     fun fitsExtensionReceiver(parameter: ReceiverParameterDescriptor, type: ClassDescriptor): Boolean =
-        type.meetsRuntimeBounds(parameter.type.receiverBounds().map(ClassDescriptor::runtimeEquivalent))
+        type.meetsRuntimeBounds(parameter.type.extensionReceiverBounds().map(ClassDescriptor::jvmEquivalent))
 
     // The instances that a call can supply to this receiver parameter when its own receiver did not resolve.
     fun declaredReceivers(parameter: ReceiverParameterDescriptor?): ReceiverResolution =
         parameter?.run { possibleValue(type.receiverBounds(), type) } ?: UNKNOWN_RECEIVER_VALUE
+
+    private fun exposedCastReceivers(bounds: List<ClassDescriptor>, check: ReceiverTypeCheck): List<ReceiverCandidate> {
+        val local = localRuntimeReceivers.matchingAll(bounds.map(ClassDescriptor::jvmEquivalent))
+            .filter { casts.meetsBounds(it, bounds, check) }
+        return possibleReceivers(bounds, local).withEscapeEvidence()
+    }
 
     // The instances that external code can hand back: a value of an external type, or a local instance that has
     // already escaped to it.
@@ -805,6 +826,17 @@ internal fun ResolvedCall<*>.hasUnitScopeResult(): Boolean =
 
 private fun staticReceivers(bounds: List<ClassDescriptor>): List<ReceiverCandidate> =
     bounds.map { ReceiverCandidate(it) }
+
+// Additional bounds of a type parameter are not part of the JVM receiver signature.
+private fun KotlinType.extensionReceiverBounds(): List<ClassDescriptor> {
+    val parameter = constructor.declarationDescriptor as? TypeParameterDescriptor
+    val intersection = constructor as? IntersectionTypeConstructor
+    return when {
+        parameter != null -> parameter.erasedUpperBound().receiverBounds()
+        intersection != null -> intersection.supertypes.flatMap { it.extensionReceiverBounds() }.distinct()
+        else -> receiverBounds()
+    }
+}
 
 @Suppress("AvoidMutableCollections")
 internal fun KotlinType?.receiverBounds(): List<ClassDescriptor> {
