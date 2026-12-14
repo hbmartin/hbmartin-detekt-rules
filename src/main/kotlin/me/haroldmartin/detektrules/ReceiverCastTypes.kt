@@ -161,7 +161,7 @@ private object ReceiverRuntimeTypes {
         val expectedClass = expected.runtimeClass()
         val actualClass = actual.runtimeClass()
         return expectedClass != null && actualClass != null &&
-            expectedClass.runtimeEquivalent() in actualClass.castSupertypes()
+            expectedClass.componentClass() in actualClass.componentAncestry()
     }
 
     fun arrayComponentsDisjoint(sources: List<KotlinType>, target: KotlinType?): Boolean =
@@ -182,8 +182,8 @@ private object ReceiverRuntimeTypes {
         val left = actual.runtimeClass()
         val right = expected.runtimeClass()
         if (left == null || right == null) return false
-        val areRelated = left.runtimeEquivalent() in right.castSupertypes() ||
-            right.runtimeEquivalent() in left.castSupertypes()
+        val areRelated = left.componentClass() in right.componentAncestry() ||
+            right.componentClass() in left.componentAncestry()
         val areBothClasses = left.kind != ClassKind.INTERFACE && right.kind != ClassKind.INTERFACE
         val isEitherFinal = left.modality == Modality.FINAL || right.modality == Modality.FINAL
         return !areRelated && (isEitherFinal || areBothClasses)
@@ -380,18 +380,21 @@ internal class ReceiverCasts(
 }
 
 // A Java class and the Kotlin type it maps to are one class at runtime, and each can omit supertypes of the other:
-// `kotlin.String` does not declare `java.lang.constant.Constable`, which `java.lang.String` implements.
+// `kotlin.String` does not declare `java.lang.constant.Constable`, which `java.lang.String` implements. K1 gives the
+// JDK collection interfaces mutable supertypes, but the compiler marks a Kotlin class that implements only `List` as
+// read-only, and `is MutableCollection` fails for it. A mutable collection type counts only when the class inherits it.
 @Suppress("AvoidMutableCollections")
 private fun ClassDescriptor.castSupertypes(
-    supertypes: (ClassDescriptor) -> Set<ClassDescriptor> = {
-        it.getAllSuperClassifiers().filterIsInstance<ClassDescriptor>().toSet()
+    supertypes: (ClassDescriptor) -> Set<ClassDescriptor> = { descriptor ->
+        descriptor.getAllSuperClassifiers().filterIsInstance<ClassDescriptor>().map { it.original }.toSet()
     },
 ): Set<ClassDescriptor> {
-    val pending = ArrayDeque(supertypes(original))
+    val declared = supertypes(original)
+    val pending = ArrayDeque(declared)
     val visited = mutableSetOf<ClassDescriptor>()
     return buildSet {
         while (pending.isNotEmpty()) {
-            val ancestor = pending.removeFirst().original
+            val ancestor = pending.removeFirst().original.readOnlyUnlessIn(declared)
             // Both descriptors can contribute ancestry even when they match the same runtime class.
             if (!visited.add(ancestor)) continue
             val equivalent = ancestor.runtimeEquivalent()
@@ -407,6 +410,22 @@ private fun ClassDescriptor.castSupertypes(
 // The JDK class that a Kotlin builtin compiles to, such as `java.lang.Integer` for `Int`.
 private fun ClassDescriptor.jvmClass(): ClassDescriptor? =
     JavaToKotlinClassMap.mapKotlinToJava(fqNameUnsafe)?.let(module::findClassAcrossModuleDependencies)?.original
+
+// A mutable collection type that a class does not inherit itself is the read-only type in its runtime ancestry.
+private fun ClassDescriptor.readOnlyUnlessIn(declared: Set<ClassDescriptor>): ClassDescriptor =
+    takeIf { it in declared } ?: readOnlyCollection() ?: this
+
+// The read-only builtin of a mutable collection type, such as `List` for `MutableList`.
+private fun ClassDescriptor.readOnlyCollection(): ClassDescriptor? =
+    JavaToKotlinClassMap.mutableToReadOnly(fqNameUnsafe)?.let { builtIns.getBuiltInClassByFqName(it).original }
+
+// A JVM array checks only its component class, and a mutable collection type compiles to the same JDK interface as its
+// read-only type.
+private fun ClassDescriptor.componentClass(): ClassDescriptor =
+    runtimeEquivalent().let { it.readOnlyCollection() ?: it }
+
+private fun ClassDescriptor.componentAncestry(): Set<ClassDescriptor> =
+    castSupertypes().map { it.componentClass() }.toSet()
 
 // A Java class that the compiler maps to a Kotlin type, such as `java.lang.Object`, is that type's class at runtime.
 internal fun ClassDescriptor.runtimeEquivalent(): ClassDescriptor {
