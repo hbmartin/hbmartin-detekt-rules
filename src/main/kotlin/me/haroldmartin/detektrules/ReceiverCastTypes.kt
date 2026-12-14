@@ -212,16 +212,15 @@ internal class ReceiverCasts(
         val target = CastTarget(type = type, bounds = targets, isUnresolved = isUnresolved, isSafe = isSafe)
         val isNullAccepted = isSafe || isUnresolved || type?.let(TypeUtils::isNullableType) == true
         val isNullPreserved = isNullAccepted && castTypes.couldBeNull(sources)
-        val unknown = operands.unknownPaths
         val passthrough = NO_RECEIVER_VALUE.copy(
-            nullPaths = operands.nullPaths.takeIf { isNullPreserved }.orEmpty() +
-                unknown.takeIf { isSafe && !ReceiverRuntimeTypes.guarantees(sources, type) }.orEmpty(),
-            unknownPaths = unknown,
+            nullPaths = operands.nullPaths.takeIf { isNullPreserved }.orEmpty(),
         )
         val outcomes = operands.candidates.map { operand ->
             castCandidate(operand, target, sources)
         }
-        return (outcomes + passthrough).mergeReceivers()
+        val isStaticMatch = operands.unknownPaths.isNotEmpty() && ReceiverRuntimeTypes.guarantees(sources, type)
+        val unknownOutcomes = operands.unknownPaths.map { castUnknown(it, target, isStaticMatch) }
+        return (outcomes + unknownOutcomes + passthrough).mergeReceivers()
     }
 
     private data class CastTarget(
@@ -231,6 +230,28 @@ internal class ReceiverCasts(
         val isSafe: Boolean,
     )
 
+    private fun castUnknown(
+        path: UnknownReceiverPath,
+        target: CastTarget,
+        isStaticMatch: Boolean,
+    ): ReceiverResolution {
+        val isImpossible = !target.isUnresolved && path.bounds.any { cannotMeetBounds(it, target.bounds) }
+        val isNominal = !target.isUnresolved && ReceiverRuntimeTypes.isNominal(target.type)
+        val hasMatchingBounds = isNominal && target.bounds.all { bound ->
+            path.bounds.any { bound.runtimeEquivalent() in it.runtimeSupertypes() }
+        }
+        val isFailurePossible = isImpossible || !isStaticMatch && !hasMatchingBounds
+        val success = if (isNominal && path.bounds.isNotEmpty()) {
+            path.copy(bounds = path.bounds + target.bounds)
+        } else {
+            path
+        }
+        return NO_RECEIVER_VALUE.copy(
+            nullPaths = listOf(path.prerequisites).takeIf { target.isSafe && isFailurePossible }.orEmpty(),
+            unknownPaths = listOf(success).takeUnless { isImpossible }.orEmpty(),
+        )
+    }
+
     private fun castCandidate(
         operand: ReceiverCandidate,
         target: CastTarget,
@@ -239,17 +260,15 @@ internal class ReceiverCasts(
         val source = operand.type
         val supertypes = source.runtimeSupertypes()
         val isExact = isLocalClass(source)
-        val hasIncompleteAncestry = source.hasUnresolvedSupertype(source.supertypes())
+        val hasIncompleteAncestry = source.hasUnresolvedSupertype(classSupertypes(source))
         val isNominalMatch = target.bounds.all { it.runtimeEquivalent() in supertypes }
         val failure = listOf(operand.prerequisites).takeIf { target.isSafe }.orEmpty()
-        val isComplete = !hasIncompleteAncestry && !target.isUnresolved
-        val isNominalMismatch = when {
-            isNominalMatch -> false
-            isExact -> isComplete || target.bounds.any {
-                it.modality == Modality.FINAL && it.runtimeEquivalent() !in supertypes
-            }
-            else -> !hasIncompleteAncestry && target.bounds.any { source.isDisjointFrom(it) }
-        }
+        val isNominalMismatch = !isNominalMatch && cannotMeetBounds(
+            source = source,
+            targets = target.bounds,
+            isExact = isExact,
+            isUnresolved = target.isUnresolved,
+        )
         if (isNominalMismatch || ReceiverRuntimeTypes.arrayComponentsDisjoint(sources, target.type)) {
             return NO_RECEIVER_VALUE.copy(nullPaths = failure)
         }
@@ -273,7 +292,7 @@ internal class ReceiverCasts(
         return ReceiverResolution(
             possible,
             nullPaths = failure.takeUnless { isGuaranteed }.orEmpty(),
-            unknownPaths = listOf(operand.prerequisites).takeIf { possible.isEmpty() }.orEmpty(),
+            unknownPaths = listOf(UnknownReceiverPath(operand.prerequisites)).takeIf { possible.isEmpty() }.orEmpty(),
         )
     }
 
@@ -306,8 +325,6 @@ internal class ReceiverCasts(
         return isRuntimeMatch || isNominal && (isNominalMatch || operand.sealedReceiversMatch(target.bounds))
     }
 
-    private fun ClassDescriptor.supertypes(): Set<ClassDescriptor> = classSupertypes(this)
-
     private fun ClassDescriptor.runtimeSupertypes(): Set<ClassDescriptor> =
         runtimeAncestry.getOrPut(original) { original.castSupertypes(classSupertypes) }
 
@@ -317,12 +334,29 @@ internal class ReceiverCasts(
             bounds.all { it.runtimeEquivalent() in parents } || subtype.sealedReceiversMatch(bounds)
         }
 
+    fun cannotMeetBounds(
+        source: ClassDescriptor,
+        targets: List<ClassDescriptor>,
+        isExact: Boolean = false,
+        isUnresolved: Boolean = false,
+    ): Boolean {
+        val ancestry = source.runtimeSupertypes()
+        val hasIncompleteAncestry = source.hasUnresolvedSupertype(classSupertypes(source))
+        return targets.any { target ->
+            target.runtimeEquivalent() !in ancestry && if (isExact) {
+                !hasIncompleteAncestry && !isUnresolved || target.modality == Modality.FINAL
+            } else {
+                !hasIncompleteAncestry && source.isDisjointFrom(target)
+            }
+        }
+    }
+
     private fun ClassDescriptor.isDisjointFrom(other: ClassDescriptor): Boolean {
         if (other.runtimeEquivalent() in runtimeSupertypes() || runtimeEquivalent() in other.runtimeSupertypes()) {
             return false
         }
         return modality == Modality.FINAL ||
-            !other.hasUnresolvedSupertype(other.supertypes()) &&
+            !other.hasUnresolvedSupertype(classSupertypes(other)) &&
             (other.modality == Modality.FINAL || kind != ClassKind.INTERFACE && other.kind != ClassKind.INTERFACE)
     }
 

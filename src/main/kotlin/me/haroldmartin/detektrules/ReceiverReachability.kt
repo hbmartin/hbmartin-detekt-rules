@@ -621,7 +621,12 @@ internal class ReceiverReachability(private val context: BindingContext, private
                 )
             }
             return concrete + dispatch.unknownPaths.flatMap { path ->
-                invocations(target = target, owner = null, extension = extension, site = site.requiring(path))
+                invocations(
+                    target = target,
+                    owner = null,
+                    extension = extension,
+                    site = site.requiring(path.prerequisites),
+                )
             }
         }
 
@@ -655,7 +660,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
                         target = implementation,
                         dispatch = owner,
                         extension = null,
-                        site = site.requiring(path),
+                        site = site.requiring(path.prerequisites),
                     )
                 }
             }
@@ -895,7 +900,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
             val resolved = reference.callableReference.getResolvedCall(context)
             // An extension that accepts a null receiver still runs on a value that is always null.
             val parameter = target.extensionReceiverParameter
-            val actual = input?.let { receiverDispatch.resolve(it).passedTo(parameter) }
+            val actual = input?.let { receiverDispatch.extensionArgument(receiverDispatch.resolve(it), parameter) }
             val dispatch = receiverDispatch.resolve(resolved?.dispatchReceiver, reference).withoutNull()
             if (actual?.isImpossible == true || dispatch.isImpossible) return null
             return if (target.dispatchReceiverParameter != null && parameter == null) {
@@ -1172,10 +1177,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
             val parameter = extensionParameters[body]
             return when {
                 instance != null && !ErrorUtils.isError(instance.type) -> {
-                    listOfNotNull(
-                        ReachabilityActivation(body, instance, isExtension = true),
-                        parameter?.let { unknownCallerType(body, it, instance.type) },
-                    )
+                    listOf(extensionBinding(body, parameter, instance))
                 }
                 parameter == null -> {
                     emptyList()
@@ -1191,18 +1193,22 @@ internal class ReceiverReachability(private val context: BindingContext, private
             }
         }
 
-        // A caller's type that fits the parameter but has no candidate in the body becomes one when the region is
-        // rebuilt. A type that does not fit, such as the static type of a value smart cast at the call, never can:
-        // the body then runs on a non-null value of a type it does not know.
-        private fun unknownCallerType(
+        // A wider caller may reach the body after a smart cast. Resolving its `this` uses the body's bounds.
+        private fun extensionBinding(
             body: KtElement,
-            parameter: ReceiverParameterDescriptor,
-            type: ClassDescriptor,
-        ): ExtensionReceiverValue? {
-            if (receiverDispatch.expectsExtensionReceiver(parameter, type)) return null
-            val isFitting = receiverDispatch.fitsExtensionReceiver(parameter, type)
-            if (isFitting && type !in byDescriptor) additionalExtensionTypes.add(type)
-            return ExtensionReceiverValue(body, isNull = false).takeUnless { isFitting }
+            parameter: ReceiverParameterDescriptor?,
+            instance: ReceiverInstance,
+        ): ReachabilityFact {
+            val type = instance.type
+            if (parameter != null && !receiverDispatch.fitsExtensionReceiver(parameter, type)) {
+                return ExtensionReceiverValue(body, isNull = false)
+            }
+            if (parameter != null && type !in byDescriptor &&
+                !receiverDispatch.expectsExtensionReceiver(parameter, type)
+            ) {
+                additionalExtensionTypes.add(type)
+            }
+            return ReachabilityActivation(body, instance, isExtension = true)
         }
 
         private fun guards(element: KtElement): List<ReachabilityFact> = prerequisites.getOrPut(element) {
