@@ -2444,6 +2444,123 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `uses JVM erasure for non-reified collection casts`() {
+        val setup = """
+            class Items : List<Int> by emptyList()
+            val items: Any = Items()
+        """.trimIndent()
+        fun probe(
+            body: String,
+            bounds: String = "T : MutableCollection<Int>",
+            argument: String = "MutableCollection<Int>",
+        ): String = """
+            $setup
+            fun <T> probe() where $bounds {
+                $body
+            }
+            probe<$argument>()
+            true
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "fallback after a guaranteed erased cast" to probe(
+                    """
+                    val shown: Any = (items as? T) ?: object {
+                        override fun toString(): String { $REFLECTIVE_CALL; return "" }
+                    }
+                    shown.toString()
+                    """,
+                ),
+                "a later explicit check still needs a mutable collection" to probe(
+                    "((items as? T) as? MutableCollection<*>)?.let { $REFLECTIVE_CALL }",
+                ),
+            ),
+            active = mapOf(
+                "safe cast" to probe("(items as? T)?.let { $REFLECTIVE_CALL }"),
+                "hard cast" to probe("(items as T).let { $REFLECTIVE_CALL }"),
+                "additional interface bound" to probe(
+                    "(items as? T)?.let { $REFLECTIVE_CALL }",
+                    bounds = "T : MutableCollection<Int>, T : Runnable",
+                    argument = "Both",
+                ),
+                "fallback after checking an erased unknown value for its Kotlin marker" to probe(
+                    """
+                    val supplied: List<Int> = emptyList()
+                    val shown: Any = ((supplied as? T) as? MutableCollection<*>) ?: object {
+                        override fun toString(): String { $REFLECTIVE_CALL; return "" }
+                    }
+                    shown.toString()
+                    """,
+                ),
+            ),
+            fixture = Fixture(
+                topLevel = "class Both : MutableList<Int> by mutableListOf(), Runnable { override fun run() {} }",
+            ),
+        )
+    }
+
+    @Test
+    fun `binds mutable collection extensions through JVM collection interfaces`() {
+        val setup = """
+            class Items : List<Int> by emptyList() {
+                fun publishFromExtension() { $REFLECTIVE_CALL }
+            }
+            val items: Any = Items()
+            fun MutableCollection<*>.attach() { (this as? Items)?.publishFromExtension() }
+        """.trimIndent()
+        fun predicate(body: String): String = "$setup\n${body.trimIndent()}\ntrue"
+        reachability(
+            dormant = mapOf(
+                "positive guard" to predicate("if (items is MutableCollection<*>) items.attach()"),
+                "exiting guard" to predicate(
+                    """
+                    fun guarded() {
+                        if (items !is MutableCollection<*>) return
+                        items.attach()
+                    }
+                    guarded()
+                    """,
+                ),
+                "short-circuit guard" to predicate(
+                    "if (enabled() && items is MutableCollection<*>) items.attach()",
+                ),
+                "when guard" to predicate(
+                    """
+                    class CheckedItems : List<Int> by emptyList()
+                    val checked: Any = CheckedItems()
+                    fun MutableCollection<*>.afterCheck() { $REFLECTIVE_CALL }
+                    when (checked) {
+                        is MutableCollection<*> -> checked.afterCheck()
+                        else -> Unit
+                    }
+                    """,
+                ),
+                "fallback after a JVM array cast" to predicate(
+                    """
+                    class ArrayItems : List<Int> by emptyList()
+                    val shown: Any = (arrayOf(ArrayItems()) as? Array<MutableCollection<Int>>) ?: object {
+                        override fun toString(): String { $REFLECTIVE_CALL; return "" }
+                    }
+                    shown.toString()
+                    """,
+                ),
+            ),
+            active = mapOf(
+                "raw Java List" to predicate("(items as java.util.List<*>).attach()"),
+                "safe raw Java List" to predicate("(items as? java.util.List<*>)?.attach()"),
+                "raw Java SequencedCollection" to predicate("(items as java.util.SequencedCollection<*>).attach()"),
+                "safe raw Java SequencedCollection" to predicate(
+                    "(items as? java.util.SequencedCollection<*>)?.attach()",
+                ),
+                "raw Java List after the Kotlin check fails" to predicate(
+                    "if (items !is MutableCollection<*>) (items as java.util.List<*>).attach()",
+                ),
+            ),
+            fixture = Fixture(topLevel = "fun enabled(): Boolean = true"),
+        )
+    }
+
+    @Test
     fun `matches cast targets to raw Java ancestors`() {
         val setup = """
             class Raw : java.lang.Comparable<Int> {
