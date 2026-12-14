@@ -2251,6 +2251,68 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         )
     }
 
+    // A builtin such as `String` is a JDK class at runtime, with interfaces that its Kotlin declaration omits.
+    @Test
+    fun `keeps the JVM interfaces of a Kotlin builtin`() {
+        val cast = """
+            fun String.attach() {
+                val receiver: Any = this
+                (receiver as? java.lang.constant.Constable)?.let { $REFLECTIVE_CALL }
+            }
+        """.trimIndent()
+        val smartCastCall = "provide().let { if (it is String) it.attach() }"
+        val extension = """
+            fun java.lang.constant.Constable.attach() {
+                $REFLECTIVE_CALL
+            }
+            val value: Any = "s"
+            value.let { if (it is java.lang.constant.Constable) it.attach() }
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "unrelated cast in a String extension" to
+                    "${cast.replace("java.lang.constant.Constable", "Audible")}\n$smartCastCall\ntrue",
+                "extension on an unrelated interface" to
+                    "${extension.replace("java.lang.constant.Constable", "Audible")}\ntrue",
+            ),
+            active = mapOf(
+                "cast in a smart-cast String extension" to "$cast\n$smartCastCall\ntrue",
+                "cast in a String extension" to "$cast\n\"id\".attach()\ntrue",
+                "cast in an Int extension" to "${cast.replace("String.attach", "Int.attach")}\n42.attach()\ntrue",
+                "extension on a JVM interface" to "$extension\ntrue",
+            ),
+            fixture = Fixture(topLevel = "interface Audible\nfun provide(): Any = \"id\""),
+        )
+    }
+
+    // K1 gives arrays and builtins such as `String` a stand-in `java.io.Serializable` that is not the JDK's class.
+    @Test
+    fun `matches the JDK Serializable to the one K1 gives builtins and arrays`() {
+        val extension = "fun java.io.Serializable.attach() {\n$REFLECTIVE_CALL\n}"
+        val downcast = "fun java.io.Serializable.attach() {\n(this as? String)?.let { $REFLECTIVE_CALL }\n}"
+        val upcast = """
+            fun String.attach() {
+                val receiver: Any = this
+                (receiver as? java.io.Serializable)?.let { $REFLECTIVE_CALL }
+            }
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "unrelated cast in a Serializable extension" to
+                    "${downcast.replace("as? String", "as? Quiet")}\n\"id\".attach()\ntrue",
+            ),
+            active = mapOf(
+                "String receiver" to "$extension\n\"id\".attach()\ntrue",
+                "Int receiver" to "$extension\n42.attach()\ntrue",
+                "array receiver" to "$extension\nintArrayOf(1).attach()\ntrue",
+                "String cast in a Serializable extension" to "$downcast\n\"id\".attach()\ntrue",
+                "Serializable cast in a smart-cast String extension" to
+                    "$upcast\nprovide().let { if (it is String) it.attach() }\ntrue",
+            ),
+            fixture = Fixture(topLevel = "class Quiet\nfun provide(): Any = \"id\""),
+        )
+    }
+
     @Test
     fun `matches cast targets to raw Java ancestors`() {
         val setup = """
