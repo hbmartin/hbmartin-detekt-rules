@@ -8,10 +8,15 @@ internal fun ReceiverResolution.requiringAny(paths: List<List<ReachabilityFact>>
             ReceiverCandidate(instance, it)
         }
     }
+    val unknown = unknownPaths.groupBy(UnknownReceiverPath::bounds).flatMap { (bounds, pathsWithSameBounds) ->
+        combineReceiverPaths(pathsWithSameBounds.map(UnknownReceiverPath::prerequisites), alternatives).map {
+            UnknownReceiverPath(it, bounds)
+        }
+    }
     return ReceiverResolution(
         expanded,
         combineReceiverPaths(nullPaths, alternatives),
-        combineReceiverPaths(unknownPaths, alternatives),
+        unknown,
     )
 }
 

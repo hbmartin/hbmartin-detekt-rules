@@ -9,6 +9,7 @@ import io.gitlab.arturbosch.detekt.test.lintWithContext
 import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.jetbrains.kotlin.config.languageVersionSettings
+import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassLiteralExpression
@@ -2116,6 +2117,106 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `does not run an extension on a known incompatible receiver`() {
+        val setup = "fun Quiet.attach() {\nthis.let { $REFLECTIVE_CALL }\n}"
+        val unconditional = "fun Quiet.attach() {\n$REFLECTIVE_CALL\n}"
+        val letCall = "chosen.let { if (it is Quiet) it.attach() }"
+        val referenceCall = "chosen.let { if (it is Quiet) { val action = it::attach; action() } }"
+        val loud = "val chosen: Listener = Loud()"
+        val quiet = "val chosen: Listener = Quiet()"
+        reachability(
+            dormant = mapOf(
+                "this-dependent body" to "$setup\n$loud\n$letCall\ntrue",
+                "unconditional body" to "$unconditional\n$loud\n$letCall\ntrue",
+                "bound reference" to "$setup\n$loud\n$referenceCall\ntrue",
+                "local allocation and implicit receiver" to
+                    "$setup\nclass LocalLoud : Listener\nwith<Listener, Unit>(LocalLoud()) { if (this is Quiet) attach() }\ntrue",
+            ),
+            active = mapOf(
+                "compatible allocation" to "$setup\n$quiet\n$letCall\ntrue",
+                "compatible bound reference" to "$setup\n$quiet\n$referenceCall\ntrue",
+                "mixed alternatives" to
+                    "$setup\nval chosen: Listener = if (chooseQuiet()) Quiet() else Loud()\n$letCall\ntrue",
+            ),
+            fixture = Fixture(topLevel = """
+                interface Listener
+                class Quiet : Listener
+                class Loud : Listener
+                fun chooseQuiet() = System.nanoTime() % 2 == 0L
+            """.trimIndent()),
+        )
+    }
+
+    @Test
+    fun `keeps the type of a smart-cast extension receiver through a widened alias`() {
+        val disjoint = """
+            fun Quiet.attach() {
+                val receiver: Listener = this
+                (receiver as? Audible)?.let { $REFLECTIVE_CALL }
+            }
+        """.trimIndent()
+        val compatible = disjoint.replace("Quiet.attach", "Speaking.attach")
+        val hardCast = disjoint.replace("as? Audible)?.let", "as Audible).let")
+        val nullable = """
+            fun Audible?.announce() { $REFLECTIVE_CALL }
+            fun Quiet.attach() {
+                val receiver: Listener = this
+                (receiver as? Audible).announce()
+            }
+        """.trimIndent()
+        val letCall = "provide().let { if (it is Quiet) it.attach() }"
+        reachability(
+            dormant = mapOf(
+                "direct disjoint cast" to "$disjoint\nQuiet().attach()\ntrue",
+                "smart-cast let parameter" to "$disjoint\n$letCall\ntrue",
+                "smart-cast with receiver" to "$disjoint\nwith(provide()) { if (this is Quiet) attach() }\ntrue",
+                "smart-cast run receiver" to "$disjoint\nprovide().run { if (this is Quiet) attach() }\ntrue",
+                "hard cast cannot return a value" to "$hardCast\n$letCall\ntrue",
+                "safe call skips the extension on null" to "${nullable.replace(").announce()", ")?.announce()")}\n$letCall\ntrue",
+            ),
+            active = mapOf(
+                "compatible cast" to "$compatible\nprovideSpeaking().let { if (it is Speaking) it.attach() }\ntrue",
+                "failed safe cast passes null to the extension" to "$nullable\n$letCall\ntrue",
+            ),
+            fixture = Fixture(topLevel = """
+                interface Listener
+                interface Audible
+                class Quiet : Listener
+                class Speaking : Listener, Audible
+                fun provide(): Listener = Quiet()
+                fun provideSpeaking(): Listener = Speaking()
+            """.trimIndent()),
+        )
+    }
+
+    @Test
+    fun `retains all bounds of an extension receiver through a scope result`() {
+        val setup = """
+            fun <T> T.attach() where T : Base, T : Listener {
+                val receiver: Listener = with<Listener, Listener>(this) { this }
+                (receiver as? Loud)?.let { $REFLECTIVE_CALL }
+            }
+        """.trimIndent()
+        val call = "provide().let { if (it is Base) it.attach() }"
+        val disjointCall = "val chosen: Listener = Loud()\nchosen.let { if (it is Base) it.attach() }"
+        val unconditional = "fun <T> T.attach() where T : Base, T : Listener { $REFLECTIVE_CALL }"
+        reachability(
+            dormant = mapOf(
+                "disjoint from the bound inside the extension" to "$setup\n$call\ntrue",
+                "disjoint from the bound at the call" to "$unconditional\n$disjointCall\ntrue",
+            ),
+            active = mapOf("satisfies both bounds" to "${setup.replace("as? Loud", "as? Quiet")}\n$call\ntrue"),
+            fixture = Fixture(topLevel = """
+                interface Listener
+                open class Base
+                class Quiet : Base(), Listener
+                class Loud : Listener
+                fun provide(): Listener = Quiet()
+            """.trimIndent()),
+        )
+    }
+
+    @Test
     fun `treats a Java class and the Kotlin type it maps to as one runtime class`() {
         reachability(
             dormant = mapOf("unrelated mapped class" to "(1 as java.lang.String).let { $REFLECTIVE_CALL }\ntrue"),
@@ -2254,7 +2355,7 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
                 ReceiverCandidate(allocated, listOf(required, binding)),
             ),
             nullPaths = paths,
-            unknownPaths = paths,
+            unknownPaths = paths.map { UnknownReceiverPath(it, setOf(type)) } + UnknownReceiverPath(listOf(required, extra)),
         )
         val result = resolution.requiringAny(listOf(listOf(gate), listOf(extra, gate)))
         result.candidates.map { it.instance to it.prerequisites.toSet() }.toSet() shouldBe setOf(
@@ -2264,7 +2365,10 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         )
         result.candidates.size shouldBe 3
         result.nullPaths.map { it.toSet() } shouldBe listOf(setOf(required, gate))
-        result.unknownPaths.map { it.toSet() } shouldBe listOf(setOf(required, gate))
+        result.unknownPaths.map { it.bounds to it.prerequisites.toSet() }.toSet() shouldBe setOf(
+            setOf(type) to setOf(required, gate),
+            emptySet<ClassDescriptor>() to setOf(required, extra, gate),
+        )
     }
 
     private fun assertScopeVisitBudget(code: String) {
