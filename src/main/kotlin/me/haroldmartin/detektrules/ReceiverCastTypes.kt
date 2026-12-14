@@ -17,6 +17,7 @@ import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtClassOrObject
+import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtIsExpression
@@ -25,6 +26,7 @@ import org.jetbrains.kotlin.psi.KtPrefixExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtReturnExpression
+import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtThrowExpression
 import org.jetbrains.kotlin.psi.KtWhenConditionIsPattern
 import org.jetbrains.kotlin.psi.KtWhenEntry
@@ -34,12 +36,17 @@ import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
+import org.jetbrains.kotlin.resolve.calls.model.ResolvedCall
+import org.jetbrains.kotlin.resolve.calls.smartcasts.MultipleSmartCasts
+import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
 import org.jetbrains.kotlin.resolve.descriptorUtil.builtIns
 import org.jetbrains.kotlin.resolve.descriptorUtil.classId
 import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
 import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameUnsafe
 import org.jetbrains.kotlin.resolve.descriptorUtil.getAllSuperClassifiers
 import org.jetbrains.kotlin.resolve.descriptorUtil.module
+import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
+import org.jetbrains.kotlin.types.IntersectionTypeConstructor
 import org.jetbrains.kotlin.types.KotlinType
 import org.jetbrains.kotlin.types.TypeUtils
 import org.jetbrains.kotlin.types.Variance
@@ -51,6 +58,7 @@ import org.jetbrains.kotlin.types.typeUtil.representativeUpperBound
 // The type information needed by a JVM cast is more precise than the class used for member dispatch.
 internal class ReceiverCastTypes(private val bindingContext: BindingContext) {
     private val guards = ReceiverTypeGuards(bindingContext)
+    private val smartCasts = RecordedTypeChecks(bindingContext)
 
     fun valueType(expression: KtExpression, origin: KtExpression): KotlinType? {
         val type = bindingContext.getType(expression)
@@ -65,7 +73,14 @@ internal class ReceiverCastTypes(private val bindingContext: BindingContext) {
         return listOfNotNull(valueType(operand, origin))
     }
 
-    fun checkedTypes(expression: KtExpression): List<KotlinType> = guards.checkedTypes(expression)
+    fun checkedTypes(expression: KtExpression): List<KotlinType> =
+        (guards.checkedTypes(expression) + smartCasts.explicitChecks(expression)).distinct()
+
+    // The checks of an implicit receiver that reached a call.
+    fun implicitChecks(call: ResolvedCall<*>, receiver: ImplicitReceiver): List<KotlinType> {
+        val guarded = guards.receiverCheckedTypes(call.call.callElement, receiver.declarationDescriptor)
+        return (guarded + smartCasts.implicitChecks(call, receiver)).distinct()
+    }
 
     fun couldBeNull(types: List<KotlinType>): Boolean =
         types.all { ErrorUtils.containsErrorType(it) || TypeUtils.isNullableType(it) }
@@ -81,19 +96,73 @@ internal class ReceiverCastTypes(private val bindingContext: BindingContext) {
         }
 }
 
-private class ReceiverTypeGuards(private val bindingContext: BindingContext) {
-    // Detekt's binding context can omit smart casts that the compiler did not need to type-check an explicit cast.
-    // An immutable local or parameter retains its type through a containing branch or an exiting guard.
-    fun checkedTypes(expression: KtExpression): List<KotlinType> {
-        val reference = KtPsiUtil.deparenthesize(expression) as? KtNameReferenceExpression ?: return emptyList()
-        val aliases = generateSequence<KtExpression>(reference) { it.stableInitializer(bindingContext) }
+// K1 records a smart cast only where a call needs the narrower type. A type that the value did not already have comes
+// from a Kotlin `is` test or `as` cast, which also tests a mutable collection's marker. Identity equality (`x === y`)
+// can narrow a value without a check, but code rarely compares a collection by identity with a mutable one.
+private class RecordedTypeChecks(private val bindingContext: BindingContext) {
+    fun explicitChecks(expression: KtExpression): List<KotlinType> {
+        val casts = bindingContext[BindingContext.SMARTCAST, expression]
+            ?: bindingContext[BindingContext.SMARTCAST, KtPsiUtil.safeDeparenthesize(expression)]
+        val types = (casts as? MultipleSmartCasts)?.run { map.values } ?: listOfNotNull(casts?.defaultType)
+        return addedTypes(types, declaredType(expression))
+    }
+
+    // The type of a smart-cast expression is its narrowed type. Its declaration has the type it had before.
+    private fun declaredType(expression: KtExpression): KotlinType? {
+        val target = KtPsiUtil.safeDeparenthesize(expression)
+        return if (target is KtThisExpression) {
+            bindingContext[BindingContext.THIS_REFERENCE_TARGET, target.instanceReference]?.type
+        } else {
+            target.getResolvedCall(bindingContext)?.run { resultingDescriptor.returnType }
+                ?: bindingContext.getType(expression)
+        }
+    }
+
+    fun implicitChecks(call: ResolvedCall<*>, receiver: ImplicitReceiver): List<KotlinType> {
+        val owner = receiver.declarationDescriptor.original
+        val types = call.call.calleeExpression
+            ?.let { bindingContext[BindingContext.IMPLICIT_RECEIVER_SMARTCAST, it] }
+            ?.receiverTypes
+            .orEmpty()
+            .filterKeys { it.declarationDescriptor.original == owner }
+            .values
+        return addedTypes(types, receiver.type)
+    }
+
+    // A null check narrows only nullability, and an erased cast to a type parameter checks nothing.
+    private fun addedTypes(types: Collection<KotlinType>, declared: KotlinType?): List<KotlinType> {
+        val known = declared?.takeUnless(ErrorUtils::containsErrorType)?.let(TypeUtils::makeNotNullable)
+        return types.flatMap { (it.constructor as? IntersectionTypeConstructor)?.supertypes ?: listOf(it) }
+            .filterNot(ErrorUtils::containsErrorType)
+            .filterNot { it.constructor.declarationDescriptor is TypeParameterDescriptor }
+            .filterNot { known != null && KotlinTypeChecker.DEFAULT.isSubtypeOf(known, it) }
+            .distinct()
+    }
+}
+
+// The descriptors that name one value in a type check. An immutable local or parameter is also named by each stable
+// variable that initialized it. A receiver is named by the declaration that owns it, as an implicit receiver is.
+private class ReceiverSubjects(private val bindingContext: BindingContext) {
+    fun aliases(target: KtExpression?): Set<DeclarationDescriptor> = when (target) {
+        is KtThisExpression -> setOfNotNull(target.receiverOwner())
+        is KtNameReferenceExpression -> target.stableAliases()
+        else -> emptySet()
+    }
+
+    fun subject(expression: KtExpression?): DeclarationDescriptor? =
+        when (val target = KtPsiUtil.deparenthesize(expression)) {
+            is KtThisExpression -> target.receiverOwner()
+            is KtNameReferenceExpression -> target.referencedVariable(bindingContext)?.original
+            else -> null
+        }
+
+    private fun KtNameReferenceExpression.stableAliases(): Set<DeclarationDescriptor> =
+        generateSequence<KtExpression>(this) { it.stableInitializer(bindingContext) }
             .take(MAX_ALIAS_STEPS)
             .map { (KtPsiUtil.deparenthesize(it) as? KtNameReferenceExpression)?.stableVariable() }
             .takeWhile { it != null }
             .filterNotNull()
             .toSet()
-        return if (aliases.isEmpty()) emptyList() else checkedTypes(reference, aliases)
-    }
 
     private fun KtNameReferenceExpression.stableVariable(): DeclarationDescriptor? {
         val variable = referencedVariable(bindingContext)?.takeUnless { it.isVar } ?: return null
@@ -102,26 +171,43 @@ private class ReceiverTypeGuards(private val bindingContext: BindingContext) {
         return variable.original.takeIf { variable is ValueParameterDescriptor || isStableLocal }
     }
 
-    private fun checkedTypes(
-        reference: KtNameReferenceExpression,
-        aliases: Set<DeclarationDescriptor>,
-    ): List<KotlinType> = reference.parents.flatMap { parent ->
-        when (parent) {
-            is KtIfExpression -> parent.checkedTypesInBranch(reference, aliases)
-            is KtBinaryExpression -> parent.checkedTypesInRightOperand(reference, aliases)
-            is KtWhileExpression -> parent.condition?.takeIf { parent.body?.isAncestor(reference) == true }
-                .checkedTypes(aliases, conditionHolds = true)
-            is KtWhenEntry -> sequenceOf(parent.checkedSubjectType(reference, aliases)).filterNotNull()
-            is KtBlockExpression -> parent.statements.asSequence()
-                .takeWhile { it.textRange.endOffset <= reference.textOffset }
-                .filterIsInstance<KtIfExpression>()
-                .flatMap { it.checkedTypesAfterExit(aliases) }
-            else -> emptySequence()
-        }
-    }.toList()
+    private fun KtThisExpression.receiverOwner(): DeclarationDescriptor? =
+        bindingContext[BindingContext.THIS_REFERENCE_TARGET, instanceReference]?.run { containingDeclaration.original }
+}
+
+private class ReceiverTypeGuards(private val bindingContext: BindingContext) {
+    private val subjects = ReceiverSubjects(bindingContext)
+
+    // Detekt's binding context can omit smart casts that the compiler did not need to type-check an explicit cast.
+    // An immutable local, a parameter, or a receiver retains its type through a containing branch or an exiting guard.
+    fun checkedTypes(expression: KtExpression): List<KotlinType> {
+        val target = KtPsiUtil.deparenthesize(expression)
+        val aliases = subjects.aliases(target)
+        return if (target == null || aliases.isEmpty()) emptyList() else checkedTypes(target, aliases)
+    }
+
+    // An implicit receiver is the `this` of the declaration that owns it.
+    fun receiverCheckedTypes(use: KtElement, owner: DeclarationDescriptor): List<KotlinType> =
+        checkedTypes(use, setOf(owner.original))
+
+    private fun checkedTypes(reference: KtElement, aliases: Set<DeclarationDescriptor>): List<KotlinType> =
+        reference.parents.flatMap { parent ->
+            when (parent) {
+                is KtIfExpression -> parent.checkedTypesInBranch(reference, aliases)
+                is KtBinaryExpression -> parent.checkedTypesInRightOperand(reference, aliases)
+                is KtWhileExpression -> parent.condition?.takeIf { parent.body?.isAncestor(reference) == true }
+                    .checkedTypes(aliases, conditionHolds = true)
+                is KtWhenEntry -> sequenceOf(parent.checkedSubjectType(reference, aliases)).filterNotNull()
+                is KtBlockExpression -> parent.statements.asSequence()
+                    .takeWhile { it.textRange.endOffset <= reference.textOffset }
+                    .filterIsInstance<KtIfExpression>()
+                    .flatMap { it.checkedTypesAfterExit(aliases) }
+                else -> emptySequence()
+            }
+        }.toList()
 
     private fun KtIfExpression.checkedTypesInBranch(
-        reference: KtNameReferenceExpression,
+        reference: KtElement,
         aliases: Set<DeclarationDescriptor>,
     ): Sequence<KotlinType> = when {
         then?.isAncestor(reference) == true -> condition.checkedTypes(aliases, conditionHolds = true)
@@ -136,7 +222,7 @@ private class ReceiverTypeGuards(private val bindingContext: BindingContext) {
     }
 
     private fun KtBinaryExpression.checkedTypesInRightOperand(
-        reference: KtNameReferenceExpression,
+        reference: KtElement,
         aliases: Set<DeclarationDescriptor>,
     ): Sequence<KotlinType> = when {
         right?.isAncestor(reference, strict = false) != true -> emptySequence()
@@ -146,12 +232,12 @@ private class ReceiverTypeGuards(private val bindingContext: BindingContext) {
     }
 
     private fun KtWhenEntry.checkedSubjectType(
-        reference: KtNameReferenceExpression,
+        reference: KtElement,
         aliases: Set<DeclarationDescriptor>,
     ): KotlinType? {
         val pattern = conditions.singleOrNull() as? KtWhenConditionIsPattern
         val subject = (parent as? KtWhenExpression)?.subjectExpression
-        val isCheckedSubject = expression?.isAncestor(reference) == true && subject.variable() in aliases
+        val isCheckedSubject = expression?.isAncestor(reference) == true && subjects.subject(subject) in aliases
         return pattern?.takeIf { !it.isNegated && isCheckedSubject }
             ?.typeReference
             ?.let { bindingContext[BindingContext.TYPE, it] }
@@ -164,7 +250,7 @@ private class ReceiverTypeGuards(private val bindingContext: BindingContext) {
         is KtIsExpression -> {
             sequenceOf(
                 check.typeReference
-                    ?.takeIf { check.isNegated != conditionHolds && check.leftHandSide.variable() in aliases }
+                    ?.takeIf { check.isNegated != conditionHolds && subjects.subject(check.leftHandSide) in aliases }
                     ?.let { bindingContext[BindingContext.TYPE, it] },
             ).filterNotNull()
         }
@@ -183,9 +269,6 @@ private class ReceiverTypeGuards(private val bindingContext: BindingContext) {
             emptySequence()
         }
     }
-
-    private fun KtExpression?.variable(): DeclarationDescriptor? =
-        (KtPsiUtil.deparenthesize(this) as? KtNameReferenceExpression)?.referencedVariable(bindingContext)?.original
 
     private fun KtExpression?.exitsBlock(): Boolean {
         val last = if (this is KtBlockExpression) statements.lastOrNull() else this
@@ -297,7 +380,7 @@ internal class ReceiverCasts(
         val sources = castTypes.atCast(cast) + checkedTypes
         // A type acquired by erasure or a platform call can have a mutable Kotlin type without its JVM marker.
         val provenTypes = if (target.isCollectionMarkerCheck) {
-            checkedTypes.filter(KotlinType::isMutableCollectionType)
+            checkedTypes.filter { it.provesCollectionMarker() }
         } else {
             sources
         }
@@ -312,6 +395,25 @@ internal class ReceiverCasts(
         }
         val unknownOutcomes = operands.unknownPaths.map { castUnknown(it, target, isStaticMatch) }
         return (outcomes + unknownOutcomes + passthrough).mergeReceivers()
+    }
+
+    // Binding an extension argument does not test a mutable collection's marker. A Kotlin type check that reached the
+    // value did, and it also rules out instances of every other class. An erased check of a type parameter tests
+    // nothing.
+    fun afterTypeChecks(resolution: ReceiverResolution, types: List<KotlinType>): ReceiverResolution {
+        val checks = types.filterNot { it.constructor.declarationDescriptor is TypeParameterDescriptor }
+        val bounds = checks.flatMap { it.receiverBounds() }.filterNot(ErrorUtils::isError).distinct()
+        if (bounds.isEmpty()) return resolution
+        return resolution.copy(
+            candidates = resolution.candidates.filterNot { candidate ->
+                val source = candidate.type
+                !ErrorUtils.isError(source) && cannotMeetBounds(source, bounds, isExact = isLocalClass(source))
+            },
+            nullPaths = resolution.nullPaths.takeIf { castTypes.couldBeNull(checks) }.orEmpty(),
+            unknownPaths = resolution.unknownPaths.filterNot { path ->
+                path.bounds.any { cannotMeetBounds(it, bounds) }
+            }.map { it.copy(bounds = it.bounds + bounds) },
+        )
     }
 
     private fun castTarget(type: KotlinType?, isSafe: Boolean): CastTarget {
@@ -459,6 +561,15 @@ internal class ReceiverCasts(
                     .any { meetsBounds(it, target.bounds, target.check) }
             }
 
+    // A Kotlin class or interface inherits the marker of each mutable collection type it has, and an instance of a Java
+    // collection class carries no read-only marker. A read-only Kotlin class implements the JDK collection interfaces
+    // at runtime, and a reified type parameter can stand for one of them.
+    private fun KotlinType.provesCollectionMarker(): Boolean {
+        val descriptor = constructor.declarationDescriptor
+        return descriptor is ClassDescriptor &&
+            !(descriptor is JavaClassDescriptor && descriptor.kind == ClassKind.INTERFACE)
+    }
+
     fun ClassDescriptor.runtimeSupertypes(check: ReceiverTypeCheck): Set<ClassDescriptor> = when (check) {
         ReceiverTypeCheck.KOTLIN -> runtimeAncestry.getOrPut(original) { original.castSupertypes(classSupertypes) }
         ReceiverTypeCheck.JVM -> jvmAncestry.getOrPut(original) {
@@ -571,7 +682,7 @@ private fun ClassDescriptor.readOnlyUnlessIn(declared: Set<ClassDescriptor>): Cl
 private fun ClassDescriptor.readOnlyCollection(): ClassDescriptor? =
     JavaToKotlinClassMap.mutableToReadOnly(fqNameUnsafe)?.let { builtIns.getBuiltInClassByFqName(it).original }
 
-internal fun KotlinType.isMutableCollectionType(): Boolean =
+private fun KotlinType.isMutableCollectionType(): Boolean =
     (constructor.declarationDescriptor as? ClassDescriptor)?.readOnlyCollection() != null
 
 // A mutable collection and its read-only counterpart compile to the same JVM interface.

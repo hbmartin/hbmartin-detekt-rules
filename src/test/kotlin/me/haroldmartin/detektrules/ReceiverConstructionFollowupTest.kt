@@ -2561,6 +2561,123 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `checks mutable collection markers wherever Kotlin narrowed the receiver`() {
+        val setup = """
+            class Items : List<Int> by emptyList() {
+                fun publishFromExtension() { $REFLECTIVE_CALL }
+            }
+            val items: Any = Items()
+            fun MutableCollection<*>.attach() { (this as? Items)?.publishFromExtension() }
+        """.trimIndent()
+        fun predicate(body: String): String = "$setup\n${body.trimIndent()}\ntrue"
+        fun extension(body: String): String = predicate(
+            """
+            fun Collection<*>.forward() {
+                $body
+            }
+            val listed: Collection<Int> = Items()
+            listed.forward()
+            """,
+        )
+        reachability(
+            dormant = mapOf(
+                "error guard" to predicate(
+                    """
+                    if (items !is MutableCollection<*>) error("no")
+                    items.attach()
+                    """,
+                ),
+                "require guard" to predicate(
+                    """
+                    require(items is MutableCollection<*>)
+                    items.attach()
+                    """,
+                ),
+                "continue guard" to predicate(
+                    """
+                    for (round in 0..1) {
+                        if (items !is MutableCollection<*>) continue
+                        items.attach()
+                    }
+                    """,
+                ),
+                "cast statement" to predicate(
+                    """
+                    items as MutableCollection<*>
+                    items.attach()
+                    """,
+                ),
+                "subjectless when" to predicate("when { items is MutableCollection<*> -> items.attach() }"),
+                "explicit this" to extension("if (this is MutableCollection<*>) this.attach()"),
+                "implicit this" to extension("if (this is MutableCollection<*>) attach()"),
+                "Kotlin mutable class" to predicate("if (items is CheckedMutable) items.attach()"),
+            ),
+            active = mapOf(
+                "Java List check" to predicate("if (items is java.util.List<*>) items.attach()"),
+                "null check of a value cast to a Java List" to predicate(
+                    """
+                    val supplied: MutableCollection<*>? = items as? java.util.List<*>
+                    if (supplied != null) supplied.attach()
+                    """,
+                ),
+                "explicit this checked as a Java List" to extension("if (this is java.util.List<*>) this.attach()"),
+                "implicit this checked as a Java List" to extension("if (this is java.util.List<*>) attach()"),
+            ),
+            fixture = Fixture(topLevel = "class CheckedMutable : MutableList<Int> by mutableListOf()"),
+        )
+    }
+
+    @Test
+    fun `keeps smart-cast bounds of an extension receiver`() {
+        fun predicate(body: String): String = """
+            class Other : Extra { override fun extra() { $REFLECTIVE_CALL } }
+            fun Any.forward() {
+                ${body.trimIndent()}
+            }
+            Checked().forward()
+            Other().forward()
+            true
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "explicit this" to predicate("if (this is Checked) this.extra()"),
+                "implicit this" to predicate("if (this is Checked) extra()"),
+            ),
+            active = mapOf(
+                "explicit this checked as the shared interface" to predicate("if (this is Extra) this.extra()"),
+                "implicit this checked as the shared interface" to predicate("if (this is Extra) extra()"),
+            ),
+            fixture = Fixture(
+                topLevel = "interface Extra { fun extra() }\nopen class Checked : Extra { override fun extra() {} }",
+            ),
+        )
+    }
+
+    @Test
+    fun `proves mutable collection casts with Kotlin class checks`() {
+        fun predicate(check: String): String = """
+            val supplied: Any = supplied()
+            if (supplied is $check) {
+                val shown: Any = (supplied as? MutableList<*>) ?: object {
+                    override fun toString(): String { $REFLECTIVE_CALL; return "" }
+                }
+                shown.toString()
+            }
+            true
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "Kotlin mutable class" to predicate("CheckedMutable"),
+                "Kotlin ArrayDeque" to predicate("ArrayDeque<*>"),
+            ),
+            active = mapOf("Java List" to predicate("java.util.List<*>")),
+            fixture = Fixture(
+                topLevel = "class CheckedMutable : MutableList<Int> by mutableListOf()\nfun supplied(): Any = Any()",
+            ),
+        )
+    }
+
+    @Test
     fun `matches cast targets to raw Java ancestors`() {
         val setup = """
             class Raw : java.lang.Comparable<Int> {
