@@ -193,6 +193,7 @@ internal class ReceiverDispatch(
     private val implementations =
         mutableMapOf<Pair<CallableMemberDescriptor, ClassDescriptor?>, List<CallableMemberDescriptor>>()
     private val receiversByExpression = mutableMapOf<KtExpression, ReceiverResolution>()
+    private val implicitChecks = mutableMapOf<Pair<KtElement, DeclarationDescriptor>, List<KotlinType>>()
     private val supertypesByClass = mutableMapOf<ClassDescriptor, Set<ClassDescriptor>>()
     private val callableResults = referenceResults.filterNot { it.isResultDiscarded }.map { it.expression }.toSet()
     private val allocationsWithOuter = referenceResults.filter { it.hasOuter }.mapTo(mutableSetOf()) { it.expression }
@@ -277,23 +278,41 @@ internal class ReceiverDispatch(
         return matches.ifEmpty { listOf(target) }.flatMap { it.concreteImplementations() }.distinctBy { it.original }
     }
 
-    fun resolve(receiver: ReceiverValue?, use: KtElement): ReceiverResolution = when (receiver) {
-        null -> {
-            UNKNOWN_RECEIVER_VALUE
+    // The call, when known, records the smart casts of an implicit receiver.
+    fun resolve(receiver: ReceiverValue?, use: KtElement, call: ResolvedCall<*>? = null): ReceiverResolution =
+        when (receiver) {
+            null -> {
+                UNKNOWN_RECEIVER_VALUE
+            }
+            is SuperCallReceiverValue -> {
+                val owner = receiver.thisType.constructor.declarationDescriptor as? ClassDescriptor
+                owner?.let { contextualResolution(it, use) } ?: ReceiverResolution(emptyList())
+            }
+            is ExpressionReceiver -> {
+                resolve(receiver.expression)
+            }
+            is ImplicitReceiver -> {
+                implicitReceivers(receiver, use, call)
+            }
+            else -> {
+                possibleValue(receiver.type.receiverBounds(), receiver.type)
+            }
         }
-        is SuperCallReceiverValue -> {
-            val owner = receiver.thisType.constructor.declarationDescriptor as? ClassDescriptor
-            owner?.let { contextualResolution(it, use) } ?: ReceiverResolution(emptyList())
-        }
-        is ExpressionReceiver -> {
-            resolve(receiver.expression)
-        }
-        is ImplicitReceiver -> {
-            contextualResolution(receiver.declarationDescriptor.original, use, receiver.type.receiverBounds())
-        }
-        else -> {
-            possibleValue(receiver.type.receiverBounds(), receiver.type)
-        }
+
+    // A smart cast of an implicit receiver narrows the instances that can reach the call, as it does for `this`.
+    private fun implicitReceivers(
+        receiver: ImplicitReceiver,
+        use: KtElement,
+        call: ResolvedCall<*>?,
+    ): ReceiverResolution {
+        val checks = call?.let { resolved ->
+            implicitChecks.getOrPut(resolved.call.callElement to receiver.declarationDescriptor.original) {
+                castTypes.implicitChecks(resolved, receiver)
+            }
+        }.orEmpty()
+        val bounds = (receiver.type.receiverBounds() + checks.flatMap { it.receiverBounds() }).distinct()
+        val resolution = contextualResolution(receiver.declarationDescriptor.original, use, bounds)
+        return casts.afterTypeChecks(resolution, checks)
     }
 
     fun receivers(expression: KtExpression): List<ReceiverCandidate> = resolve(expression).candidates
@@ -339,7 +358,7 @@ internal class ReceiverDispatch(
         val parameter = call.resultingDescriptor.extensionReceiverParameter
         val extension = call.extensionReceiver ?: return parameter?.let { resolveExtensionReceiver(null, use, it) }
             ?: UNKNOWN_RECEIVER_VALUE
-        val resolution = extensionArgument(resolve(extension, use), parameter)
+        val resolution = extensionArgument(resolve(extension, use, call), parameter)
         val element = call.call.callElement as? KtExpression
         val qualifier = (element?.getQualifiedExpressionForSelector() ?: element) as? KtSafeQualifiedExpression
         val explicitReceiver = (extension as? ExpressionReceiver)?.expression
@@ -360,7 +379,7 @@ internal class ReceiverDispatch(
     }
 
     private fun receiverPaths(call: ResolvedCall<*>, use: KtElement): List<List<ReachabilityFact>> {
-        val dispatch = resolve(call.dispatchReceiver, use).nonNullPaths
+        val dispatch = resolve(call.dispatchReceiver, use, call).nonNullPaths
         val extension = resolveExtension(call, use)
         return dispatch.alsoRequiring(extension.nonNullPaths + extension.nullPaths)
     }
@@ -405,25 +424,9 @@ internal class ReceiverDispatch(
                 valueReceivers(origin, bounds)
             }
         }
-        val checked = resolution.afterCollectionChecks(expression)
+        val checked = casts.afterTypeChecks(resolution, castTypes.checkedTypes(expression))
         receiversByExpression[expression] = checked
         return checked
-    }
-
-    // Binding an extension argument does not perform a mutable collection check. A dominating Kotlin is-test does.
-    private fun ReceiverResolution.afterCollectionChecks(expression: KtExpression): ReceiverResolution {
-        val checks = castTypes.checkedTypes(expression).filter(KotlinType::isMutableCollectionType)
-        if (checks.isEmpty()) return this
-        val bounds = checks.flatMap { it.receiverBounds() }.distinct()
-        return copy(
-            candidates = candidates.filterNot { candidate ->
-                casts.cannotMeetBounds(candidate.type, bounds, isExact = candidate.type in byDescriptor)
-            },
-            nullPaths = nullPaths.takeIf { castTypes.couldBeNull(checks) }.orEmpty(),
-            unknownPaths = unknownPaths.filterNot { path ->
-                path.bounds.any { casts.cannotMeetBounds(it, bounds) }
-            }.map { it.copy(bounds = it.bounds + bounds) },
-        )
     }
 
     private fun safeCallReceivers(
@@ -505,7 +508,7 @@ internal class ReceiverDispatch(
         bounds: List<ClassDescriptor>,
     ): ReceiverResolution {
         val dispatch = call.dispatchReceiver
-        val owners = resolve(dispatch, origin).withoutNull()
+        val owners = resolve(dispatch, origin, call).withoutNull()
         val extension = resolveExtension(call, origin)
         val extensionPaths = (extension.nonNullPaths + extension.nullPaths)
             .alsoRequiring(variableReadPaths(call, origin))
@@ -730,7 +733,7 @@ internal class ReceiverDispatch(
         val bodyDescriptor = body.reachabilityDescriptor(context) as? CallableDescriptor
         val callable = bodyDescriptor ?: owner as? CallableDescriptor
         val parameter = callable?.extensionReceiverParameter
-        val extensionBounds = parameter?.run { type.extensionReceiverBounds() } ?: bounds
+        val extensionBounds = parameter?.run { type.erasedUnlessNarrowed(bounds) } ?: bounds
         val candidates = if (isExtension) extensionReceivers(extensionBounds) else possibleReceivers(bounds)
         val bound = candidates.flatMap { candidate ->
             instances(candidate.type).map { instance ->
@@ -752,6 +755,11 @@ internal class ReceiverDispatch(
             unknownPaths = listOf(unknown),
         )
     }
+
+    // A smart cast of the receiver narrows the bounds that the caller passes. Without one, the body takes any value
+    // that the parameter's JVM type admits.
+    private fun KotlinType.erasedUnlessNarrowed(bounds: List<ClassDescriptor>): List<ClassDescriptor> =
+        if (bounds.isEmpty() || bounds.toSet() == receiverBounds().toSet()) extensionReceiverBounds() else bounds
 
     private fun extensionReceivers(bounds: List<ClassDescriptor>): List<ReceiverCandidate> =
         extensionCandidates.getOrPut(bounds) {

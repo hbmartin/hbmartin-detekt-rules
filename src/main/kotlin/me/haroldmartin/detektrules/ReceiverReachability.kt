@@ -378,7 +378,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
 
         private fun propertyAccessEvidence(name: KtNameReferenceExpression, call: ResolvedCall<*>): List<UseSite> {
             val property = call.resultingDescriptor as? PropertyDescriptor ?: return emptyList()
-            val dispatch = receiverDispatch.resolve(call.dispatchReceiver, name).withoutNull()
+            val dispatch = receiverDispatch.resolve(call.dispatchReceiver, name, call).withoutNull()
             val extension = receiverDispatch.resolveExtension(call, name)
             return if (dispatch.isImpossible || extension.isImpossible) {
                 emptyList()
@@ -591,7 +591,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
 
         private fun resolvedEvidence(call: ResolvedCall<*>, site: CallSite): List<UseSite> {
             val target = call.resultingDescriptor
-            val dispatch = receiverDispatch.resolve(call.dispatchReceiver, site.use).withoutNull()
+            val dispatch = receiverDispatch.resolve(call.dispatchReceiver, site.use, call).withoutNull()
             val extension = receiverDispatch.resolveExtension(call, site.use)
             if (dispatch.isImpossible || extension.isImpossible) return emptyList()
             return if (target is ClassConstructorDescriptor) {
@@ -838,7 +838,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
                     ?.takeIf { reference.receiverExpression != null && target.constructedClass.isInner }
                     ?.let { suppliedReceiver(it, terminal) }
                 val outer = input?.let(receiverDispatch::resolve)
-                    ?: receiverDispatch.resolve(call?.dispatchReceiver, reference)
+                    ?: receiverDispatch.resolve(call?.dispatchReceiver, reference, call)
                 val receivers = outer.withoutNull()
                 if (receivers.isImpossible) emptyList() else constructionEvidence(target, site, receivers.candidates)
             } else {
@@ -901,7 +901,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
             // An extension that accepts a null receiver still runs on a value that is always null.
             val parameter = target.extensionReceiverParameter
             val actual = input?.let { receiverDispatch.extensionArgument(receiverDispatch.resolve(it), parameter) }
-            val dispatch = receiverDispatch.resolve(resolved?.dispatchReceiver, reference).withoutNull()
+            val dispatch = receiverDispatch.resolve(resolved?.dispatchReceiver, reference, resolved).withoutNull()
             if (actual?.isImpossible == true || dispatch.isImpossible) return null
             return if (target.dispatchReceiverParameter != null && parameter == null) {
                 memberReferenceReceivers(actual, dispatch, isUnbound)
