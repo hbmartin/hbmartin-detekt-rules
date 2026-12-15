@@ -3405,6 +3405,46 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         } shouldBe expectedDormant
     }
 
+    @Test
+    fun `reified mutable collection casts preserve read only candidates`() {
+        val expectedDormant = mapOf("T" to false, "MutableCollection<*>" to true)
+        val direct = expectedDormant.mapValues { (targetType, _) ->
+            isReportDormant(
+                """
+                class ReadOnlyList : List<Int> by emptyList()
+                fun origin() {}
+                fun report() {}
+                inline fun <reified T : MutableCollection<*>> probe() {
+                    origin()
+                    val value: Any = ReadOnlyList()
+                    (value as? $targetType)?.let { report() }
+                }
+                fun host() = probe<java.util.List<*>>()
+                """.trimIndent(),
+            )
+        }
+        val localObject = expectedDormant.mapValues { (targetType, _) ->
+            isReportDormant(
+                """
+                fun origin() {}
+                fun report() {}
+                inline fun <reified T : MutableCollection<*>> probe() {
+                    origin()
+                    val value: Any = object : List<Int> by emptyList() {
+                        override fun toString(): String { report(); return "" }
+                    }
+                    (value as? $targetType)?.toString()
+                }
+                fun host() = probe<java.util.List<*>>()
+                """.trimIndent(),
+            )
+        }
+        mapOf("direct" to direct, "localObject" to localObject) shouldBe mapOf(
+            "direct" to expectedDormant,
+            "localObject" to expectedDormant,
+        )
+    }
+
     private fun isReportDormant(code: String): Boolean {
         val file = compileContentForTest(code)
         val context = checkedContext(file)

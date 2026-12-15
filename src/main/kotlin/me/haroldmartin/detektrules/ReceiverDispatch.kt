@@ -789,8 +789,13 @@ internal class ReceiverDispatch(
         parameter?.run { possibleValue(type.receiverBounds(), type) } ?: UNKNOWN_RECEIVER_VALUE
 
     private fun exposedCastReceivers(bounds: List<ClassDescriptor>, check: ReceiverTypeCheck): List<ReceiverCandidate> {
-        val local = localRuntimeReceivers.matchingAll(bounds.map(ClassDescriptor::jvmEquivalent))
-            .filter { casts.meetsBounds(it, bounds, check) }
+        val local = if (bounds.isEmpty()) {
+            emptyList()
+        } else {
+            byDescriptor.keys.filterIsInstance<ClassDescriptor>().filterNot { localClass ->
+                casts.cannotMeetBounds(source = localClass, targets = bounds, isExact = true, check = check)
+            }
+        }
         return possibleReceivers(bounds, local).withEscapeEvidence()
     }
 
