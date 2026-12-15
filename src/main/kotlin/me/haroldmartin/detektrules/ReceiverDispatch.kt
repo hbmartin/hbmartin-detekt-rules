@@ -91,6 +91,9 @@ internal data class ReachabilityActivation(
 internal data class ReceiverCandidate(
     val instance: ReceiverInstance,
     val prerequisites: List<ReachabilityFact> = emptyList(),
+    // A cast can use a dispatch type that is wider or more specific than the types its runtime check established.
+    val runtimeBounds: Set<ClassDescriptor> = setOf(instance.type),
+    val isExact: Boolean = false,
 ) {
     val type: ClassDescriptor get() = instance.type
 
@@ -341,13 +344,7 @@ internal class ReceiverDispatch(
         } else {
             value.copy(
                 candidates = value.candidates.filterNot { candidate ->
-                    val source = candidate.type
-                    !ErrorUtils.isError(source) && casts.cannotMeetBounds(
-                        source = source,
-                        targets = bounds,
-                        isExact = source in byDescriptor,
-                        check = ReceiverTypeCheck.JVM,
-                    )
+                    casts.cannotMeetBounds(candidate, bounds, check = ReceiverTypeCheck.JVM)
                 },
                 unknownPaths = value.unknownPaths.filterNot { path ->
                     path.bounds.any { casts.cannotMeetBounds(it, bounds, check = ReceiverTypeCheck.JVM) }
@@ -422,7 +419,8 @@ internal class ReceiverDispatch(
             }
             is KtObjectLiteralExpression -> {
                 val owner = origin.objectDeclaration.reachabilityDescriptor(context) as? ClassDescriptor
-                ReceiverResolution(listOfNotNull(owner?.let { ReceiverCandidate(instance(it, origin)) }))
+                val candidate = owner?.let { ReceiverCandidate(instance(it, origin), isExact = true) }
+                ReceiverResolution(listOfNotNull(candidate))
             }
             else -> {
                 valueReceivers(origin, bounds)
@@ -455,7 +453,8 @@ internal class ReceiverDispatch(
         return when {
             target is ClassConstructorDescriptor -> {
                 val allocation = (selector as? KtCallExpression)?.callValue() ?: origin
-                ReceiverResolution(listOf(ReceiverCandidate(instance(target.constructedClass.original, allocation))))
+                val instance = instance(target.constructedClass.original, allocation)
+                ReceiverResolution(listOf(ReceiverCandidate(instance, isExact = true)))
             }
             target is FunctionDescriptor || target is PropertyDescriptor -> {
                 scopeResult(call, origin) ?: callResultReceivers(call, origin, bounds)
@@ -682,7 +681,7 @@ internal class ReceiverDispatch(
                 }
             } else {
                 unbound.map { outer ->
-                    ReceiverCandidate(outer.instance, (receiver.prerequisites + outer.prerequisites).distinct())
+                    outer.copy(prerequisites = (receiver.prerequisites + outer.prerequisites).distinct())
                 }
             }
         }
@@ -801,7 +800,7 @@ internal class ReceiverDispatch(
 
     private fun List<ReceiverCandidate>.withEscapeEvidence(): List<ReceiverCandidate> = map { candidate ->
         val escape = escape(ReceiverInstance(candidate.type))
-        escape?.let { ReceiverCandidate(candidate.instance, listOf(it)) } ?: candidate
+        escape?.let { candidate.copy(prerequisites = listOf(it)) } ?: candidate
     }
 
     private fun possibleReceivers(

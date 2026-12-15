@@ -3,9 +3,9 @@ package me.haroldmartin.detektrules
 internal fun ReceiverResolution.requiringAny(paths: List<List<ReachabilityFact>>): ReceiverResolution {
     if (paths.any { it.isEmpty() }) return this
     val alternatives = paths.map { it.toSet() }.distinct()
-    val expanded = candidates.groupBy(ReceiverCandidate::instance).flatMap { (instance, sameInstance) ->
-        combineReceiverPaths(sameInstance.map(ReceiverCandidate::prerequisites), alternatives).map {
-            ReceiverCandidate(instance, it)
+    val expanded = candidates.groupBy { it.copy(prerequisites = emptyList()) }.flatMap { (candidate, sameReceiver) ->
+        combineReceiverPaths(sameReceiver.map(ReceiverCandidate::prerequisites), alternatives).map {
+            candidate.copy(prerequisites = it)
         }
     }
     val unknown = unknownPaths.groupBy(UnknownReceiverPath::bounds).flatMap { (bounds, pathsWithSameBounds) ->

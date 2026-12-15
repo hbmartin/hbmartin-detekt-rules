@@ -512,13 +512,12 @@ internal class ReceiverCasts(
         if (bounds.isEmpty()) return resolution
         return resolution.copy(
             candidates = resolution.candidates.filterNot { candidate ->
-                val source = candidate.type
-                !ErrorUtils.isError(source) && cannotMeetBounds(source, bounds, isExact = isLocalClass(source))
-            },
+                cannotMeetBounds(candidate, bounds)
+            }.map { it.copy(runtimeBounds = it.runtimeBounds.withBounds(bounds)) },
             nullPaths = resolution.nullPaths.takeIf { castTypes.couldBeNull(checks) }.orEmpty(),
             unknownPaths = resolution.unknownPaths.filterNot { path ->
                 path.bounds.any { cannotMeetBounds(it, bounds) }
-            }.map { it.copy(bounds = it.bounds + bounds) },
+            }.map { it.copy(bounds = it.bounds.withBounds(bounds)) },
         )
     }
 
@@ -549,9 +548,10 @@ internal class ReceiverCasts(
             type?.isMutableCollectionType() == true
 
         val passedBounds: List<ClassDescriptor>
-            get() = when (check) {
-                ReceiverTypeCheck.KOTLIN -> bounds
-                ReceiverTypeCheck.JVM -> bounds.map(ClassDescriptor::jvmEquivalent)
+            get() = when {
+                isUnresolved || !isNominal && type?.let(KotlinBuiltIns::isArray) != true -> emptyList()
+                check == ReceiverTypeCheck.JVM -> bounds.map(ClassDescriptor::jvmEquivalent)
+                else -> bounds
             }
     }
 
@@ -564,12 +564,12 @@ internal class ReceiverCasts(
             cannotMeetBounds(it, target.bounds, check = target.check)
         }
         val hasMatchingBounds = target.isNominal && target.bounds.all { bound ->
-            path.bounds.any { target.check.key(bound) in it.runtimeSupertypes(target.check) }
+            path.bounds.establishes(bound, target.check)
         }
         val isGuaranteed = hasMatchingBounds || isStaticMatch
         val isFailurePossible = isImpossible || !isGuaranteed
         val success = if (target.isNominal && (path.bounds.isNotEmpty() || target.check == ReceiverTypeCheck.JVM)) {
-            path.copy(bounds = path.bounds + target.passedBounds)
+            path.copy(bounds = path.bounds.withBounds(target.passedBounds))
         } else {
             path
         }
@@ -585,15 +585,11 @@ internal class ReceiverCasts(
         sources: List<KotlinType>,
         isStaticMatch: Boolean,
     ): ReceiverResolution {
-        val source = operand.type
-        val isExact = isLocalClass(source)
-        val hasIncompleteAncestry = source.hasUnresolvedSupertype(classSupertypes(source))
-        val isNominalMatch = meetsBounds(source, target.bounds, target.check)
+        val isNominalMatch = target.bounds.all { operand.runtimeBounds.establishes(it, target.check) }
         val failure = listOf(operand.prerequisites).takeIf { target.isSafe }.orEmpty()
         val isNominalMismatch = !isNominalMatch && cannotMeetBounds(
-            source = source,
+            candidate = operand,
             targets = target.bounds,
-            isExact = isExact,
             isUnresolved = target.isUnresolved,
             check = target.check,
         )
@@ -601,69 +597,68 @@ internal class ReceiverCasts(
             return NO_RECEIVER_VALUE.copy(nullPaths = failure)
         }
         val isGuaranteed = castIsGuaranteed(
-            operand = source,
+            bounds = operand.runtimeBounds,
             target = target,
             isStaticMatch = isStaticMatch,
             isNominalMatch = isNominalMatch,
         )
-        val possible = if (isNominalMatch || isExact) {
-            listOf(operand)
+        val successBounds = operand.runtimeBounds.withBounds(target.passedBounds)
+        val possible = if (isNominalMatch || operand.hasExactType()) {
+            listOf(operand.copy(runtimeBounds = successBounds))
         } else {
             narrowedCastReceivers(
                 operand = operand,
-                source = source,
                 target = target,
-                hasIncompleteType = target.isUnresolved || hasIncompleteAncestry,
+                successBounds = successBounds,
                 isGuaranteed = isGuaranteed,
             )
-        }
-        val unknownBounds = if (target.isNominal && target.check == ReceiverTypeCheck.JVM) {
-            target.passedBounds.toSet()
-        } else {
-            emptySet()
         }
         return ReceiverResolution(
             possible,
             nullPaths = failure.takeUnless { isGuaranteed }.orEmpty(),
-            unknownPaths = listOf(UnknownReceiverPath(operand.prerequisites, unknownBounds))
+            unknownPaths = listOf(UnknownReceiverPath(operand.prerequisites, successBounds))
                 .takeIf { possible.isEmpty() }
                 .orEmpty(),
         )
     }
 
-    // A local candidate is an exact instance, so it passes only if it has the operand's class. An external target type
-    // also stands for any external class that has both types, such as a `List` that is also a `MutableCollection`.
+    // An escaped local candidate has to satisfy the operand's bounds. An external candidate can represent an unknown
+    // class satisfying both the operand's bounds and the target's runtime check.
     private fun narrowedCastReceivers(
         operand: ReceiverCandidate,
-        source: ClassDescriptor,
         target: CastTarget,
-        hasIncompleteType: Boolean,
+        successBounds: Set<ClassDescriptor>,
         isGuaranteed: Boolean,
     ): List<ReceiverCandidate> {
-        val sourceClass = target.check.key(source)
         val narrowed = exposedReceivers(target.bounds, target.check)
             .filter { candidate ->
-                val type = candidate.type
-                sourceClass in type.runtimeSupertypes(target.check) ||
-                    !isLocalClass(type) && !cannotMeetBounds(type, listOf(source), check = target.check)
+                !candidate.hasExactType() ||
+                    meetsBounds(candidate.type, operand.runtimeBounds, ReceiverTypeCheck.KOTLIN)
             }
-            .map { it.copy(prerequisites = (it.prerequisites + operand.prerequisites).distinct()) }
+            .map { candidate ->
+                candidate.copy(
+                    prerequisites = (candidate.prerequisites + operand.prerequisites).distinct(),
+                    runtimeBounds = if (candidate.hasExactType()) candidate.runtimeBounds else successBounds,
+                )
+            }
+        val hasIncompleteType = target.isUnresolved ||
+            operand.runtimeBounds.any { it.hasUnresolvedSupertype(classSupertypes(it)) }
         return if (hasIncompleteType || isGuaranteed && narrowed.isEmpty()) {
-            (narrowed + operand).distinct()
+            (narrowed + operand.copy(runtimeBounds = successBounds)).distinct()
         } else {
             narrowed
         }
     }
 
     private fun castIsGuaranteed(
-        operand: ClassDescriptor,
+        bounds: Set<ClassDescriptor>,
         target: CastTarget,
         isStaticMatch: Boolean,
         isNominalMatch: Boolean,
     ): Boolean {
         if (target.isUnresolved) return false
         return isStaticMatch ||
-            target.isNominal && (isNominalMatch || operand.sealedReceiversMatch(target.bounds, target.check))
+            target.isNominal && (isNominalMatch || bounds.any { it.sealedReceiversMatch(target.bounds, target.check) })
     }
 
     private fun guarantees(sources: List<KotlinType>, target: CastTarget): Boolean =
@@ -689,8 +684,18 @@ internal class ReceiverCasts(
         }
     }
 
-    fun meetsBounds(source: ClassDescriptor, bounds: List<ClassDescriptor>, check: ReceiverTypeCheck): Boolean =
+    fun meetsBounds(source: ClassDescriptor, bounds: Collection<ClassDescriptor>, check: ReceiverTypeCheck): Boolean =
         source.runtimeSupertypes(check).containsAll(bounds.map(check::key))
+
+    private fun Set<ClassDescriptor>.establishes(bound: ClassDescriptor, check: ReceiverTypeCheck): Boolean {
+        val expected = check.key(bound)
+        return any { expected in it.runtimeSupertypes(check) }
+    }
+
+    private fun Set<ClassDescriptor>.withBounds(bounds: List<ClassDescriptor>): Set<ClassDescriptor> {
+        val additional = bounds.filterNot { establishes(it, ReceiverTypeCheck.KOTLIN) }
+        return if (additional.isEmpty()) this else this + additional
+    }
 
     private fun ClassDescriptor.sealedReceiversMatch(
         bounds: List<ClassDescriptor>,
@@ -699,6 +704,26 @@ internal class ReceiverCasts(
         sealedSubclasses.all { subtype ->
             meetsBounds(subtype, bounds, check) || subtype.sealedReceiversMatch(bounds, check)
         }
+
+    private fun ReceiverCandidate.hasExactType(): Boolean = isExact || isLocalClass(type)
+
+    fun cannotMeetBounds(
+        candidate: ReceiverCandidate,
+        targets: List<ClassDescriptor>,
+        isUnresolved: Boolean = false,
+        check: ReceiverTypeCheck = ReceiverTypeCheck.KOTLIN,
+    ): Boolean = if (candidate.hasExactType()) {
+        val unchecked = targets.filterNot { candidate.runtimeBounds.establishes(it, check) }
+        !ErrorUtils.isError(candidate.type) && cannotMeetBounds(
+            source = candidate.type,
+            targets = unchecked,
+            isExact = true,
+            isUnresolved = isUnresolved,
+            check = check,
+        )
+    } else {
+        candidate.runtimeBounds.any { !ErrorUtils.isError(it) && cannotMeetBounds(it, targets, check = check) }
+    }
 
     fun cannotMeetBounds(
         source: ClassDescriptor,

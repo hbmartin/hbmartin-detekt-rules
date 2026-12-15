@@ -932,7 +932,7 @@ internal class ReceiverReachability(private val context: BindingContext, private
                 }
                 isUnbound -> {
                     val escaped = dispatch.candidates.mapNotNull { candidate ->
-                        escapedActivation(candidate.type)?.let { ReceiverCandidate(candidate.instance, listOf(it)) }
+                        escapedActivation(candidate.type)?.let { candidate.copy(prerequisites = listOf(it)) }
                     }
                     ReceiverResolution(escaped, unknownPaths = emptyList())
                 }
