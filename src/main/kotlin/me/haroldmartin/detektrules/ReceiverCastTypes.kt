@@ -106,9 +106,8 @@ internal class ReceiverCastTypes(private val bindingContext: BindingContext) {
         }
 }
 
-// K1 records a smart cast only where a call needs the narrower type. A type that the value did not already have comes
-// from a Kotlin `is` test or `as` cast, which also tests a mutable collection's marker. Identity equality (`x === y`)
-// and local `var` reassignment can narrow a value without a check, though code rarely narrows a collection that way.
+// K1 smart casts describe the type available at a use. Identity comparisons and assignments can give a value a
+// mutable collection type without checking its marker. Only the guards can establish that check.
 private class RecordedTypeChecks(private val bindingContext: BindingContext) {
     fun explicitChecks(expression: KtExpression): List<KotlinType> =
         generateSequence(expression) { it.stableInitializer(bindingContext) }
@@ -170,6 +169,7 @@ private class RecordedTypeChecks(private val bindingContext: BindingContext) {
             .filterNot { type ->
                 ErrorUtils.containsErrorType(type) ||
                     type.isFlexible() ||
+                    type.isMutableCollectionType() ||
                     type.constructor.declarationDescriptor is TypeParameterDescriptor ||
                     KotlinTypeChecker.DEFAULT.isSubtypeOf(known, TypeUtils.makeNullable(type))
             }
@@ -193,6 +193,13 @@ private class ReceiverSubjects(private val bindingContext: BindingContext) {
             is KtNameReferenceExpression -> target.referencedVariable(bindingContext)?.original
             else -> null
         }
+
+    fun matchesWhenSubject(expression: KtWhenExpression, checkedAliases: Set<DeclarationDescriptor>): Boolean {
+        val variable = expression.subjectVariable ?: return subject(expression.subjectExpression) in checkedAliases
+        val descriptor = bindingContext[BindingContext.VARIABLE, variable]?.original
+        return descriptor?.let(checkedAliases::contains) == true ||
+            aliases(KtPsiUtil.deparenthesize(variable.initializer)).any(checkedAliases::contains)
+    }
 
     private fun KtNameReferenceExpression.stableAliases(): Set<DeclarationDescriptor> =
         generateSequence<KtExpression>(this) { it.stableInitializer(bindingContext) }
@@ -238,8 +245,9 @@ private class ReceiverTypeGuards(private val bindingContext: BindingContext) {
             when (parent) {
                 is KtIfExpression -> parent.checkedTypesInBranch(reference, aliases)
                 is KtBinaryExpression -> parent.checkedTypesInRightOperand(reference, aliases)
-                is KtWhileExpression -> parent.condition?.takeIf { parent.body?.isAncestor(reference) == true }
-                    .checkedTypes(aliases, conditionHolds = true)
+                is KtWhileExpression -> parent.condition?.takeIf {
+                    parent.body?.isAncestor(reference, strict = false) == true
+                }.checkedTypes(aliases, conditionHolds = true)
                 is KtWhenEntry -> parent.checkedEntryTypes(reference, aliases)
                 is KtBlockExpression -> parent.statements.asSequence()
                     .takeWhile { it.textRange.endOffset <= reference.textOffset }
@@ -252,8 +260,8 @@ private class ReceiverTypeGuards(private val bindingContext: BindingContext) {
         reference: KtElement,
         aliases: Set<DeclarationDescriptor>,
     ): Sequence<KotlinType> = when {
-        then?.isAncestor(reference) == true -> condition.checkedTypes(aliases, conditionHolds = true)
-        `else`?.isAncestor(reference) == true -> condition.checkedTypes(aliases, conditionHolds = false)
+        then?.isAncestor(reference, strict = false) == true -> condition.checkedTypes(aliases, conditionHolds = true)
+        `else`?.isAncestor(reference, strict = false) == true -> condition.checkedTypes(aliases, conditionHolds = false)
         else -> emptySequence()
     }
 
@@ -262,23 +270,28 @@ private class ReceiverTypeGuards(private val bindingContext: BindingContext) {
             is KtIfExpression -> {
                 statement.checkedTypesAfterExit(aliases)
             }
-            is KtCallExpression -> {
-                val resolved = statement.getResolvedCall(bindingContext)
-                val name = resolved?.run { resultingDescriptor.original.fqNameSafe.asString() }
-                statement.valueArguments.firstOrNull()?.getArgumentExpression()
-                    .takeIf { name in CONDITION_GUARD_CALLS }
-                    .checkedTypes(aliases, conditionHolds = true)
-            }
             is KtBinaryExpressionWithTypeRHS -> {
                 val isHardCast = statement.operationReference.getReferencedNameElementType() == KtTokens.AS_KEYWORD
                 sequenceOf(
                     statement.right
                         ?.takeIf { isHardCast && subjects.subject(statement.left) in aliases }
-                        ?.let { bindingContext[BindingContext.TYPE, it] },
+                        ?.let { bindingContext[BindingContext.TYPE, it] }
+                        // A standalone erased cast establishes no Kotlin type fact beyond its JVM check.
+                        ?.takeUnless { type ->
+                            val parameter = type.constructor.declarationDescriptor as? TypeParameterDescriptor
+                            parameter?.isReified == false
+                        },
                 ).filterNotNull()
             }
             else -> {
-                emptySequence()
+                statement?.valueCall()?.getResolvedCall(bindingContext)
+                    ?.takeIf { it.resultingDescriptor.original.fqNameSafe.asString() in CONDITION_GUARD_CALLS }
+                    ?.valueArgumentsByIndex
+                    ?.firstOrNull()
+                    ?.arguments
+                    ?.singleOrNull()
+                    ?.getArgumentExpression()
+                    .checkedTypes(aliases, conditionHolds = true)
             }
         }
 
@@ -302,7 +315,9 @@ private class ReceiverTypeGuards(private val bindingContext: BindingContext) {
         reference: KtElement,
         aliases: Set<DeclarationDescriptor>,
     ): Sequence<KotlinType> {
-        val whenExpression = (parent as? KtWhenExpression)?.takeIf { expression?.isAncestor(reference) == true }
+        val whenExpression = (parent as? KtWhenExpression)?.takeIf {
+            expression?.isAncestor(reference, strict = false) == true
+        }
         val condition = conditions.singleOrNull()
         return when {
             whenExpression == null || condition == null -> {
@@ -313,12 +328,9 @@ private class ReceiverTypeGuards(private val bindingContext: BindingContext) {
                     .checkedTypes(aliases, conditionHolds = true)
             }
             condition is KtWhenConditionIsPattern && !condition.isNegated -> {
-                val subjectDescriptor = whenExpression.subjectVariable
-                    ?.let { bindingContext[BindingContext.VARIABLE, it]?.original }
-                    ?: subjects.subject(whenExpression.subjectExpression)
                 sequenceOf(
                     condition.typeReference
-                        ?.takeIf { subjectDescriptor in aliases }
+                        ?.takeIf { subjects.matchesWhenSubject(whenExpression, aliases) }
                         ?.let { bindingContext[BindingContext.TYPE, it] },
                 ).filterNotNull()
             }
@@ -747,15 +759,17 @@ private fun ClassDescriptor.castSupertypes(
     },
 ): Set<ClassDescriptor> {
     val supertypesOfOriginal = supertypes(original)
-    // Java interfaces never carry Kotlin's mutable collection markers, so downgrade K1's synthetic mutable supertypes.
-    val declared = supertypesOfOriginal.takeUnless {
-        original is JavaClassDescriptor && original.kind == ClassKind.INTERFACE
-    }.orEmpty()
+    val declared = if (original is JavaClassDescriptor && original.kind == ClassKind.INTERFACE) {
+        original.declaredInterfaceSupertypes()
+    } else {
+        supertypesOfOriginal
+    }
     val pending = ArrayDeque(supertypesOfOriginal)
     val visited = mutableSetOf<ClassDescriptor>()
     return buildSet {
         while (pending.isNotEmpty()) {
-            val ancestor = pending.removeFirst().original.readOnlyUnlessIn(declared)
+            val next = pending.removeFirst().original
+            val ancestor = next.takeIf { it in declared } ?: next.readOnlyCollection() ?: next
             // Both descriptors can contribute ancestry even when they match the same runtime class.
             if (!visited.add(ancestor)) continue
             val equivalent = ancestor.runtimeEquivalent()
@@ -768,16 +782,28 @@ private fun ClassDescriptor.castSupertypes(
     }
 }
 
+// Java edges to mapped mutable built-ins are synthetic. A Java interface can inherit a marker through a Kotlin edge.
+@Suppress("AvoidMutableCollections")
+private fun ClassDescriptor.declaredInterfaceSupertypes(): Set<ClassDescriptor> {
+    val pending = ArrayDeque(listOf(original))
+    return buildSet {
+        while (pending.isNotEmpty()) {
+            val parent = pending.removeFirst()
+            if (!add(parent)) continue
+            parent.typeConstructor.supertypes.asSequence()
+                .mapNotNull { (it.constructor.declarationDescriptor as? ClassDescriptor)?.original }
+                .filter { parent !is JavaClassDescriptor || it.readOnlyCollection() == null }
+                .forEach(pending::addLast)
+        }
+    }
+}
+
 // The JDK class that a Kotlin builtin compiles to, such as `java.lang.Integer` for `Int`.
 private fun ClassDescriptor.jvmClass(): ClassDescriptor? =
     JavaToKotlinClassMap.mapKotlinToJava(fqNameUnsafe)?.let(module::findClassAcrossModuleDependencies)?.original
 
-// A mutable collection type that a class does not inherit itself is the read-only type in its runtime ancestry.
-private fun ClassDescriptor.readOnlyUnlessIn(declared: Set<ClassDescriptor>): ClassDescriptor =
-    takeIf { it in declared } ?: readOnlyCollection() ?: this
-
 // The read-only builtin of a mutable collection type, such as `List` for `MutableList`.
-private fun ClassDescriptor.readOnlyCollection(): ClassDescriptor? =
+internal fun ClassDescriptor.readOnlyCollection(): ClassDescriptor? =
     JavaToKotlinClassMap.mutableToReadOnly(fqNameUnsafe)?.let { builtIns.getBuiltInClassByFqName(it).original }
 
 private fun KotlinType.isMutableCollectionType(): Boolean =
