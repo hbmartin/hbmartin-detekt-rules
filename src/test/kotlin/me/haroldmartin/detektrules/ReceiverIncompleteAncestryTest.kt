@@ -90,6 +90,86 @@ internal class ReceiverIncompleteAncestryTest(private val env: KotlinCoreEnviron
             expectedDormant
     }
 
+    @Test
+    fun `uses incomplete ancestry for array component casts`() {
+        val declarations = """
+            interface Target
+            class Child : LibWidget()
+            class Plain
+        """.trimIndent()
+        val expectedDormant = mapOf(
+            ("arrayOf(Child())" to "Array<Target>") to false,
+            ("arrayOf(arrayOf(Child()))" to "Array<Array<Target>>") to false,
+            ("arrayOf(Plain())" to "Array<Target>") to true,
+            ("arrayOf(arrayOf(Plain()))" to "Array<Array<Target>>") to true,
+        )
+        expectedDormant.mapValues { (cast, _) ->
+            val (source, target) = cast
+            isCastDormant(source, declarations, target)
+        } shouldBe expectedDormant
+    }
+
+    @Test
+    fun `keeps reified success bounds even if the receiver is unknown`() {
+        val fallback = "object { override fun toString(): String { report(); return \"\" } }"
+        val bodies = mapOf(
+            "cast to unrelated type" to """
+                val narrowed = missingValue() as? T ?: return
+                (narrowed as? Other)?.let { report() }
+            """.trimIndent(),
+            "cast back to the bound" to """
+                val narrowed = missingValue() as? T ?: return
+                (narrowed as? Leaf)?.let { report() }
+            """.trimIndent(),
+            "failure of the reified cast" to """
+                val shown: Any = (missingValue() as? T) ?: $fallback
+                shown.toString()
+            """.trimIndent(),
+        )
+        bodies.mapValues { (_, body) ->
+            isReportDormant(
+                """
+                class Leaf
+                interface Other
+                fun origin() {}
+                fun report() {}
+                inline fun <reified T : Leaf> probe() {
+                    origin()
+                    $body
+                }
+                fun host() = probe<Leaf>()
+                """.trimIndent(),
+            )
+        } shouldBe mapOf(
+            "cast to unrelated type" to true,
+            "cast back to the bound" to false,
+            "failure of the reified cast" to false,
+        )
+    }
+
+    @Test
+    fun `keeps the failure path for casts of expect sealed classes`() {
+        val expectedDormant = mapOf("expect sealed class Platform()" to false, "sealed class Platform()" to true)
+        expectedDormant.mapValues { (declaration, _) ->
+            isReportDormant(
+                """
+                $declaration
+                interface Target
+                class Good : Platform(), Target
+                fun origin() {}
+                fun report() {}
+                fun probe(value: Platform) {
+                    origin()
+                    val shown: Any = (value as? Target) ?: object {
+                        override fun toString(): String { report(); return "" }
+                    }
+                    shown.toString()
+                }
+                """.trimIndent(),
+            )
+        } shouldBe expectedDormant
+    }
+
     private fun isCastDormant(source: String, declarations: String, target: String = "Target"): Boolean =
         isReportDormant(
             """

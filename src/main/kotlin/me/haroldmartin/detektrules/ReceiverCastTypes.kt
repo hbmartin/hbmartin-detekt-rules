@@ -418,35 +418,10 @@ private object ReceiverRuntimeTypes {
             expectedClass.jvmEquivalent() in actualClass.componentAncestry()
     }
 
-    fun arrayComponentsDisjoint(sources: List<KotlinType>, target: KotlinType?): Boolean =
-        target != null && sources.any { arrayComponentsDisjoint(it, target) }
-
-    private fun arrayComponentsDisjoint(source: KotlinType, target: KotlinType): Boolean {
-        val actual = source.takeIf(KotlinBuiltIns::isArray)?.arrayComponent()
-        val expected = target.takeIf(KotlinBuiltIns::isArray)?.arrayComponent()
-        if (actual == null || expected == null) return false
-        return if (KotlinBuiltIns.isArray(actual) && KotlinBuiltIns.isArray(expected)) {
-            arrayComponentsDisjoint(actual, expected)
-        } else {
-            disjointComponentClasses(actual, expected)
-        }
-    }
-
-    private fun disjointComponentClasses(actual: KotlinType, expected: KotlinType): Boolean {
-        val left = actual.runtimeClass()
-        val right = expected.runtimeClass()
-        if (left == null || right == null) return false
-        val areRelated = left.jvmEquivalent() in right.componentAncestry() ||
-            right.jvmEquivalent() in left.componentAncestry()
-        val areBothClasses = left.kind != ClassKind.INTERFACE && right.kind != ClassKind.INTERFACE
-        val isEitherFinal = left.modality == Modality.FINAL || right.modality == Modality.FINAL
-        return !areRelated && (isEitherFinal || areBothClasses)
-    }
-
-    private fun KotlinType.runtimeClass(): ClassDescriptor? =
+    fun KotlinType.runtimeClass(): ClassDescriptor? =
         (constructor.declarationDescriptor as? ClassDescriptor)?.takeUnless(ErrorUtils::isError)
 
-    private fun KotlinType.arrayComponent(): KotlinType? = arguments.singleOrNull()
+    fun KotlinType.arrayComponent(): KotlinType? = arguments.singleOrNull()
         ?.takeUnless { it.isStarProjection || it.projectionKind == Variance.IN_VARIANCE }
         ?.type
 }
@@ -493,11 +468,37 @@ internal class ReceiverCasts(
         val passthrough = NO_RECEIVER_VALUE.copy(
             nullPaths = operands.nullPaths.takeIf { isNullPreserved }.orEmpty(),
         )
+        val isArrayMismatch = operands.candidates.isNotEmpty() &&
+            target.type?.let { targetType -> sources.any { arrayComponentsDisjoint(it, targetType) } } == true
         val outcomes = operands.candidates.map { operand ->
-            castCandidate(operand = operand, target = target, sources = sources, isStaticMatch = isStaticMatch)
+            castCandidate(
+                operand = operand,
+                target = target,
+                isArrayMismatch = isArrayMismatch,
+                isStaticMatch = isStaticMatch,
+            )
         }
         val unknownOutcomes = operands.unknownPaths.map { castUnknown(it, target, isStaticMatch) }
         return (outcomes + unknownOutcomes + passthrough).mergeReceivers()
+    }
+
+    private fun arrayComponentsDisjoint(source: KotlinType, target: KotlinType): Boolean = ReceiverRuntimeTypes.run {
+        val actual = source.takeIf(KotlinBuiltIns::isArray)?.arrayComponent()
+        val expected = target.takeIf(KotlinBuiltIns::isArray)?.arrayComponent()
+        when {
+            actual == null || expected == null -> {
+                false
+            }
+            KotlinBuiltIns.isArray(actual) && KotlinBuiltIns.isArray(expected) -> {
+                arrayComponentsDisjoint(actual, expected)
+            }
+            else -> {
+                val actualClass = actual.runtimeClass()
+                val expectedClass = expected.runtimeClass()
+                actualClass != null && expectedClass != null &&
+                    actualClass.isDisjointFrom(expectedClass, ReceiverTypeCheck.JVM)
+            }
+        }
     }
 
     // Binding an extension argument does not test a mutable collection's marker. A Kotlin type check that reached the
@@ -574,7 +575,9 @@ internal class ReceiverCasts(
         }
         val isGuaranteed = hasMatchingBounds || isStaticMatch
         val isFailurePossible = isImpossible || !isGuaranteed
-        val success = if (target.isNominal && (path.bounds.isNotEmpty() || target.check == ReceiverTypeCheck.JVM)) {
+        val hasBoundEvidence = target.isReified ||
+            target.isNominal && (path.bounds.isNotEmpty() || target.check == ReceiverTypeCheck.JVM)
+        val success = if (hasBoundEvidence) {
             path.copy(bounds = path.bounds.withBounds(target.passedBounds))
         } else {
             path
@@ -588,7 +591,7 @@ internal class ReceiverCasts(
     private fun castCandidate(
         operand: ReceiverCandidate,
         target: CastTarget,
-        sources: List<KotlinType>,
+        isArrayMismatch: Boolean,
         isStaticMatch: Boolean,
     ): ReceiverResolution {
         val isNominalMatch = target.bounds.all { operand.runtimeBounds.establishes(it, target.check) }
@@ -599,7 +602,7 @@ internal class ReceiverCasts(
             isUnresolved = target.isUnresolved,
             check = target.check,
         )
-        if (isNominalMismatch || ReceiverRuntimeTypes.arrayComponentsDisjoint(sources, target.type)) {
+        if (isNominalMismatch || isArrayMismatch) {
             return NO_RECEIVER_VALUE.copy(nullPaths = failure)
         }
         val isGuaranteed = castIsGuaranteed(
@@ -703,10 +706,11 @@ internal class ReceiverCasts(
         return if (additional.isEmpty()) this else this + additional
     }
 
+    // A platform can add subclasses to a common expect sealed class.
     private fun ClassDescriptor.sealedReceiversMatch(
         bounds: List<ClassDescriptor>,
         check: ReceiverTypeCheck,
-    ): Boolean = modality == Modality.SEALED && sealedSubclasses.isNotEmpty() &&
+    ): Boolean = modality == Modality.SEALED && !isExpect && sealedSubclasses.isNotEmpty() &&
         sealedSubclasses.all { subtype ->
             meetsBounds(subtype, bounds, check) || subtype.sealedReceiversMatch(bounds, check)
         }
