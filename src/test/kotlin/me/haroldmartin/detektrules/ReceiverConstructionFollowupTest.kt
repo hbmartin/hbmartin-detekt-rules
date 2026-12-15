@@ -3279,6 +3279,18 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `does not run a callback through a cast to a known subclass of an expect allocation`() {
+        reachability(
+            dormant = mapOf("known subclass" to "(Platform() as? Child)?.let { $REFLECTIVE_CALL }\ntrue"),
+            active = mapOf("possible interface" to "(Platform() as? Target)?.let { $REFLECTIVE_CALL }\ntrue"),
+            fixture = Fixture(
+                topLevel = "expect open class Platform()\nopen class Child : Platform()\ninterface Target",
+                compiles = false,
+            ),
+        )
+    }
+
+    @Test
     fun `keeps cast-backs reachable after casting an unresolved value`() {
         fun chain(target: String): String = """
             class LocalSub : Base()

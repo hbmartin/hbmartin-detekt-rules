@@ -93,7 +93,7 @@ internal data class ReceiverCandidate(
     val prerequisites: List<ReachabilityFact> = emptyList(),
     // A cast can use a dispatch type that is wider or more specific than the types its runtime check established.
     val runtimeBounds: Set<ClassDescriptor> = setOf(instance.type),
-    val isExact: Boolean = false,
+    val isDirectAllocation: Boolean = false,
 ) {
     val type: ClassDescriptor get() = instance.type
 
@@ -419,7 +419,7 @@ internal class ReceiverDispatch(
             }
             is KtObjectLiteralExpression -> {
                 val owner = origin.objectDeclaration.reachabilityDescriptor(context) as? ClassDescriptor
-                val candidate = owner?.let { ReceiverCandidate(instance(it, origin), isExact = true) }
+                val candidate = owner?.let { ReceiverCandidate(instance(it, origin), isDirectAllocation = true) }
                 ReceiverResolution(listOfNotNull(candidate))
             }
             else -> {
@@ -454,8 +454,7 @@ internal class ReceiverDispatch(
             target is ClassConstructorDescriptor -> {
                 val allocation = (selector as? KtCallExpression)?.callValue() ?: origin
                 val instance = instance(target.constructedClass.original, allocation)
-                // The actual of an expect class can have more supertypes, or be a typealias to another class.
-                val candidate = ReceiverCandidate(instance, isExact = !target.constructedClass.isExpect)
+                val candidate = ReceiverCandidate(instance, isDirectAllocation = true)
                 ReceiverResolution(listOf(candidate))
             }
             target is FunctionDescriptor || target is PropertyDescriptor -> {
