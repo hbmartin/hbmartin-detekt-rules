@@ -403,7 +403,8 @@ internal class ReceiverDispatch(
         receiversByExpression[expression]?.let { return it }
         val origin = KtPsiUtil.safeDeparenthesize(expression.stableOrigin(context))
         val type = castTypes.valueType(expression, origin)
-        val bounds = type.receiverBounds()
+        // Find candidates by their JVM types, then apply any collection marker checks.
+        val bounds = type.receiverBounds().map { it.readOnlyCollection() ?: it }.distinct()
         // Calls can consult the receiver of another call while resolving its result.
         receiversByExpression[expression] = ReceiverResolution(staticReceivers(bounds)).withPossibleNull(type)
         val resolution = when (origin) {

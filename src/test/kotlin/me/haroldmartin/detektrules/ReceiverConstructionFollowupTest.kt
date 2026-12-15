@@ -10,6 +10,8 @@ import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.jetbrains.kotlin.config.languageVersionSettings
 import org.jetbrains.kotlin.descriptors.ClassDescriptor
+import org.jetbrains.kotlin.diagnostics.Severity
+import org.jetbrains.kotlin.diagnostics.rendering.DefaultErrorMessages
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassLiteralExpression
@@ -17,10 +19,14 @@ import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.resolve.BindingContext
+import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
+import org.jetbrains.kotlin.resolve.descriptorUtil.getAllSuperClassifiers
+import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Test
 import java.time.Duration
@@ -2997,45 +3003,208 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
-    fun `keeps reified type parameter checks sound on implicit receivers and marker casts`() {
-        val snippets = mapOf(
-            "reified dispatch receiver check" to """
+    fun `keeps fallbacks after standalone casts to erased type parameters`() {
+        fun predicate(bounds: String, argument: String, source: String, target: String): String = """
+            @Suppress("UNCHECKED_CAST")
+            fun <T> forward() where $bounds {
+                val value: Any = $source()
+                value as T
+                val shown: Any = (value as? $target) ?: object {
+                    override fun toString(): String { $REFLECTIVE_CALL; return "" }
+                }
+                shown.toString()
+            }
+            forward<$argument>()
+            true
+        """.trimIndent()
+        reachability(
+            dormant = emptyMap(),
+            active = mapOf(
+                "second nominal bound" to predicate("T : Base, T : Extra", "Good", "base", "Extra"),
+                "mutable marker on an erased bound" to
+                    predicate("T : MutableList<*>", "MutableList<*>", "readOnly", "MutableList<*>"),
+            ),
+            fixture = Fixture(
+                topLevel = """
+                    open class Base
+                    interface Extra
+                    class Good : Base(), Extra
+                    fun base(): Any = Base()
+                    fun readOnly(): Any = emptyList<Int>()
+                """.trimIndent(),
+            ),
+        )
+    }
+
+    @Test
+    fun `identity smart casts on alias initializers do not prove collection markers`() {
+        val code = constructionCode(
+            """
+            class Local { init { publish() } }
+            Local::class.constructors.count { handle ->
+                class Items : List<Int> by emptyList()
+                val items: Any = Items()
+                val unchecked = erased<MutableList<Int>>(items)
+                if (items === unchecked) {
+                    val alias: MutableList<Int> = items
+                    val shown: Any = (alias as? MutableList<Int>) ?: object {
+                        override fun toString(): String { $REFLECTIVE_CALL; return "" }
+                    }
+                    shown.toString()
+                }
+                true
+            }
+            """.trimIndent(),
+            members = "",
+            topLevel = """
+                @Suppress("UNCHECKED_CAST")
+                fun <T : MutableList<Int>> erased(value: Any): T = value as T
+            """.trimIndent(),
+        )
+        // Analyze this as regular Kotlin source. The generic reflection fixture fails in the script compiler backend.
+        checkedContext(compileContentForTest(code))
+        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
+        val findings = rule.lintWithContext(env, code)
+        findings.mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
+            listOf("beforePublication", "ranBeforeClear")
+    }
+
+    @Test
+    fun `retains real Kotlin collection markers inherited through Java interfaces`() {
+        val expectedDormant = mapOf(
+            "JavaMutableListFixture" to true,
+            "TransitiveJavaMutableListFixture" to true,
+            "java.util.List<*>" to false,
+            "java.util.SortedSet<*>" to false,
+        )
+        expectedDormant.mapValues { (type, _) ->
+            isReportDormant(
+                """
+                import me.haroldmartin.detektrules.fixtures.JavaMutableListFixture
+                import me.haroldmartin.detektrules.fixtures.TransitiveJavaMutableListFixture
                 fun origin() {}
                 fun report() {}
-                class Items : List<Int> by emptyList() {
-                    fun publish() { report() }
-                    inline fun <reified T : MutableCollection<*>> forward() {
-                        origin()
-                        if (this is T) publish()
+                fun host(value: $type) {
+                    origin()
+                    val shown: Any = (value as? MutableCollection<*>) ?: object {
+                        override fun toString(): String { report(); return "" }
+                    }
+                    shown.toString()
+                }
+                """.trimIndent(),
+            )
+        } shouldBe expectedDormant
+    }
+
+    @Test
+    fun `matches qualified guards and stable when subject aliases`() {
+        val fallback = """
+            val shown: Any = (value as? MutableList<*>) ?: object {
+                override fun toString(): String { $REFLECTIVE_CALL; return "" }
+            }
+            shown.toString()
+        """.trimIndent()
+        fun guard(statement: String): String = "val value = supplied()\n$statement\n$fallback\ntrue"
+        fun whenGuard(binding: String, reassign: String = ""): String = """
+            $binding
+            when (val current = value) {
+                is MutableList<*> -> {
+                    $reassign
+                    $fallback
+                }
+                else -> Unit
+            }
+            true
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "qualified require" to guard("kotlin.require(value is MutableList<*>)"),
+                "reordered check" to guard("check(lazyMessage = { \"expected list\" }, value = value is MutableList<*>)"),
+                "concrete hard cast" to guard("value as MutableList<*>"),
+                "stable when source" to whenGuard("val value = supplied()"),
+                "checked snapshot" to whenGuard("var value: Any = mutableListOf<Int>()", "value = supplied()")
+                    .replace("value as?", "current as?"),
+            ),
+            active = mapOf(
+                "shadowed require" to guard("fun require(value: Boolean) {}\nrequire(value is MutableList<*>)"),
+                "reassigned when source" to
+                    whenGuard("var value: Any = mutableListOf<Int>()", "value = supplied()"),
+            ),
+            fixture = Fixture(topLevel = "fun supplied(): Any = emptyList<Int>()"),
+        )
+    }
+
+    @Test
+    fun `reified implicit receiver checks preserve read only candidates`() {
+        val expectedCandidates = mapOf("T" to 1, "MutableCollection<*>" to 0)
+        expectedCandidates.mapValues { (checkedType, _) ->
+            val file = compileContentForTest(
+                """
+                interface Publisher { fun publish() }
+                inline fun <reified T : MutableCollection<*>> probe() {
+                    val items: Publisher = object : List<Int> by emptyList(), Publisher {
+                        override fun publish() {}
+                    }
+                    items.run {
+                        if (this is $checkedType) { publish() }
                     }
                 }
-                fun host() = Items().forward<java.util.List<*>>()
-            """.trimIndent(),
-            "reified type parameter before MutableList cast" to """
+                fun host() = probe<java.util.List<*>>()
+                """.trimIndent(),
+            )
+            val context = checkedContext(file)
+            val publish = file.collectDescendantsOfType<KtCallExpression>()
+                .single { it.calleeExpression?.text == "publish" }
+            val call = requireNotNull(publish.getResolvedCall(context))
+            val receiver = requireNotNull(call.dispatchReceiver as? ImplicitReceiver)
+            val owner = file.collectDescendantsOfType<KtObjectDeclaration>().single()
+            val ownerType = requireNotNull(context[BindingContext.DECLARATION_TO_DESCRIPTOR, owner] as? ClassDescriptor)
+            val types = ReceiverCastTypes(context)
+            val casts = ReceiverCasts(context, types, { it == ownerType }, { _, _ -> emptyList() }) { descriptor ->
+                descriptor.getAllSuperClassifiers().filterIsInstance<ClassDescriptor>().map { it.original }.toSet()
+            }
+            val candidates = ReceiverResolution(listOf(ReceiverCandidate(ownerType)))
+            casts.afterTypeChecks(candidates, types.implicitChecks(publish, call, receiver)).candidates.size
+        } shouldBe expectedCandidates
+    }
+
+    @Test
+    fun `reified guards do not prove mutable collection markers`() {
+        val expectedDormant = mapOf("T" to false, "MutableCollection<*>" to true)
+        expectedDormant.mapValues { (checkedType, _) ->
+            isReportDormant(
+                """
                 fun origin() {}
                 fun report() {}
                 fun supplied(): Any = emptyList<Int>()
-                inline fun <reified T : MutableList<*>> probe() {
+                inline fun <reified T : MutableCollection<*>> probe() {
                     origin()
                     val value = supplied()
-                    if (value is T) {
-                        val shown: Any = (value as? MutableList<*>) ?: object {
+                    if (value is $checkedType) {
+                        val shown: Any = (value as? MutableCollection<*>) ?: object {
                             override fun toString(): String { report(); return "" }
                         }
                         shown.toString()
                     }
                 }
                 fun host() = probe<java.util.List<*>>()
-            """.trimIndent(),
-        )
-        snippets.mapValues { (_, code) ->
-            val file = compileContentForTest(code)
-            val context = env.getContextForPaths(listOf(file))
-            val calls = file.collectDescendantsOfType<KtCallExpression>()
-            val origin = calls.single { it.calleeExpression?.text == "origin" }
-            val report = calls.single { it.calleeExpression?.text == "report" }
-            ReceiverValueUses(context).isInDormantCode(report, origin)
-        } shouldBe snippets.mapValues { false }
+                """.trimIndent(),
+            )
+        } shouldBe expectedDormant
+    }
+
+    private fun isReportDormant(code: String): Boolean {
+        val file = compileContentForTest(code)
+        val context = checkedContext(file)
+        val calls = file.collectDescendantsOfType<KtCallExpression>()
+        val origin = calls.single { it.calleeExpression?.text == "origin" }
+        val report = calls.single { it.calleeExpression?.text == "report" }
+        return ReceiverValueUses(context).isInDormantCode(report, origin)
+    }
+
+    private fun checkedContext(file: KtFile): BindingContext = env.getContextForPaths(listOf(file)).also { context ->
+        val errors = context.diagnostics.all().filter { it.severity == Severity.ERROR }
+        errors.map(DefaultErrorMessages::render) shouldBe emptyList()
     }
 
     @Test
