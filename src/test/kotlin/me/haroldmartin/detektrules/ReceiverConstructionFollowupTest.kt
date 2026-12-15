@@ -3097,6 +3097,59 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `external values keep their success path through casts to unrelated external types`() {
+        val expectedDormant = mapOf(
+            "MutableList<Int>" to "MutableCollection<Int>" to false,
+            "List<Int>" to "MutableCollection<Int>" to false,
+            "Base" to "Extra" to false,
+            "MutableList<Int>" to "Marker" to true,
+        )
+        expectedDormant.mapValues { (cast, _) ->
+            val (type, target) = cast
+            isReportDormant(
+                """
+                fun origin() {}
+                fun report() {}
+                open class Base
+                interface Extra
+                fun host(value: $type) {
+                    abstract class Marker
+                    class Registry : Marker(), MutableList<Int> by mutableListOf()
+                    class Good : Base(), Extra
+                    origin()
+                    (value as? $target)?.let { report() }
+                }
+                """.trimIndent(),
+            )
+        } shouldBe expectedDormant
+    }
+
+    @Test
+    fun `erased values typed as mutable lists can still be read only local instances`() {
+        val expectedDormant = mapOf("erased(Items())" to false, "Mutable()" to true)
+        expectedDormant.mapValues { (source, _) ->
+            isReportDormant(
+                """
+                fun origin() {}
+                fun report() {}
+                @Suppress("UNCHECKED_CAST")
+                fun <T> erased(value: Any): T = value as T
+                fun host() {
+                    class Items : List<Int> by emptyList()
+                    class Mutable : MutableList<Int> by mutableListOf()
+                    origin()
+                    val value: MutableList<Int> = $source
+                    val shown: Any = (value as? MutableList<Int>) ?: object {
+                        override fun toString(): String { report(); return "" }
+                    }
+                    shown.toString()
+                }
+                """.trimIndent(),
+            )
+        } shouldBe expectedDormant
+    }
+
+    @Test
     fun `matches qualified guards and stable when subject aliases`() {
         val fallback = """
             val shown: Any = (value as? MutableList<*>) ?: object {

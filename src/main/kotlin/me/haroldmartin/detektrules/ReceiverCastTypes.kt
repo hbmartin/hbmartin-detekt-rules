@@ -631,6 +631,8 @@ internal class ReceiverCasts(
         )
     }
 
+    // A local candidate is an exact instance, so it passes only if it has the operand's class. An external target type
+    // also stands for any external class that has both types, such as a `List` that is also a `MutableCollection`.
     private fun narrowedCastReceivers(
         operand: ReceiverCandidate,
         source: ClassDescriptor,
@@ -640,7 +642,11 @@ internal class ReceiverCasts(
     ): List<ReceiverCandidate> {
         val sourceClass = target.check.key(source)
         val narrowed = exposedReceivers(target.bounds, target.check)
-            .filter { sourceClass in it.type.runtimeSupertypes(target.check) }
+            .filter { candidate ->
+                val type = candidate.type
+                sourceClass in type.runtimeSupertypes(target.check) ||
+                    !isLocalClass(type) && !cannotMeetBounds(type, listOf(source), check = target.check)
+            }
             .map { it.copy(prerequisites = (it.prerequisites + operand.prerequisites).distinct()) }
         return if (hasIncompleteType || isGuaranteed && narrowed.isEmpty()) {
             (narrowed + operand).distinct()
