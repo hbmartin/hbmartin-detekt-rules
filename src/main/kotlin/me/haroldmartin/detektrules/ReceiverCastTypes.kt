@@ -55,6 +55,7 @@ import org.jetbrains.kotlin.resolve.descriptorUtil.getAllSuperClassifiers
 import org.jetbrains.kotlin.resolve.descriptorUtil.getSuperClassNotAny
 import org.jetbrains.kotlin.resolve.descriptorUtil.module
 import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
+import org.jetbrains.kotlin.serialization.deserialization.descriptors.DeserializedClassDescriptor
 import org.jetbrains.kotlin.types.IntersectionTypeConstructor
 import org.jetbrains.kotlin.types.KotlinType
 import org.jetbrains.kotlin.types.TypeUtils
@@ -419,7 +420,7 @@ private object ReceiverRuntimeTypes {
     }
 
     fun KotlinType.runtimeClass(): ClassDescriptor? =
-        (constructor.declarationDescriptor as? ClassDescriptor)?.takeUnless(ErrorUtils::isError)
+        (constructor.declarationDescriptor as? ClassDescriptor)?.run { original.takeUnless(ErrorUtils::isError) }
 
     fun KotlinType.arrayComponent(): KotlinType? = arguments.singleOrNull()
         ?.takeUnless { it.isStarProjection || it.projectionKind == Variance.IN_VARIANCE }
@@ -468,7 +469,7 @@ internal class ReceiverCasts(
         val passthrough = NO_RECEIVER_VALUE.copy(
             nullPaths = operands.nullPaths.takeIf { isNullPreserved }.orEmpty(),
         )
-        val isArrayMismatch = operands.candidates.isNotEmpty() &&
+        val isArrayMismatch = (operands.candidates.isNotEmpty() || operands.unknownPaths.isNotEmpty()) &&
             target.type?.let { targetType -> sources.any { arrayComponentsDisjoint(it, targetType) } } == true
         val outcomes = operands.candidates.map { operand ->
             castCandidate(
@@ -478,7 +479,14 @@ internal class ReceiverCasts(
                 isStaticMatch = isStaticMatch,
             )
         }
-        val unknownOutcomes = operands.unknownPaths.map { castUnknown(it, target, isStaticMatch) }
+        val unknownOutcomes = operands.unknownPaths.map { path ->
+            castUnknown(
+                path = path,
+                target = target,
+                isArrayMismatch = isArrayMismatch,
+                isStaticMatch = isStaticMatch,
+            )
+        }
         return (outcomes + unknownOutcomes + passthrough).mergeReceivers()
     }
 
@@ -535,7 +543,7 @@ internal class ReceiverCasts(
             bounds = targets,
             isUnresolved = targets.isEmpty() || targets.size != allBounds.size || type?.isError == true,
             isSafe = isSafe,
-            check = if (parameter == null) ReceiverTypeCheck.KOTLIN else ReceiverTypeCheck.JVM,
+            check = if (declared == null) ReceiverTypeCheck.KOTLIN else ReceiverTypeCheck.JVM,
             isReified = declared?.isReified == true,
         )
     }
@@ -552,10 +560,10 @@ internal class ReceiverCasts(
         val isCollectionMarkerCheck: Boolean get() = check == ReceiverTypeCheck.KOTLIN &&
             type?.isMutableCollectionType() == true
 
-        // A passing check proves every resolved bound. A reified type argument can be a Java collection interface,
-        // which carries no mutable collection marker, so its check proves only the JVM class of each bound.
+        // A passing check proves every resolved bound. An erased or reified type parameter check proves only the JVM
+        // class of each bound, because a reified type argument can be a Java collection interface with no marker.
         val passedBounds: List<ClassDescriptor>
-            get() = if (check == ReceiverTypeCheck.JVM || isReified) {
+            get() = if (check == ReceiverTypeCheck.JVM) {
                 bounds.map(ClassDescriptor::jvmEquivalent)
             } else {
                 bounds
@@ -565,16 +573,19 @@ internal class ReceiverCasts(
     private fun castUnknown(
         path: UnknownReceiverPath,
         target: CastTarget,
+        isArrayMismatch: Boolean,
         isStaticMatch: Boolean,
     ): ReceiverResolution {
-        val isImpossible = !target.isUnresolved && path.bounds.any {
+        val isNominalMismatch = !target.isUnresolved && path.bounds.any {
             cannotMeetBounds(it, target.bounds, check = target.check)
         }
+        val isImpossible = isArrayMismatch || isNominalMismatch
         val hasMatchingBounds = target.isNominal && target.bounds.all { bound ->
             path.bounds.establishes(bound, target.check)
         }
         val isGuaranteed = hasMatchingBounds || isStaticMatch
         val isFailurePossible = isImpossible || !isGuaranteed
+        // Reified targets are non-nominal because T may narrow further, yet a passing cast proves T's JVM bounds.
         val hasBoundEvidence = target.isReified ||
             target.isNominal && (path.bounds.isNotEmpty() || target.check == ReceiverTypeCheck.JVM)
         val success = if (hasBoundEvidence) {
@@ -612,7 +623,7 @@ internal class ReceiverCasts(
             isNominalMatch = isNominalMatch,
         )
         val successBounds = operand.runtimeBounds.withBounds(target.passedBounds)
-        val possible = if (isNominalMatch || operand.hasExactType()) {
+        val possible = if (isNominalMatch || operand.isDirectAllocation || operand.hasExactType()) {
             listOf(operand.copy(runtimeBounds = successBounds))
         } else {
             narrowedCastReceivers(
@@ -642,12 +653,16 @@ internal class ReceiverCasts(
         val narrowed = exposedReceivers(target.bounds, target.check)
             .filter { candidate ->
                 !candidate.hasExactType() ||
-                    meetsBounds(candidate.type, operand.runtimeBounds, ReceiverTypeCheck.KOTLIN)
+                    !cannotMeetBounds(candidate, operand.runtimeBounds.toList(), check = ReceiverTypeCheck.KOTLIN)
             }
             .map { candidate ->
                 candidate.copy(
                     prerequisites = (candidate.prerequisites + operand.prerequisites).distinct(),
-                    runtimeBounds = if (candidate.hasExactType()) candidate.runtimeBounds else successBounds,
+                    runtimeBounds = if (candidate.hasExactType()) {
+                        candidate.runtimeBounds.withBounds(successBounds.toList())
+                    } else {
+                        successBounds
+                    },
                 )
             }
         val hasIncompleteType = target.isUnresolved ||
@@ -693,8 +708,11 @@ internal class ReceiverCasts(
         }
     }
 
-    fun meetsBounds(source: ClassDescriptor, bounds: Collection<ClassDescriptor>, check: ReceiverTypeCheck): Boolean =
-        source.runtimeSupertypes(check).containsAll(bounds.map(check::key))
+    private fun meetsBounds(
+        source: ClassDescriptor,
+        bounds: Collection<ClassDescriptor>,
+        check: ReceiverTypeCheck,
+    ): Boolean = source.runtimeSupertypes(check).containsAll(bounds.map(check::key))
 
     private fun Set<ClassDescriptor>.establishes(bound: ClassDescriptor, check: ReceiverTypeCheck): Boolean {
         val expected = check.key(bound)
@@ -706,14 +724,20 @@ internal class ReceiverCasts(
         return if (additional.isEmpty()) this else this + additional
     }
 
-    // A platform can add subclasses to a common expect sealed class.
+    // A platform can add subclasses to a common expect sealed class, and a binary sealed class can miss subclasses.
     private fun ClassDescriptor.sealedReceiversMatch(
         bounds: List<ClassDescriptor>,
         check: ReceiverTypeCheck,
-    ): Boolean = modality == Modality.SEALED && !isExpect && sealedSubclasses.isNotEmpty() &&
+    ): Boolean = modality == Modality.SEALED && !isExpect && hasAllSealedSubclasses() &&
         sealedSubclasses.all { subtype ->
             meetsBounds(subtype, bounds, check) || subtype.sealedReceiversMatch(bounds, check)
         }
+
+    private fun ClassDescriptor.hasAllSealedSubclasses(): Boolean {
+        val deserialized = original as? DeserializedClassDescriptor
+        return sealedSubclasses.isNotEmpty() &&
+            (deserialized == null || sealedSubclasses.size == deserialized.classProto.sealedSubclassFqNameCount)
+    }
 
     private fun ReceiverCandidate.hasExactType(): Boolean =
         (isDirectAllocation || isLocalClass(type)) && type.hasKnownRuntimeIdentity()
@@ -730,18 +754,17 @@ internal class ReceiverCasts(
         }
         val unchecked = targets.filterNot { candidate.runtimeBounds.establishes(it, check) }
         // A constructor cannot allocate a known proper subclass, even when its own actual class is a typealias.
+        val isExactMismatch = isExact && cannotMeetBounds(
+            source = candidate.type,
+            targets = unchecked,
+            isExact = true,
+            isUnresolved = isUnresolved,
+            check = check,
+        )
+        val extraBounds = if (isExact) candidate.runtimeBounds - candidate.type else candidate.runtimeBounds
         return unchecked.any { it.isKnownProperSubclassOf(candidate.type, check) } ||
-            if (isExact) {
-                cannotMeetBounds(
-                    source = candidate.type,
-                    targets = unchecked,
-                    isExact = true,
-                    isUnresolved = isUnresolved,
-                    check = check,
-                )
-            } else {
-                candidate.runtimeBounds.any { cannotMeetBounds(it, unchecked, check = check) }
-            }
+            isExactMismatch ||
+            extraBounds.any { cannotMeetBounds(it, unchecked, check = check) }
     }
 
     fun cannotMeetBounds(
@@ -759,7 +782,8 @@ internal class ReceiverCasts(
                     false
                 }
                 isExact && target.hasKnownRuntimeIdentity() -> {
-                    target.modality == Modality.FINAL || !isUnresolved && !source.hasIncompleteAncestry()
+                    val isCompleteExact = !isUnresolved && !source.hasIncompleteAncestry()
+                    target.modality == Modality.FINAL || isCompleteExact || source.isDisjointFrom(target, check)
                 }
                 else -> {
                     source.isDisjointFrom(target, check)
@@ -788,11 +812,19 @@ internal class ReceiverCasts(
     }
 
     private fun ClassDescriptor.hasKnownRuntimeIdentity(): Boolean =
-        !isExpect && this !is NotFoundClasses.MockClassDescriptor && !ErrorUtils.isError(this)
+        !isExpect && original !is NotFoundClasses.MockClassDescriptor && !ErrorUtils.isError(original)
 
     // An expect class can be an alias, but its actual must still satisfy its declared superclass bounds.
-    private fun ClassDescriptor.knownRuntimeBound(): ClassDescriptor? =
-        generateSequence(this, ClassDescriptor::getSuperClassNotAny).firstOrNull { it.hasKnownRuntimeIdentity() }
+    private tailrec fun ClassDescriptor.knownRuntimeBound(
+        visited: Set<ClassDescriptor> = emptySet(),
+    ): ClassDescriptor? {
+        val current = original
+        return when {
+            current in visited -> null
+            current.hasKnownRuntimeIdentity() -> current
+            else -> current.getSuperClassNotAny()?.knownRuntimeBound(visited + current)
+        }
+    }
 
     // Whether the runtime class can have supertypes that K1 does not show. K1 drops unresolved source supertypes from
     // the descriptor, but leaves their error types in the source list. A Java or binary supertype missing from the
@@ -801,12 +833,11 @@ internal class ReceiverCasts(
     private fun ClassDescriptor.hasIncompleteAncestry(): Boolean = incompleteAncestry.getOrPut(original) {
         classSupertypes(original).any { type ->
             val declaration = DescriptorToSourceUtils.descriptorToDeclaration(type) as? KtClassOrObject
-            type.isExpect ||
-                type is NotFoundClasses.MockClassDescriptor ||
-                type.typeConstructor.supertypes.any(KotlinType::isError) ||
+            val hasErrorSupertype = type.typeConstructor.supertypes.any(KotlinType::isError) ||
                 declaration?.superTypeListEntries.orEmpty().any { entry ->
                     entry.typeReference?.let { context[BindingContext.TYPE, it] }?.isError == true
                 }
+            !type.hasKnownRuntimeIdentity() || hasErrorSupertype
         }
     }
 }
