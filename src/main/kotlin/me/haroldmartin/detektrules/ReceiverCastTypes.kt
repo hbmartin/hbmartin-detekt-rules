@@ -52,6 +52,7 @@ import org.jetbrains.kotlin.resolve.descriptorUtil.classId
 import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
 import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameUnsafe
 import org.jetbrains.kotlin.resolve.descriptorUtil.getAllSuperClassifiers
+import org.jetbrains.kotlin.resolve.descriptorUtil.getSuperClassNotAny
 import org.jetbrains.kotlin.resolve.descriptorUtil.module
 import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
 import org.jetbrains.kotlin.types.IntersectionTypeConstructor
@@ -647,7 +648,7 @@ internal class ReceiverCasts(
                 )
             }
         val hasIncompleteType = target.isUnresolved ||
-            operand.runtimeBounds.any { it.hasIncompleteAncestry(classSupertypes(it)) }
+            operand.runtimeBounds.any { it.hasIncompleteAncestry() }
         return if (hasIncompleteType || isGuaranteed && narrowed.isEmpty()) {
             (narrowed + operand.copy(runtimeBounds = successBounds)).distinct()
         } else {
@@ -710,27 +711,35 @@ internal class ReceiverCasts(
             meetsBounds(subtype, bounds, check) || subtype.sealedReceiversMatch(bounds, check)
         }
 
-    private fun ReceiverCandidate.hasExactType(): Boolean = isExact || isLocalClass(type)
+    private fun ReceiverCandidate.hasExactType(): Boolean =
+        (isDirectAllocation || isLocalClass(type)) && type.hasKnownRuntimeIdentity()
 
     fun cannotMeetBounds(
         candidate: ReceiverCandidate,
         targets: List<ClassDescriptor>,
         isUnresolved: Boolean = false,
         check: ReceiverTypeCheck = ReceiverTypeCheck.KOTLIN,
-    ): Boolean = if (candidate.hasExactType()) {
+    ): Boolean {
+        val isExact = candidate.hasExactType()
+        if (!isExact && !candidate.isDirectAllocation) {
+            return candidate.runtimeBounds.any { cannotMeetBounds(it, targets, check = check) }
+        }
         val unchecked = targets.filterNot { candidate.runtimeBounds.establishes(it, check) }
-        cannotMeetBounds(
-            source = candidate.type,
-            targets = unchecked,
-            isExact = true,
-            isUnresolved = isUnresolved,
-            check = check,
-        )
-    } else {
-        candidate.runtimeBounds.any { cannotMeetBounds(it, targets, check = check) }
+        // A constructor cannot allocate a known proper subclass, even when its own actual class is a typealias.
+        return unchecked.any { it.isKnownProperSubclassOf(candidate.type, check) } ||
+            if (isExact) {
+                cannotMeetBounds(
+                    source = candidate.type,
+                    targets = unchecked,
+                    isExact = true,
+                    isUnresolved = isUnresolved,
+                    check = check,
+                )
+            } else {
+                candidate.runtimeBounds.any { cannotMeetBounds(it, unchecked, check = check) }
+            }
     }
 
-    // An unresolved class says nothing about the runtime class, so it rules out no target.
     fun cannotMeetBounds(
         source: ClassDescriptor,
         targets: List<ClassDescriptor>,
@@ -740,41 +749,62 @@ internal class ReceiverCasts(
     ): Boolean {
         if (ErrorUtils.isError(source)) return false
         val ancestry = source.runtimeSupertypes(check)
-        val isIncomplete = source.hasIncompleteAncestry(classSupertypes(source))
         return targets.any { target ->
-            check.key(target) !in ancestry && if (isExact) {
-                !isIncomplete && !isUnresolved || target.modality == Modality.FINAL
-            } else {
-                !isIncomplete && source.isDisjointFrom(target, check)
+            when {
+                check.key(target) in ancestry -> {
+                    false
+                }
+                isExact && target.hasKnownRuntimeIdentity() -> {
+                    target.modality == Modality.FINAL || !isUnresolved && !source.hasIncompleteAncestry()
+                }
+                else -> {
+                    source.isDisjointFrom(target, check)
+                }
             }
         }
     }
 
+    private fun ClassDescriptor.isKnownProperSubclassOf(source: ClassDescriptor, check: ReceiverTypeCheck): Boolean =
+        kind != ClassKind.INTERFACE && hasKnownRuntimeIdentity() && check.key(this) != check.key(source) &&
+            check.key(source) in runtimeSupertypes(check)
+
     private fun ClassDescriptor.isDisjointFrom(other: ClassDescriptor, check: ReceiverTypeCheck): Boolean {
-        if (check.key(other) in runtimeSupertypes(check) || check.key(this) in other.runtimeSupertypes(check)) {
-            return false
-        }
-        return modality == Modality.FINAL ||
-            !other.hasIncompleteAncestry(classSupertypes(other)) &&
-            (other.modality == Modality.FINAL || kind != ClassKind.INTERFACE && other.kind != ClassKind.INTERFACE)
+        val left = knownRuntimeBound()
+        val right = other.knownRuntimeBound()
+        if (left == null || right == null) return false
+        val areRelated = check.key(right) in left.runtimeSupertypes(check) ||
+            check.key(left) in right.runtimeSupertypes(check)
+        val isLeftComplete = !left.hasIncompleteAncestry()
+        val isRightComplete = !right.hasIncompleteAncestry()
+        val areClasses = left.kind != ClassKind.INTERFACE && right.kind != ClassKind.INTERFACE
+        val isDisjoint = isLeftComplete && left.modality == Modality.FINAL ||
+            isRightComplete && right.modality == Modality.FINAL ||
+            isLeftComplete && isRightComplete && areClasses
+        return !areRelated && isDisjoint
     }
+
+    private fun ClassDescriptor.hasKnownRuntimeIdentity(): Boolean =
+        !isExpect && this !is NotFoundClasses.MockClassDescriptor && !ErrorUtils.isError(this)
+
+    // An expect class can be an alias, but its actual must still satisfy its declared superclass bounds.
+    private fun ClassDescriptor.knownRuntimeBound(): ClassDescriptor? =
+        generateSequence(this, ClassDescriptor::getSuperClassNotAny).firstOrNull { it.hasKnownRuntimeIdentity() }
 
     // Whether the runtime class can have supertypes that K1 does not show. K1 drops unresolved source supertypes from
     // the descriptor, but leaves their error types in the source list. A Java or binary supertype missing from the
     // classpath becomes a not-found stand-in with no supertypes of its own. An expect class can have an actual with
     // more supertypes, or be an actual typealias to another class.
-    private fun ClassDescriptor.hasIncompleteAncestry(supertypes: Set<ClassDescriptor>): Boolean =
-        incompleteAncestry.getOrPut(this) {
-            supertypes.any { type ->
-                val declaration = DescriptorToSourceUtils.descriptorToDeclaration(type) as? KtClassOrObject
-                type.isExpect ||
-                    type is NotFoundClasses.MockClassDescriptor ||
-                    type.typeConstructor.supertypes.any(KotlinType::isError) ||
-                    declaration?.superTypeListEntries.orEmpty().any { entry ->
-                        entry.typeReference?.let { context[BindingContext.TYPE, it] }?.isError == true
-                    }
-            }
+    private fun ClassDescriptor.hasIncompleteAncestry(): Boolean = incompleteAncestry.getOrPut(original) {
+        classSupertypes(original).any { type ->
+            val declaration = DescriptorToSourceUtils.descriptorToDeclaration(type) as? KtClassOrObject
+            type.isExpect ||
+                type is NotFoundClasses.MockClassDescriptor ||
+                type.typeConstructor.supertypes.any(KotlinType::isError) ||
+                declaration?.superTypeListEntries.orEmpty().any { entry ->
+                    entry.typeReference?.let { context[BindingContext.TYPE, it] }?.isError == true
+                }
         }
+    }
 }
 
 // The JVM checks the representative upper bound of an erased type parameter, including any chain of type parameters.

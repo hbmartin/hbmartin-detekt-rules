@@ -9,8 +9,7 @@ import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.junit.jupiter.api.Test
 
-// An exact instance rules out a cast only when its whole ancestry is known. The Java sources in `incomplete-ancestry`
-// are never compiled: `LibWidget` extends a class missing from the classpath.
+// The Java sources in `incomplete-ancestry` are never compiled. `LibWidget` extends a class missing from the classpath.
 @KotlinCoreEnvironmentTest(additionalJavaSourcePaths = ["incomplete-ancestry"])
 internal class ReceiverIncompleteAncestryTest(private val env: KotlinCoreEnvironment) {
     @Test
@@ -46,8 +45,53 @@ internal class ReceiverIncompleteAncestryTest(private val env: KotlinCoreEnviron
         ).mapValues { (_, source) -> isCastDormant(source, declarations) } shouldBe expectedDormant
     }
 
-    private fun isCastDormant(source: String, declarations: String): Boolean {
-        val file = compileContentForTest(
+    @Test
+    fun `keeps direct and reified casts to an expect alias reachable`() {
+        val declarations = """
+            expect class Platform()
+            class Leaf
+            class Unrelated
+            fun source(): Any = Leaf()
+        """.trimIndent()
+        val expectedDormant = mapOf("Platform" to false, "Unrelated" to true)
+        val reified = expectedDormant.mapValues { (target, _) ->
+            isReportDormant(
+                """
+                $declarations
+                fun origin() {}
+                fun report() {}
+                inline fun <reified T : Leaf> probe() {
+                    origin()
+                    val narrowed = source() as? T ?: return
+                    (narrowed as? $target)?.let { report() }
+                }
+                fun host() = probe<Leaf>()
+                """.trimIndent(),
+            )
+        }
+        val direct = expectedDormant.mapValues { (target, _) -> isCastDormant("Leaf()", declarations, target) }
+        mapOf("direct" to direct, "reified" to reified) shouldBe mapOf(
+            "direct" to expectedDormant,
+            "reified" to expectedDormant,
+        )
+    }
+
+    @Test
+    fun `uses known subclass and superclass relationships for incomplete classes`() {
+        isCastDormant("LibWidget()", "open class Child : LibWidget()", "Child") shouldBe true
+        val declarations = """
+            open class Base
+            class Unrelated
+            expect open class Platform() : Base
+            open class Child : Platform()
+        """.trimIndent()
+        val expectedDormant = mapOf("Child" to true, "Unrelated" to true, "Base" to false)
+        expectedDormant.mapValues { (target, _) -> isCastDormant("Platform()", declarations, target) } shouldBe
+            expectedDormant
+    }
+
+    private fun isCastDormant(source: String, declarations: String, target: String = "Target"): Boolean =
+        isReportDormant(
             """
             $declarations
             fun origin() {}
@@ -55,10 +99,13 @@ internal class ReceiverIncompleteAncestryTest(private val env: KotlinCoreEnviron
             fun probe() {
                 origin()
                 val value = $source
-                (value as? Target)?.let { report() }
+                (value as? $target)?.let { report() }
             }
             """.trimIndent(),
         )
+
+    private fun isReportDormant(code: String): Boolean {
+        val file = compileContentForTest(code)
         val context = env.getContextForPaths(listOf(file))
         val calls = file.collectDescendantsOfType<KtCallExpression>()
         val origin = calls.single { it.calleeExpression?.text == "origin" }
