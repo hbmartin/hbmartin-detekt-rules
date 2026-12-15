@@ -454,7 +454,9 @@ internal class ReceiverDispatch(
             target is ClassConstructorDescriptor -> {
                 val allocation = (selector as? KtCallExpression)?.callValue() ?: origin
                 val instance = instance(target.constructedClass.original, allocation)
-                ReceiverResolution(listOf(ReceiverCandidate(instance, isExact = true)))
+                // The actual of an expect class can have more supertypes, or be a typealias to another class.
+                val candidate = ReceiverCandidate(instance, isExact = !target.constructedClass.isExpect)
+                ReceiverResolution(listOf(candidate))
             }
             target is FunctionDescriptor || target is PropertyDescriptor -> {
                 scopeResult(call, origin) ?: callResultReceivers(call, origin, bounds)

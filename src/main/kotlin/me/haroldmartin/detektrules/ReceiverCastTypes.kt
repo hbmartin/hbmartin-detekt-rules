@@ -6,6 +6,7 @@ import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DeclarationDescriptor
 import org.jetbrains.kotlin.descriptors.Modality
+import org.jetbrains.kotlin.descriptors.NotFoundClasses
 import org.jetbrains.kotlin.descriptors.PropertyDescriptor
 import org.jetbrains.kotlin.descriptors.TypeParameterDescriptor
 import org.jetbrains.kotlin.descriptors.ValueDescriptor
@@ -468,7 +469,7 @@ internal class ReceiverCasts(
     private val exposedReceivers: (List<ClassDescriptor>, ReceiverTypeCheck) -> List<ReceiverCandidate>,
     private val classSupertypes: (ClassDescriptor) -> Set<ClassDescriptor>,
 ) {
-    private val unresolvedAncestry = mutableMapOf<ClassDescriptor, Boolean>()
+    private val incompleteAncestry = mutableMapOf<ClassDescriptor, Boolean>()
     private val runtimeAncestry = mutableMapOf<ClassDescriptor, Set<ClassDescriptor>>()
     private val jvmAncestry = mutableMapOf<ClassDescriptor, Set<ClassDescriptor>>()
 
@@ -522,8 +523,8 @@ internal class ReceiverCasts(
     }
 
     private fun castTarget(type: KotlinType?, isSafe: Boolean): CastTarget {
-        val parameter = (type?.run { constructor.declarationDescriptor } as? TypeParameterDescriptor)
-            ?.takeUnless { it.isReified }
+        val declared = type?.run { constructor.declarationDescriptor } as? TypeParameterDescriptor
+        val parameter = declared?.takeUnless { it.isReified }
         val runtimeType = if (parameter == null) type else parameter.erasedUpperBound()
         val allBounds = runtimeType.receiverBounds()
         val targets = allBounds.filterNot(ErrorUtils::isError)
@@ -533,6 +534,7 @@ internal class ReceiverCasts(
             isUnresolved = targets.isEmpty() || targets.size != allBounds.size || type?.isError == true,
             isSafe = isSafe,
             check = if (parameter == null) ReceiverTypeCheck.KOTLIN else ReceiverTypeCheck.JVM,
+            isReified = declared?.isReified == true,
         )
     }
 
@@ -542,16 +544,19 @@ internal class ReceiverCasts(
         val isUnresolved: Boolean,
         val isSafe: Boolean,
         val check: ReceiverTypeCheck,
+        val isReified: Boolean,
     ) {
         val isNominal: Boolean get() = !isUnresolved && ReceiverRuntimeTypes.isNominal(type)
         val isCollectionMarkerCheck: Boolean get() = check == ReceiverTypeCheck.KOTLIN &&
             type?.isMutableCollectionType() == true
 
+        // A passing check proves every resolved bound. A reified type argument can be a Java collection interface,
+        // which carries no mutable collection marker, so its check proves only the JVM class of each bound.
         val passedBounds: List<ClassDescriptor>
-            get() = when {
-                isUnresolved || !isNominal && type?.let(KotlinBuiltIns::isArray) != true -> emptyList()
-                check == ReceiverTypeCheck.JVM -> bounds.map(ClassDescriptor::jvmEquivalent)
-                else -> bounds
+            get() = if (check == ReceiverTypeCheck.JVM || isReified) {
+                bounds.map(ClassDescriptor::jvmEquivalent)
+            } else {
+                bounds
             }
     }
 
@@ -642,7 +647,7 @@ internal class ReceiverCasts(
                 )
             }
         val hasIncompleteType = target.isUnresolved ||
-            operand.runtimeBounds.any { it.hasUnresolvedSupertype(classSupertypes(it)) }
+            operand.runtimeBounds.any { it.hasIncompleteAncestry(classSupertypes(it)) }
         return if (hasIncompleteType || isGuaranteed && narrowed.isEmpty()) {
             (narrowed + operand.copy(runtimeBounds = successBounds)).distinct()
         } else {
@@ -714,7 +719,7 @@ internal class ReceiverCasts(
         check: ReceiverTypeCheck = ReceiverTypeCheck.KOTLIN,
     ): Boolean = if (candidate.hasExactType()) {
         val unchecked = targets.filterNot { candidate.runtimeBounds.establishes(it, check) }
-        !ErrorUtils.isError(candidate.type) && cannotMeetBounds(
+        cannotMeetBounds(
             source = candidate.type,
             targets = unchecked,
             isExact = true,
@@ -722,9 +727,10 @@ internal class ReceiverCasts(
             check = check,
         )
     } else {
-        candidate.runtimeBounds.any { !ErrorUtils.isError(it) && cannotMeetBounds(it, targets, check = check) }
+        candidate.runtimeBounds.any { cannotMeetBounds(it, targets, check = check) }
     }
 
+    // An unresolved class says nothing about the runtime class, so it rules out no target.
     fun cannotMeetBounds(
         source: ClassDescriptor,
         targets: List<ClassDescriptor>,
@@ -732,13 +738,14 @@ internal class ReceiverCasts(
         isUnresolved: Boolean = false,
         check: ReceiverTypeCheck = ReceiverTypeCheck.KOTLIN,
     ): Boolean {
+        if (ErrorUtils.isError(source)) return false
         val ancestry = source.runtimeSupertypes(check)
-        val hasIncompleteAncestry = source.hasUnresolvedSupertype(classSupertypes(source))
+        val isIncomplete = source.hasIncompleteAncestry(classSupertypes(source))
         return targets.any { target ->
             check.key(target) !in ancestry && if (isExact) {
-                !hasIncompleteAncestry && !isUnresolved || target.modality == Modality.FINAL
+                !isIncomplete && !isUnresolved || target.modality == Modality.FINAL
             } else {
-                !hasIncompleteAncestry && source.isDisjointFrom(target, check)
+                !isIncomplete && source.isDisjointFrom(target, check)
             }
         }
     }
@@ -748,18 +755,24 @@ internal class ReceiverCasts(
             return false
         }
         return modality == Modality.FINAL ||
-            !other.hasUnresolvedSupertype(classSupertypes(other)) &&
+            !other.hasIncompleteAncestry(classSupertypes(other)) &&
             (other.modality == Modality.FINAL || kind != ClassKind.INTERFACE && other.kind != ClassKind.INTERFACE)
     }
 
-    // K1 drops unresolved supertypes from the descriptor, but leaves their error types in the source list.
-    private fun ClassDescriptor.hasUnresolvedSupertype(supertypes: Set<ClassDescriptor>): Boolean =
-        unresolvedAncestry.getOrPut(this) {
+    // Whether the runtime class can have supertypes that K1 does not show. K1 drops unresolved source supertypes from
+    // the descriptor, but leaves their error types in the source list. A Java or binary supertype missing from the
+    // classpath becomes a not-found stand-in with no supertypes of its own. An expect class can have an actual with
+    // more supertypes, or be an actual typealias to another class.
+    private fun ClassDescriptor.hasIncompleteAncestry(supertypes: Set<ClassDescriptor>): Boolean =
+        incompleteAncestry.getOrPut(this) {
             supertypes.any { type ->
                 val declaration = DescriptorToSourceUtils.descriptorToDeclaration(type) as? KtClassOrObject
-                declaration?.superTypeListEntries.orEmpty().any { entry ->
-                    entry.typeReference?.let { context[BindingContext.TYPE, it] }?.isError == true
-                }
+                type.isExpect ||
+                    type is NotFoundClasses.MockClassDescriptor ||
+                    type.typeConstructor.supertypes.any(KotlinType::isError) ||
+                    declaration?.superTypeListEntries.orEmpty().any { entry ->
+                        entry.typeReference?.let { context[BindingContext.TYPE, it] }?.isError == true
+                    }
             }
         }
 }
