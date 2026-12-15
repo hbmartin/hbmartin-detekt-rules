@@ -3237,6 +3237,66 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `keeps the bound of a reified cast through later casts`() {
+        fun later(bound: String): String = """
+            fun origin() {}
+            fun report() {}
+            open class Base
+            interface Other
+            class Leaf : Base()
+            fun source(): Base = Leaf()
+            inline fun <reified T : $bound> probe() {
+                origin()
+                val narrowed = source() as? T ?: return
+                (narrowed as? Other)?.let { report() }
+            }
+            fun host() = probe<$bound>()
+        """.trimIndent()
+        val marker = """
+            fun origin() {}
+            fun report() {}
+            fun supplied(): Any = emptyList<Int>()
+            inline fun <reified T : MutableCollection<*>> probe() {
+                origin()
+                val narrowed = supplied() as? T ?: return
+                val shown: Any = (narrowed as? MutableCollection<*>) ?: object {
+                    override fun toString(): String { report(); return "" }
+                }
+                shown.toString()
+            }
+            fun host() = probe<MutableList<Int>>()
+        """.trimIndent()
+        val expectedDormant = mapOf(
+            "final bound" to true,
+            "open bound" to false,
+            "mutable collection bound" to false,
+        )
+        mapOf(
+            "final bound" to later("Leaf"),
+            "open bound" to later("Base"),
+            "mutable collection bound" to marker,
+        ).mapValues { (_, code) -> isReportDormant(code) } shouldBe expectedDormant
+    }
+
+    @Test
+    fun `keeps cast-backs reachable after casting an unresolved value`() {
+        fun chain(target: String): String = """
+            class LocalSub : Base()
+            val value = missingValue()
+            (value as? LocalSub)?.let { sub ->
+                val alias = sub
+                (alias as? $target)?.let { $REFLECTIVE_CALL }
+            }
+            true
+        """.trimIndent()
+        reachability(
+            dormant = mapOf("incompatible second cast" to chain("Unrelated")),
+            active = mapOf("cast back to the base" to chain("Base")),
+            fixture = Fixture(topLevel = "open class Base\nclass Unrelated", compiles = false),
+        )
+    }
+
+    @Test
     fun `matches qualified guards and stable when subject aliases`() {
         val fallback = """
             val shown: Any = (value as? MutableList<*>) ?: object {
