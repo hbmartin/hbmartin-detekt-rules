@@ -3150,6 +3150,93 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
+    fun `checks the mutable collection marker after an erased external cross cast`() {
+        fun predicate(cast: String, input: String): String = """
+            @Suppress("UNCHECKED_CAST")
+            fun <R : MutableList<Int>> probe(value: Source) {
+                val supplied = value as $cast
+                val shown: Any = (supplied as? MutableList<Int>) ?: object {
+                    override fun toString(): String { $REFLECTIVE_CALL; return "" }
+                }
+                shown.toString()
+            }
+            probe<MutableList<Int>>($input)
+            true
+        """.trimIndent()
+        reachability(
+            dormant = mapOf("explicit Kotlin check" to predicate("MutableList<Int>", "Mutable()")),
+            active = mapOf("erased JVM check" to predicate("R", "ReadOnly()")),
+            fixture = Fixture(topLevel = """
+                interface Source
+                class ReadOnly : Source, List<Int> by emptyList()
+                class Mutable : Source, MutableList<Int> by mutableListOf()
+            """.trimIndent()),
+        )
+    }
+
+    @Test
+    fun `preserves the original receiver type through external cross casts`() {
+        val setup = "class LocalBoth : Base(), Extra\nval value = supplied()"
+        fun chain(target: String): String = """
+            $setup
+            (value as? Extra)?.let { extra ->
+                val alias = extra
+                (alias as? $target)?.let { $REFLECTIVE_CALL }
+            }
+            true
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "incompatible second cast" to chain("Unrelated"),
+                "cast back to the original type" to """
+                    $setup
+                    val extra = value as Extra
+                    val shown: Any = (extra as? Base) ?: object {
+                        override fun toString(): String { $REFLECTIVE_CALL; return "" }
+                    }
+                    shown.toString()
+                    true
+                """.trimIndent(),
+            ),
+            active = mapOf("compatible second cast" to chain("Both")),
+            fixture = Fixture(topLevel = """
+                open class Base
+                interface Extra
+                class Both : Base(), Extra
+                class Unrelated : Extra
+                fun supplied(): Base = Both()
+            """.trimIndent()),
+        )
+    }
+
+    @Test
+    fun `keeps an external constructor result exact through casts`() {
+        fun predicate(source: String): String = """
+            class LocalBoth : Base(), Extra
+            val value = $source
+            val alias: Base = value
+            (alias as? Extra)?.let { $REFLECTIVE_CALL }
+            true
+        """.trimIndent()
+        reachability(
+            dormant = mapOf(
+                "exact constructor result" to predicate("Base()"),
+                "scope returns the exact instance" to predicate("Base().let { it }"),
+            ),
+            active = mapOf(
+                "unknown factory result" to predicate("supplied()"),
+                "exact and unknown alternatives" to predicate("if (handle.parameters.isEmpty()) Base() else supplied()"),
+            ),
+            fixture = Fixture(topLevel = """
+                open class Base
+                interface Extra
+                class Both : Base(), Extra
+                fun supplied(): Base = Both()
+            """.trimIndent()),
+        )
+    }
+
+    @Test
     fun `matches qualified guards and stable when subject aliases`() {
         val fallback = """
             val shown: Any = (value as? MutableList<*>) ?: object {
