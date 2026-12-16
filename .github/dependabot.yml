@@ -4,26 +4,11 @@ updates:
   directory: "/"
   schedule:
     interval: daily
-  # detekt 1.23.x is built on Kotlin 2.0.21. The rules compile against its embedded compiler and
-  # detekt-test analyzes snippets with it, so the build must stay on Kotlin 2.0.21 and every
-  # dependency must be readable by it (Kotlin metadata <= 2.1). These versions require newer Kotlin.
+  # The rules run on detekt's own Kotlin compiler and stdlib (Kotlin 2.5.0 for detekt 2.0.0-alpha.8), so the
+  # Kotlin Gradle plugin stays on detekt's Kotlin minor version. Raise this cap with each detekt upgrade.
   ignore:
     - dependency-name: "org.jetbrains.kotlin*"
-      versions: [">= 2.1"]
-    - dependency-name: "io.gitlab.arturbosch.detekt*"
-      update-types: ["version-update:semver-major"]
-    # kotest 6 is compiled with Kotlin 2.2 metadata
-    - dependency-name: "io.kotest:*"
-      versions: [">= 6"]
-    # 0.5.x is compiled with Kotlin 2.3 metadata and pulls in kotlin-stdlib 2.3
-    - dependency-name: "org.jetbrains.kotlinx:kotlinx-collections-immutable"
-      versions: [">= 0.5"]
-    # 0.36+ requires the Kotlin Gradle plugin 2.2+
-    - dependency-name: "com.vanniktech.maven.publish"
-      versions: [">= 0.36"]
-    # newer releases put kotlin-bom 2.4 on the buildscript classpath, breaking KGP 2.0.21
-    - dependency-name: "com.github.ben-manes.versions"
-      versions: [">= 0.55"]
+      versions: [">= 2.6"]
 - package-ecosystem: github-actions
   directory: "/"
   schedule:

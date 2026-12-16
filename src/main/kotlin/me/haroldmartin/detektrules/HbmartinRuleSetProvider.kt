@@ -1,8 +1,8 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.api.RuleSet
-import io.gitlab.arturbosch.detekt.api.RuleSetProvider
+import dev.detekt.api.RuleSet
+import dev.detekt.api.RuleSetId
+import dev.detekt.api.RuleSetProvider
 
 /**
  * Provides Hbmartin's rule set: a somewhat opinionated set of rules primarily intended to avoid
@@ -10,28 +10,26 @@ import io.gitlab.arturbosch.detekt.api.RuleSetProvider
  * `config/config.yml`.
  */
 class HbmartinRuleSetProvider : RuleSetProvider {
-    override val ruleSetId: String = "HbmartinRuleSet"
+    override val ruleSetId: RuleSetId = RuleSetId("HbmartinRuleSet")
 
-    override fun instance(config: Config): RuleSet {
-        return RuleSet(
-            ruleSetId,
-            listOf(
-                AvoidFirstOrLastOnList(config),
-                AvoidGlobalScope(config),
-                AvoidMutableCollections(config),
-                AvoidToIntOrThrowingConversions(config),
-                AvoidVarsExceptWithDelegate(config),
-                DontForceCast(config),
-                MutableTypeShouldBePrivate(config),
-                NoCallbacksInFunctions(config),
-                NoDeferredResultInPublicApi(config),
-                NoLateinitVar(config),
-                NoNotNullOperator(config),
-                NoRunBlocking(config),
-                NoUncheckedIndexing(config),
-                NoVarsInConstructor(config),
-                WhenBranchSingleLineOrBraces(config),
-            ),
-        )
-    }
+    override fun instance(): RuleSet = RuleSet(
+        ruleSetId,
+        listOf(
+            ::AvoidFirstOrLastOnList,
+            ::AvoidGlobalScope,
+            ::AvoidMutableCollections,
+            ::AvoidToIntOrThrowingConversions,
+            ::AvoidVarsExceptWithDelegate,
+            ::DontForceCast,
+            ::MutableTypeShouldBePrivate,
+            ::NoCallbacksInFunctions,
+            ::NoDeferredResultInPublicApi,
+            ::NoLateinitVar,
+            ::NoNotNullOperator,
+            ::NoRunBlocking,
+            ::NoUncheckedIndexing,
+            ::NoVarsInConstructor,
+            ::WhenBranchSingleLineOrBraces,
+        ),
+    )
 }

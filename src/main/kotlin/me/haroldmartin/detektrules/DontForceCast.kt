@@ -1,12 +1,9 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.CodeSmell
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.api.Debt
-import io.gitlab.arturbosch.detekt.api.Entity
-import io.gitlab.arturbosch.detekt.api.Issue
-import io.gitlab.arturbosch.detekt.api.Rule
-import io.gitlab.arturbosch.detekt.api.Severity
+import dev.detekt.api.Config
+import dev.detekt.api.Entity
+import dev.detekt.api.Finding
+import dev.detekt.api.Rule
 import org.jetbrains.kotlin.psi.KtReferenceExpression
 
 /**
@@ -21,20 +18,16 @@ import org.jetbrains.kotlin.psi.KtReferenceExpression
  * val name = thing as? String ?: "unknown"
  * </compliant>
  */
-class DontForceCast(config: Config) : Rule(config) {
-    override val issue: Issue = Issue(
-        id = javaClass.simpleName,
-        severity = Severity.CodeSmell,
-        description = "Do not use unsafe casts, safely cast with as? instead.",
-        debt = Debt.TWENTY_MINS,
-    )
-
+class DontForceCast(config: Config) :
+    Rule(
+        config,
+        "Do not use unsafe casts, safely cast with as? instead.",
+    ) {
     override fun visitReferenceExpression(expression: KtReferenceExpression) {
         super.visitReferenceExpression(expression)
         if (expression.text == "as") {
             report(
-                CodeSmell(
-                    issue = issue,
+                Finding(
                     entity = Entity.from(expression),
                     message = "`${expression.parent.text}` uses an unsafe cast, safely cast with as? instead.",
                 ),

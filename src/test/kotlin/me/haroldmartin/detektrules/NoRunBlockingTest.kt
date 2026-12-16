@@ -1,7 +1,7 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.test.compileAndLint
+import dev.detekt.api.Config
+import dev.detekt.test.lint
 import io.kotest.matchers.collections.shouldHaveSize
 import org.junit.jupiter.api.Test
 
@@ -15,7 +15,7 @@ internal class NoRunBlockingTest {
             41 + 1
         }
         """
-        val findings = NoRunBlocking(Config.empty).compileAndLint(code)
+        val findings = NoRunBlocking(Config.empty).lint(code)
         findings shouldHaveSize 1
     }
 
@@ -32,7 +32,7 @@ internal class NoRunBlockingTest {
             }
         }
         """
-        val findings = NoRunBlocking(Config.empty).compileAndLint(code)
+        val findings = NoRunBlocking(Config.empty).lint(code)
         findings shouldHaveSize 0
     }
 
@@ -41,7 +41,7 @@ internal class NoRunBlockingTest {
         val code = """
         val answer = ({ 42 })()
         """
-        val findings = NoRunBlocking(Config.empty).compileAndLint(code)
+        val findings = NoRunBlocking(Config.empty).lint(code)
         findings shouldHaveSize 0
     }
 }

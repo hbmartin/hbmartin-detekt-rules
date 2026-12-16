@@ -1,25 +1,25 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.CodeSmell
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.api.Debt
-import io.gitlab.arturbosch.detekt.api.Entity
-import io.gitlab.arturbosch.detekt.api.Issue
-import io.gitlab.arturbosch.detekt.api.Rule
-import io.gitlab.arturbosch.detekt.api.Severity
-import io.gitlab.arturbosch.detekt.api.internal.RequiresTypeResolution
-import org.jetbrains.kotlin.descriptors.PropertyDescriptor
-import org.jetbrains.kotlin.descriptors.VariableDescriptor
+import dev.detekt.api.Config
+import dev.detekt.api.Entity
+import dev.detekt.api.Finding
+import dev.detekt.api.RequiresAnalysisApi
+import dev.detekt.api.Rule
+import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
+import org.jetbrains.kotlin.analysis.api.resolution.successfulVariableAccessCall
+import org.jetbrains.kotlin.analysis.api.resolution.symbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
+import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtArrayAccessExpression
+import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
-import org.jetbrains.kotlin.resolve.BindingContext
-import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
-import org.jetbrains.kotlin.resolve.constants.evaluate.ConstantExpressionEvaluator
-import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
-import org.jetbrains.kotlin.resolve.source.getPsi
-import org.jetbrains.kotlin.types.TypeUtils
+import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.KtUnaryExpression
 
 /**
  * Reports reads from a `List`, an array, or a `CharSequence` (e.g. a `String`) at a constant index,
@@ -40,70 +40,95 @@ import org.jetbrains.kotlin.types.TypeUtils
  * val option = args.getOrNull(1)
  * </compliant>
  */
-@RequiresTypeResolution
-class NoUncheckedIndexing(config: Config) : Rule(config) {
-    override val issue = Issue(
-        id = javaClass.simpleName,
-        severity = Severity.Defect,
-        description = "Indexing a List, array, or CharSequence at a constant index throws " +
+class NoUncheckedIndexing(config: Config) :
+    Rule(
+        config,
+        "Indexing a List, array, or CharSequence at a constant index throws " +
             "IndexOutOfBoundsException when it is too short. Prefer getOrNull(index) or firstOrNull() instead.",
-        debt = Debt.FIVE_MINS,
-    )
-
+    ),
+    RequiresAnalysisApi {
     override fun visitArrayAccessExpression(expression: KtArrayAccessExpression) {
         super.visitArrayAccessExpression(expression)
-        val index = expression.constantIndex() ?: return
-        if (expression.isUncheckedRead(index)) {
-            report(
-                CodeSmell(
-                    issue = issue,
-                    entity = Entity.from(expression),
-                    message = expression.suggestion(index),
-                ),
-            )
-        }
+        val index = analyzeWithSession(expression) { uncheckedConstantIndex(expression) } ?: return
+        report(
+            Finding(
+                entity = Entity.from(expression),
+                message = expression.suggestion(index),
+            ),
+        )
+    }
+
+    private fun KaSession.uncheckedConstantIndex(expression: KtArrayAccessExpression): Int? {
+        val index = constantIndex(expression)
+        val isUnchecked = index != null &&
+            !isWritten(expression) &&
+            isStdlibIndexedGet(expression) &&
+            !hasInBoundsConstantString(expression, index) &&
+            !(index == 0 && isOnNonEmptyResult(expression))
+        return index.takeIf { isUnchecked }
     }
 
     // Literals, folded arithmetic, and `const val`s count as constant, but plain `val`s don't.
-    private fun KtArrayAccessExpression.constantIndex(): Int? = indexExpressions.singleOrNull()
-        ?.let { ConstantExpressionEvaluator.getConstant(KtPsiUtil.safeDeparenthesize(it), bindingContext) }
-        ?.takeUnless { it.usesNonConstValAsConstant }
-        ?.getValue(TypeUtils.NO_EXPECTED_TYPE) as? Int
-
-    private fun KtArrayAccessExpression.isUncheckedRead(index: Int): Boolean =
-        bindingContext[BindingContext.INDEXED_LVALUE_SET, this] == null &&
-            isStdlibIndexedGet() &&
-            !hasInBoundsConstantString(index) &&
-            !(index == 0 && isOnNonEmptyResult())
+    private fun KaSession.constantIndex(expression: KtArrayAccessExpression): Int? =
+        expression.indexExpressions.singleOrNull()?.let { KtPsiUtil.safeDeparenthesize(it).evaluate() }?.value as? Int
 
     // Matches the standard library `get` functions and their overrides, which excludes `Map` and custom operators.
-    private fun KtArrayAccessExpression.isStdlibIndexedGet(): Boolean =
-        bindingContext[BindingContext.INDEXED_LVALUE_GET, this]
-            ?.run { resultingDescriptor.matchesOrOverrides(INDEXED_GET_FQ_NAMES) } == true
+    private fun KaSession.isStdlibIndexedGet(expression: KtArrayAccessExpression): Boolean {
+        val function = expression.resolveToCall()?.successfulFunctionCallOrNull()?.symbol ?: return false
+        return (sequenceOf(function) + function.allOverriddenSymbols)
+            .any { it.callableId?.asSingleFqName()?.asString() in INDEXED_GET_FQ_NAMES }
+    }
 
-    private fun KtArrayAccessExpression.hasInBoundsConstantString(index: Int): Boolean {
-        val receiver = KtPsiUtil.safeDeparenthesize(arrayExpression ?: return false)
-        val value = ConstantExpressionEvaluator.getConstant(receiver, bindingContext)
-            ?.takeIf { !it.usesNonConstValAsConstant || receiver.isStableConstantVal() }
-            ?.getValue(TypeUtils.NO_EXPECTED_TYPE) as? String
+    private fun KaSession.hasInBoundsConstantString(expression: KtArrayAccessExpression, index: Int): Boolean {
+        val receiver = KtPsiUtil.safeDeparenthesize(expression.arrayExpression ?: return false)
+        val value = receiver.evaluate()?.value as? String ?: stableConstantValValue(receiver)
         return value != null && index in value.indices
     }
 
-    // A plain `val` holds its initializer unless a custom getter replaces it (the evaluator already skips
-    // overridable properties), so it counts when it is local or uses the default getter and its initializer is
-    // a literal or `const val`. A val copied from another plain val doesn't count, since that one could have a getter.
-    private fun KtExpression.isStableConstantVal(): Boolean {
-        val variable = getResolvedCall(bindingContext)?.resultingDescriptor as? VariableDescriptor
-        val hasDefaultGetter = (variable as? PropertyDescriptor)?.getter?.isDefault != false
-        val initializer = (variable?.run { source.getPsi() } as? KtProperty)?.initializer
-        val initialValue = initializer?.let { ConstantExpressionEvaluator.getConstant(it, bindingContext) }
-        return hasDefaultGetter && initialValue?.usesNonConstValAsConstant == false
+    // A plain `val` holds its initializer unless a custom getter or an override replaces it, so it counts when it
+    // is local or a final property with the default getter, and its initializer is a literal or `const val`. A val
+    // copied from another plain val doesn't count, since that one could have a getter.
+    private fun KaSession.stableConstantValValue(receiver: KtExpression): String? {
+        val reference = (receiver as? KtQualifiedExpression)?.selectorExpression ?: receiver
+        val variable = (reference as? KtNameReferenceExpression)
+            ?.resolveToCall()?.successfulVariableAccessCall()?.symbol
+            ?.takeIf { it.isVal }
+        val isStable = when (variable) {
+            is KaPropertySymbol -> variable.modality == KaSymbolModality.FINAL && variable.getter?.isNotDefault != true
+            else -> variable != null
+        }
+        val initializer = (variable?.psi as? KtProperty)?.initializer?.takeIf { isStable }
+        return initializer?.evaluate()?.value as? String
     }
 
-    private fun KtArrayAccessExpression.isOnNonEmptyResult(): Boolean = arrayExpression
-        ?.let { KtPsiUtil.safeDeparenthesize(it).getResolvedCall(bindingContext) }
-        ?.run { resultingDescriptor.fqNameSafe.asString() } in NON_EMPTY_RESULT_FQ_NAMES
+    private fun KaSession.isOnNonEmptyResult(expression: KtArrayAccessExpression): Boolean {
+        val array = expression.arrayExpression?.let(KtPsiUtil::safeDeparenthesize)
+        val call = (array as? KtQualifiedExpression)?.selectorExpression ?: array
+        val function = call?.resolveToCall()?.successfulFunctionCallOrNull()?.symbol
+        return function?.callableId?.asSingleFqName()?.asString() in NON_EMPTY_RESULT_FQ_NAMES
+    }
 }
+
+// Assignments and increments write through `set` rather than read through `get`, and so do augmented assignments,
+// unless an `*Assign` operator such as `MutableList.plusAssign` mutates the element that `get` read.
+private fun KaSession.isWritten(expression: KtArrayAccessExpression): Boolean {
+    val access = generateSequence<KtExpression>(expression) { value ->
+        value.outerValueWrapper()?.takeUnless { it is KtQualifiedExpression }
+    }.lastOrNull() ?: expression
+    return when (val parent = access.parent) {
+        is KtBinaryExpression -> parent.left == access && isElementAssignment(parent)
+        is KtUnaryExpression -> parent.operationToken in INCREMENTS
+        else -> false
+    }
+}
+
+private fun KaSession.isElementAssignment(assignment: KtBinaryExpression): Boolean = when (assignment.operationToken) {
+    KtTokens.EQ -> true
+    in KtTokens.AUGMENTED_ASSIGNMENTS -> assignment.resolveToCall()?.successfulFunctionCallOrNull() == null
+    else -> false
+}
+
+private val INCREMENTS = setOf(KtTokens.PLUSPLUS, KtTokens.MINUSMINUS)
 
 private val INDEXED_GET_FQ_NAMES = setOf(
     "kotlin.collections.List.get",

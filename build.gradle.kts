@@ -1,21 +1,25 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 import org.jetbrains.kotlin.gradle.plugin.getKotlinPluginVersion
 
 plugins {
-    kotlin("jvm") version "2.0.21"
+    alias(libs.plugins.kotlin.jvm)
     alias(libs.plugins.detekt)
     jacoco
-    id("com.github.ben-manes.versions") version "0.54.0"
-    id("com.vanniktech.maven.publish") version "0.35.0"
-    id("org.jetbrains.dokka") version "2.2.0"
+    alias(libs.plugins.versions)
+    alias(libs.plugins.maven.publish)
+    alias(libs.plugins.dokka)
 }
 
 group = "me.haroldmartin.detektrules"
-version = "1.1.0"
+version = "2.0.0-SNAPSHOT"
 
 dependencies {
     compileOnly(libs.detekt.api)
 
+    testImplementation(libs.detekt.api)
     testImplementation(libs.detekt.test)
+    testImplementation(libs.detekt.test.junit)
     testImplementation(libs.kotest.assertions.core)
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
@@ -23,16 +27,19 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.core)
     testImplementation(libs.snakeyaml.engine)
 
-    detektPlugins(libs.detekt.formatting)
-    detektPlugins(libs.detekt.ruleauthors)
+    detektPlugins(libs.detekt.rules.ktlint.wrapper)
+    detektPlugins(libs.detekt.rules.ruleauthors)
     detektPlugins(project(":"))
 }
 
 kotlin {
     jvmToolchain(21)
-    // Build with JDK 21 but emit Java 17 bytecode so consumers running Gradle/detekt on JDK 17 can load the rules.
     compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        // Build with JDK 21 but emit Java 17 bytecode so consumers running Gradle/detekt on JDK 17 can load the rules.
+        jvmTarget.set(JvmTarget.JVM_17)
+        // The rules run on detekt's own stdlib, so never link against anything newer than the Kotlin it ships.
+        apiVersion.set(KotlinVersion.KOTLIN_2_5)
+        languageVersion.set(KotlinVersion.KOTLIN_2_5)
     }
 }
 
@@ -46,7 +53,7 @@ testing {
         // shipped config/config.yml, and runs typed rules. See src/functionalTest. Written in Java because the
         // Gradle API on its classpath carries Kotlin metadata newer than this build's pinned Kotlin can read.
         register<JvmTestSuite>("functionalTest") {
-            useJUnitJupiter(libs.versions.junit.asProvider())
+            useJUnitJupiter(libs.versions.junit)
             dependencies {
                 implementation(gradleTestKit())
                 runtimeOnly(libs.junit.platform.launcher)
@@ -76,15 +83,19 @@ tasks.check {
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     systemProperty("junit.jupiter.testinstance.lifecycle.default", "per_class")
+    systemProperty("junit.jupiter.extensions.autodetection.enabled", true)
     systemProperty("compile-test-snippets", project.hasProperty("compile-test-snippets"))
 }
 
 tasks.named<Test>("test") {
     // Detekt's snippet compiler reads JAVA_HOME when it resolves JDK types.
     environment("JAVA_HOME", javaLauncher.get().metadata.installationPath.asFile.absolutePath)
-    // One JVM compiles every test snippet, and the script engine keeps what it compiled. Gradle's 512 MB default
-    // runs out before the suite ends.
+    // One JVM analyzes every test snippet. Gradle's 512 MB default ran out before the suite ended under detekt 1.23.
     maxHeapSize = "2g"
+}
+
+jacoco {
+    toolVersion = libs.versions.jacoco.get()
 }
 
 tasks.jacocoTestReport {

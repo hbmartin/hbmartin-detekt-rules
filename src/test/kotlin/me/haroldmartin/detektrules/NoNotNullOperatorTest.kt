@@ -1,14 +1,11 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
-import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
+import dev.detekt.api.Config
+import dev.detekt.test.lint
 import io.kotest.matchers.collections.shouldHaveSize
-import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.junit.jupiter.api.Test
 
-@KotlinCoreEnvironmentTest
-internal class NoNotNullOperatorTest(private val env: KotlinCoreEnvironment) {
+internal class NoNotNullOperatorTest {
     @Test
     fun `reports on usage of !!`() {
         val code = """
@@ -16,7 +13,7 @@ internal class NoNotNullOperatorTest(private val env: KotlinCoreEnvironment) {
         val shouldError = stuff!!
         val otherStuff = requireNotNull(stuff) { "error" }
         """
-        val findings = NoNotNullOperator(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoNotNullOperator(Config.empty).lint(code)
         findings shouldHaveSize 1
     }
 
@@ -26,17 +23,20 @@ internal class NoNotNullOperatorTest(private val env: KotlinCoreEnvironment) {
         var stuff: String? = "hi"
         val shouldNotError = stuff ?: "default"
         """
-        val findings = NoNotNullOperator(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoNotNullOperator(Config.empty).lint(code)
         findings shouldHaveSize 0
     }
 
     @Test
     fun `does not report other postfix operators`() {
         val code = """
-        var count = 0
-        count++
+        fun increment(): Int {
+            var count = 0
+            count++
+            return count
+        }
         """
-        val findings = NoNotNullOperator(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoNotNullOperator(Config.empty).lint(code)
         findings shouldHaveSize 0
     }
 }

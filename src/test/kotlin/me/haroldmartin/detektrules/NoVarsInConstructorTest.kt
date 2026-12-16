@@ -1,20 +1,17 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
-import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
+import dev.detekt.api.Config
+import dev.detekt.test.lint
 import io.kotest.matchers.collections.shouldHaveSize
-import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.junit.jupiter.api.Test
 
-@KotlinCoreEnvironmentTest
-internal class NoVarsInConstructorTest(private val env: KotlinCoreEnvironment) {
+internal class NoVarsInConstructorTest {
     @Test
     fun `reports on vars in a class constructor`() {
         val code = """
         class BadBadNotGood(val x: String, var y: Int, var z: Int)
         """
-        val findings = NoVarsInConstructor(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoVarsInConstructor(Config.empty).lint(code)
         findings shouldHaveSize 2
     }
 }

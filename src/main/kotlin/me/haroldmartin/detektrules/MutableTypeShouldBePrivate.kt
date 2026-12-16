@@ -1,20 +1,23 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.CodeSmell
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.api.Debt
-import io.gitlab.arturbosch.detekt.api.Entity
-import io.gitlab.arturbosch.detekt.api.Issue
-import io.gitlab.arturbosch.detekt.api.Rule
-import io.gitlab.arturbosch.detekt.api.Severity
-import io.gitlab.arturbosch.detekt.api.config
-import io.gitlab.arturbosch.detekt.api.internal.Configuration
-import io.gitlab.arturbosch.detekt.api.internal.RequiresTypeResolution
-import org.jetbrains.kotlin.descriptors.ClassDescriptor
-import org.jetbrains.kotlin.descriptors.ClassifierDescriptor
-import org.jetbrains.kotlin.descriptors.EffectiveVisibility
-import org.jetbrains.kotlin.descriptors.PropertyDescriptor
-import org.jetbrains.kotlin.descriptors.effectiveVisibility
+import dev.detekt.api.Config
+import dev.detekt.api.Configuration
+import dev.detekt.api.Entity
+import dev.detekt.api.Finding
+import dev.detekt.api.RequiresAnalysisApi
+import dev.detekt.api.Rule
+import dev.detekt.api.config
+import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.symbols.KaClassLikeSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaDeclarationSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaScriptSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
+import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolVisibility
+import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.name
+import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNullableType
 import org.jetbrains.kotlin.psi.KtParameter
@@ -22,14 +25,6 @@ import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtTypeElement
 import org.jetbrains.kotlin.psi.KtTypeReference
 import org.jetbrains.kotlin.psi.KtUserType
-import org.jetbrains.kotlin.resolve.BindingContext
-import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
-import org.jetbrains.kotlin.resolve.descriptorUtil.fqNameSafe
-import org.jetbrains.kotlin.resolve.descriptorUtil.overriddenTreeAsSequence
-import org.jetbrains.kotlin.types.KotlinType
-import org.jetbrains.kotlin.types.getAbbreviation
-import org.jetbrains.kotlin.types.typeUtil.supertypes
-import org.jetbrains.kotlin.types.upperIfFlexible
 
 /**
  * Reports properties and `val`/`var` constructor parameters that are visible outside their file or
@@ -52,15 +47,12 @@ import org.jetbrains.kotlin.types.upperIfFlexible
  * class Cart(val items: List<Item>)
  * </compliant>
  */
-@RequiresTypeResolution
-class MutableTypeShouldBePrivate(config: Config) : Rule(config) {
-    override val issue = Issue(
-        id = javaClass.simpleName,
-        severity = Severity.Defect,
-        description = "Do not expose as public variables Mutable* types, e.g. MutableStateFlow",
-        debt = Debt.FIVE_MINS,
-    )
-
+class MutableTypeShouldBePrivate(config: Config) :
+    Rule(
+        config,
+        "Do not expose as public variables Mutable* types, e.g. MutableStateFlow",
+    ),
+    RequiresAnalysisApi {
     @Configuration(
         "regexes of types that are allowed to be exposed, matched against the simple or fully qualified name of " +
             "the property's type, its typealias or import alias, or its Mutable* supertype",
@@ -71,71 +63,83 @@ class MutableTypeShouldBePrivate(config: Config) : Rule(config) {
 
     override fun visitProperty(property: KtProperty) {
         super.visitProperty(property)
-        val descriptor = bindingContext[BindingContext.VARIABLE, property] as? PropertyDescriptor
-        if (!property.isLocal && descriptor != null) {
-            reportIfExposedMutable(property, property.declaredTypeReference, descriptor)
+        if (property.isLocal) return
+        val isExposedMutable = analyzeWithSession(property) {
+            (property.symbol as? KaPropertySymbol)?.let {
+                isUnaccountedMutableExposure(
+                    it,
+                    property.declaredTypeReference,
+                )
+            }
         }
+        if (isExposedMutable == true) reportExposedMutable(property)
     }
 
     override fun visitParameter(parameter: KtParameter) {
         super.visitParameter(parameter)
-        if (parameter.hasValOrVar()) {
-            val descriptor = bindingContext[BindingContext.PRIMARY_CONSTRUCTOR_PARAMETER, parameter] ?: return
-            reportIfExposedMutable(parameter, parameter.typeReference, descriptor)
+        if (!parameter.hasValOrVar()) return
+        val isExposedMutable = analyzeWithSession(parameter) {
+            (parameter.symbol as? KaValueParameterSymbol)?.primaryConstructorProperty
+                ?.let { isUnaccountedMutableExposure(it, parameter.typeReference) }
         }
+        if (isExposedMutable == true) reportExposedMutable(parameter)
     }
 
-    private fun reportIfExposedMutable(
-        declaration: KtNamedDeclaration,
+    private fun reportExposedMutable(declaration: KtNamedDeclaration) {
+        report(
+            Finding(
+                entity = Entity.from(declaration),
+                message = "${declaration.name ?: "Property"} should be private since it is a mutable type.",
+            ),
+        )
+    }
+
+    private fun KaSession.isUnaccountedMutableExposure(
+        property: KaPropertySymbol,
         typeReference: KtTypeReference?,
-        descriptor: PropertyDescriptor,
-    ) {
-        if (descriptor.exposesMutableType(typeReference) && !descriptor.hasMutableAncestor()) {
-            report(
-                CodeSmell(
-                    issue = issue,
-                    entity = Entity.from(declaration),
-                    message = "${declaration.name ?: "Property"} should be private since it is a mutable type.",
-                ),
-            )
-        }
+    ): Boolean = exposesMutableType(property, typeReference) && !hasMutableAncestor(property)
+
+    // A substituted type on an override can be mutable even though the declaration it overrides wasn't.
+    private fun KaSession.hasMutableAncestor(property: KaPropertySymbol): Boolean = property.allOverriddenSymbols
+        .filterIsInstance<KaPropertySymbol>()
+        .map { it.fakeOverrideOriginal }
+        .filterIsInstance<KaPropertySymbol>()
+        .filter { it.origin !in OVERRIDE_ORIGINS }
+        .any { exposesMutableType(it, it.sourceTypeReference()) }
+
+    private fun KaSession.exposesMutableType(property: KaPropertySymbol, typeReference: KtTypeReference?): Boolean {
+        val declaredType = property.returnType.upperBoundIfFlexible()
+        return isExposed(property) && isMutable(declaredType) && !isAllowed(declaredType, typeReference)
     }
 
-    // A substituted type on a fake override can be mutable even though the original declaration wasn't.
-    private fun PropertyDescriptor.hasMutableAncestor(): Boolean = overriddenTreeAsSequence(false)
-        .drop(1)
-        .filterIsInstance<PropertyDescriptor>()
-        .map { it.original }
-        .any { it.kind.isReal && it.exposesMutableType(it.sourceTypeReference()) }
-
-    private fun PropertyDescriptor.exposesMutableType(typeReference: KtTypeReference?): Boolean {
-        val declaredType = type.upperIfFlexible()
-        return effectiveVisibility() !in NOT_EXPOSED &&
-            declaredType.isMutable &&
-            !isAllowed(declaredType, typeReference)
-    }
-
-    private fun isAllowed(type: KotlinType, typeReference: KtTypeReference?): Boolean =
-        (type.allowlistNames() + listOfNotNull(typeReference?.typeElement.writtenTypeName()))
+    private fun KaSession.isAllowed(type: KaType, typeReference: KtTypeReference?): Boolean =
+        (allowlistNames(type) + listOfNotNull(typeReference?.typeElement.writtenTypeName()))
             .any { name -> allowedTypes.any { it.matches(name) } }
 }
 
-private val NOT_EXPOSED = setOf(
-    EffectiveVisibility.PrivateInClass,
-    EffectiveVisibility.PrivateInFile,
-    EffectiveVisibility.Local,
-    EffectiveVisibility.Unknown,
+private val OVERRIDE_ORIGINS = setOf(KaSymbolOrigin.SUBSTITUTION_OVERRIDE, KaSymbolOrigin.INTERSECTION_OVERRIDE)
+
+private val HIDDEN_VISIBILITIES = setOf(
+    KaSymbolVisibility.PRIVATE,
+    KaSymbolVisibility.LOCAL,
+    KaSymbolVisibility.UNKNOWN,
 )
 
-private fun PropertyDescriptor.sourceTypeReference(): KtTypeReference? =
-    when (val declaration = DescriptorToSourceUtils.descriptorToDeclaration(this)) {
-        is KtProperty -> declaration.declaredTypeReference
-        is KtParameter -> declaration.typeReference
-        else -> null
-    }
+// Visible outside its file or class only when it and every declaration containing it are, like K1's effective
+// visibility. A script is not a container that hides what it declares.
+private fun KaSession.isExposed(symbol: KaDeclarationSymbol): Boolean =
+    generateSequence(symbol) { it.containingDeclaration }
+        .takeWhile { it !is KaScriptSymbol }
+        .none { it.visibility in HIDDEN_VISIBILITIES }
+
+private fun KaPropertySymbol.sourceTypeReference(): KtTypeReference? = when (val declaration = psi) {
+    is KtProperty -> declaration.declaredTypeReference
+    is KtParameter -> declaration.typeReference
+    else -> null
+}
 
 internal val KtProperty.declaredTypeReference: KtTypeReference?
-    get() = typeReference ?: getter?.returnTypeReference
+    get() = typeReference ?: getter?.typeReference
 
 private tailrec fun KtTypeElement?.writtenTypeName(): String? = when (this) {
     is KtNullableType -> innerType.writtenTypeName()
@@ -143,23 +147,23 @@ private tailrec fun KtTypeElement?.writtenTypeName(): String? = when (this) {
     else -> null
 }
 
-private val KotlinType.classifier: ClassifierDescriptor?
-    get() = constructor.declarationDescriptor
+private val KaClassLikeSymbol.isMutableNamed: Boolean
+    get() = this is KaClassSymbol && name?.asString()?.startsWith("Mutable") == true
 
-private val ClassifierDescriptor.isMutableNamed: Boolean
-    get() = this is ClassDescriptor && name.asString().startsWith("Mutable")
+private fun KaSession.mutableSupertypes(type: KaType): List<KaClassSymbol> =
+    type.allSupertypes.mapNotNull { it.expandedSymbol }.filter { it.isMutableNamed }.toList()
 
-private fun KotlinType.mutableSupertypes(): List<ClassifierDescriptor> =
-    supertypes().mapNotNull { it.classifier }.filter { it.isMutableNamed }
-
-private val KotlinType.isMutable: Boolean
-    get() = classifier?.isMutableNamed == true || mutableSupertypes().isNotEmpty()
+private fun KaSession.isMutable(type: KaType): Boolean =
+    type.expandedSymbol?.isMutableNamed == true || mutableSupertypes(type).isNotEmpty()
 
 // The type's own class and typealias always count. The Mutable* supertypes only count when the type itself
 // isn't Mutable*, so that allowing e.g. `MutableList` also allows `ArrayList`, but allowing
 // `MutableSharedFlow` does not allow `MutableStateFlow`.
-private fun KotlinType.allowlistNames(): List<String> {
-    val own = listOfNotNull(classifier, getAbbreviation()?.classifier)
-    val supertypes = if (classifier?.isMutableNamed == true) emptyList() else mutableSupertypes()
-    return (own + supertypes).flatMap { listOf(it.name.asString(), it.fqNameSafe.asString()) }
+private fun KaSession.allowlistNames(type: KaType): List<String> {
+    val own = type.expandedSymbol
+    val owners = listOfNotNull<KaClassLikeSymbol>(own, type.abbreviation?.symbol)
+    val supertypes = if (own?.isMutableNamed == true) emptyList() else mutableSupertypes(type)
+    return (owners + supertypes).flatMap {
+        listOfNotNull(it.name?.asString(), it.classId?.asSingleFqName()?.asString())
+    }
 }

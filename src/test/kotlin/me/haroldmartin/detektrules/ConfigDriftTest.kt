@@ -1,14 +1,11 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
+import dev.detekt.test.utils.compileContentForTest
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
-import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtProperty
-import org.jetbrains.kotlin.psi.KtPsiFactory
 import org.junit.jupiter.api.Test
 import org.snakeyaml.engine.v2.api.Load
 import org.snakeyaml.engine.v2.api.LoadSettings
@@ -26,16 +23,14 @@ private val README_CONFIG_BLOCK = Regex("""```yaml\n($RULE_SET_ID:\n.*?)```""", 
  * Keeps the shipped default config, the rule sources, and the README in sync, since detekt only
  * runs third-party rules that the default config (or the user's config) activates.
  */
-@KotlinCoreEnvironmentTest
-internal class ConfigDriftTest(env: KotlinCoreEnvironment) {
-    private val psiFactory = KtPsiFactory(env.project)
+internal class ConfigDriftTest {
     private val configText = readNormalized(CONFIG_PATH)
 
     @Suppress("UNCHECKED_CAST")
     private val ruleConfigs = (Load(LoadSettings.builder().build()).loadFromString(configText) as Map<String, Any?>)
         .getValue(RULE_SET_ID) as Map<String, Map<String, Any?>>
 
-    private val ruleIds = HbmartinRuleSetProvider().instance(Config.empty).rules.map { it.ruleId }
+    private val ruleIds = HbmartinRuleSetProvider().instance().rules.keys.map { it.value }
 
     @Test
     fun `config has an active entry for exactly the provided rules`() {
@@ -49,7 +44,7 @@ internal class ConfigDriftTest(env: KotlinCoreEnvironment) {
     fun `config options match each rule's @Configuration properties`() {
         ruleIds.forEach { ruleId ->
             val source = readNormalized("$SOURCE_DIR/$ruleId.kt")
-            val rule = psiFactory.createFile("$ruleId.kt", source).declarations
+            val rule = compileContentForTest(source, "$ruleId.kt").declarations
                 .filterIsInstance<KtClass>().single { it.name == ruleId }
             val properties = rule.declarations.filterIsInstance<KtProperty>()
             val delegates = properties.filter {

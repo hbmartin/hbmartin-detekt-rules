@@ -1,8 +1,8 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.test.TestConfig
-import io.gitlab.arturbosch.detekt.test.compileAndLint
+import dev.detekt.api.Config
+import dev.detekt.test.TestConfig
+import dev.detekt.test.lint
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
@@ -16,7 +16,7 @@ internal class NoLateinitVarTest {
             var subtitle: String? = null
         }
         """
-        val findings = NoLateinitVar(Config.empty).compileAndLint(code)
+        val findings = NoLateinitVar(Config.empty).lint(code)
         findings shouldHaveSize 1
         findings[0].message shouldBe "Property title is a lateinit var, prefer a constructor " +
             "parameter, a nullable val, or lazy initialization."
@@ -33,7 +33,7 @@ internal class NoLateinitVarTest {
         }
         """
         val config = TestConfig("allowedAnnotations" to listOf("Inject"))
-        val findings = NoLateinitVar(config).compileAndLint(code)
+        val findings = NoLateinitVar(config).lint(code)
         findings shouldHaveSize 1
     }
 
@@ -48,7 +48,7 @@ internal class NoLateinitVarTest {
         }
         """
         val config = TestConfig("allowedAnnotations" to listOf("javax.inject.Inject"))
-        val findings = NoLateinitVar(config).compileAndLint(code)
+        val findings = NoLateinitVar(config).lint(code)
         findings shouldHaveSize 1
     }
 }

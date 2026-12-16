@@ -1,16 +1,12 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.CodeSmell
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.api.Debt
-import io.gitlab.arturbosch.detekt.api.Entity
-import io.gitlab.arturbosch.detekt.api.Issue
-import io.gitlab.arturbosch.detekt.api.Rule
-import io.gitlab.arturbosch.detekt.api.Severity
-import io.gitlab.arturbosch.detekt.api.config
-import io.gitlab.arturbosch.detekt.api.internal.Configuration
-import io.gitlab.arturbosch.detekt.api.internal.RequiresTypeResolution
-import org.jetbrains.kotlin.config.LanguageVersionSettingsImpl
+import dev.detekt.api.Config
+import dev.detekt.api.Configuration
+import dev.detekt.api.Entity
+import dev.detekt.api.Finding
+import dev.detekt.api.RequiresAnalysisApi
+import dev.detekt.api.Rule
+import dev.detekt.api.config
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtElement
@@ -21,7 +17,6 @@ import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtTypeReference
-import org.jetbrains.kotlin.types.KotlinType
 
 /**
  * Reports declarations of mutable collection types, e.g. `MutableList`, since shared mutable state
@@ -33,24 +28,21 @@ import org.jetbrains.kotlin.types.KotlinType
  * call's result only for standard library and kotlinx.coroutines calls known to return it, e.g. `run`, `with`,
  * `use`, `getOrElse`, `fold`, or `withContext`; with any other call, such as your own inline helper, the
  * collection is reported both inside the lambda and where the call's result is declared. A `by lazy { ... }`
- * delegate using Kotlin's standard `Lazy.getValue` is reported at the delegate expression. Later uses of an
- * already-reported value, e.g. `source.add(1)` or
- * `source.apply { clear() }`, are not reported again. Expressions inside the standard library
- * collection builders (`buildList`, `buildSet`, and `buildMap`) and kotlinx.collections.immutable's
- * `mutate` are not reported, since their whole purpose is localized mutation that produces a read-only
- * collection. Set `allowPrivateAndLocal` to allow mutable collections in private declarations and local
- * scopes (function, lambda, accessor, and `init` bodies); a non-private function or property whose
- * inferred type exposes a mutable collection or a callback's mutable signature is still reported. A use
- * through a smart cast is covered by an earlier reportable `is` check or `as` cast in the same declaration
- * when it still refers to the checked value or to a value that was itself reported. A generic property
- * read, e.g. `box.value`, is covered by the receiver's declared type argument or a reported constructor or
- * `to` argument that supplies the value. The rule can trace elements through iteration from known
- * collection factories or from a collection's declared type argument, e.g. `it.value` for
- * `groups: Map<String, MutableList<Int>>` in `groups.forEach { ... }`. For standard delegates
- * such as `lazyOf` or `Delegates.notNull`, every possible source must identify a reported value or type.
- * When any source is unknown, the rule keeps the reportable use.
- * Platform types from Java interop, e.g. `(MutableList..List)`, are not reported since they are only
- * possibly mutable.
+ * delegate using Kotlin's standard `Lazy.getValue` is reported at the delegate expression. Later uses of a
+ * variable whose declaration was reported, e.g. `source.apply { clear() }`, are not reported again.
+ * Expressions inside the standard library collection builders (`buildList`, `buildSet`, and `buildMap`) and
+ * kotlinx.collections.immutable's `mutate` are not reported, since their whole purpose is localized mutation
+ * that produces a read-only collection. Set `allowPrivateAndLocal` to allow mutable collections in private
+ * declarations and local scopes (function, lambda, accessor, and `init` bodies); a non-private function or
+ * property whose inferred type exposes a mutable collection, or that returns a lambda with a mutable collection
+ * in its signature, is still reported. Platform types from Java interop, e.g. `(MutableList..List)`, are not
+ * reported since they are only possibly mutable.
+ *
+ * The rule decides from types and the shape of each expression, without flow analysis. It doesn't follow
+ * values through smart casts, generic reads such as `box.value`, iteration, or delegates other than `lazy`,
+ * so a later use of an already reported collection through one of those is reported again. With
+ * `allowPrivateAndLocal`, a lambda whose signature reaches a public result only through a container or another
+ * call, e.g. `fun handlers() = listOf({ items: MutableList<Int> -> items.size })`, is not reported.
  *
  * <noncompliant>
  * val things = mutableListOf("hi")
@@ -64,15 +56,12 @@ import org.jetbrains.kotlin.types.KotlinType
  * val persisted = persistentListOf("hi").mutate { it.add("bye") }
  * </compliant>
  */
-@RequiresTypeResolution
-class AvoidMutableCollections(config: Config) : Rule(config) {
-    override val issue = Issue(
-        id = javaClass.simpleName,
-        severity = Severity.CodeSmell,
-        description = "Using mutable collections can lead to unexpected behavior.",
-        debt = Debt.TWENTY_MINS,
-    )
-
+class AvoidMutableCollections(config: Config) :
+    Rule(
+        config,
+        "Using mutable collections can lead to unexpected behavior.",
+    ),
+    RequiresAnalysisApi {
     @Suppress("BooleanPropertyNaming")
     @Configuration(
         "allow mutable collections in private declarations and local scopes (function, lambda, accessor, " +
@@ -80,7 +69,7 @@ class AvoidMutableCollections(config: Config) : Rule(config) {
     )
     private val allowPrivateAndLocal: Boolean by config(false)
 
-    // Detekt supplies the binding context when a file visit begins.
+    // The whole file visit runs inside one analysis session, which the analysis holds until the visit ends.
     @Suppress("AvoidVarsExceptWithDelegate")
     private var fileAnalysis: MutableCollectionAnalysis? = null
 
@@ -88,12 +77,13 @@ class AvoidMutableCollections(config: Config) : Rule(config) {
         get() = checkNotNull(fileAnalysis) { "Collection analysis requires an active file visit" }
 
     override fun visit(root: KtFile) {
-        val languageVersion = compilerResources?.languageVersionSettings ?: LanguageVersionSettingsImpl.DEFAULT
-        fileAnalysis = MutableCollectionAnalysis(bindingContext, allowPrivateAndLocal, languageVersion)
-        try {
-            super.visit(root)
-        } finally {
-            fileAnalysis = null
+        analyzeWithSession(root) {
+            fileAnalysis = MutableCollectionAnalysis(this, allowPrivateAndLocal)
+            try {
+                super.visit(root)
+            } finally {
+                fileAnalysis = null
+            }
         }
     }
 
@@ -104,7 +94,7 @@ class AvoidMutableCollections(config: Config) : Rule(config) {
 
     override fun visitProperty(property: KtProperty) {
         super.visitProperty(property)
-        property.valueExpression(bindingContext)?.reportInferredMutableType(property)
+        analysis.valueExpression(property)?.reportInferredMutableType(property)
     }
 
     override fun visitNamedFunction(function: KtNamedFunction) {
@@ -122,10 +112,9 @@ class AvoidMutableCollections(config: Config) : Rule(config) {
         analysis.reportableType(typeReference)?.let { reportMutableCollection(typeReference, it) }
     }
 
-    private fun reportMutableCollection(element: KtElement, type: KotlinType) {
+    private fun reportMutableCollection(element: KtElement, type: String) {
         report(
-            CodeSmell(
-                issue = issue,
+            Finding(
                 entity = Entity.from(element),
                 message = "Mutable collection type $type used in ${element.text}",
             ),

@@ -1,12 +1,9 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.CodeSmell
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.api.Debt
-import io.gitlab.arturbosch.detekt.api.Entity
-import io.gitlab.arturbosch.detekt.api.Issue
-import io.gitlab.arturbosch.detekt.api.Rule
-import io.gitlab.arturbosch.detekt.api.Severity
+import dev.detekt.api.Config
+import dev.detekt.api.Entity
+import dev.detekt.api.Finding
+import dev.detekt.api.Rule
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtPostfixExpression
 
@@ -24,21 +21,17 @@ import org.jetbrains.kotlin.psi.KtPostfixExpression
  * val thing: String = maybeThing ?: "default"
  * </compliant>
  */
-class NoNotNullOperator(config: Config) : Rule(config) {
-    override val issue = Issue(
-        id = javaClass.simpleName,
-        severity = Severity.Style,
-        description = "Detects usage of NPE inducing !! operator",
-        debt = Debt.FIVE_MINS,
-    )
-
+class NoNotNullOperator(config: Config) :
+    Rule(
+        config,
+        "Detects usage of NPE inducing !! operator",
+    ) {
     override fun visitPostfixExpression(expression: KtPostfixExpression) {
         super.visitPostfixExpression(expression)
 
         if (expression.operationToken == KtTokens.EXCLEXCL) {
             report(
-                CodeSmell(
-                    issue = issue,
+                Finding(
                     entity = Entity.from(expression),
                     message = "Disallowed use of !! operator in expression ${expression.text}",
                 ),

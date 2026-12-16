@@ -1,14 +1,11 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.CodeSmell
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.api.Debt
-import io.gitlab.arturbosch.detekt.api.Entity
-import io.gitlab.arturbosch.detekt.api.Issue
-import io.gitlab.arturbosch.detekt.api.Rule
-import io.gitlab.arturbosch.detekt.api.Severity
-import io.gitlab.arturbosch.detekt.api.config
-import io.gitlab.arturbosch.detekt.api.internal.Configuration
+import dev.detekt.api.Config
+import dev.detekt.api.Configuration
+import dev.detekt.api.Entity
+import dev.detekt.api.Finding
+import dev.detekt.api.Rule
+import dev.detekt.api.config
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtProperty
 
@@ -27,15 +24,12 @@ import org.jetbrains.kotlin.psi.KtProperty
  * val thing: Thing by lazy { Thing() }
  * </compliant>
  */
-class NoLateinitVar(config: Config) : Rule(config) {
-    override val issue = Issue(
-        id = javaClass.simpleName,
-        severity = Severity.Defect,
-        description = "lateinit var properties can crash with UninitializedPropertyAccessException " +
+class NoLateinitVar(config: Config) :
+    Rule(
+        config,
+        "lateinit var properties can crash with UninitializedPropertyAccessException " +
             "and force mutability. Prefer constructor parameters, nullable vals, or lazy initialization.",
-        debt = Debt.TWENTY_MINS,
-    )
-
+    ) {
     @Configuration("annotations that permit a lateinit var, e.g. ['Inject']")
     private val allowedAnnotations: List<String> by config(emptyList<String>())
     private val allowedAnnotationShortNames: Set<String> =
@@ -45,8 +39,7 @@ class NoLateinitVar(config: Config) : Rule(config) {
         super.visitProperty(property)
         if (property.hasModifier(KtTokens.LATEINIT_KEYWORD) && !property.hasAllowedAnnotation()) {
             report(
-                CodeSmell(
-                    issue = issue,
+                Finding(
                     entity = Entity.from(property),
                     message = "Property ${property.name.orEmpty()} is a lateinit var, prefer a constructor " +
                         "parameter, a nullable val, or lazy initialization.",
