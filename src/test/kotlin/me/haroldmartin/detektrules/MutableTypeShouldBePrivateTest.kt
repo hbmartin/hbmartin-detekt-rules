@@ -4,7 +4,6 @@ import dev.detekt.api.Config
 import dev.detekt.test.junit.KotlinCoreEnvironmentTest
 import dev.detekt.test.TestConfig
 import dev.detekt.test.lintWithContext
-import dev.detekt.test.lintWithContext
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import dev.detekt.test.utils.KotlinEnvironmentContainer
@@ -291,5 +290,56 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironment
         findings shouldHaveSize 2
         findings.map { it.entity.ktElement.text }.distinct() shouldBe
             listOf("override val state: kotlinx.coroutines.flow.MutableStateFlow<Int>")
+    }
+
+    @Test
+    fun `reports Java mutable collection types and respects allowlist and platform read-only types`() {
+        // Java collections are the subject here (flexible K2 supertypes); CI checks this on Ubuntu and Windows.
+        val code = """
+        val arrayList = java.util.ArrayList<Int>()
+        val helperList = arrayListOf(1)
+        val hashMap = java.util.HashMap<String, Int>()
+        val hashSet = java.util.HashSet<Int>()
+        val linkedList = java.util.LinkedList<Int>()
+        val platformReadOnly = java.util.Collections.singletonList(1)
+        """
+        val strict = MutableTypeShouldBePrivate(Config.empty).lintWithContext(env, code)
+        strict.map { it.entity.ktElement.text } shouldBe listOf(
+            "val arrayList = java.util.ArrayList<Int>()",
+            "val helperList = arrayListOf(1)",
+            "val hashMap = java.util.HashMap<String, Int>()",
+            "val hashSet = java.util.HashSet<Int>()",
+            "val linkedList = java.util.LinkedList<Int>()",
+        )
+
+        val allowList = TestConfig("allowedTypes" to listOf("MutableList"))
+        val filtered = MutableTypeShouldBePrivate(allowList).lintWithContext(env, code)
+        filtered.map { it.entity.ktElement.text } shouldBe listOf(
+            "val hashMap = java.util.HashMap<String, Int>()",
+            "val hashSet = java.util.HashSet<Int>()",
+        )
+    }
+
+    @Test
+    fun `reports explicit getter types and diamond intersection overrides`() {
+        val code = """
+        interface Left {
+            val items: List<Int>
+        }
+        interface Right {
+            val items: Collection<Int>
+        }
+        interface Combined : Left, Right
+        class Diamond(override val items: MutableList<Int>) : Combined
+        class WithGetter {
+            val exposed
+                get(): MutableList<Int> = mutableListOf(1)
+        }
+        """.trimIndent()
+        val findings = MutableTypeShouldBePrivate(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "override val items: MutableList<Int>",
+            "val exposed\n        get(): MutableList<Int> = mutableListOf(1)",
+        )
     }
 }

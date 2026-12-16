@@ -12,6 +12,7 @@ import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
+import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtProperty
@@ -41,8 +42,10 @@ import org.jetbrains.kotlin.psi.KtTypeReference
  * The rule decides from types and the shape of each expression, without flow analysis. It doesn't follow
  * values through smart casts, generic reads such as `box.value`, iteration, or delegates other than `lazy`,
  * so a later use of an already reported collection through one of those is reported again. With
- * `allowPrivateAndLocal`, a lambda whose signature reaches a public result only through a container or another
- * call, e.g. `fun handlers() = listOf({ items: MutableList<Int> -> items.size })`, is not reported.
+ * `allowPrivateAndLocal`, a lambda whose signature reaches a public result only through a local variable,
+ * a container, an object property/callback registration, or another call (e.g.
+ * `fun handlers() = listOf({ items: MutableList<Int> -> items.size })`) is not reported, nor are non-`lazy`
+ * delegated properties or inferred nested mutable container types.
  *
  * <noncompliant>
  * val things = mutableListOf("hi")
@@ -100,6 +103,13 @@ class AvoidMutableCollections(config: Config) :
     override fun visitNamedFunction(function: KtNamedFunction) {
         super.visitNamedFunction(function)
         function.bodyExpression?.reportInferredMutableType(function)
+        analysis.reportableExposedReturn(function)?.let { reportMutableCollection(function, it) }
+    }
+
+    override fun visitLambdaExpression(lambdaExpression: KtLambdaExpression) {
+        super.visitLambdaExpression(lambdaExpression)
+        analysis.reportableExposedReturn(lambdaExpression.functionLiteral)
+            ?.let { reportMutableCollection(lambdaExpression, it) }
     }
 
     override fun visitDestructuringDeclarationEntry(entry: KtDestructuringDeclarationEntry) {

@@ -268,4 +268,30 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
         findings shouldHaveSize 1
         findings[0].message shouldContain "getOrNull(1)"
     }
+
+    @Test
+    fun `handles parenthesized constant val strings, mutable vars, rhs reads, and augmented assignments`() {
+        val code = """
+        @Target(AnnotationTarget.EXPRESSION)
+        @Retention(AnnotationRetention.SOURCE)
+        annotation class Mark
+
+        val wrapped = ("abc")
+        val annotated = @Mark "abc"
+        val inBoundsWrapped = wrapped[0]
+        val inBoundsAnnotated = annotated[1]
+
+        fun varsReadsAndAssignments(xs: MutableList<Int>, lists: List<MutableList<Int>>): Int {
+            var mutableText = "abc"
+            val ch = mutableText[0]
+            var result = 0
+            result = xs[0]
+            xs[0] += 1
+            lists[0] += 1
+            return ch.code + result
+        }
+        """
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf("mutableText[0]", "xs[0]", "lists[0]")
+    }
 }

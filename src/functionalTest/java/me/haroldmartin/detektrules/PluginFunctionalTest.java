@@ -21,7 +21,8 @@ import org.junit.jupiter.api.Test;
 /**
  * Runs {@code detektMain} in a throwaway consumer project that applies the built rules jar exactly as users do,
  * with {@code detektPlugins(files(...))}. The default-config test runs without a custom configuration.
- * The hash-set test supplies a configuration that enables callback findings in local scopes.
+ * The custom-config tests supply a YAML configuration enabling {@code allowPrivateAndLocal} (the hash-set callback
+ * test is currently disabled until K2 flow analysis is restored).
  * These tests catch what unit tests can't: a
  * broken META-INF/services registration or packaging, a shipped config/config.yml that doesn't activate the rules
  * (third-party rules are inactive unless a config enables them), and typed rules not running end-to-end.
@@ -33,7 +34,8 @@ class PluginFunctionalTest {
     private static final List<String> EXPECTED_RULES = List.of(
         "NoNotNullOperator",
         "AvoidFirstOrLastOnList",
-        "NoUncheckedIndexing"
+        "NoUncheckedIndexing",
+        "AvoidMutableCollections"
     );
 
     private Path projectDir;
@@ -55,6 +57,35 @@ class PluginFunctionalTest {
         for (String rule : EXPECTED_RULES) {
             assertTrue(report.contains("source=\"detekt." + rule + "\""), rule + " not reported in:\n" + report);
         }
+    }
+
+    @Test
+    void detektMainAppliesAvoidMutableCollectionsAllowPrivateAndLocalConfig() throws IOException {
+        preparePlugin();
+        write("callback-fixture.yml", """
+            HbmartinRuleSet:
+              AvoidMutableCollections:
+                active: true
+                allowPrivateAndLocal: true
+            """);
+        String fixture = """
+            fun localOnly(): Int {
+                val scratch = mutableListOf(1)
+                return scratch.size
+            }
+            fun exposedMutable() = mutableListOf(2)
+            fun exposedCallback() = { items: MutableList<Int> -> items.size }
+            """;
+        write("src/main/kotlin/Fixture.kt", fixture);
+        String report = runDetekt();
+        assertFalse(report.contains("line=\"2\""), "Local mutable list should be allowed:\n" + report);
+        assertTrue(
+            report.lines().anyMatch(
+                line -> line.contains("line=\"5\"") && line.contains("source=\"detekt.AvoidMutableCollections\"")
+            ),
+            "Public inferred mutable return should be reported:\n" + report
+        );
+        assertTrue(reportsParameter(report, fixture, "items"), report);
     }
 
     @Test
@@ -160,6 +191,7 @@ class PluginFunctionalTest {
             fun forceUnwrap(value: String?): String = value!!
             fun head(values: List<Int>): Int = values.first()
             fun second(values: List<Int>): Int = values[1]
+            fun makeMutable(): MutableList<Int> = mutableListOf(1)
             """);
     }
 

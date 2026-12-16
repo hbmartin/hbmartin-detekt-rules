@@ -65,9 +65,9 @@ class MutableTypeShouldBePrivate(config: Config) :
         super.visitProperty(property)
         if (property.isLocal) return
         val isExposedMutable = analyzeWithSession(property) {
-            (property.symbol as? KaPropertySymbol)?.let {
+            (property.symbol as? KaPropertySymbol)?.let { symbol ->
                 isUnaccountedMutableExposure(
-                    it,
+                    symbol,
                     property.declaredTypeReference,
                 )
             }
@@ -148,10 +148,10 @@ private tailrec fun KtTypeElement?.writtenTypeName(): String? = when (this) {
 }
 
 private val KaClassLikeSymbol.isMutableNamed: Boolean
-    get() = this is KaClassSymbol && name?.asString()?.startsWith("Mutable") == true
+    get() = this is KaClassSymbol && name?.run { asString().startsWith("Mutable") } == true
 
 private fun KaSession.mutableSupertypes(type: KaType): List<KaClassSymbol> =
-    type.allSupertypes.mapNotNull { it.expandedSymbol }.filter { it.isMutableNamed }.toList()
+    type.allSupertypes.mapNotNull { it.lowerBoundIfFlexible().expandedSymbol }.filter { it.isMutableNamed }.toList()
 
 private fun KaSession.isMutable(type: KaType): Boolean =
     type.expandedSymbol?.isMutableNamed == true || mutableSupertypes(type).isNotEmpty()
@@ -164,6 +164,6 @@ private fun KaSession.allowlistNames(type: KaType): List<String> {
     val owners = listOfNotNull<KaClassLikeSymbol>(own, type.abbreviation?.symbol)
     val supertypes = if (own?.isMutableNamed == true) emptyList() else mutableSupertypes(type)
     return (owners + supertypes).flatMap {
-        listOfNotNull(it.name?.asString(), it.classId?.asSingleFqName()?.asString())
+        listOfNotNull(it.name?.asString(), it.classId?.run { asSingleFqName().asString() })
     }
 }

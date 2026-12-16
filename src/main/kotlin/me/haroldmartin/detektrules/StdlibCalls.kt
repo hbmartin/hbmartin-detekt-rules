@@ -9,6 +9,8 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
+import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
+import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
@@ -40,7 +42,7 @@ internal fun KaSession.declaredReceiverType(callable: KaCallableSymbol): KaType?
 
 // Uses the containing package rather than the FqName parent so members, e.g. `ArrayDeque.first()`, match too.
 internal fun KaCallableSymbol.isInPackage(packages: Set<String>): Boolean =
-    callableId?.packageName?.asString() in packages
+    callableId?.run { packageName.asString() } in packages
 
 // Matches a function or property by its own FqName or that of any declaration it overrides, e.g. the
 // `MutableList.iterator()` override matches `kotlin.collections.MutableIterable.iterator`.
@@ -48,13 +50,18 @@ internal fun KaSession.matchesOrOverrides(callable: KaCallableSymbol, fqNames: S
     (sequenceOf(callable) + callable.allOverriddenSymbols).any { it.fqNameString in fqNames }
 
 internal val KaCallableSymbol.fqNameString: String?
-    get() = callableId?.asSingleFqName()?.asString()
+    get() = callableId?.run { asSingleFqName().asString() }
 
 internal fun KaSession.isOrExtendsAnyOf(type: KaType, fqNames: Set<String>): Boolean =
     type.fqNameString in fqNames || type.allSupertypes.any { it.fqNameString in fqNames }
 
 internal val KaType.fqNameString: String?
-    get() = (this as? KaClassType)?.classId?.asSingleFqName()?.asString()
+    get() = when (this) {
+        is KaFlexibleType -> lowerBound.fqNameString
+        is KaDefinitelyNotNullType -> original.fqNameString
+        is KaClassType -> classId.asSingleFqName().asString()
+        else -> null
+    }
 
 internal val KtCallExpression.argumentsHint: String
     get() = when {

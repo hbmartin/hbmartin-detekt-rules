@@ -5,10 +5,10 @@ updates:
   schedule:
     interval: daily
   # The rules run on detekt's own Kotlin compiler and stdlib (Kotlin 2.5.0 for detekt 2.0.0-alpha.8), so the
-  # Kotlin Gradle plugin stays on detekt's Kotlin minor version. Raise this cap with each detekt upgrade.
+  # Kotlin Gradle plugin stays on detekt's Kotlin feature release. Raise this cap with each detekt upgrade.
   ignore:
     - dependency-name: "org.jetbrains.kotlin*"
-      versions: [">= 2.6"]
+      versions: [">= 2.5.20"]
 - package-ecosystem: github-actions
   directory: "/"
   schedule:

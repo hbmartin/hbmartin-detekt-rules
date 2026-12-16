@@ -5,9 +5,7 @@ import dev.detekt.test.junit.KotlinCoreEnvironmentTest
 import dev.detekt.test.lintWithContext
 import dev.detekt.test.utils.KotlinEnvironmentContainer
 import io.kotest.matchers.shouldBe
-import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtParameter
-import org.jetbrains.kotlin.psi.KtProperty
 import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
 
@@ -478,8 +476,6 @@ internal class SequenceCallbackReviewTest(private val env: KotlinEnvironmentCont
         """.trimIndent()
         names(fixture) shouldBe listOf("retained")
     }
-
-    private fun stage(file: KtFile): KtProperty = file.declarations.last() as KtProperty
 
     private fun names(code: String): List<String?> =
         AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true))

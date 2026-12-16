@@ -76,12 +76,14 @@ class AvoidFirstOrLastOnList(config: Config) :
     }
 
     // The symbol's name (rather than the call's text) also catches import aliases.
-    private fun KaSession.throwingAccessorName(callable: KaCallableSymbol): String? =
-        callable.callableId?.callableName?.asString()?.takeIf { candidate ->
-            callable is KaNamedFunctionSymbol && candidate in methods &&
-                callable.isInPackage(STDLIB_ACCESSOR_PACKAGES) &&
-                declaredReceiverType(callable)?.let { isOrExtendsAnyOf(it, RECEIVER_FQ_NAMES) } == true
-        }
+    private fun KaSession.throwingAccessorName(callable: KaCallableSymbol): String? {
+        val id = callable.callableId ?: return null
+        val candidate = id.callableName.asString()
+        val isMatch = callable is KaNamedFunctionSymbol && candidate in methods &&
+            callable.isInPackage(STDLIB_ACCESSOR_PACKAGES) &&
+            declaredReceiverType(callable)?.let { isOrExtendsAnyOf(it, RECEIVER_FQ_NAMES) } == true
+        return candidate.takeIf { isMatch }
+    }
 }
 
 private val DEFAULT_THROWING_ACCESSORS = listOf(

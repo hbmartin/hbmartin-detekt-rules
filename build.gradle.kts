@@ -50,8 +50,9 @@ tasks.withType<JavaCompile>().configureEach {
 testing {
     suites {
         // End-to-end check that a real detekt Gradle run loads the built jar (META-INF/services), applies the
-        // shipped config/config.yml, and runs typed rules. See src/functionalTest. Written in Java because the
-        // Gradle API on its classpath carries Kotlin metadata newer than this build's pinned Kotlin can read.
+        // shipped config/config.yml, and runs typed rules. See src/functionalTest. Written in Java for historical
+        // reasons: under detekt 1.23, the Gradle API on its classpath carried Kotlin metadata newer than the
+        // build's pinned Kotlin could read.
         register<JvmTestSuite>("functionalTest") {
             useJUnitJupiter(libs.versions.junit)
             dependencies {
@@ -161,8 +162,8 @@ dokka {
 tasks.withType<com.github.benmanes.gradle.versions.updates.DependencyUpdatesTask> {
     checkForGradleUpdate = true
     rejectVersionIf {
-        listOf("-RC", "-Beta", "-M1", "-M2").any { word ->
-            candidate.version.contains(word)
+        listOf("-rc", "-beta", "-m1", "-m2", "-m3").any { word ->
+            candidate.version.contains(word, ignoreCase = true)
         }
     }
 }

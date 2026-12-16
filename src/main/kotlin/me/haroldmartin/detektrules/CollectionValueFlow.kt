@@ -6,6 +6,7 @@ package me.haroldmartin.detektrules
 import com.intellij.psi.PsiElement
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.resolution.KaFunctionCall
 import org.jetbrains.kotlin.analysis.api.resolution.KaImplicitReceiverValue
 import org.jetbrains.kotlin.analysis.api.resolution.KaReceiverValue
 import org.jetbrains.kotlin.analysis.api.resolution.KaSmartCastedReceiverValue
@@ -13,8 +14,10 @@ import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
 import org.jetbrains.kotlin.analysis.api.resolution.successfulVariableAccessCall
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaReceiverParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
 import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
 import org.jetbrains.kotlin.lexer.KtTokens
@@ -25,13 +28,16 @@ import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCatchClause
 import org.jetbrains.kotlin.psi.KtContainerNode
+import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtLabeledExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtPostfixExpression
 import org.jetbrains.kotlin.psi.KtProperty
@@ -55,9 +61,24 @@ import java.util.IdentityHashMap
 // expressions a value can come from. Keep the two in step. Only the structure of single expressions is followed:
 // values are not traced through variables, smart casts, or callbacks.
 internal class CollectionValueFlow(val session: KaSession) {
-    // A private memo cache for one file visit, the one place rule code may hold a mutable collection.
+    sealed interface ValueOrigin {
+        data class Expression(val expression: KtExpression) : ValueOrigin
+
+        data class ImplicitReceiver(val owner: KaSymbol) : ValueOrigin
+    }
+
+    // Private memo caches for one file visit, the one place rule code may hold mutable collections.
     @Suppress("AvoidMutableCollections")
     private val receiverSharing = IdentityHashMap<KtExpression, Boolean>()
+
+    @Suppress("AvoidMutableCollections")
+    private val resultExpressionsCache = IdentityHashMap<KtDeclarationWithBody, List<KtExpression>>()
+
+    @Suppress("AvoidMutableCollections")
+    private val lambdaResultsCache = IdentityHashMap<KtCallExpression, List<KtExpression>>()
+
+    @Suppress("AvoidMutableCollections")
+    private val yieldsResultCache = IdentityHashMap<ValueArgument, Boolean>()
 
     // This selector's result is its receiver, or a view backed by it, so the two are one collection.
     fun sharesReceiver(expression: KtExpression): Boolean =
@@ -69,9 +90,11 @@ internal class CollectionValueFlow(val session: KaSession) {
         is KtParenthesizedExpression,
         is KtAnnotatedExpression,
         is KtLabeledExpression,
-        is KtBinaryExpressionWithTypeRHS,
-        is KtTryExpression,
         -> enclosing as? KtExpression
+
+        is KtBinaryExpressionWithTypeRHS -> enclosing.takeIf { it.left == expression }
+
+        is KtTryExpression -> enclosing.takeIf { it.tryBlock == expression }
 
         is KtPostfixExpression -> enclosing.takeIf { it.operationToken == KtTokens.EXCLEXCL }
 
@@ -86,11 +109,11 @@ internal class CollectionValueFlow(val session: KaSession) {
 
         is KtContainerNode -> (enclosing.parent as? KtIfExpression)?.takeIf { it.condition != expression }
 
-        is KtWhenEntry -> enclosing.parent as? KtWhenExpression
+        is KtWhenEntry -> enclosing.takeIf { it.expression == expression }?.parent as? KtWhenExpression
 
-        is KtCatchClause -> enclosing.parent as? KtTryExpression
+        is KtCatchClause -> enclosing.takeIf { it.catchBody == expression }?.parent as? KtTryExpression
 
-        else -> lambdaResultCall(expression, enclosing)
+        else -> lambdaResultCall(expression, enclosing) ?: withReceiverCall(expression)
     }
 
     // The expressions whose value can become this one's: the inverse of `enclosingResult`. A lambda is a function
@@ -134,24 +157,26 @@ internal class CollectionValueFlow(val session: KaSession) {
         sequenceOf(expression) + valueParts(expression).asSequence().flatMap(::valueSources)
 
     // The values a body produces: an expression body (a lambda's body is one) and each `return` that targets it.
-    fun resultExpressions(declaration: KtDeclarationWithBody): List<KtExpression> {
-        val returned = declaration.collectDescendantsOfType<KtReturnExpression> { returnExpression ->
-            returnTarget(returnExpression) == declaration
-        }.mapNotNull { it.returnedExpression }
-        return listOfNotNull(declaration.bodyExpression?.takeUnless { declaration.hasBlockBody() }) + returned
-    }
+    fun resultExpressions(declaration: KtDeclarationWithBody): List<KtExpression> =
+        resultExpressionsCache.getOrPut(declaration) {
+            val returned = declaration.collectDescendantsOfType<KtReturnExpression> { returnExpression ->
+                returnTarget(returnExpression) == declaration
+            }.mapNotNull { it.returnedExpression }
+            listOfNotNull(declaration.bodyExpression?.takeUnless { declaration.hasBlockBody() }) + returned
+        }
 
     // The declaration a `return` leaves: a function, accessor, or labeled lambda.
     fun returnTarget(expression: KtReturnExpression): PsiElement? = with(session) { expression.resolveSymbol()?.psi }
 
     // The value of this call, or of the property it delegates, is the result of the lambda passed as this argument.
-    fun yieldsResultOf(call: KtCallExpression, argument: ValueArgument): Boolean {
-        val delegate = generateSequence<KtExpression>(call) { it.outerValueWrapper() }.lastOrNull()
-        val property = (delegate?.parent as? KtPropertyDelegate)?.parent as? KtProperty
-        val isLazyInitializer = property != null && session.standardLazyDelegate(property) == delegate &&
-            session.isFunctionArgument(call, argument)
-        return isLazyInitializer || session.returnsResultOf(call, argument)
-    }
+    fun yieldsResultOf(call: KtCallExpression, argument: ValueArgument): Boolean =
+        yieldsResultCache.getOrPut(argument) {
+            val delegate = generateSequence<KtExpression>(call) { it.outerValueWrapper() }.lastOrNull()
+            val property = (delegate?.parent as? KtPropertyDelegate)?.parent as? KtProperty
+            val isLazyInitializer = property != null && session.standardLazyDelegate(property) == delegate &&
+                session.isFunctionArgument(call, argument)
+            isLazyInitializer || session.returnsResultOf(call, argument)
+        }
 
     // The extension or lambda whose implicit receiver this call shares, e.g. `subList(0, 1)` inside
     // `fun MutableList<Int>.trim()` or `list.run { ... }`.
@@ -163,57 +188,98 @@ internal class CollectionValueFlow(val session: KaSession) {
         return receiver.takeIf { isShared }
     }
 
-    // A lambda's body and its `return@label` values are the lambda's result, which a call such as `run` returns
-    // and a `by lazy { ... }` delegate makes the property's value.
+    // The results of the lambdas whose result this call returns or delegates, e.g. `mutableListOf(1)` in
+    // `run { mutableListOf(1) }` or `by lazy { mutableListOf(1) }`.
+    fun returnedLambdaResults(call: KtCallExpression): List<KtExpression> = lambdaResultsCache.getOrPut(call) {
+        call.valueArguments.asSequence()
+            .filter { yieldsResultOf(call, it) }
+            .mapNotNull { it.functionValue() }
+            .flatMap(::resultExpressions)
+            .toList()
+    }
+
+    // The receiver value forwarded into a scope lambda's `this`, e.g. `x` in `x.run { ... }`, `x.apply { ... }`,
+    // or `with(x) { ... }`.
+    fun receiverOrigin(owner: KaSymbol): ValueOrigin? {
+        val function = (owner.psi as? KtFunction)?.takeIf { it.isFunctionValue }
+        val (call, argument) = function?.run { valueExpression.argumentCall() } ?: return null
+        return with(session) { receiverOriginOf(call, argument) }
+    }
+
+    // The value forwarded into a scope or fold lambda parameter, e.g. `x` for `it` in `x.let { it }` or `init` for
+    // `acc` in `items.fold(init) { acc, _ -> acc }`.
+    fun parameterOrigin(parameter: KaValueParameterSymbol): ValueOrigin? {
+        val owner = with(session) { parameter.containingDeclaration } as? KaFunctionSymbol
+        val function = (owner?.psi as? KtFunction)?.takeIf { it.isFunctionValue }
+        val index = owner?.run { valueParameters.indexOf(parameter) } ?: -1
+        val (call, argument) = function?.takeIf { index >= 0 }?.run { valueExpression.argumentCall() } ?: return null
+        return with(session) { parameterOriginOf(call = call, argument = argument, parameterIndex = index) }
+    }
+
+    // Whether `call` can return its receiver in addition to its lambda result (e.g. `Collection.ifEmpty`).
+    fun returnsReceiverOrLambda(call: KtCallExpression): Boolean =
+        session.resolvedFunction(call)?.fqNameString == COLLECTION_IF_EMPTY_FQ_NAME
+
+    // A lambda's or anonymous function's result, which a call such as `run` returns and `by lazy` delegates.
     private fun lambdaResultCall(expression: KtExpression, enclosing: PsiElement?): KtExpression? = when (enclosing) {
-        is KtFunctionLiteral -> resultCall(enclosing)
-
-        is KtReturnExpression -> (enclosing.takeIf { it.returnedExpression == expression }?.let(::returnTarget))
-            ?.let { it as? KtFunctionLiteral }
-            ?.let(::resultCall)
-
+        is KtFunction -> functionBodyResultCall(expression, enclosing)
+        is KtReturnExpression -> returnResultCall(expression, enclosing)
         else -> null
     }
 
-    // The results of the lambdas whose result this call returns or delegates, e.g. `mutableListOf(1)` in
-    // `run { mutableListOf(1) }` or `by lazy { mutableListOf(1) }`.
-    private fun returnedLambdaResults(call: KtCallExpression): List<KtExpression> = call.valueArguments
-        .filter { yieldsResultOf(call, it) }
-        .mapNotNull { it.lambdaLiteral() }
-        .flatMap(::resultExpressions)
+    private fun functionBodyResultCall(expression: KtExpression, function: KtFunction): KtCallExpression? {
+        val isExprBody = function.isFunctionValue && function.bodyExpression == expression && !function.hasBlockBody()
+        return if (isExprBody) resultCall(function) else null
+    }
 
-    // The call whose result is this lambda's result, e.g. `run { ... }` or `by lazy { ... }`, but not
+    private fun returnResultCall(expression: KtExpression, returnExpression: KtReturnExpression): KtCallExpression? {
+        val target = if (returnExpression.returnedExpression == expression) returnTarget(returnExpression) else null
+        return (target as? KtFunction)?.takeIf { it.isFunctionValue }?.let(::resultCall)
+    }
+
+    private fun withReceiverCall(expression: KtExpression): KtCallExpression? {
+        val (call, argument) = expression.argumentCall() ?: return null
+        return call.takeIf { session.isWithReceiverArgument(it, argument) && sharesReceiver(it) }
+    }
+
+    // The call whose result is this function value's result, e.g. `run { ... }` or `by lazy { ... }`, but not
     // `forEach { ... }`.
-    private fun resultCall(literal: KtFunctionLiteral): KtCallExpression? {
-        val (call, argument) = (literal.parent as? KtLambdaExpression)?.argumentCall() ?: return null
+    private fun resultCall(function: KtFunction): KtCallExpression? {
+        val (call, argument) = function.valueExpression.argumentCall() ?: return null
         return call.takeIf { yieldsResultOf(it, argument) }
     }
 }
 
 private fun KaSession.computeReceiverSharing(expression: KtExpression, flow: CollectionValueFlow): Boolean {
     val callable = resolvedCallableOf(expression)
-    val isScopeFunction = callable?.receiverParameter != null && callable.fqNameString in SCOPE_FUNCTION_FQ_NAMES
-    return callable?.let { matchesOrOverrides(it, RECEIVER_SHARING_FQ_NAMES) } == true ||
-        (isScopeFunction && (expression as? KtCallExpression)?.let { lambdaMayReturnReceiver(it, flow) } == true)
+    val fqName = callable?.fqNameString
+    val isExtensionScope = callable?.receiverParameter != null && fqName in SCOPE_FUNCTION_FQ_NAMES
+    val isScopeFunction = isExtensionScope || fqName == WITH_FQ_NAME
+    val isDirectShare = callable?.let { matchesOrOverrides(it, RECEIVER_SHARING_FQ_NAMES) } == true
+    val isScopeShare = isScopeFunction &&
+        (expression as? KtCallExpression)?.let { lambdaMayReturnReceiver(it, flow) } == true
+    return isDirectShare || isScopeShare
 }
 
-// `let` and `run` share their receiver when some result of their lambda can be that receiver.
+// `let`, `run`, and `with` share their receiver when some result of their function argument can be that receiver.
 private fun KaSession.lambdaMayReturnReceiver(call: KtCallExpression, flow: CollectionValueFlow): Boolean {
-    val literal = call.valueArguments.singleOrNull()?.lambdaLiteral() ?: return false
-    return flow.resultExpressions(literal).asSequence()
+    val function = call.valueArguments.firstNotNullOfOrNull { argument ->
+        argument.functionValue()?.takeIf { isFunctionArgument(call, argument) }
+    } ?: return false
+    return flow.resultExpressions(function).asSequence()
         .flatMap(flow::valueSources)
-        .any { directlyRefersToReceiverOf(it, literal) || flow.sharedImplicitReceiver(it) == literal.symbol }
+        .any { directlyRefersToReceiverOf(it, function) || flow.sharedImplicitReceiver(it) == function.symbol }
 }
 
-// This is the lambda's parameter or receiver: `it`, a named parameter, or `this`.
-internal fun KaSession.directlyRefersToReceiverOf(expression: KtExpression, literal: KtFunctionLiteral): Boolean {
+// This is the function value's parameter or receiver: `it`, a named parameter, or `this`.
+internal fun KaSession.directlyRefersToReceiverOf(expression: KtExpression, function: KtFunction): Boolean {
     val target = when (expression) {
         is KtNameReferenceExpression -> expression.resolveToCall()?.successfulVariableAccessCall()?.symbol
         is KtThisExpression -> expression.resolveSymbol()
         else -> null
     }
-    val function = literal.symbol
-    val receivers = listOfNotNull(function.valueParameters.singleOrNull(), function.receiverParameter)
+    val symbol = function.symbol as? KaFunctionSymbol ?: return false
+    val receivers = listOfNotNull(symbol.valueParameters.singleOrNull(), symbol.receiverParameter)
     return target != null && target in receivers
 }
 
@@ -224,15 +290,19 @@ internal fun KaSession.resolvedCallableOf(expression: KtExpression): KaCallableS
 }
 
 // The declaration that owns the implicit receiver a call uses: an extension function, a lambda, or a class.
-private fun KaSession.implicitReceiverOf(expression: KtExpression): KaSymbol? {
+internal fun KaSession.implicitReceiverOf(expression: KtExpression): KaSymbol? {
     val info = expression.resolveToCall()
     val call = info?.successfulFunctionCallOrNull() ?: info?.successfulVariableAccessCall()
     val receiver = (call?.extensionReceiver ?: call?.dispatchReceiver)?.unwrapSmartCast() as? KaImplicitReceiverValue
-    return when (val symbol = receiver?.symbol) {
-        is KaReceiverParameterSymbol -> symbol.owningCallableSymbol
-        else -> symbol
-    }
+    return receiver?.run { unwrapReceiverOwner(symbol) }
 }
+
+// The declaration that owns the receiver `this` refers to: an extension function, a lambda, or a class.
+internal fun KaSession.thisReceiverOwner(expression: KtThisExpression): KaSymbol? =
+    expression.resolveSymbol()?.let(::unwrapReceiverOwner)
+
+private fun unwrapReceiverOwner(symbol: KaSymbol): KaSymbol =
+    if (symbol is KaReceiverParameterSymbol) symbol.owningCallableSymbol else symbol
 
 private fun KaReceiverValue.unwrapSmartCast(): KaReceiverValue = (this as? KaSmartCastedReceiverValue)?.original ?: this
 
@@ -241,16 +311,74 @@ private fun KaSession.returnsResultOf(call: KtCallExpression, argument: ValueArg
     val resolved = call.resolveToCall()?.successfulFunctionCallOrNull()
         ?.takeIf { it.symbol.fqNameString in RESULT_FORWARDING_FQ_NAMES }
         ?: return false
-    val parameterType = argument.getArgumentExpression()?.let { resolved.valueArgumentMapping[it] }?.symbol?.returnType
+    val mapped = argument.getArgumentExpression()?.let(resolved.valueArgumentMapping::get)
+    val parameterType = mapped?.run { symbol.returnType }
     val lambdaResult = (parameterType as? KaFunctionType)?.returnType as? KaTypeParameterType
     val typeParameter = resolved.symbol.returnType as? KaTypeParameterType
     return typeParameter != null && lambdaResult?.symbol == typeParameter.symbol
 }
 
-private fun KaSession.isFunctionArgument(call: KtCallExpression, argument: ValueArgument): Boolean {
+internal fun KaSession.isFunctionArgument(call: KtCallExpression, argument: ValueArgument): Boolean {
     val mapping = call.resolveToCall()?.successfulFunctionCallOrNull()?.valueArgumentMapping
-    val parameter = argument.getArgumentExpression()?.let { mapping?.get(it) }
-    return parameter?.symbol?.returnType is KaFunctionType
+    val parameter = argument.getArgumentExpression()?.let { mapping?.get(it)?.symbol }
+    return parameter?.returnType is KaFunctionType
+}
+
+private fun KaSession.isWithReceiverArgument(call: KtCallExpression, argument: ValueArgument): Boolean {
+    val resolved = call.resolveToCall()?.successfulFunctionCallOrNull()
+        ?.takeIf { it.symbol.fqNameString == WITH_FQ_NAME }
+        ?: return false
+    val firstParameter = resolved.symbol.valueParameters.firstOrNull()
+    val mapped = argument.getArgumentExpression()?.let(resolved.valueArgumentMapping::get)?.symbol
+    return firstParameter != null && mapped == firstParameter
+}
+
+private fun KaSession.receiverOriginOf(
+    call: KtCallExpression,
+    argument: ValueArgument,
+): CollectionValueFlow.ValueOrigin? {
+    val resolved = call.resolveToCall()?.successfulFunctionCallOrNull()
+        ?.takeIf { isFunctionArgument(call, argument) }
+        ?: return null
+    val fqName = resolved.symbol.fqNameString
+    return when {
+        fqName == WITH_FQ_NAME -> firstParameterArgument(resolved)?.let(CollectionValueFlow.ValueOrigin::Expression)
+        fqName in RECEIVER_THIS_SCOPE_FQ_NAMES && resolved.symbol.receiverParameter != null -> callReceiverOrigin(call)
+        else -> null
+    }
+}
+
+private fun KaSession.parameterOriginOf(
+    call: KtCallExpression,
+    argument: ValueArgument,
+    parameterIndex: Int,
+): CollectionValueFlow.ValueOrigin? {
+    val resolved = call.resolveToCall()?.successfulFunctionCallOrNull()
+        ?.takeIf { isFunctionArgument(call, argument) }
+        ?: return null
+    val fqName = resolved.symbol.fqNameString
+    val isReceiverParam =
+        parameterIndex == 0 && fqName in RECEIVER_PARAM_SCOPE_FQ_NAMES && resolved.symbol.receiverParameter != null
+    return when {
+        isReceiverParam -> callReceiverOrigin(call)
+        FOLD_ACCUMULATOR_INDEX[fqName] == parameterIndex -> firstParameterOrigin(resolved)
+        else -> null
+    }
+}
+
+private fun KaSession.firstParameterOrigin(resolved: KaFunctionCall<*>): CollectionValueFlow.ValueOrigin? =
+    firstParameterArgument(resolved)?.let(CollectionValueFlow.ValueOrigin::Expression)
+
+private fun KaSession.firstParameterArgument(resolved: KaFunctionCall<*>): KtExpression? {
+    val firstParameter = resolved.symbol.valueParameters.firstOrNull() ?: return null
+    return resolved.valueArgumentMapping.entries.firstOrNull { (_, param) -> param.symbol == firstParameter }?.key
+}
+
+private fun KaSession.callReceiverOrigin(call: KtCallExpression): CollectionValueFlow.ValueOrigin? {
+    val explicit = call.getQualifiedExpressionForSelector()?.run {
+        CollectionValueFlow.ValueOrigin.Expression(receiverExpression)
+    }
+    return explicit ?: implicitReceiverOf(call)?.let(CollectionValueFlow.ValueOrigin::ImplicitReceiver)
 }
 
 // The full delegate expression is the reporting site, even if the factory call is qualified or wrapped. Only the
@@ -259,9 +387,9 @@ internal fun KaSession.standardLazyDelegate(property: KtProperty): KtExpression?
     val delegate = property.delegateExpression ?: return null
     val factory = delegate.valueCall()?.let { resolvedFunction(it) }
     val call = property.delegate?.resolveCall()
-    val getter = call?.takeIf { it.provideDelegateCall == null }?.valueGetterCall?.symbol
-    val isStandardGetter = getter?.fqNameString == "kotlin.getValue" &&
-        getter.receiverParameter?.returnType?.fqNameString == "kotlin.Lazy"
+    val getter = call?.takeIf { it.provideDelegateCall == null }?.run { valueGetterCall.symbol }
+    val receiverType = getter?.receiverParameter?.returnType
+    val isStandardGetter = getter?.fqNameString == "kotlin.getValue" && receiverType?.fqNameString == "kotlin.Lazy"
     return delegate.takeIf { factory?.fqNameString == "kotlin.lazy" && isStandardGetter }
 }
 
@@ -287,21 +415,55 @@ internal fun KtExpression.argumentCall(): Pair<KtCallExpression, KtValueArgument
     return call?.let { it to argument }
 }
 
-// The function literal passed as this argument, through labels, annotations, and parentheses.
-internal fun ValueArgument.lambdaLiteral(): KtFunctionLiteral? =
-    (KtPsiUtil.deparenthesize(getArgumentExpression()) as? KtLambdaExpression)?.functionLiteral
+// The lambda or anonymous function passed as this argument, through labels, annotations, and parentheses.
+internal fun ValueArgument.functionValue(): KtFunction? =
+    when (val expression = KtPsiUtil.deparenthesize(getArgumentExpression())) {
+        is KtLambdaExpression -> expression.functionLiteral
+        is KtNamedFunction -> expression.takeIf { it.name == null }
+        else -> null
+    }
+
+internal val KtFunction.valueExpression: KtExpression
+    get() = (this as? KtFunctionLiteral)?.parent as? KtLambdaExpression ?: this
+
+// A lambda or anonymous function, which is a value rather than a declaration of its own.
+internal val KtDeclaration.isFunctionValue: Boolean
+    get() {
+        val isAnonymous = this is KtNamedFunction && name == null
+        return this is KtFunctionLiteral || isAnonymous
+    }
+
+private const val WITH_FQ_NAME = "kotlin.with"
+private const val COLLECTION_IF_EMPTY_FQ_NAME = "kotlin.collections.ifEmpty"
 
 private val SCOPE_FUNCTION_FQ_NAMES = setOf("kotlin.let", "kotlin.run")
 
+private val RECEIVER_THIS_SCOPE_FQ_NAMES = setOf("kotlin.run", "kotlin.apply")
+
+private val RECEIVER_PARAM_SCOPE_FQ_NAMES = setOf("kotlin.let", "kotlin.also", "kotlin.takeIf", "kotlin.takeUnless")
+
+private val FOLD_ACCUMULATOR_INDEX = mapOf(
+    "kotlin.collections.fold" to 0,
+    "kotlin.collections.foldIndexed" to 1,
+    "kotlin.collections.foldRight" to 1,
+    "kotlin.collections.foldRightIndexed" to 2,
+    "kotlin.sequences.fold" to 0,
+    "kotlin.sequences.foldIndexed" to 1,
+    "kotlin.text.fold" to 0,
+    "kotlin.text.foldIndexed" to 1,
+    "kotlin.text.foldRight" to 1,
+    "kotlin.text.foldRightIndexed" to 2,
+)
+
 private val RESULT_FORWARDING_FQ_NAMES = SCOPE_FUNCTION_FQ_NAMES + setOf(
     // Standard library.
-    "kotlin.with",
+    WITH_FQ_NAME,
     "kotlin.synchronized",
     "kotlin.use",
     "kotlin.io.use",
     "kotlin.io.useLines",
     "kotlin.io.path.useLines",
-    "kotlin.collections.ifEmpty",
+    COLLECTION_IF_EMPTY_FQ_NAME,
     "kotlin.collections.getOrPut",
     "kotlin.collections.getOrElse",
     "kotlin.collections.elementAtOrElse",

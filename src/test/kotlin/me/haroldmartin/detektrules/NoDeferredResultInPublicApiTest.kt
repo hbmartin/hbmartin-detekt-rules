@@ -125,4 +125,19 @@ internal class NoDeferredResultInPublicApiTest(private val env: KotlinEnvironmen
         val findings = NoDeferredResultInPublicApi(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 0
     }
+
+    @Test
+    fun `reports public Deferred declared via typealias or import alias`() {
+        val code = """
+        import kotlinx.coroutines.Deferred as AsyncResult
+
+        typealias PendingString = AsyncResult<String>
+
+        fun aliased(): PendingString = TODO()
+        val imported: AsyncResult<Int> = TODO()
+        private fun hidden(): PendingString = TODO()
+        """
+        val findings = NoDeferredResultInPublicApi(Config.empty).lintWithContext(env, code)
+        findings shouldHaveSize 2
+    }
 }

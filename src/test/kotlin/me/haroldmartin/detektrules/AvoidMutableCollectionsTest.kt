@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.psiUtil.parents
+import org.junit.jupiter.api.assertTimeout
 import org.junit.jupiter.api.assertTimeoutPreemptively
 import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
@@ -1887,7 +1888,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             "x${level - 1}.let<MutableList<Int>, MutableList<Int>> { x$level: MutableList<Int> -> $result }"
         }
         val rule = AvoidMutableCollections(Config.empty)
-        val findings = assertTimeoutPreemptively(Duration.ofSeconds(10)) {
+        val findings = assertTimeout(Duration.ofSeconds(10)) {
             rule.lintWithContext(env, "fun process(x0: MutableList<Int>) { println($chain) }")
         }
         // The function parameter and each nested call's two type arguments and lambda parameter are explicit.
@@ -2291,6 +2292,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
 
     @Test
     fun `only reports written arguments carried through a generic supertype`() {
+        // Java generic supertype mapping is the subject of `javaSupertype`; CI checks it on Ubuntu and Windows.
         val code = """
         interface Out<out T>
         class Left<Unused> : Out<MutableList<Int>>
@@ -2405,7 +2407,12 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         val config = TestConfig("allowPrivateAndLocal" to true)
         AvoidMutableCollections(config).lintWithContext(env, code).map {
             it.entity.location.source.line to it.entity.ktElement.text
-        } shouldBe listOf(4 to "MutableSet<Int>", 4 to "MutableList<Long>", 6 to "MutableList<Long>")
+        } shouldBe listOf(
+            4 to "MutableSet<Int>",
+            4 to "MutableList<Long>",
+            6 to "MutableSet<Int>",
+            6 to "MutableList<Long>",
+        )
     }
 
     @Test
@@ -2503,8 +2510,15 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             fun(): Source<Pair<*, MutableList<Long>>> = TODO()
         }
         """.trimIndent()
-        val exposed = listOf("MutableList<Int>", "MutableSet<Short>?", "MutableSet<Long>", "MutableList<Long>")
+        val exposed = listOf(
+            "MutableList<Byte>",
+            "MutableList<Int>",
+            "MutableSet<Short>?",
+            "MutableSet<Long>",
+            "MutableList<Long>",
+        )
         AvoidMutableCollections(Config.empty).lintWithContext(env, code).map { it.entity.ktElement.text } shouldBe listOf(
+            "MutableList<Byte>",
             "MutableList<Int>",
             "MutableSet<Int>?",
             "MutableSet<Short>?",
@@ -2530,14 +2544,29 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
-    @Disabled(NEEDS_FLOW_ANALYSIS)
-    fun `reports lambda signatures exposed through calls and containers`() {
+    fun `reports lambda signatures exposed through synchronized and lazy delegates`() {
         val code = """
         val lock = Any()
         fun handler() = synchronized(lock) { { items: MutableList<Int> -> items.size } }
+        val lazyHandler by lazy { { items: MutableList<Int> -> items.size } }
+        private val privateLazy by lazy { { items: MutableList<Int> -> items.size } }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        val findings = AvoidMutableCollections(config).lintWithContext(env, code)
+        val owners = findings.map { finding ->
+            finding.entity.ktElement.parents.firstNotNullOfOrNull { parent ->
+                (parent as? KtNamedFunction)?.name ?: (parent as? KtProperty)?.name
+            }
+        }
+        owners shouldBe listOf("handler", "lazyHandler")
+    }
+
+    @Test
+    @Disabled(NEEDS_FLOW_ANALYSIS)
+    fun `reports lambda signatures exposed through calls and containers`() {
+        val code = """
         fun handlers() = listOf({ items: MutableList<Int> -> items.size })
         fun pair() = 1 to { items: MutableList<Int> -> items.size }
-        val lazyHandler by lazy { { items: MutableList<Int> -> items.size } }
         private fun hidden() = listOf({ items: MutableList<Int> -> items.size })
         fun counted() = listOf({ items: MutableList<Int> -> items.size }).size
         """
@@ -2548,7 +2577,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
                 (parent as? KtNamedFunction)?.name ?: (parent as? KtProperty)?.name
             }
         }
-        owners shouldBe listOf("handler", "handlers", "pair", "lazyHandler")
+        owners shouldBe listOf("handlers", "pair")
     }
 
     @Test
@@ -3140,5 +3169,224 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             "mutableListOf(1)",
             "also { it.clear() }",
         )
+    }
+
+    @Test
+    fun `terminates on F-bounded recursive callback types without overflowing the stack`() {
+        val code = """
+        interface B<out T>
+        interface A<out T> : B<B<A<T>>>
+        abstract class Loop<U : Loop<U>> : B<B<U>>
+
+        @Suppress("UNCHECKED_CAST")
+        fun bounded() = ({ x: B<B<B<A<MutableList<Int>>>>> -> x.hashCode() }) as ((Loop<*>) -> Int)
+        fun exposed() = { items: MutableSet<Int> -> items.size }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        val findings = AvoidMutableCollections(config).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf("MutableSet<Int>")
+    }
+
+    @Test
+    fun `resolves function-type context parameters without shifting indices`() {
+        val code = """
+        fun contextFirst() = context(cb: context(MutableList<Int>) (String) -> Unit) fun() {}
+        fun contextSecond() = context(cb: context(String) (MutableList<Long>) -> Unit) fun() {}
+        fun exposedFn() = { cb: context(String) (MutableSet<Short>) -> Unit -> cb.hashCode() }
+        """
+        val strict = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        strict.map { it.entity.ktElement.text } shouldBe listOf(
+            "MutableList<Int>",
+            "MutableList<Long>",
+            "MutableSet<Short>",
+        )
+        val permissive = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true))
+            .lintWithContext(env, code)
+        permissive.map { it.entity.ktElement.text } shouldBe listOf(
+            "MutableList<Int>",
+            "MutableList<Long>",
+            "MutableSet<Short>",
+        )
+    }
+
+    @Test
+    fun `does not mutually suppress unreported receivers or scope-forwarded values`() {
+        // Java singletonList is used to exercise platform-type receivers; CI checks this on Ubuntu and Windows.
+        val code = """
+        class Box<T>(val value: T)
+        fun platformViews() {
+            val javaList = java.util.Collections.singletonList(1)
+            javaList.run { asReversed() }.clear()
+            with(javaList) { asReversed() }.clear()
+            with(javaList) { this.asReversed().clear() }
+        }
+        fun genericAndSmartCast(items: List<Int>) {
+            val box = buildList { add(Box(mutableListOf(1))) }.single()
+            box.value.run { subList(0, 1) }.size
+            box.value.run { this }.size
+            box.value.let { it }.size
+            with(box.value) { this }.size
+            listOf(1).fold(box.value) { acc, _ -> acc }.size
+            if (items is MutableList<Int>) {
+                items.let { it.clear(); it }.size
+                items.run { clear(); this }.size
+            }
+        }
+        fun List<Int>.smartCastExtension() {
+            if (this is MutableList<Int>) subList(0, 1).clear()
+        }
+        fun MutableList<Int>?.smartCastNullableReceiver() {
+            if (this != null) subList(0, 1).clear()
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "asReversed()",
+            "asReversed()",
+            "asReversed()",
+            "subList(0, 1)",
+            "run { this }",
+            "let { it }",
+            "with(box.value) { this }",
+            "fold(box.value) { acc, _ -> acc }",
+            "MutableList<Int>",
+            "let { it.clear(); it }",
+            "run { clear(); this }",
+            "MutableList<Int>",
+            "subList(0, 1)",
+            "MutableList<Int>?",
+        )
+    }
+
+    @Test
+    fun `requires every non-Nothing branch to be covered before suppressing a call`() {
+        val code = """
+        private val hidden = mutableListOf(1)
+        val visible = mutableListOf(2)
+        val leakedIf = run { if (true) visible else hidden }.size
+        val leakedLet = visible.let { if (true) it else mutableListOf(3) }.size
+        val leakedIfEmpty = visible.ifEmpty { mutableListOf(4) }.size
+        val throwingBranch = (if (true) visible else error("boom")).also { it.clear() }.size
+        """
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        val findings = AvoidMutableCollections(config).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "mutableListOf(2)",
+            "run { if (true) visible else hidden }",
+            "let { if (true) it else mutableListOf(3) }",
+            "ifEmpty { mutableListOf(4) }",
+        )
+    }
+
+    @Test
+    fun `follows same-classifier stars, nested stars, bounded type parameters, and preserves platform bounds`() {
+        // Platform flexibility in narrowed callbacks is the subject of `platformBound`; CI checks Ubuntu and Windows.
+        val code = """
+        interface Out<out T> { fun value(): T }
+        @Suppress("AvoidMutableCollections")
+        class Bounded<T : MutableList<Int>>(val items: T)
+        @Suppress("AvoidMutableCollections")
+        abstract class NestedStar<A : List<MutableSet<Int>>, U : List<A>> : Out<U>
+        fun <T : List<MutableSet<Long>>> boundedParam(flag: Boolean) = if (flag) {
+            { items: List<MutableSet<Long>> -> items.size }
+        } else {
+            { items: T -> items.size }
+        }
+        class Right<U>(val v: U) : Out<U> {
+            override fun value(): U = v
+        }
+        fun makePlatform() = Right(java.util.Collections.singletonList(1))
+        fun <T> consumer(v: T): (T) -> Int = { it.hashCode() }
+
+        fun starSameClass(flag: Boolean) = if (flag) {
+            fun(): Bounded<MutableList<Int>> = TODO()
+        } else {
+            fun(): Bounded<*> = TODO()
+        }
+        fun nestedStar(flag: Boolean) = if (flag) {
+            { items: Out<List<List<MutableSet<Int>>>> -> items.value().size }
+        } else {
+            { items: NestedStar<*, *> -> items.value().size }
+        }
+        fun platformBound(flag: Boolean) = if (flag) {
+            { items: Out<MutableList<Short>> -> items.hashCode() }
+        } else {
+            consumer(makePlatform())
+        }
+        """.trimIndent()
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        val findings = AvoidMutableCollections(config).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe listOf(
+            6 to "MutableSet<Long>",
+            7 to "MutableSet<Long>",
+            18 to "MutableList<Int>",
+            23 to "MutableSet<Int>",
+        )
+    }
+
+    @Test
+    fun `reports public properties in private constructors and exposed untyped function returns`() {
+        val code = """
+        class PublicPropInPrivateCtor private constructor(
+            val exposed: MutableList<Int>,
+            private val hidden: MutableSet<Int>,
+            ignoredParam: MutableMap<Int, Int>,
+        )
+        private val secret = mutableListOf(1)
+        val lambdaProp = { mutableListOf(2) }
+        fun lambdaFun() = { secret }
+        fun anonFun() = fun() = mutableListOf(3)
+        fun widenedLambda(flag: Boolean) = if (flag) { { mutableListOf(4) } } else { { listOf(4) } }
+        private val hiddenLambda = { mutableListOf(5) }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        val findings = AvoidMutableCollections(config).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "MutableList<Int>",
+            "{ mutableListOf(2) }",
+            "{ secret }",
+            "fun() = mutableListOf(3)",
+        )
+    }
+
+    @Test
+    fun `reports builder non-lambda args, definitely-mutable Java returns, and deduplicates with, anon fns, and delegation`() {
+        // Java platform return types are the subject of `definitelyMutableJava`; CI checks Ubuntu and Windows.
+        val code = """
+        val built = buildList(capacity = mutableListOf(1).size) { add(1) }
+        fun definitelyMutableJava(e: java.util.Enumeration<String>) {
+            val copied = java.util.Collections.list(e)
+            val keys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+            val readOnly = java.util.Collections.singletonList(1)
+        }
+        val withReceiver = with(mutableListOf(2)) { add(3); this }
+        val anonRun = run(fun() = mutableListOf(4))
+        class Delegated : MutableList<Int> by mutableListOf(5)
+        abstract class SubList : java.util.ArrayList<Int>() {
+            fun slice() = super.subList(0, 1).size
+        }
+        fun <T> intersection(value: T) where T : CharSequence, T : MutableList<Int> {
+            value.also { it.clear() }
+        }
+        """
+        val strict = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        strict.map { it.entity.ktElement.text } shouldBe listOf(
+            "mutableListOf(1)",
+            "java.util.Collections.list(e)",
+            "java.util.concurrent.ConcurrentHashMap.newKeySet<String>()",
+            "with(mutableListOf(2)) { add(3); this }",
+            "run(fun() = mutableListOf(4))",
+            "MutableList<Int>",
+            "java.util.ArrayList<Int>",
+            "T",
+            "MutableList<Int>",
+        )
+
+        val anonExposed = """
+        val exposedAnon = run(fun() = { items: MutableList<Int> -> items.size })
+        """
+        val permissive = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true))
+            .lintWithContext(env, anonExposed)
+        permissive.map { it.entity.ktElement.text } shouldBe listOf("MutableList<Int>")
     }
 }
