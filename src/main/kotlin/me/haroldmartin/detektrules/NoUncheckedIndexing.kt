@@ -16,7 +16,6 @@ import org.jetbrains.kotlin.psi.KtArrayAccessExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
-import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
@@ -113,7 +112,9 @@ class NoUncheckedIndexing(config: Config) :
 // Assignments and increments write through `set` rather than read through `get`, and so do augmented assignments,
 // unless an `*Assign` operator such as `MutableList.plusAssign` mutates the element that `get` read.
 private fun KaSession.isWritten(expression: KtArrayAccessExpression): Boolean {
-    val access = expression.outermostParentheses()
+    val access = generateSequence<KtExpression>(expression) { value ->
+        value.outerValueWrapper()?.takeUnless { it is KtQualifiedExpression }
+    }.lastOrNull() ?: expression
     return when (val parent = access.parent) {
         is KtBinaryExpression -> parent.left == access && isElementAssignment(parent)
         is KtUnaryExpression -> parent.operationToken in INCREMENTS
@@ -126,9 +127,6 @@ private fun KaSession.isElementAssignment(assignment: KtBinaryExpression): Boole
     in KtTokens.AUGMENTED_ASSIGNMENTS -> assignment.resolveToCall()?.successfulFunctionCallOrNull() == null
     else -> false
 }
-
-private fun KtExpression.outermostParentheses(): KtExpression =
-    generateSequence(this) { it.parent as? KtParenthesizedExpression }.lastOrNull() ?: this
 
 private val INCREMENTS = setOf(KtTokens.PLUSPLUS, KtTokens.MINUSMINUS)
 
