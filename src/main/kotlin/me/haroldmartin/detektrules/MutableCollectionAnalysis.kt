@@ -9,6 +9,7 @@ import org.jetbrains.kotlin.analysis.api.renderer.types.impl.KaTypeRendererForSo
 import org.jetbrains.kotlin.analysis.api.resolution.successfulVariableAccessCall
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaBackingFieldSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaTypeAliasSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaTypeParameterSymbol
@@ -108,33 +109,30 @@ internal class MutableCollectionAnalysis(
     // argument from its enclosing type. An annotation has its own type, outside the enclosing type's arguments.
     private fun resolvedType(reference: KtTypeReference): KaType? = with(session) {
         val enclosing = reference.takeIf { it.isNestedInFunctionValueContext }
-            ?.getStrictParentOfType<KtTypeReference>()
-        when {
-            enclosing == null -> reference.type
-
-            reference.getStrictParentOfType<KtAnnotationEntry>()?.typeReference == reference -> {
-                annotationType(reference)
-            }
-
-            else -> {
-                val type = resolvedType(enclosing)?.lowerBoundIfFlexible()
-                val written = type?.abbreviation ?: (type as? KaClassType)
-                written?.typeArguments?.getOrNull(enclosing.argumentIndex(reference))?.type
-            }
+            ?.getStrictParentOfType<KtTypeReference>() ?: return reference.type
+        val annotation = reference.getStrictParentOfType<KtAnnotationEntry>()
+        if (annotation?.typeReference == reference) {
+            annotationType(annotation, reference)
+        } else {
+            val type = resolvedType(enclosing)?.lowerBoundIfFlexible()
+            val written = type?.abbreviation ?: (type as? KaClassType)
+            written?.argumentType(enclosing.argumentIndex(reference))
         }
     }
 
     // Resolve the annotation in the original lexical context, where imports and enclosing type parameters apply.
     // Its type arguments are metadata and have no exposed position in allowPrivateAndLocal mode.
-    private fun annotationType(reference: KtTypeReference): KaType? = when {
-        isPrivateAndLocalAllowed || reference.typeElement?.typeArgumentsAsTypes.isNullOrEmpty() -> null
+    private fun annotationType(annotation: KtAnnotationEntry, reference: KtTypeReference): KaType? = when {
+        isPrivateAndLocalAllowed || annotation.typeArguments.isEmpty() -> null
 
         annotationTypes.containsKey(reference) -> annotationTypes[reference]
 
         else -> {
             val fragment = KtPsiFactory(reference.project).createTypeCodeFragment(reference.text, reference)
-            analyzeWithSession(fragment) { fragment.getContentElement()?.type?.createPointer() }
-                ?.let { with(session) { it.restore() } }.also { annotationTypes[reference] = it }
+            fragment.getContentElement()?.let { content ->
+                val pointer = analyzeWithSession(fragment) { content.type.createPointer() }
+                with(session) { pointer.restore() }
+            }.also { annotationTypes[reference] = it }
         }
     }
 
@@ -308,15 +306,9 @@ internal class MutableCollectionAnalysis(
 
     private fun exposesTypeReference(root: KtTypeReference, exposed: KaType, reference: KtTypeReference): Boolean {
         val path = reference.pathFrom(root) ?: return false
+        // A function value's vararg input has the written element type in its callable signature.
         return writtenType(root)?.let { written ->
-            // Kotlin can resolve the vararg reference as either the element or its array. Only the array adds a step.
-            val array = root.varargParameter?.let {
-                with(session) { resolvedType(root)?.takeUnless { it.semanticallyEquals(written) } }
-            }
-            expandedPaths(written, path).any { expanded ->
-                val occurrence = if (array == null) expanded else listOf(0) + expanded
-                exposesMutable(array ?: written, exposed, occurrence)
-            }
+            expandedPaths(written, path).any { exposesMutable(written, exposed, it) }
         } == true
     }
 
@@ -358,17 +350,12 @@ internal class MutableCollectionAnalysis(
     // Keep every callable input position, including any implicit context, receiver, or value parameters.
     private fun signatureSlots(function: KtFunction, exposed: KaFunctionType): List<Pair<KtTypeReference, KaType>> =
         with(session) {
-            val symbol = when (function) {
-                is KtFunctionLiteral -> function.symbol
-                is KtNamedFunction -> function.symbol
-                else -> null
-            } ?: return emptyList()
+            val symbol = function.symbol as? KaFunctionSymbol ?: return emptyList()
             val contexts = symbol.contextParameters.indices.map { index ->
                 function.contextParameters.getOrNull(index)?.typeReference
             }
             val receiver = listOfNotNull(symbol.receiverParameter).map { function.receiverTypeReference }
-            val values = symbol.valueParameters.indices.map { function.valueParameters.getOrNull(it)?.typeReference }
-            val roots = contexts + receiver + values
+            val roots = contexts + receiver + function.valueParameters.map { it.typeReference }
             val inputs = exposed.contextParameterTypes + listOfNotNull(exposed.receiverType) + exposed.parameterTypes
             val inputSlots = if (roots.size == inputs.size) roots.zip(inputs) else emptyList()
             (inputSlots + (function.typeReference to exposed.returnType)).mapNotNull { (root, type) ->
@@ -382,7 +369,7 @@ internal class MutableCollectionAnalysis(
         val index = path.firstOrNull() ?: return listOf(emptyList())
         val expanded = type.lowerBoundIfFlexible()
         val written = expanded.abbreviation ?: (expanded as? KaClassType)
-        val argument = written?.typeArguments?.getOrNull(index)?.type ?: return emptyList()
+        val argument = written?.argumentType(index) ?: return emptyList()
         val alias = written.symbol as? KaTypeAliasSymbol
         val prefixes = if (alias == null) {
             listOf(listOf(index))
@@ -408,30 +395,29 @@ internal class MutableCollectionAnalysis(
         index: Int,
         suffix: List<Int>,
     ): Boolean = with(session) {
-        val argument = written.typeArguments.getOrNull(index)?.type ?: return false
         if (written.classId == exposed.classId) {
-            return exposed.typeArguments.getOrNull(index)?.type?.let { exposesMutable(argument, it, suffix) } == true
+            val argument = written.argumentType(index) ?: return false
+            return exposed.argumentType(index)?.let { exposesMutable(argument, it, suffix) } == true
         }
         val wider = written.supertypeWithClassifier(exposed.classId)
         if (wider == null) {
             // A callback input can narrow. Compare it via the exposed type's view of the written classifier.
-            exposed.supertypeWithClassifier(written.classId)
-                ?.let { exposesMutable(written, it, listOf(index) + suffix) } == true
+            val narrower = exposed.supertypeWithClassifier(written.classId)
+            narrower != null && exposesMutable(written, narrower, listOf(index) + suffix)
         } else {
             // Project the occurrence through the generic declaration, before substituting actual types. A fixed
             // supertype argument has no dependency on the written argument, even if the two types are equal.
-            val template = written.symbol.defaultType as? KaClassType
-            val parameter = template?.typeArguments?.getOrNull(index)?.type as? KaTypeParameterType
-            val supertype = template?.supertypeWithClassifier(exposed.classId)
-            parameter?.let { supertype?.pathsTo(it.symbol) }.orEmpty().any { prefix ->
-                exposesMutable(wider, exposed, prefix + suffix)
-            }
+            val template = written.symbol.defaultType
+            val parameter = (template as? KaClassType)?.argumentType(index) as? KaTypeParameterType
+            parameter?.let { template.supertypeWithClassifier(exposed.classId)?.pathsTo(it.symbol) }
+                .orEmpty().any { prefix ->
+                    exposesMutable(wider, exposed, prefix + suffix)
+                }
         }
     }
 
-    private fun KaClassType.supertypeWithClassifier(classId: ClassId): KaClassType? = with(session) {
-        allSupertypes.mapNotNull { it.lowerBoundIfFlexible() as? KaClassType }
-            .firstOrNull { it.classId == classId }
+    private fun KaType.supertypeWithClassifier(classId: ClassId): KaClassType? = with(session) {
+        allSupertypes.flatMap { it.classTypes() }.firstOrNull { it.classId == classId }
     }
 }
 
@@ -496,39 +482,39 @@ private fun KaType?.asFunctionType(): KaFunctionType? = when (this) {
     else -> null
 }
 
+private tailrec fun KaType.unwrap(): KaType = when (this) {
+    is KaFlexibleType -> lowerBound.unwrap()
+    is KaDefinitelyNotNullType -> original.unwrap()
+    else -> this
+}
+
 // The class types an exposed type is made of.
-private fun KaType.classTypes(): List<KaClassType> = when (this) {
-    is KaClassType -> listOf(this)
-    is KaFlexibleType -> lowerBound.classTypes()
-    is KaDefinitelyNotNullType -> original.classTypes()
-    is KaIntersectionType -> conjuncts.flatMap { it.classTypes() }
+private fun KaType.classTypes(): List<KaClassType> = when (val type = unwrap()) {
+    is KaClassType -> listOf(type)
+    is KaIntersectionType -> type.conjuncts.flatMap { it.classTypes() }
     else -> emptyList()
 }
 
-private fun KaType.pathsTo(parameter: KaTypeParameterSymbol): List<List<Int>> = when (this) {
-    is KaTypeParameterType -> if (symbol == parameter) listOf(emptyList()) else emptyList()
+private fun KaType.pathsTo(parameter: KaTypeParameterSymbol): List<List<Int>> = when (val type = unwrap()) {
+    is KaTypeParameterType -> if (type.symbol == parameter) listOf(emptyList()) else emptyList()
 
-    is KaClassType -> typeArguments.flatMapIndexed { index, argument ->
-        argument.type?.pathsTo(parameter).orEmpty().map { listOf(index) + it }
+    else -> type.classTypes().flatMap { classifier ->
+        classifier.typeArguments.flatMapIndexed { index, argument ->
+            argument.type?.pathsTo(parameter).orEmpty().map { listOf(index) + it }
+        }
     }
-
-    is KaFlexibleType -> lowerBound.pathsTo(parameter)
-
-    is KaDefinitelyNotNullType -> original.pathsTo(parameter)
-
-    is KaIntersectionType -> conjuncts.flatMap { it.pathsTo(parameter) }
-
-    else -> emptyList()
 }
+
+private fun KaClassType.argumentType(index: Int): KaType? = typeArguments.getOrNull(index)?.type
 
 private fun KtTypeReference.argumentIndex(argument: KtTypeReference): Int =
     typeElement?.typeArgumentsAsTypes.orEmpty().indexOf(argument)
 
-private fun KtTypeReference.pathFrom(root: KtTypeReference): List<Int>? = if (this == root) {
-    emptyList()
-} else {
-    val enclosing = getStrictParentOfType<KtTypeReference>()
-    enclosing?.argumentIndex(this)?.takeIf { it >= 0 }?.let { index -> enclosing.pathFrom(root)?.plus(index) }
+// The caller selects an ancestor signature root. A reference outside every type argument has no path to it.
+private fun KtTypeReference.pathFrom(root: KtTypeReference): List<Int>? {
+    val descendants = generateSequence(this) { it.getStrictParentOfType<KtTypeReference>() }.takeWhile { it != root }
+    return (descendants + root).zipWithNext { argument, parent -> parent.argumentIndex(argument) }
+        .toList().asReversed().takeIf { path -> path.all { it >= 0 } }
 }
 
 private val KtTypeReference.varargParameter: KtParameter?

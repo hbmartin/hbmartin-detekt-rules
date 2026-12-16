@@ -2338,6 +2338,57 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
+    fun `handles projections and missing arguments when a callback type changes shape`() {
+        val code = """
+        fun star() = (fun(): List<MutableList<Int>> = TODO()) as (() -> List<*>)
+        fun unrelated() = (fun(): Pair<MutableSet<Int>, Int> = TODO()) as (() -> Triple<MutableSet<Int>, Int, Int>)
+        fun arity() = (fun(items: MutableList<Long>): MutableList<Short> = TODO()) as (() -> MutableList<Short>)
+        fun contextLambda() = run<context(MutableList<Int>) (MutableSet<Byte>) -> Int> {
+            { items: MutableSet<Byte> -> items.size }
+        }
+        fun partialLambda() = run<(String, MutableList<Char>) -> Int> {
+            { name, items: MutableList<Char> -> name.length + items.size }
+        }
+        """.trimIndent()
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        AvoidMutableCollections(config).lintWithContext(env, code).map {
+            it.entity.location.source.line to it.entity.ktElement.text
+        } shouldBe listOf(3 to "MutableList<Short>", 5 to "MutableSet<Byte>", 8 to "MutableList<Char>")
+    }
+
+    @Test
+    fun `resolves context type annotation arguments under nullable aliases and projections`() {
+        val code = """
+        @Target(AnnotationTarget.TYPE) annotation class Mark<T>()
+        @Target(AnnotationTarget.TYPE) annotation class Plain
+        typealias Strings<T> = Pair<String, T & Any>
+        interface Source<out T>
+        class Stars<T> : Source<Pair<*, T>>
+        class Outer<T> { inner class Inner<U> }
+        fun qualified() = context(value: Outer<MutableList<Byte>>.Inner<MutableList<Int>>) fun() {}
+        fun annotated() = context(value: @Plain @Mark<Strings<MutableSet<Int>?>> String) fun() {}
+        fun nonNull() = context(value: Strings<MutableSet<Short>?>) fun() {}
+        fun metadata() = fun(value: @Mark<MutableSet<Char>> String) = value.length
+        fun projected(flag: Boolean) = if (flag) {
+            fun(): Stars<MutableSet<Long>> = TODO()
+        } else {
+            fun(): Source<Pair<*, MutableList<Long>>> = TODO()
+        }
+        """.trimIndent()
+        val exposed = listOf("MutableList<Int>", "MutableSet<Short>?", "MutableSet<Long>", "MutableList<Long>")
+        AvoidMutableCollections(Config.empty).lintWithContext(env, code).map { it.entity.ktElement.text } shouldBe listOf(
+            "MutableList<Int>",
+            "MutableSet<Int>?",
+            "MutableSet<Short>?",
+            "MutableSet<Char>",
+            "MutableSet<Long>",
+            "MutableList<Long>",
+        )
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        AvoidMutableCollections(config).lintWithContext(env, code).map { it.entity.ktElement.text } shouldBe exposed
+    }
+
+    @Test
     @Disabled(NEEDS_FLOW_ANALYSIS)
     fun `reports lambda signatures exposed through calls and containers`() {
         val code = """
