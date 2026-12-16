@@ -3279,6 +3279,67 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
+    fun `follows scope-forwarded values to where they are written in allowPrivateAndLocal mode`() {
+        // The lambda bodies are local scopes, so coverage must come from the receiver outside them.
+        val code = """
+        private val hidden = mutableListOf(1)
+        val visible = mutableListOf(2)
+        val viaLet = visible.let { it }.size
+        val viaRun = visible.run { this }.size
+        val viaWith = with(visible) { this }.size
+        val viaFold = listOf(1).fold(visible) { acc, _ -> acc }.size
+        val hiddenLet = hidden.let { it }.size
+        val hiddenRun = hidden.run { this }.size
+        val hiddenWith = with(hidden) { this }.size
+        val hiddenFold = listOf(1).fold(hidden) { acc, _ -> acc }.size
+        """
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        val findings = AvoidMutableCollections(config).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "mutableListOf(2)",
+            "let { it }",
+            "run { this }",
+            "with(hidden) { this }",
+            "fold(hidden) { acc, _ -> acc }",
+        )
+    }
+
+    @Test
+    fun `counts an explicitly typed scope parameter as reported even when its origin is not`() {
+        val code = """
+        fun typed(items: List<Int>, init: List<Int>) {
+            if (items is MutableList<Int>) {
+                items.let { y: MutableList<Int> -> y }.size
+                items.let { y: MutableList<Int> -> y.subList(0, 1) }.size
+                items.let(fun(y: MutableList<Int>) = y).size
+                items.run(fun MutableList<Int>.() = this).size
+                items.run(fun MutableList<Int>.() = subList(0, 1)).size
+                items.let { y -> y }.size
+                items.let { it }.size
+            }
+            if (init is MutableList<Int>) {
+                listOf(1).fold(init) { acc: MutableList<Int>, _ -> acc }.size
+                listOf(1).fold(init) { acc, _ -> acc }.size
+            }
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "MutableList<Int>",
+            "MutableList<Int>",
+            "MutableList<Int>",
+            "MutableList<Int>",
+            "MutableList<Int>",
+            "MutableList<Int>",
+            "let { y -> y }",
+            "let { it }",
+            "MutableList<Int>",
+            "MutableList<Int>",
+            "fold(init) { acc, _ -> acc }",
+        )
+    }
+
+    @Test
     fun `follows same-classifier stars, nested stars, bounded type parameters, and preserves platform bounds`() {
         // Platform flexibility in narrowed callbacks is the subject of `platformBound`; CI checks Ubuntu and Windows.
         val code = """
