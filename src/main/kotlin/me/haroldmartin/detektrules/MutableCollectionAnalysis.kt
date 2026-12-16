@@ -10,6 +10,7 @@ import org.jetbrains.kotlin.analysis.api.resolution.successfulVariableAccessCall
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaBackingFieldSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
@@ -17,6 +18,7 @@ import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
 import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
 import org.jetbrains.kotlin.analysis.api.types.KaIntersectionType
 import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtAnonymousInitializer
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtCallExpression
@@ -84,9 +86,16 @@ internal class MutableCollectionAnalysis(
         type.render(KaTypeRendererForSource.WITH_SHORT_NAMES, Variance.INVARIANT)
     }
 
-    private fun typeOf(reference: KtTypeReference): KaType? = with(session) { reference.type }
-        .takeIf { isMutableCollection(it) }
-        ?.takeUnless { isPrivateAndLocalAllowed && isInPrivateOrLocalScope(reference) }
+    private fun typeOf(reference: KtTypeReference): KaType? = writtenType(reference)
+        .takeIf(::isMutableCollection)
+        ?.takeUnless { isPrivateAndLocalAllowed && isTypeUseAllowed(reference, it) }
+
+    // FIR resolves the outer vararg annotation to an array. The parameter symbol exposes its written element type.
+    private fun writtenType(reference: KtTypeReference): KaType = with(session) {
+        val parameter = (reference.parent as? KtParameter)
+            ?.takeIf { it.typeReference == reference && it.hasModifier(KtTokens.VARARG_KEYWORD) }
+        (parameter?.symbol as? KaValueParameterSymbol)?.returnType ?: reference.type
+    }
 
     private fun componentType(entry: KtDestructuringDeclarationEntry): KaType? =
         with(session) { entry.returnType }.takeIf { isMutableCollection(it) }
@@ -245,46 +254,54 @@ internal class MutableCollectionAnalysis(
         type.allSupertypes.any { it.lowerBoundIfFlexible().hasMutableCollectionClassifier }
     }
 
-    // A function value's signature takes the scope of the declaration that exposes it.
-    private fun isInPrivateOrLocalScope(element: PsiElement): Boolean {
-        val reference = element as? KtTypeReference
-        val function = reference?.getStrictParentOfType<KtFunction>()
-            ?.takeIf { it.isFunctionValue && it.bodyExpression?.isAncestor(element, strict = false) != true }
-        val exposing = function?.let(::exposingDeclaration)
-        val isLocal = exposing?.let(::isInPrivateOrLocalScope) ?: if (function != null) {
-            true
-        } else {
-            element.parents.filterIsInstance<KtDeclaration>()
-                .any { it.scopeBody()?.isAncestor(element, strict = false) == true }
-        }
-        return isLocal || element.parents.filterIsInstance<KtNamedDeclaration>().any { it.isPrivate() }
+    // A local function value exposes only the parts of its signature retained in the public result.
+    private fun isTypeUseAllowed(reference: KtTypeReference, type: KaType): Boolean {
+        val function = reference.getStrictParentOfType<KtFunction>()
+            ?.takeIf { it.isFunctionValue && it.bodyExpression?.isAncestor(reference, strict = false) != true }
+            ?: return isInPrivateOrLocalScope(reference)
+        val exposed = exposedFunctionType(function.valueExpression)
+        val slot = exposed?.let { function.signatureSlot(reference, it) }
+        return slot?.includesType(type) != true
     }
+
+    private fun isInPrivateOrLocalScope(element: PsiElement): Boolean =
+        element.parents.filterIsInstance<KtDeclaration>()
+            .any { it.scopeBody()?.isAncestor(element, strict = false) == true } ||
+            element.parents.filterIsInstance<KtNamedDeclaration>().any { it.isPrivate() }
 
     // A named declaration outside every private declaration, local scope, and local class exposes its inferred type.
     private fun isExposed(declaration: KtNamedDeclaration): Boolean =
         declaration.name != null && !declaration.isPrivate() && !isInPrivateOrLocalScope(declaration) &&
             declaration.parents.filterIsInstance<KtClassOrObject>().none { it.isLocal }
 
-    // The exposed declaration whose inferred type is the lambda or anonymous function in whose signature this is.
-    // A type such as `Any` that has no function type in it erases the signature, so it exposes nothing.
-    private fun exposingDeclaration(function: KtFunction): KtNamedDeclaration? {
-        val value = function.valueExpression
+    private fun exposedFunctionType(value: KtExpression): KaFunctionType? {
         val result = generateSequence(value, flow::enclosingResult).lastOrNull() ?: value
+        val outerFunction = returningFunctionValue(result)
+        if (outerFunction != null) {
+            return exposedFunctionType(outerFunction.valueExpression)?.returnType.asFunctionType()
+        }
         val declaration = when (val parent = result.parent) {
             is KtPropertyAccessor -> parent.takeIf { it.isInferredExpressionGetter() }?.property
-            is KtDeclaration -> parent
+            is KtNamedDeclaration -> parent
             else -> null
         }
-        val carriesSignature = inferredDeclarationType(result)?.let(::carriesFunctionType) == true
-        return (declaration as? KtNamedDeclaration)?.takeIf { carriesSignature && isExposed(it) }
+        return inferredDeclarationType(result).asFunctionType()?.takeIf { declaration?.let(::isExposed) == true }
     }
 
-    private fun carriesFunctionType(type: KaType): Boolean = when (type) {
-        is KaFunctionType -> true
-        is KaClassType -> type.typeArguments.any { argument -> argument.type?.let(::carriesFunctionType) == true }
-        is KaFlexibleType -> carriesFunctionType(type.lowerBound)
-        is KaDefinitelyNotNullType -> carriesFunctionType(type.original)
-        else -> false
+    // Reaching the body of a function value moves through its return type. Forwarding calls have already
+    // been traversed by enclosingResult and leave the expected type at the current level.
+    private fun returningFunctionValue(result: KtExpression): KtFunction? = when (val parent = result.parent) {
+        is KtFunction -> parent.takeIf { it.bodyExpression == result && !it.hasBlockBody() }
+
+        is KtReturnExpression -> parent.takeIf { it.returnedExpression == result }
+            ?.let(flow::returnTarget) as? KtFunction
+
+        else -> null
+    }?.takeIf { it.isFunctionValue }
+
+    private fun KaType.includesType(type: KaType): Boolean = with(session) {
+        withNullability(false).semanticallyEquals(type.withNullability(false)) ||
+            (this@includesType as? KaClassType)?.typeArguments.orEmpty().any { it.type?.includesType(type) == true }
     }
 }
 
@@ -341,6 +358,23 @@ private val KtFunction.valueExpression: KtExpression
 // A lambda or anonymous function, which is a value rather than a declaration of its own.
 private val KtDeclaration.isFunctionValue: Boolean
     get() = this is KtFunctionLiteral || (this is KtNamedFunction && name == null)
+
+private fun KaType?.asFunctionType(): KaFunctionType? = when (this) {
+    is KaFunctionType -> this
+    is KaFlexibleType -> lowerBound.asFunctionType()
+    is KaDefinitelyNotNullType -> original.asFunctionType()
+    else -> null
+}
+
+private fun KtFunction.signatureSlot(reference: KtTypeReference, type: KaFunctionType): KaType? {
+    val index = valueParameters.indexOfFirst { it.typeReference?.isAncestor(reference, strict = false) == true }
+    return when {
+        index >= 0 -> type.parameterTypes.getOrNull(index)
+        receiverTypeReference?.isAncestor(reference, strict = false) == true -> type.receiverType
+        typeReference?.isAncestor(reference, strict = false) == true -> type.returnType
+        else -> null
+    }
+}
 
 // A type parameter of a mutable class, such as MutableEntry.value's V, is not itself a mutable classifier.
 private val KaType.hasMutableCollectionClassifier: Boolean

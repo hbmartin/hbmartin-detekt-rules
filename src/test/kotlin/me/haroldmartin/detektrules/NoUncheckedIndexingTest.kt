@@ -148,8 +148,12 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
     }
 
     @Test
-    fun `does not report direct or parenthesized writes`() {
+    fun `does not report direct or wrapped writes`() {
         val code = """
+        @Target(AnnotationTarget.EXPRESSION)
+        @Retention(AnnotationRetention.SOURCE)
+        annotation class Mark
+
         fun update(xs: MutableList<Int>) {
             xs[0] = 1
             xs[0] += 1
@@ -159,11 +163,17 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
             (xs[0]) += 1
             (xs[0])++
             --(xs[0])
-            val shouldError = xs[0]
+            (tag@ xs[0]) = 1
+            (tag@ xs[0]) += 1
+            (tag@ xs[0])++
+            (@Mark xs[0]) += 1
+            (@Mark xs[0])++
+            --(@Mark xs[0])
+            val shouldError = (tag@ xs[2])
         }
         """
         val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
-        findings shouldHaveSize 1
+        findings.map { it.entity.ktElement.text } shouldBe listOf("xs[2]")
     }
 
     @Test
@@ -171,11 +181,12 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
         val code = """
         fun update(lists: List<MutableList<Int>>, grid: List<MutableList<Int>>) {
             lists[0] += 1
+            (tag@ lists[1]) += 1
             grid[0][1] = 2
         }
         """
         val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
-        findings.map { it.entity.ktElement.text } shouldBe listOf("lists[0]", "grid[0]")
+        findings.map { it.entity.ktElement.text } shouldBe listOf("lists[0]", "lists[1]", "grid[0]")
     }
 
     @Test

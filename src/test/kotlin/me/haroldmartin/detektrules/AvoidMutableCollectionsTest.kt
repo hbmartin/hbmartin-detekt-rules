@@ -4,7 +4,6 @@ import dev.detekt.api.Config
 import dev.detekt.test.junit.KotlinCoreEnvironmentTest
 import dev.detekt.test.TestConfig
 import dev.detekt.test.lintWithContext
-import dev.detekt.test.lintWithContext
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import dev.detekt.test.utils.KotlinEnvironmentContainer
@@ -45,6 +44,44 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             "Mutable collection type MutableList<String> used in mutableListOf<String>()"
         findings[2].message shouldBe "Mutable collection type MutableMap<String, String> used in " +
             "mutableMapOf<String, String>()"
+    }
+
+    @Test
+    fun `reports the written mutable element type of a vararg`() {
+        val code = """
+        typealias MutableItems = MutableSet<Int>
+        fun ordinary(values: MutableList<Int>) = values.size
+        fun lists(vararg values: MutableList<String>) = values.size
+        fun aliases(vararg values: MutableItems) = values.size
+        class Constructor(vararg val values: MutableMap<Int, String>)
+        fun nested(vararg values: List<MutableList<Long>>) = values.size
+        fun array(values: Array<MutableList<Short>>) = values.size
+        fun readOnly(vararg values: List<Int>) = values.size
+        """
+        val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "MutableSet<Int>",
+            "MutableList<Int>",
+            "MutableList<String>",
+            "MutableItems",
+            "MutableMap<Int, String>",
+            "MutableList<Long>",
+            "MutableList<Short>",
+        )
+    }
+
+    @Test
+    fun `allows private and local varargs with mutable elements`() {
+        val code = """
+        private fun hidden(vararg values: MutableList<Int>) = values.size
+        fun useLocal() {
+            fun local(vararg values: MutableSet<Int>) = values.size
+        }
+        fun exposed(vararg values: MutableMap<Int, String>) = values.size
+        """
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        val findings = AvoidMutableCollections(config).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf("MutableMap<Int, String>")
     }
 
     @Test
@@ -2030,6 +2067,52 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
+    fun `reports only the mutable slots exposed by a returned function`() {
+        val code = """
+        fun widened(flag: Boolean) = if (flag) {
+            fun(items: MutableSet<Int>): MutableList<Int> = mutableListOf()
+        } else {
+            fun(items: MutableSet<Int>): List<Int> = emptyList()
+        }
+        fun cast() = (fun(): MutableList<Int> = mutableListOf()) as (() -> List<Int>)
+        fun keepsReturn() = fun(): MutableMap<Int, Int> = mutableMapOf()
+        fun keepsTypeArgument() = { items: List<MutableSet<Long>> -> items.size }
+        fun keepsReceiver() = fun MutableList<Long>.(): Int = size
+        """
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        val findings = AvoidMutableCollections(config).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "MutableSet<Int>",
+            "MutableSet<Int>",
+            "MutableMap<Int, Int>",
+            "MutableSet<Long>",
+            "MutableList<Long>",
+        )
+    }
+
+    @Test
+    fun `reports mutable signatures in directly returned nested functions`() {
+        val code = """
+        fun nested() = { { items: MutableSet<Int> -> items.size } }
+        fun anonymous() = fun() = { items: MutableList<Long> -> items.size }
+        fun forwarded() = run { { { items: MutableMap<Int, Int> -> items.size } } }
+        fun labeled() = outer@ { return@outer { items: MutableList<Short> -> items.size } }
+        fun widened() = { ({ items: MutableList<Int> -> items.size }) as Any }
+        fun discarded() = { { items: MutableList<Int> -> items.size }; 0 }
+        private fun hidden() = { { items: MutableSet<Int> -> items.size } }
+        fun local() { val hidden = { { items: MutableSet<Int> -> items.size } }; hidden() }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        val findings = AvoidMutableCollections(config).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "MutableSet<Int>",
+            "MutableList<Long>",
+            "MutableMap<Int, Int>",
+            "MutableList<Short>",
+        )
+    }
+
+    @Test
     @Disabled(NEEDS_FLOW_ANALYSIS)
     fun `reports lambda signatures exposed through calls and containers`() {
         val code = """
@@ -2064,7 +2147,6 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         } else {
             { right: MutableList<Int> -> "x" }
         }
-        fun nested() = { { inner: MutableSet<Int> -> inner.size } }
         fun pair() = Pair({ kept: MutableList<Int> -> kept.size }, { erased: MutableList<Int> -> erased.size } as Any)
         fun map() = mapOf("x" to { mapped: MutableList<Int> -> mapped.size })
         fun qualifiedPair() = 1.to { qualified: MutableSet<Int> -> qualified.size }
@@ -2082,7 +2164,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             (element.parent as? KtParameter)?.name ?: element.text
         }
         reported shouldBe listOf(
-            "returned", "left", "right", "inner", "kept", "mapped", "qualified", "receiver", "element",
+            "returned", "left", "right", "kept", "mapped", "qualified", "receiver", "element",
             "mutableListOf({ element: MutableList<Int> -> element.size })",
             "contained",
         )
