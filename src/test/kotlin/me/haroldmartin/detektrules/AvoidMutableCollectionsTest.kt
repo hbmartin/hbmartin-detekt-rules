@@ -2306,6 +2306,11 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         } else {
             fun(): Out<Set<MutableSet<Long>>> = TODO()
         }
+        fun javaSupertype(flag: Boolean) = if (flag) {
+            fun(): java.util.ArrayList<MutableSet<Short>> = TODO()
+        } else {
+            fun(): List<MutableList<Short>> = TODO()
+        }
         """.trimIndent()
         val config = TestConfig("allowPrivateAndLocal" to true)
         AvoidMutableCollections(config).lintWithContext(env, code).map {
@@ -2315,6 +2320,8 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             3 to "MutableSet<Int>",
             11 to "MutableList<Long>",
             13 to "MutableSet<Long>",
+            16 to "MutableSet<Short>",
+            18 to "MutableList<Short>",
         )
     }
 
@@ -2386,6 +2393,19 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         )
         val config = TestConfig("allowPrivateAndLocal" to true)
         AvoidMutableCollections(config).lintWithContext(env, code).map { it.entity.ktElement.text } shouldBe exposed
+    }
+
+    @Test
+    fun `keeps analyzing when a written callback type has the wrong arity`() {
+        val code = """
+        typealias Items<T> = List<T>
+        fun broken() = fun(): Items<MutableList<Int>, MutableSet<Int>> = TODO()
+        fun valid() = fun(): Items<MutableList<Long>> = TODO()
+        """.trimIndent()
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        AvoidMutableCollections(config).lintWithContext(env, code, allowCompilationErrors = true).map {
+            it.entity.location.source.line to it.entity.ktElement.text
+        } shouldBe listOf(3 to "MutableList<Long>")
     }
 
     @Test
