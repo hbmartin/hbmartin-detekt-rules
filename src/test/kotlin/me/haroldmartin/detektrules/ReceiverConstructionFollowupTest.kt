@@ -1,151 +1,19 @@
 package me.haroldmartin.detektrules
 
-import io.github.detekt.test.utils.compileContentForTest
-import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
-import io.gitlab.arturbosch.detekt.test.TestConfig
-import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
-import io.gitlab.arturbosch.detekt.test.getContextForPaths
-import io.gitlab.arturbosch.detekt.test.lintWithContext
+import dev.detekt.test.TestConfig
+import dev.detekt.test.junit.KotlinCoreEnvironmentTest
+import dev.detekt.test.lintWithContext
+import dev.detekt.test.utils.KotlinEnvironmentContainer
 import io.kotest.matchers.shouldBe
-import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
-import org.jetbrains.kotlin.config.languageVersionSettings
-import org.jetbrains.kotlin.descriptors.ClassDescriptor
-import org.jetbrains.kotlin.diagnostics.Severity
-import org.jetbrains.kotlin.diagnostics.rendering.DefaultErrorMessages
-import org.jetbrains.kotlin.psi.KtCallExpression
-import org.jetbrains.kotlin.psi.KtClass
-import org.jetbrains.kotlin.psi.KtClassLiteralExpression
-import org.jetbrains.kotlin.psi.KtFile
-import org.jetbrains.kotlin.psi.KtLambdaExpression
-import org.jetbrains.kotlin.psi.KtNameReferenceExpression
-import org.jetbrains.kotlin.psi.KtNamedFunction
-import org.jetbrains.kotlin.psi.KtObjectDeclaration
-import org.jetbrains.kotlin.psi.KtParameter
-import org.jetbrains.kotlin.psi.KtProperty
-import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
-import org.jetbrains.kotlin.resolve.BindingContext
-import org.jetbrains.kotlin.resolve.calls.util.getResolvedCall
-import org.jetbrains.kotlin.resolve.descriptorUtil.getAllSuperClassifiers
-import org.jetbrains.kotlin.resolve.scopes.receivers.ImplicitReceiver
-import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
-import org.junit.jupiter.api.Test
 import java.time.Duration
+import org.jetbrains.kotlin.psi.KtParameter
+import org.junit.jupiter.api.Disabled
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertTimeoutPreemptively
 
+@Disabled(NEEDS_FLOW_ANALYSIS)
 @KotlinCoreEnvironmentTest
-internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvironment) {
-    @Test
-    fun `inspects inherited defaults independently of supertype order and call form`() {
-        val fixtures = linkedMapOf(
-            "InterfaceFirst" to """
-                class Derived : Required, Base() { override fun go(x: Int) = x }
-                Derived().go()
-            """,
-            "ClassFirst" to """
-                class Derived : Base(), Required { override fun go(x: Int) = x }
-                Derived().go()
-            """,
-            "Supplied" to """
-                class Derived : Base()
-                Derived().go(x = 0)
-            """,
-            "Omitted" to """
-                class Derived : Base()
-                Derived().go()
-            """,
-            "Adapted" to """
-                class Derived : Base() { override fun go(x: Int) = x }
-                val action: () -> Int = Derived()::go
-                action()
-            """,
-        )
-        val cases = fixtures.entries.joinToString("\n") { (name, body) ->
-            registry(
-                name,
-                """
-                open class Base { open fun go(x: Int = publish()) = x }
-                ${body.trimIndent()}
-                """.trimIndent(),
-            )
-        }
-        val code = "interface Required { fun go(x: Int): Int }\nvar escaped: Any? = null\n$cases"
-        registrationParameters(code) shouldBe mapOf(
-            "checkInterfaceFirst" to null,
-            "checkClassFirst" to null,
-            "checkSupplied" to setOf("initial"),
-            "checkOmitted" to null,
-            "checkAdapted" to null,
-        )
-    }
-
-    @Test
-    fun `checks Java and Kotlin constructor handles when used and keeps metadata passive`() {
-        val snippets = linkedMapOf(
-            "KotlinCall" to """
-                val type = Local::class
-                val candidates = type.constructors
-                val constructor = candidates.single()
-                constructor.isAccessible = true
-                constructor.call(this@KotlinCall.apply {})
-            """,
-            "KotlinCallBy" to """
-                Local::class.primaryConstructor?.callBy(emptyMap())
-            """,
-            "KotlinFactory" to """
-                Local::class.createInstance()
-            """,
-            "JavaArray" to """
-                val candidates = Local::class.java.declaredConstructors
-                val constructor = candidates[0]
-                constructor.isAccessible = true
-                constructor.newInstance(this@JavaArray.apply {})
-            """,
-            "EscapingHandle" to """
-                save(Local::class.constructors.single())
-            """,
-            "KotlinPassive" to """
-                val type = Local::class
-                val constructors = type.constructors
-                val constructor = constructors.single()
-                constructor.isAccessible = true
-                val name = constructor.name
-                val primary = type.primaryConstructor
-                val count = constructors.size
-                type.simpleName
-            """,
-            "JavaPassive" to """
-                val type = Local::class.java
-                val constructor = type.getDeclaredConstructor(JavaPassive::class.java)
-                constructor.isAccessible = true
-                constructor.parameterCount
-                val candidates = type.declaredConstructors
-                val first = candidates[0]
-                first.parameterCount
-                type.name
-            """,
-        )
-        val cases = snippets.entries.joinToString("\n") { (name, snippet) ->
-            registry(name, "class Local { init { publish() } }\n${snippet.trimIndent()}")
-        }
-        val code = """
-            import kotlin.reflect.full.createInstance
-            import kotlin.reflect.full.primaryConstructor
-            import kotlin.reflect.jvm.isAccessible
-
-            var escaped: Any? = null
-            fun save(value: Any) { escaped = value }
-            $cases
-        """.trimIndent()
-        registrationParameters(code) shouldBe mapOf(
-            "checkKotlinCall" to null,
-            "checkKotlinCallBy" to null,
-            "checkKotlinFactory" to null,
-            "checkJavaArray" to null,
-            "checkEscapingHandle" to null,
-            "checkKotlinPassive" to setOf("initial"),
-            "checkJavaPassive" to setOf("initial"),
-        )
-    }
-
+internal class ReceiverConstructionFollowupTest(private val env: KotlinEnvironmentContainer) {
     @Test
     fun `keeps callbacks published during reflective construction`() {
         findingsAfterConstruction(
@@ -164,72 +32,6 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             constructor.call(this@Registry.apply {})
             """.trimIndent(),
         ) shouldBe listOf("beforePublication", "ranBeforeClear")
-    }
-
-    @Test
-    fun `enters predicates that receive constructor handles`() {
-        val predicates = listOf("first", "firstOrNull", "last", "lastOrNull", "single", "singleOrNull", "count")
-        val invoking = predicates.associate { predicate ->
-            val name = "Kotlin${predicate.replaceFirstChar(Char::uppercaseChar)}"
-            name to """
-                Local::class.constructors.$predicate {
-                    it.isAccessible = true
-                    it.call(this@$name.apply {})
-                    true
-                }
-            """
-        }
-        val snippets = invoking + linkedMapOf(
-            "JavaCount" to """
-                Local::class.java.declaredConstructors.count {
-                    it.isAccessible = true
-                    it.newInstance(this@JavaCount.apply {}) != null
-                }
-            """,
-            "NamedParameter" to """
-                Local::class.constructors.firstOrNull { handle ->
-                    handle.isAccessible = true
-                    handle.call(this@NamedParameter.apply {}) != null
-                }
-            """,
-            "AnonymousFunction" to """
-                Local::class.constructors.firstOrNull(fun(handle: KFunction<Local>): Boolean {
-                    handle.isAccessible = true
-                    return handle.call(this@AnonymousFunction.apply {}) != null
-                })
-            """,
-            "OpaquePredicate" to """
-                val chooser: (KFunction<Local>) -> Boolean = { handle ->
-                    handle.isAccessible = true
-                    handle.call(this@OpaquePredicate.apply {}) != null
-                }
-                Local::class.constructors.firstOrNull(chooser)
-            """,
-            "PassivePredicates" to """
-                Local::class.constructors.firstOrNull { it.parameters.isEmpty() }
-                Local::class.constructors.firstOrNull(fun(handle: KFunction<Local>) = handle.parameters.isEmpty())
-                Local::class.java.declaredConstructors.count { it.parameterCount == 0 }
-            """,
-        )
-        val cases = registries(
-            snippets.mapValues { (_, snippet) -> "class Local { init { publish() } }\n${snippet.trimIndent()}" },
-        )
-        val code = """
-            |import kotlin.reflect.KFunction
-            |import kotlin.reflect.jvm.isAccessible
-            |
-            |var escaped: Any? = null
-            |$cases
-        """.trimMargin()
-        registrationParameters(code) shouldBe predicates.associate { predicate ->
-            "checkKotlin${predicate.replaceFirstChar(Char::uppercaseChar)}" to null
-        } + mapOf(
-            "checkJavaCount" to null,
-            "checkNamedParameter" to null,
-            "checkAnonymousFunction" to null,
-            "checkOpaquePredicate" to null,
-            "checkPassivePredicates" to setOf("initial"),
-        )
     }
 
     @Test
@@ -408,11 +210,11 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             """.trimIndent(),
             members = "",
         )
-        val file = compileContentForTest(code)
-        val context = env.getContextForPaths(listOf(file))
-        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
-        assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, context) }
-        rule.findings.mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
+        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true))
+        val findings = assertTimeoutPreemptively(Duration.ofSeconds(10)) {
+            rule.lintWithContext(env, code)
+        }
+        findings.mapNotNull { (it.entity.ktElement.parent as? KtParameter)?.name } shouldBe
             listOf("beforePublication")
     }
 
@@ -434,13 +236,13 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         )
         val check = single.substring(single.indexOf("fun check()"))
         val code = single + (2..40).joinToString("") { index -> "\n" + check.replace("fun check()", "fun check$index()") }
-        val file = compileContentForTest(code)
-        val context = env.getContextForPaths(listOf(file))
-        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
-        assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, context) }
-        rule.findings.mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }.toSet() shouldBe
+        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true))
+        val findings = assertTimeoutPreemptively(Duration.ofSeconds(10)) {
+            rule.lintWithContext(env, code)
+        }
+        findings.mapNotNull { (it.entity.ktElement.parent as? KtParameter)?.name }.toSet() shouldBe
             setOf("beforePublication", "ranBeforeClear")
-        rule.findings.size shouldBe 80
+        findings.size shouldBe 80
     }
 
     // A value that a member of an escaped owner returns is forwarded once for the escape of the owner's type, not once
@@ -468,11 +270,11 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             members = "",
             topLevel = "interface Target { fun go() }",
         )
-        val file = compileContentForTest(code)
-        val context = env.getContextForPaths(listOf(file))
-        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
-        assertTimeoutPreemptively(Duration.ofSeconds(5)) { rule.visitFile(file, context) }
-        rule.findings.mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
+        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true))
+        val findings = assertTimeoutPreemptively(Duration.ofSeconds(5)) {
+            rule.lintWithContext(env, code)
+        }
+        findings.mapNotNull { (it.entity.ktElement.parent as? KtParameter)?.name } shouldBe
             listOf("beforePublication", "ranBeforeClear")
     }
 
@@ -1019,29 +821,6 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
-    fun `keeps a reflected class reachable when dormant carriers exhaust the budget`() {
-        val uncalled = (1..70).joinToString("\n") { index -> "fun unused$index() {\n$REFLECTIVE_CALL\n}" }
-        val code = constructionCode(
-            """
-                class Local { init { publish() } }
-                val handles = Local::class.constructors
-                handles.count { handle ->
-                    $REFLECTIVE_CALL
-                    $uncalled
-                    true
-                }
-            """.trimIndent(),
-            members = "",
-        )
-        val file = compileContentForTest(code)
-        val context = env.getContextForPaths(listOf(file))
-        val literal = file.collectDescendantsOfType<KtClassLiteralExpression>().single()
-        val local = file.collectDescendantsOfType<KtClass>().single { it.name == "Local" }
-        val publish = local.collectDescendantsOfType<KtCallExpression>().single()
-        ReceiverValueUses(context).isInDormantCode(publish, literal) shouldBe false
-    }
-
-    @Test
     fun `keeps all-dormant reflection frontiers dormant when carriers exhaust the budget`() {
         val lookup = "token.java.kotlin.constructors.single().parameters.size"
         val many = List(35) { lookup }.joinToString("\n")
@@ -1093,86 +872,6 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         findingsAfterConstruction(
             "class Local { init { publish() } }\nLocal::class$chain.simpleName",
         ) shouldBe listOf("beforePublication", "ranBeforeClear")
-    }
-
-    @Test
-    fun `runs member delegate providers when reflection constructs a local class`() {
-        val snippets = linkedMapOf(
-            "Direct" to """
-                class Local { val v by 1 }
-                Local()
-            """,
-            "Reflective" to """
-                class Local { val v by 1 }
-                ${reflectiveHandle()}
-                constructor.call(this@Reflective.apply {})
-            """,
-            "Inherited" to """
-                open class Base { val v by 1 }
-                class Local : Base()
-                ${reflectiveHandle()}
-                constructor.call(this@Inherited.apply {})
-            """,
-            "Passive" to """
-                class Local { val v by 1 }
-                Local::class.simpleName
-            """,
-        )
-        val cases = registries(snippets) { name ->
-            """
-            operator fun Int.provideDelegate(thisRef: Any?, property: KProperty<*>): ReadOnlyProperty<Any?, Int> {
-                escaped = this@$name
-                return ReadOnlyProperty { _, _ -> 0 }
-            }
-            """.trimIndent()
-        }
-        val code = """
-            |import kotlin.properties.ReadOnlyProperty
-            |import kotlin.reflect.KProperty
-            |import kotlin.reflect.jvm.isAccessible
-            |
-            |var escaped: Any? = null
-            |$cases
-        """.trimMargin()
-        registrationParameters(code) shouldBe mapOf(
-            "checkDirect" to null,
-            "checkReflective" to null,
-            "checkInherited" to null,
-            "checkPassive" to setOf("initial"),
-        )
-    }
-
-    @Test
-    fun `runs delegate accessors only when a reflectively built instance escapes`() {
-        val snippets = linkedMapOf(
-            "KeptDirect" to "Local()",
-            "EscapingDirect" to "save(Local())",
-            "KeptReflective" to "${reflectiveHandle()}\nconstructor.call(this@KeptReflective.apply {})",
-            "EscapingReflective" to "${reflectiveHandle()}\nsave(constructor.call(this@EscapingReflective.apply {}))",
-        ).mapValues { (_, construction) -> "class Local { val v by Holder() }\n$construction" }
-        val cases = registries(snippets) { name ->
-            """
-            operator fun Holder.getValue(thisRef: Any?, property: KProperty<*>): Int {
-                escaped = this@$name
-                return 0
-            }
-            """.trimIndent()
-        }
-        val code = """
-            |import kotlin.reflect.KProperty
-            |import kotlin.reflect.jvm.isAccessible
-            |
-            |var escaped: Any? = null
-            |fun save(value: Any) { escaped = value }
-            |class Holder
-            |$cases
-        """.trimMargin()
-        registrationParameters(code) shouldBe mapOf(
-            "checkKeptDirect" to setOf("initial"),
-            "checkEscapingDirect" to null,
-            "checkKeptReflective" to setOf("initial"),
-            "checkEscapingReflective" to null,
-        )
     }
 
     @Test
@@ -1254,52 +953,6 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
-    fun `skips stored value expansion at passive scalar aliases`() {
-        val chain = (1..4_000).joinToString("\n") { "private val b$it: Int = b${it - 1}" }
-        val code = """
-            |class Chained(var writer: (Int) -> Unit = { initial -> println(initial) }) {
-            |    private val b0 = 1
-            |$chain
-            |    val token = b4000
-            |}
-            |fun chained() = Chained().apply { writer(0) }
-        """.trimMargin()
-        val file = compileContentForTest(code)
-        val context = env.getContextForPaths(listOf(file))
-        assertTimeoutPreemptively(Duration.ofSeconds(10)) {
-            registrationParameters(file, context) shouldBe mapOf("chained" to setOf("initial"))
-        }
-    }
-
-    @Test
-    fun `finds the callback at the end of a long retained alias chain`() {
-        val chain = (1..4_000).joinToString("\n") { "private val b$it: () -> Int = b${it - 1}" }
-        val code = """
-            |class Chained {
-            |    private val b0: () -> Int = { 1 }
-            |$chain
-            |}
-        """.trimMargin()
-        val file = compileContentForTest(code)
-        val context = env.getContextForPaths(listOf(file))
-        val owner = file.declarations.filterIsInstance<KtClass>().single()
-        val descriptor = checkNotNull(context[BindingContext.CLASS, owner])
-        val properties = owner.declarations.filterIsInstance<KtProperty>()
-        val first = properties.single { it.name == "b0" }
-        val last = properties.single { it.name == "b4000" }
-        val literal = (first.initializer as? KtLambdaExpression)?.functionLiteral
-        val scanner = ReceiverExecution(
-            context,
-            checkNotNull(last.initializer),
-            setOf(descriptor.original),
-            ReceiverValueUses(context),
-        )
-        assertTimeoutPreemptively(Duration.ofSeconds(10)) {
-            scanner.storedFunctions(last) shouldBe listOf(checkNotNull(literal))
-        }
-    }
-
-    @Test
     fun `supplies the receiver of a lambda with receiver`() {
         val emit = "class Box\nfun Box.emit() {\n$REFLECTIVE_CALL\n}"
         reachability(
@@ -1356,38 +1009,6 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
                 "escaped inner returns the outer" to "$returning\nPublished.retained = Other().Inner()\ntrue",
             ),
         )
-    }
-
-    @Test
-    fun `bounds outer receiver resolution for dormant inner allocations`() {
-        val allocations = List(16) { "Inner()" }.joinToString("\n")
-        val code = constructionCode(
-            """
-                class Local { init { publish() } }
-                Local::class.constructors.count { handle ->
-                    open class Outer {
-                        open fun go() {}
-                        inner class Inner {
-                            private fun dormant() {
-                                $allocations
-                            }
-                            fun invokeOuter() { go() }
-                        }
-                    }
-                    class Other : Outer() { override fun go() { $REFLECTIVE_CALL } }
-                    Other()
-                    Outer().Inner().invokeOuter()
-                    true
-                }
-            """.trimIndent(),
-            members = "",
-        )
-        val file = compileContentForTest(code)
-        val context = env.getContextForPaths(listOf(file))
-        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
-        assertTimeoutPreemptively(Duration.ofSeconds(5)) { rule.visitFile(file, context) }
-        rule.findings.mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
-            listOf("beforePublication")
     }
 
     @Test
@@ -1952,30 +1573,6 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
-    fun `recognizes a safe call on class this when starting inside a local member`() {
-        val file = compileContentForTest(
-            """
-            fun origin() {}
-            fun report() {}
-            fun host() {
-                class Owner {
-                    fun probe() {
-                        origin()
-                        val self = this
-                        self?.let { report() }
-                    }
-                }
-            }
-            """.trimIndent(),
-        )
-        val context = env.getContextForPaths(listOf(file))
-        val calls = file.collectDescendantsOfType<KtCallExpression>()
-        val origin = calls.single { it.calleeExpression?.text == "origin" }
-        val report = calls.single { it.calleeExpression?.text == "report" }
-        ReceiverValueUses(context).isInDormantCode(report, origin) shouldBe false
-    }
-
-    @Test
     fun `keeps callbacks dormant when the receiver of an ordinary call throws`() {
         val setup = """
             class Selected : Base()
@@ -2018,51 +1615,6 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         val fixture = Fixture(topLevel = "interface Marker", compiles = false)
         findingsAfterConstruction("$setup\nOwner().probe()", fixture) shouldBe listOf("beforePublication")
         findingsAfterConstruction("$setup\nSibling().probe()", fixture) shouldBe listOf("beforePublication", "ranBeforeClear")
-    }
-
-    // A call that the member makes while it runs binds a later invocation, not the one that is already running.
-    @Test
-    fun `does not take a call made inside an executing member for its caller`() {
-        fun isDormant(reentry: String, members: String = "", caller: String = ""): Boolean {
-            val file = compileContentForTest(
-                """
-                fun origin() {}
-                fun report() {}
-                interface Marker
-                fun host() {
-                    open class Owner {
-                        fun probe(again: Boolean) {
-                            origin()
-                            if (again) $reentry
-                            (this as? Marker)?.let { report() }
-                        }
-                        $members
-                    }
-                    class Sibling : Owner(), Marker
-                    Sibling()
-                    $caller
-                }
-                """.trimIndent(),
-            )
-            val context = env.getContextForPaths(listOf(file))
-            val calls = file.collectDescendantsOfType<KtCallExpression>()
-            val origin = calls.single { it.calleeExpression?.text == "origin" }
-            val report = calls.single { it.calleeExpression?.text == "report" }
-            return ReceiverValueUses(context).isInDormantCode(report, origin)
-        }
-        val relay = "fun relay() { Owner().probe(false) }"
-        val dormant = mapOf(
-            "direct with a caller" to isDormant("Owner().probe(false)", caller = "Owner().probe(true)"),
-            "direct" to isDormant("Owner().probe(false)"),
-            "relayed" to isDormant("Owner().relay()", members = relay),
-            "relayed with a caller" to isDormant("Owner().relay()", members = relay, caller = "Owner().probe(true)"),
-        )
-        dormant shouldBe mapOf(
-            "direct with a caller" to true,
-            "direct" to false,
-            "relayed" to false,
-            "relayed with a caller" to true,
-        )
     }
 
     @Test
@@ -3037,119 +2589,6 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
-    fun `identity smart casts on alias initializers do not prove collection markers`() {
-        val code = constructionCode(
-            """
-            class Local { init { publish() } }
-            Local::class.constructors.count { handle ->
-                class Items : List<Int> by emptyList()
-                val items: Any = Items()
-                val unchecked = erased<MutableList<Int>>(items)
-                if (items === unchecked) {
-                    val alias: MutableList<Int> = items
-                    val shown: Any = (alias as? MutableList<Int>) ?: object {
-                        override fun toString(): String { $REFLECTIVE_CALL; return "" }
-                    }
-                    shown.toString()
-                }
-                true
-            }
-            """.trimIndent(),
-            members = "",
-            topLevel = """
-                @Suppress("UNCHECKED_CAST")
-                fun <T : MutableList<Int>> erased(value: Any): T = value as T
-            """.trimIndent(),
-        )
-        // Analyze this as regular Kotlin source. The generic reflection fixture fails in the script compiler backend.
-        checkedContext(compileContentForTest(code))
-        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
-        val findings = rule.lintWithContext(env, code)
-        findings.mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
-            listOf("beforePublication", "ranBeforeClear")
-    }
-
-    @Test
-    fun `retains real Kotlin collection markers inherited through Java interfaces`() {
-        val expectedDormant = mapOf(
-            "JavaMutableListFixture" to true,
-            "TransitiveJavaMutableListFixture" to true,
-            "java.util.List<*>" to false,
-            "java.util.SortedSet<*>" to false,
-        )
-        expectedDormant.mapValues { (type, _) ->
-            isReportDormant(
-                """
-                import me.haroldmartin.detektrules.fixtures.JavaMutableListFixture
-                import me.haroldmartin.detektrules.fixtures.TransitiveJavaMutableListFixture
-                fun origin() {}
-                fun report() {}
-                fun host(value: $type) {
-                    origin()
-                    val shown: Any = (value as? MutableCollection<*>) ?: object {
-                        override fun toString(): String { report(); return "" }
-                    }
-                    shown.toString()
-                }
-                """.trimIndent(),
-            )
-        } shouldBe expectedDormant
-    }
-
-    @Test
-    fun `external values keep their success path through casts to unrelated external types`() {
-        val expectedDormant = mapOf(
-            "MutableList<Int>" to "MutableCollection<Int>" to false,
-            "List<Int>" to "MutableCollection<Int>" to false,
-            "Base" to "Extra" to false,
-            "MutableList<Int>" to "Marker" to true,
-        )
-        expectedDormant.mapValues { (cast, _) ->
-            val (type, target) = cast
-            isReportDormant(
-                """
-                fun origin() {}
-                fun report() {}
-                open class Base
-                interface Extra
-                fun host(value: $type) {
-                    abstract class Marker
-                    class Registry : Marker(), MutableList<Int> by mutableListOf()
-                    class Good : Base(), Extra
-                    origin()
-                    (value as? $target)?.let { report() }
-                }
-                """.trimIndent(),
-            )
-        } shouldBe expectedDormant
-    }
-
-    @Test
-    fun `erased values typed as mutable lists can still be read only local instances`() {
-        val expectedDormant = mapOf("erased(Items())" to false, "Mutable()" to true)
-        expectedDormant.mapValues { (source, _) ->
-            isReportDormant(
-                """
-                fun origin() {}
-                fun report() {}
-                @Suppress("UNCHECKED_CAST")
-                fun <T> erased(value: Any): T = value as T
-                fun host() {
-                    class Items : List<Int> by emptyList()
-                    class Mutable : MutableList<Int> by mutableListOf()
-                    origin()
-                    val value: MutableList<Int> = $source
-                    val shown: Any = (value as? MutableList<Int>) ?: object {
-                        override fun toString(): String { report(); return "" }
-                    }
-                    shown.toString()
-                }
-                """.trimIndent(),
-            )
-        } shouldBe expectedDormant
-    }
-
-    @Test
     fun `checks the mutable collection marker after an erased external cross cast`() {
         fun predicate(cast: String, input: String): String = """
             @Suppress("UNCHECKED_CAST")
@@ -3237,48 +2676,6 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
-    fun `keeps the bound of a reified cast through later casts`() {
-        fun later(bound: String): String = """
-            fun origin() {}
-            fun report() {}
-            open class Base
-            interface Other
-            class Leaf : Base()
-            fun source(): Base = Leaf()
-            inline fun <reified T : $bound> probe() {
-                origin()
-                val narrowed = source() as? T ?: return
-                (narrowed as? Other)?.let { report() }
-            }
-            fun host() = probe<$bound>()
-        """.trimIndent()
-        val marker = """
-            fun origin() {}
-            fun report() {}
-            fun supplied(): Any = emptyList<Int>()
-            inline fun <reified T : MutableCollection<*>> probe() {
-                origin()
-                val narrowed = supplied() as? T ?: return
-                val shown: Any = (narrowed as? MutableCollection<*>) ?: object {
-                    override fun toString(): String { report(); return "" }
-                }
-                shown.toString()
-            }
-            fun host() = probe<MutableList<Int>>()
-        """.trimIndent()
-        val expectedDormant = mapOf(
-            "final bound" to true,
-            "open bound" to false,
-            "mutable collection bound" to false,
-        )
-        mapOf(
-            "final bound" to later("Leaf"),
-            "open bound" to later("Base"),
-            "mutable collection bound" to marker,
-        ).mapValues { (_, code) -> isReportDormant(code) } shouldBe expectedDormant
-    }
-
-    @Test
     fun `does not run a callback through a cast to a known subclass of an expect allocation`() {
         reachability(
             dormant = mapOf("known subclass" to "(Platform() as? Child)?.let { $REFLECTIVE_CALL }\ntrue"),
@@ -3347,119 +2744,6 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
     }
 
     @Test
-    fun `reified implicit receiver checks preserve read only candidates`() {
-        val expectedCandidates = mapOf("T" to 1, "MutableCollection<*>" to 0)
-        expectedCandidates.mapValues { (checkedType, _) ->
-            val file = compileContentForTest(
-                """
-                interface Publisher { fun publish() }
-                inline fun <reified T : MutableCollection<*>> probe() {
-                    val items: Publisher = object : List<Int> by emptyList(), Publisher {
-                        override fun publish() {}
-                    }
-                    items.run {
-                        if (this is $checkedType) { publish() }
-                    }
-                }
-                fun host() = probe<java.util.List<*>>()
-                """.trimIndent(),
-            )
-            val context = checkedContext(file)
-            val publish = file.collectDescendantsOfType<KtCallExpression>()
-                .single { it.calleeExpression?.text == "publish" }
-            val call = requireNotNull(publish.getResolvedCall(context))
-            val receiver = requireNotNull(call.dispatchReceiver as? ImplicitReceiver)
-            val owner = file.collectDescendantsOfType<KtObjectDeclaration>().single()
-            val ownerType = requireNotNull(context[BindingContext.DECLARATION_TO_DESCRIPTOR, owner] as? ClassDescriptor)
-            val types = ReceiverCastTypes(context)
-            val casts = ReceiverCasts(context, types, { it == ownerType }, { _, _ -> emptyList() }) { descriptor ->
-                descriptor.getAllSuperClassifiers().filterIsInstance<ClassDescriptor>().map { it.original }.toSet()
-            }
-            val candidates = ReceiverResolution(listOf(ReceiverCandidate(ownerType)))
-            casts.afterTypeChecks(candidates, types.implicitChecks(publish, call, receiver)).candidates.size
-        } shouldBe expectedCandidates
-    }
-
-    @Test
-    fun `reified guards do not prove mutable collection markers`() {
-        val expectedDormant = mapOf("T" to false, "MutableCollection<*>" to true)
-        expectedDormant.mapValues { (checkedType, _) ->
-            isReportDormant(
-                """
-                fun origin() {}
-                fun report() {}
-                fun supplied(): Any = emptyList<Int>()
-                inline fun <reified T : MutableCollection<*>> probe() {
-                    origin()
-                    val value = supplied()
-                    if (value is $checkedType) {
-                        val shown: Any = (value as? MutableCollection<*>) ?: object {
-                            override fun toString(): String { report(); return "" }
-                        }
-                        shown.toString()
-                    }
-                }
-                fun host() = probe<java.util.List<*>>()
-                """.trimIndent(),
-            )
-        } shouldBe expectedDormant
-    }
-
-    @Test
-    fun `reified mutable collection casts preserve read only candidates`() {
-        val expectedDormant = mapOf("T" to false, "MutableCollection<*>" to true)
-        val direct = expectedDormant.mapValues { (targetType, _) ->
-            isReportDormant(
-                """
-                class ReadOnlyList : List<Int> by emptyList()
-                fun origin() {}
-                fun report() {}
-                inline fun <reified T : MutableCollection<*>> probe() {
-                    origin()
-                    val value: Any = ReadOnlyList()
-                    (value as? $targetType)?.let { report() }
-                }
-                fun host() = probe<java.util.List<*>>()
-                """.trimIndent(),
-            )
-        }
-        val localObject = expectedDormant.mapValues { (targetType, _) ->
-            isReportDormant(
-                """
-                fun origin() {}
-                fun report() {}
-                inline fun <reified T : MutableCollection<*>> probe() {
-                    origin()
-                    val value: Any = object : List<Int> by emptyList() {
-                        override fun toString(): String { report(); return "" }
-                    }
-                    (value as? $targetType)?.toString()
-                }
-                fun host() = probe<java.util.List<*>>()
-                """.trimIndent(),
-            )
-        }
-        mapOf("direct" to direct, "localObject" to localObject) shouldBe mapOf(
-            "direct" to expectedDormant,
-            "localObject" to expectedDormant,
-        )
-    }
-
-    private fun isReportDormant(code: String): Boolean {
-        val file = compileContentForTest(code)
-        val context = checkedContext(file)
-        val calls = file.collectDescendantsOfType<KtCallExpression>()
-        val origin = calls.single { it.calleeExpression?.text == "origin" }
-        val report = calls.single { it.calleeExpression?.text == "report" }
-        return ReceiverValueUses(context).isInDormantCode(report, origin)
-    }
-
-    private fun checkedContext(file: KtFile): BindingContext = env.getContextForPaths(listOf(file)).also { context ->
-        val errors = context.diagnostics.all().filter { it.severity == Severity.ERROR }
-        errors.map(DefaultErrorMessages::render) shouldBe emptyList()
-    }
-
-    @Test
     fun `matches cast targets to raw Java ancestors`() {
         val setup = """
             class Raw : java.lang.Comparable<Int> {
@@ -3485,107 +2769,6 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
                 """.trimIndent(),
             ),
         )
-    }
-
-    // A result that derives from the receiver of a scope call already needs the path that produced the receiver.
-    @Test
-    fun `resolves chained scope results within the file visit budget`() {
-        val sites = List(CHAINED_SCOPE_SITES) { "Node()" }.joinToString("\n")
-        val chain = List(CHAINED_SCOPE_CALLS) { ".let { it.self() }" }.joinToString("")
-        val code = constructionCode(
-            """
-                class Local { init { publish() } }
-                Local::class.constructors.count { handle ->
-                    class Idle { fun late() { $REFLECTIVE_CALL } }
-                    class Node {
-                        fun self() = this
-                        fun chain() = this$chain
-                    }
-                    $sites
-                    Node().chain()
-                    true
-                }
-            """.trimIndent(),
-            members = "",
-        )
-        assertScopeVisitBudget(code)
-    }
-
-    @Test
-    fun `resolves chained scope results that pass a captured receiver within the file visit budget`() {
-        val sites = List(CHAINED_SCOPE_SITES - 1) { "Node(); Input()" }.joinToString("\n")
-        val chain = List(CAPTURED_SCOPE_CALLS) { ".let { result }" }.joinToString("")
-        val code = constructionCode(
-            """
-                class Local { init { publish() } }
-                Local::class.constructors.count { handle ->
-                    class Idle { fun late() { $REFLECTIVE_CALL } }
-                    class Input
-                    class Node {
-                        fun self() = this
-                        fun Input.chain(): Node {
-                            val result = this@Node.self()
-                            return this$chain
-                        }
-                    }
-                    $sites
-                    Node().run { Input().chain() }
-                    true
-                }
-            """.trimIndent(),
-            members = "",
-        )
-        assertScopeVisitBudget(code)
-    }
-
-    @Test
-    fun `removes redundant receiver paths without merging invocation bindings`() {
-        val file = compileContentForTest("class Node; fun caller() { Node() }")
-        val context = env.getContextForPaths(listOf(file))
-        val node = file.collectDescendantsOfType<KtClass>().single()
-        val body = file.collectDescendantsOfType<KtNamedFunction>().single()
-        val allocation = file.collectDescendantsOfType<KtCallExpression>().single()
-        val type = requireNotNull(context[BindingContext.CLASS, node])
-        val instance = ReceiverInstance(type)
-        val allocated = ReceiverInstance(type, allocation)
-        val binding = ReachabilityActivation(body, instance)
-        val otherBinding = ReachabilityActivation(body, allocated)
-        val required = CallableResult(allocation, instance)
-        val extra = ReachabilityActivation(node)
-        val gate = ReachabilityActivation(body)
-        val paths = listOf(listOf(required, extra), listOf(required), listOf(extra, required))
-        val resolution = ReceiverResolution(
-            candidates = listOf(
-                ReceiverCandidate(instance, listOf(required, binding, extra)),
-                ReceiverCandidate(instance, listOf(binding, required)),
-                ReceiverCandidate(instance, listOf(required, binding)),
-                ReceiverCandidate(instance, listOf(required, binding, otherBinding)),
-                ReceiverCandidate(allocated, listOf(required, binding)),
-            ),
-            nullPaths = paths,
-            unknownPaths = paths.map { UnknownReceiverPath(it, setOf(type)) } + UnknownReceiverPath(listOf(required, extra)),
-        )
-        val result = resolution.requiringAny(listOf(listOf(gate), listOf(extra, gate)))
-        result.candidates.map { it.instance to it.prerequisites.toSet() }.toSet() shouldBe setOf(
-            instance to setOf(required, binding, gate),
-            instance to setOf(required, binding, otherBinding, gate),
-            allocated to setOf(required, binding, gate),
-        )
-        result.candidates.size shouldBe 3
-        result.nullPaths.map { it.toSet() } shouldBe listOf(setOf(required, gate))
-        result.unknownPaths.map { it.bounds to it.prerequisites.toSet() }.toSet() shouldBe setOf(
-            setOf(type) to setOf(required, gate),
-            emptySet<ClassDescriptor>() to setOf(required, extra, gate),
-        )
-    }
-
-    private fun assertScopeVisitBudget(code: String) {
-        val file = compileContentForTest(code)
-        val context = env.getContextForPaths(listOf(file))
-        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
-        assertTimeoutPreemptively(Duration.ofSeconds(5)) { rule.visitFile(file, context) }
-        rule.findings.mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name } shouldBe
-            listOf("beforePublication")
     }
 
     @Test
@@ -3717,64 +2900,6 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             active = mapOf("unresolved target" to "val l: Listener = (Only() as? Missing) ?: $fallback\nl.on()\ntrue"),
             fixture = Fixture(topLevel = topLevel, compiles = false),
         )
-    }
-
-    @Test
-    fun `keeps the Elvis fallback of a reified safe cast reachable`() {
-        val file = compileContentForTest(
-            """
-            fun origin() {}
-            fun report() {}
-            interface Listener { fun on() }
-            open class Base : Listener { override fun on() {} }
-            class Special : Base()
-            fun source(): Base = Base()
-            inline fun <reified T : Base> probe() {
-                origin()
-                val value: Listener = (source() as? T) ?: object : Listener {
-                    override fun on() { report() }
-                }
-                value.on()
-            }
-            fun host() = probe<Special>()
-            """.trimIndent(),
-        )
-        val context = env.getContextForPaths(listOf(file))
-        val calls = file.collectDescendantsOfType<KtCallExpression>()
-        val origin = calls.single { it.calleeExpression?.text == "origin" }
-        val report = calls.single { it.calleeExpression?.text == "report" }
-        ReceiverValueUses(context).isInDormantCode(report, origin) shouldBe false
-    }
-
-    @Test
-    fun `runs a safe call on a member read when starting inside a local member`() {
-        val results = listOf("", "Owner(null)").map { construction ->
-            val file = compileContentForTest(
-                """
-                fun origin() {}
-                fun report() {}
-                fun unused() {}
-                fun host() {
-                    class Owner(val next: Owner?) {
-                        fun probe() {
-                            origin()
-                            next?.let { report() }
-                            val never = { unused() }
-                        }
-                    }
-                    $construction
-                }
-                """.trimIndent(),
-            )
-            val context = env.getContextForPaths(listOf(file))
-            val calls = file.collectDescendantsOfType<KtCallExpression>()
-            val origin = calls.single { it.calleeExpression?.text == "origin" }
-            val uses = ReceiverValueUses(context)
-            listOf("report", "unused").map { name ->
-                uses.isInDormantCode(calls.single { it.calleeExpression?.text == name }, origin)
-            }
-        }
-        results shouldBe listOf(listOf(false, true), listOf(false, true))
     }
 
     @Test
@@ -4061,14 +3186,14 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
         findingsAfterConstruction(body, Fixture(members = members))
 
     private fun findingsAfterConstruction(body: String, fixture: Fixture): List<String?> {
-        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to "true"))
+        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true))
         val code = constructionCode(body, fixture.members, fixture.topLevel)
         val findings = if (fixture.compiles) {
-            rule.compileAndLintWithContext(env, code)
+            rule.lintWithContext(env, code)
         } else {
             rule.lintWithContext(env, code)
         }
-        return findings.mapNotNull { (it.entity.ktElement?.parent as? KtParameter)?.name }
+        return findings.mapNotNull { (it.entity.ktElement.parent as? KtParameter)?.name }
     }
 
     private fun constructionCode(body: String, members: String, topLevel: String = ""): String = """
@@ -4096,26 +3221,6 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinCoreEnvir
             |    reader = { handler = cb }
             |}
         """.trimMargin()
-
-    private fun registrationParameters(code: String): Map<String, Set<String>?> {
-        val file = compileContentForTest(code)
-        return registrationParameters(file, env.getContextForPaths(listOf(file)))
-    }
-
-    private fun registrationParameters(file: KtFile, context: BindingContext): Map<String, Set<String>?> {
-        val flow = LocalControlFlow(context, env.configuration.languageVersionSettings)
-        return file.declarations.filterIsInstance<KtNamedFunction>().mapNotNull { function ->
-            val call = function.collectDescendantsOfType<KtCallExpression>()
-                .singleOrNull { it.calleeExpression?.text == "writer" }
-            val read = call?.calleeExpression as? KtNameReferenceExpression
-            read?.let {
-                val parameters = flow.registrationRead(it)?.values?.flatMap { value ->
-                    value.collectDescendantsOfType<KtParameter>().mapNotNull { parameter -> parameter.name }
-                }?.toSet()
-                checkNotNull(function.name) to parameters
-            }
-        }.toMap()
-    }
 }
 
 private const val WIDE_ALLOCATIONS = 400

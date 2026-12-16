@@ -1,16 +1,16 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
-import io.gitlab.arturbosch.detekt.test.TestConfig
-import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
+import dev.detekt.api.Config
+import dev.detekt.test.junit.KotlinCoreEnvironmentTest
+import dev.detekt.test.TestConfig
+import dev.detekt.test.lintWithContext
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.string.shouldContain
-import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
+import dev.detekt.test.utils.KotlinEnvironmentContainer
 import org.junit.jupiter.api.Test
 
 @KotlinCoreEnvironmentTest
-internal class AvoidToIntOrThrowingConversionsTest(private val env: KotlinCoreEnvironment) {
+internal class AvoidToIntOrThrowingConversionsTest(private val env: KotlinEnvironmentContainer) {
     @Test
     fun `reports throwing string conversions`() {
         val code = """
@@ -18,7 +18,7 @@ internal class AvoidToIntOrThrowingConversionsTest(private val env: KotlinCoreEn
         val shouldErrorAgain = "5.0".toDouble()
         val shouldNotError = "5".toIntOrNull() ?: 0
         """
-        val findings = AvoidToIntOrThrowingConversions(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidToIntOrThrowingConversions(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 2
         findings[0].message shouldContain "toIntOrNull"
     }
@@ -28,7 +28,7 @@ internal class AvoidToIntOrThrowingConversionsTest(private val env: KotlinCoreEn
         val code = """
         fun convert(maybeNumber: String?): Int? = maybeNumber?.toInt()
         """
-        val findings = AvoidToIntOrThrowingConversions(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidToIntOrThrowingConversions(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -38,7 +38,7 @@ internal class AvoidToIntOrThrowingConversionsTest(private val env: KotlinCoreEn
         val shouldNotError = 5.4.toInt()
         val shouldNotErrorEither = 5L.toDouble()
         """
-        val findings = AvoidToIntOrThrowingConversions(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidToIntOrThrowingConversions(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 0
     }
 
@@ -49,7 +49,7 @@ internal class AvoidToIntOrThrowingConversionsTest(private val env: KotlinCoreEn
         val shouldNotError = "5.0".toDouble()
         """
         val config = TestConfig("methods" to listOf("toInt"))
-        val findings = AvoidToIntOrThrowingConversions(config).compileAndLintWithContext(env, code)
+        val findings = AvoidToIntOrThrowingConversions(config).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -58,7 +58,7 @@ internal class AvoidToIntOrThrowingConversionsTest(private val env: KotlinCoreEn
         val code = """
         val shouldError = "ff".toInt(16)
         """
-        val findings = AvoidToIntOrThrowingConversions(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidToIntOrThrowingConversions(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldContain "toIntOrNull(...)"
         findings[0].message shouldContain "toInt(...)"
@@ -69,7 +69,7 @@ internal class AvoidToIntOrThrowingConversionsTest(private val env: KotlinCoreEn
         val code = """
         val shouldNotError = "five".length
         """
-        val findings = AvoidToIntOrThrowingConversions(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidToIntOrThrowingConversions(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 0
     }
 
@@ -79,7 +79,7 @@ internal class AvoidToIntOrThrowingConversionsTest(private val env: KotlinCoreEn
         val shouldError = with("5") { toInt() }
         val shouldNotError = with("5") { toIntOrNull() }
         """
-        val findings = AvoidToIntOrThrowingConversions(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidToIntOrThrowingConversions(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldContain "in `toInt()`"
     }
@@ -92,7 +92,7 @@ internal class AvoidToIntOrThrowingConversionsTest(private val env: KotlinCoreEn
         val bound: () -> Int = text::toInt
         val shouldNotError = listOf("1").mapNotNull(String::toIntOrNull)
         """
-        val findings = AvoidToIntOrThrowingConversions(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidToIntOrThrowingConversions(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 2
         findings[0].message shouldContain "::toIntOrNull"
     }
@@ -102,7 +102,7 @@ internal class AvoidToIntOrThrowingConversionsTest(private val env: KotlinCoreEn
         val code = """
         val shouldError = "ff".toInt(radix = 16)
         """
-        val findings = AvoidToIntOrThrowingConversions(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidToIntOrThrowingConversions(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldContain "toIntOrNull(...)"
     }
@@ -114,7 +114,7 @@ internal class AvoidToIntOrThrowingConversionsTest(private val env: KotlinCoreEn
         val shouldNotError = "five".toInt()
         val shouldError = "5".toLong()
         """
-        val findings = AvoidToIntOrThrowingConversions(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidToIntOrThrowingConversions(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldContain "toLongOrNull"
     }

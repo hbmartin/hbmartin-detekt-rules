@@ -15,14 +15,21 @@ These are my opinions. There are many like them but these are mine. 😄
 
 Inside of your `dependencies` block add the following: (for more details see [adding more rule sets](https://github.com/detekt/detekt#adding-more-rule-sets))
 ```kotlin 
-detektPlugins("me.haroldmartin:hbmartin-detekt-rules:1.1.0")
+detektPlugins("me.haroldmartin:hbmartin-detekt-rules:2.0.0")
 ```
 
-Then add to your detekt configuration as in the section below to activate rules. Note that the AvoidFirstOrLastOnList, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoDeferredResultInPublicApi, and NoUncheckedIndexing rules require [type resolution](https://detekt.dev/docs/gettingstarted/type-resolution) to be active.
+| hbmartin-detekt-rules | detekt |
+|---|---|
+| 2.x | 2.0.x |
+| 1.x | 1.23.x |
+
+The 1.x line gets bug fixes on the `release/1.x` branch. See [Upgrading from 1.x](#upgrading-from-1x) before moving to 2.x.
+
+Then add to your detekt configuration as in the section below to activate rules. Note that the AvoidFirstOrLastOnList, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoDeferredResultInPublicApi, and NoUncheckedIndexing rules need the Kotlin Analysis API, which detekt runs only with [type resolution](https://detekt.dev/docs/gettingstarted/type-resolution).
 
 ## Type Resolution
 
-Some of these rules require type resolution, which typically happens when running a `detekt*Main` task. The plain `detekt` task runs without type resolution and silently skips those rules. For more details (including instructions for multiplatform) see [Using Type Resolution](https://detekt.dev/docs/gettingstarted/type-resolution/) in the detekt docs.
+Some of these rules need the Kotlin Analysis API with your project's compile classpath, which detekt provides when running a `detekt*Main` task such as `detektMain`. The plain `detekt` task runs without it and silently skips those rules. For more details (including instructions for multiplatform) see [Using Type Resolution](https://detekt.dev/docs/gettingstarted/type-resolution/) in the detekt docs.
 
 If you rely on the `check` task to run detekt, you can replace the default detekt check with a typed check using a configuration like:
 
@@ -128,7 +135,7 @@ Finds uses of `GlobalScope`. Coroutines launched in `GlobalScope` are not bound 
 
 ### AvoidMutableCollections
 
-Finds declarations of mutable collections e.g. `MutableList<>`. These are highly likely to lead to bugs, prefer to use functional patterns to create new lists modified as needed. Reports mutable declarations individually, including explicit types, expressions that create or return a mutable collection, and untyped declarations that alias one (e.g. `val alias = source`). A later use of an already reported value, such as `source.add(1)` or `source.apply { clear() }`, does not get another finding. A value passed through a call that returns it or a view of it (e.g. `also`, `let { it }`, `run { ... }`, `keys`, or `subList()`) is the same collection. A lambda's result counts as the call's result only for standard library and kotlinx.coroutines calls known to return it (e.g. `run`, `with`, `use`, `getOrElse`, `fold`, or `withContext`). With any other call, such as your own inline helper, the collection is reported both inside the lambda and where the call's result is declared. When a `by lazy { ... }` delegate uses Kotlin’s standard `Lazy.getValue`, the rule reports the delegate expression like an initializer. This also applies to qualified and parenthesized calls. Existing baselines that point to the inner initializer may need updating. An earlier reportable `is` check or `as` cast in the same declaration covers a smart-cast use while it still refers to the checked value or to a value that was itself reported, such as `items = items as MutableList<Int>`. A generic property read, such as `box.value`, is covered by a reported constructor or `to` argument that supplies the value or by the receiver's declared type argument, such as `Box<MutableList<Int>>`. Through standard `map`, `forEach`, and `for` loops, the rule can trace elements from known collection factories or from the collection's declared type argument. This includes reading `entry.value` in a `for` loop over `Map<String, MutableList<Int>>` or iterating over `List<Map.Entry<String, MutableList<Int>>>`. For standard delegates such as `lazyOf(mutableListOf(1))` or `Delegates.notNull<MutableList<Int>>()`, every possible source must identify a reported value or type. When any source is unknown, the rule reports the use. Usages inside the standard library collection builders (`buildList`, `buildSet`, `buildMap`) and kotlinx.collections.immutable's `mutate`, and platform types from Java interop, are not reported. The `allowPrivateAndLocal` option allows mutable collections in private declarations and local scopes (function, lambda, accessor, and `init` bodies), but still reports a non-private function or property whose inferred type exposes a mutable collection or a callback with a mutable collection in its signature. [See here](https://github.com/hbmartin/hbmartin-detekt-rules/blob/main/src/test/kotlin/me/haroldmartin/detektrules/AvoidMutableCollectionsTest.kt) for triggering and non-triggering examples.
+Finds declarations of mutable collections e.g. `MutableList<>`. These are highly likely to lead to bugs, prefer to use functional patterns to create new lists modified as needed. Reports mutable declarations individually, including explicit types, expressions that create or return a mutable collection, and untyped declarations that alias one (e.g. `val alias = source`). A later use of a variable whose declaration was reported, such as `source.apply { clear() }`, does not get another finding. A value passed through a call that returns it or a view of it (e.g. `also`, `let { it }`, `run { ... }`, `keys`, or `subList()`) is the same collection. A lambda's result counts as the call's result only for standard library and kotlinx.coroutines calls known to return it (e.g. `run`, `with`, `use`, `getOrElse`, `fold`, or `withContext`). With any other call, such as your own inline helper, the collection is reported both inside the lambda and where the call's result is declared. When a `by lazy { ... }` delegate uses Kotlin’s standard `Lazy.getValue`, the rule reports the delegate expression like an initializer. Usages inside the standard library collection builders (`buildList`, `buildSet`, `buildMap`) and kotlinx.collections.immutable's `mutate`, and platform types from Java interop, are not reported. The `allowPrivateAndLocal` option allows mutable collections in private declarations and local scopes (function, lambda, accessor, and `init` bodies), but still reports a non-private function or property whose inferred type exposes a mutable collection, or that returns a lambda with a mutable collection in its signature. Since 2.0 the rule decides from types and the shape of each expression, without flow analysis: it doesn't follow values through smart casts, generic reads such as `box.value`, iteration, or delegates other than `lazy`, so a later use of an already reported collection through one of those is reported again. With `allowPrivateAndLocal`, a lambda whose signature reaches a public result only through a container or another call, such as `fun handlers() = listOf({ items: MutableList<Int> -> items.size })`, is not reported. [See here](https://github.com/hbmartin/hbmartin-detekt-rules/blob/main/src/test/kotlin/me/haroldmartin/detektrules/AvoidMutableCollectionsTest.kt) for triggering and non-triggering examples.
 
 ### AvoidToIntOrThrowingConversions
 
@@ -176,6 +183,15 @@ Finds uses of `var` in a constructor. These are likely to lead to bugs, always u
 ### WhenBranchSingleLineOrBraces
 
 A stylistic rule that require that either a when expression be on a single line or use braces. Either case should have a single space after the arrow. [See here](https://github.com/hbmartin/hbmartin-detekt-rules/blob/main/src/test/kotlin/me/haroldmartin/detektrules/WhenBranchSingleLineOrBracesTest.kt) for triggering and non-triggering examples.
+
+## Upgrading from 1.x
+
+2.x runs on detekt 2.0 and its new `dev.detekt` Gradle plugin. Follow detekt's [migration guide](https://detekt.dev/docs/next/introduction/migration/) for your build first, then:
+
+* Change the dependency to `detektPlugins("me.haroldmartin:hbmartin-detekt-rules:2.0.0")`.
+* Rule IDs and options are unchanged, so the `HbmartinRuleSet` section of your `detekt.yml` keeps working.
+* Regenerate baselines: detekt 2 writes finding IDs in a new format, so 1.x baselines no longer match.
+* AvoidMutableCollections no longer does flow analysis (see [its description](#avoidmutablecollections)). Expect new findings where a smart cast, a generic read, or iteration reaches a collection that was already reported, and fewer findings for lambdas exposed through containers under `allowPrivateAndLocal`.
 
 ## Contributing
 

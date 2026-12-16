@@ -1,16 +1,14 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.CodeSmell
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.api.Debt
-import io.gitlab.arturbosch.detekt.api.Entity
-import io.gitlab.arturbosch.detekt.api.Issue
-import io.gitlab.arturbosch.detekt.api.Rule
-import io.gitlab.arturbosch.detekt.api.Severity
-import io.gitlab.arturbosch.detekt.api.config
-import io.gitlab.arturbosch.detekt.api.internal.Configuration
-import io.gitlab.arturbosch.detekt.api.internal.RequiresTypeResolution
-import org.jetbrains.kotlin.descriptors.CallableDescriptor
+import dev.detekt.api.Config
+import dev.detekt.api.Configuration
+import dev.detekt.api.Entity
+import dev.detekt.api.Finding
+import dev.detekt.api.RequiresAnalysisApi
+import dev.detekt.api.Rule
+import dev.detekt.api.config
+import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
@@ -32,26 +30,24 @@ import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
  * val ports = listOf("80", "443").mapNotNull(String::toIntOrNull)
  * </compliant>
  */
-@RequiresTypeResolution
-class AvoidToIntOrThrowingConversions(config: Config) : Rule(config) {
-    override val issue = Issue(
-        id = javaClass.simpleName,
-        severity = Severity.Defect,
-        description = "String conversions such as .toInt() throw NumberFormatException on malformed input. " +
+class AvoidToIntOrThrowingConversions(config: Config) :
+    Rule(
+        config,
+        "String conversions such as .toInt() throw NumberFormatException on malformed input. " +
             "Prefer the *OrNull variants, e.g. .toIntOrNull(), instead.",
-        debt = Debt.FIVE_MINS,
-    )
-
+    ),
+    RequiresAnalysisApi {
     @Configuration("String conversion methods that throw, each of which has an *OrNull equivalent")
     private val methods: List<String> by config(DEFAULT_THROWING_CONVERSIONS)
 
     override fun visitCallExpression(expression: KtCallExpression) {
         super.visitCallExpression(expression)
-        val name = expression.resolvedDescriptor(bindingContext)?.throwingConversionName() ?: return
+        val name =
+            analyzeWithSession(expression) { resolvedFunction(expression)?.let { throwingConversionName(it) } }
+                ?: return
         val hint = expression.argumentsHint
         report(
-            CodeSmell(
-                issue = issue,
+            Finding(
                 entity = Entity.from(expression),
                 message = "Use .${name}OrNull$hint instead of .$name$hint " +
                     "in `${expression.getQualifiedExpressionForSelectorOrThis().text}`",
@@ -61,10 +57,11 @@ class AvoidToIntOrThrowingConversions(config: Config) : Rule(config) {
 
     override fun visitCallableReferenceExpression(expression: KtCallableReferenceExpression) {
         super.visitCallableReferenceExpression(expression)
-        val name = expression.resolvedDescriptor(bindingContext)?.throwingConversionName() ?: return
+        val name =
+            analyzeWithSession(expression) { resolvedCallable(expression)?.let { throwingConversionName(it) } }
+                ?: return
         report(
-            CodeSmell(
-                issue = issue,
+            Finding(
                 entity = Entity.from(expression),
                 message = "Use ::${name}OrNull instead of ::$name in `${expression.text}`",
             ),
@@ -72,11 +69,12 @@ class AvoidToIntOrThrowingConversions(config: Config) : Rule(config) {
     }
 
     // Numeric conversions such as `Double.toInt()` live in the `kotlin` package and never throw.
-    private fun CallableDescriptor.throwingConversionName(): String? = name.asString().takeIf { candidate ->
-        candidate in methods &&
-            isInPackage(STDLIB_TEXT_PACKAGES) &&
-            declaredReceiverType?.fqNameString == "kotlin.String"
-    }
+    private fun KaSession.throwingConversionName(callable: KaCallableSymbol): String? =
+        callable.callableId?.callableName?.asString()?.takeIf { candidate ->
+            candidate in methods &&
+                callable.isInPackage(STDLIB_TEXT_PACKAGES) &&
+                declaredReceiverType(callable)?.fqNameString == "kotlin.String"
+        }
 }
 
 private val STDLIB_TEXT_PACKAGES = setOf("kotlin.text")

@@ -1,17 +1,17 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
-import io.gitlab.arturbosch.detekt.test.TestConfig
-import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
-import io.gitlab.arturbosch.detekt.test.lintWithContext
+import dev.detekt.api.Config
+import dev.detekt.test.junit.KotlinCoreEnvironmentTest
+import dev.detekt.test.TestConfig
+import dev.detekt.test.lintWithContext
+import dev.detekt.test.lintWithContext
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
-import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
+import dev.detekt.test.utils.KotlinEnvironmentContainer
 import org.junit.jupiter.api.Test
 
 @KotlinCoreEnvironmentTest
-internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnvironment) {
+internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironmentContainer) {
     @Test
     fun `reports exposed mutable type`() {
         val code = """
@@ -24,7 +24,7 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnviron
             private val shouldNotError2 = MutableStateFlow(0)
         }
         """
-        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        val findings = MutableTypeShouldBePrivate(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldBe "shouldError should be private since it is a mutable type."
     }
@@ -42,7 +42,7 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnviron
         }
         """
         val config = TestConfig("allowedTypes" to listOf("MutableStateFlow"))
-        val findings = MutableTypeShouldBePrivate(config).compileAndLintWithContext(env, code)
+        val findings = MutableTypeShouldBePrivate(config).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldBe "shouldError should be private since it is a mutable type."
     }
@@ -59,7 +59,7 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnviron
         }
         """
         val config = TestConfig("allowedTypes" to listOf("MutableAllowed"))
-        val findings = MutableTypeShouldBePrivate(config).compileAndLintWithContext(env, code)
+        val findings = MutableTypeShouldBePrivate(config).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldBe "reported should be private since it is a mutable type."
     }
@@ -72,7 +72,7 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnviron
         val mutableCalculated
             get() = mutableListOf("value")
         """
-        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        val findings = MutableTypeShouldBePrivate(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldBe "mutableCalculated should be private since it is a mutable type."
     }
@@ -88,7 +88,7 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnviron
             val state = makeState()
         }
         """
-        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        val findings = MutableTypeShouldBePrivate(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 2
     }
 
@@ -101,7 +101,7 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnviron
             val size = items.size
         }
         """
-        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        val findings = MutableTypeShouldBePrivate(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldBe "items should be private since it is a mutable type."
     }
@@ -116,7 +116,7 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnviron
             protected val protectedState = MutableStateFlow(0)
         }
         """
-        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        val findings = MutableTypeShouldBePrivate(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 2
     }
 
@@ -129,7 +129,7 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnviron
         val derived = Derived()
         val bag = Bag(mutableListOf())
         """
-        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        val findings = MutableTypeShouldBePrivate(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 2
     }
 
@@ -143,7 +143,7 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnviron
         val bag = Bag(mutableListOf())
         """
         val config = TestConfig("allowedTypes" to listOf("MutableBase"))
-        val findings = MutableTypeShouldBePrivate(config).compileAndLintWithContext(env, code)
+        val findings = MutableTypeShouldBePrivate(config).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldBe "bag should be private since it is a mutable type."
     }
@@ -158,7 +158,7 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnviron
         val reported = MutableSharedFlow<Int>()
         """
         val config = TestConfig("allowedTypes" to listOf("kotlinx\\.coroutines\\.flow\\.MutableStateFlow"))
-        val findings = MutableTypeShouldBePrivate(config).compileAndLintWithContext(env, code)
+        val findings = MutableTypeShouldBePrivate(config).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldBe "reported should be private since it is a mutable type."
     }
@@ -182,7 +182,7 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnviron
         val mutableLazy by lazy { mutableListOf(1) }
         val readOnlyLazy by lazy { listOf(1) }
         """
-        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        val findings = MutableTypeShouldBePrivate(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldBe "mutableLazy should be private since it is a mutable type."
     }
@@ -206,7 +206,7 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnviron
         }
         val shouldError = MutableStateFlow(0)
         """
-        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        val findings = MutableTypeShouldBePrivate(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldBe "shouldError should be private since it is a mutable type."
     }
@@ -222,9 +222,9 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnviron
             override val items: MutableList<Int> = mutableListOf()
         }
         """
-        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        val findings = MutableTypeShouldBePrivate(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
-        findings.single().entity.ktElement?.text shouldBe "val items: MutableList<Int>"
+        findings.single().entity.ktElement.text shouldBe "val items: MutableList<Int>"
     }
 
     @Test
@@ -238,8 +238,8 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnviron
         }
         class ConstructorRepository(override val items: MutableList<Int>) : Repository
         """
-        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
-        findings.map { it.entity.ktElement?.text } shouldBe listOf(
+        val findings = MutableTypeShouldBePrivate(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
             "override val items: MutableList<Int> = mutableListOf()",
             "override val items: MutableList<Int>",
         )
@@ -254,9 +254,9 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnviron
         interface SpecializedRepository : Repository<MutableList<Int>>
         class InMemoryRepository(override val items: MutableList<Int>) : SpecializedRepository
         """
-        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        val findings = MutableTypeShouldBePrivate(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
-        findings.single().entity.ktElement?.text shouldBe "override val items: MutableList<Int>"
+        findings.single().entity.ktElement.text shouldBe "override val items: MutableList<Int>"
     }
 
     @Test
@@ -269,9 +269,9 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnviron
             val bounded = value
         }
         """
-        val findings = MutableTypeShouldBePrivate(Config.empty).compileAndLintWithContext(env, code)
+        val findings = MutableTypeShouldBePrivate(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
-        findings.single().entity.ktElement?.text shouldBe "val bounded = value"
+        findings.single().entity.ktElement.text shouldBe "val bounded = value"
     }
 
     @Test
@@ -287,9 +287,9 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinCoreEnviron
         val state: MutableCounter<Int>? = MutableCounter(0)
         """
         val config = TestConfig("allowedTypes" to listOf("MutableCounter"))
-        val findings = MutableTypeShouldBePrivate(config).compileAndLintWithContext(env, code)
+        val findings = MutableTypeShouldBePrivate(config).lintWithContext(env, code)
         findings shouldHaveSize 2
-        findings.map { it.entity.ktElement?.text }.distinct() shouldBe
+        findings.map { it.entity.ktElement.text }.distinct() shouldBe
             listOf("override val state: kotlinx.coroutines.flow.MutableStateFlow<Int>")
     }
 }

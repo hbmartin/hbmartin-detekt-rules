@@ -1,14 +1,12 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
-import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
+import dev.detekt.api.Config
+import dev.detekt.test.TestConfig
+import dev.detekt.test.lint
 import io.kotest.matchers.collections.shouldHaveSize
-import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.junit.jupiter.api.Test
 
-@KotlinCoreEnvironmentTest
-internal class NoCallbacksInFunctionsTest(private val env: KotlinCoreEnvironment) {
+internal class NoCallbacksInFunctionsTest {
     @Test
     fun `does not report functions with no callbacks`() {
         val code = """
@@ -19,7 +17,7 @@ internal class NoCallbacksInFunctionsTest(private val env: KotlinCoreEnvironment
             println("o hai")
         }
         """
-        val findings = NoCallbacksInFunctions(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings shouldHaveSize 0
     }
 
@@ -30,7 +28,7 @@ internal class NoCallbacksInFunctionsTest(private val env: KotlinCoreEnvironment
             callback1(1f)
         }
         """
-        val findings = NoCallbacksInFunctions(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings shouldHaveSize 1
     }
 
@@ -46,7 +44,7 @@ internal class NoCallbacksInFunctionsTest(private val env: KotlinCoreEnvironment
             callback4(true)
         }
         """
-        val findings = NoCallbacksInFunctions(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings shouldHaveSize 1
     }
 
@@ -59,7 +57,7 @@ private fun <T> List<T>.visitEach(function: (T) -> Unit) {
     }
 }
         """
-        val findings = NoCallbacksInFunctions(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings shouldHaveSize 0
     }
 
@@ -69,7 +67,7 @@ private fun <T> List<T>.visitEach(function: (T) -> Unit) {
 fun mydsl(function: String.() -> Unit) {
 }
         """
-        val findings = NoCallbacksInFunctions(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings shouldHaveSize 0
     }
 
@@ -82,7 +80,7 @@ private fun <T> List<T>.visitEach(function: (T) -> Unit) {
     }
 }
         """
-        val findings = NoCallbacksInFunctions(KeyedConfig("allowExtensions", false)).compileAndLintWithContext(env, code)
+        val findings = NoCallbacksInFunctions(TestConfig("allowExtensions" to false)).lint(code)
         findings shouldHaveSize 1
     }
 
@@ -92,7 +90,7 @@ private fun <T> List<T>.visitEach(function: (T) -> Unit) {
 fun mydsl(function: String.() -> Unit) {
 }
         """
-        val findings = NoCallbacksInFunctions(KeyedConfig("allowReceivers", false)).compileAndLintWithContext(env, code)
+        val findings = NoCallbacksInFunctions(TestConfig("allowReceivers" to false)).lint(code)
         findings shouldHaveSize 1
     }
 
@@ -102,7 +100,7 @@ fun mydsl(function: String.() -> Unit) {
 inline fun myinline(function: () -> Unit) {
 }
         """
-        val findings = NoCallbacksInFunctions(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings shouldHaveSize 1
     }
 
@@ -112,7 +110,7 @@ inline fun myinline(function: () -> Unit) {
 inline fun myinline(function: () -> Unit) {
 }
         """
-        val findings = NoCallbacksInFunctions(KeyedConfig("allowInline", true)).compileAndLintWithContext(env, code)
+        val findings = NoCallbacksInFunctions(TestConfig("allowInline" to true)).lint(code)
         findings shouldHaveSize 0
     }
 
@@ -123,19 +121,7 @@ inline fun myinline(function: () -> Unit) {
             function()
         }
         """
-        val findings = NoCallbacksInFunctions(KeyedConfig("allowInline", true)).compileAndLintWithContext(env, code)
+        val findings = NoCallbacksInFunctions(TestConfig("allowInline" to true)).lint(code)
         findings shouldHaveSize 1
-    }
-}
-
-internal class KeyedConfig<X : Any>(private val key: String, private val value: X) : Config {
-
-    override fun subConfig(key: String): Config = KeyedConfig(this.key, value)
-
-    @Suppress("UNCHECKED_CAST")
-    override fun <T : Any> valueOrNull(key: String): T? = when (key) {
-        Config.ACTIVE_KEY -> true as? T
-        this.key -> value as? T
-        else -> null
     }
 }

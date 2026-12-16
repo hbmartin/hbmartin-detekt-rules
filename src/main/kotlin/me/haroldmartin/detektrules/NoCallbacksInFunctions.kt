@@ -1,15 +1,12 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.CodeSmell
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.api.Debt
-import io.gitlab.arturbosch.detekt.api.Entity
-import io.gitlab.arturbosch.detekt.api.Issue
-import io.gitlab.arturbosch.detekt.api.Rule
-import io.gitlab.arturbosch.detekt.api.Severity
-import io.gitlab.arturbosch.detekt.api.config
-import io.gitlab.arturbosch.detekt.api.internal.Configuration
-import io.gitlab.arturbosch.detekt.rules.isInline
+import dev.detekt.api.Config
+import dev.detekt.api.Configuration
+import dev.detekt.api.Entity
+import dev.detekt.api.Finding
+import dev.detekt.api.Rule
+import dev.detekt.api.config
+import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtFunctionType
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameter
@@ -30,14 +27,11 @@ import org.jetbrains.kotlin.psi.psiUtil.isExtensionDeclaration
  * suspend fun fetchThing(): Thing = api.getThing()
  * </compliant>
  */
-class NoCallbacksInFunctions(config: Config) : Rule(config) {
-    override val issue = Issue(
-        id = javaClass.simpleName,
-        severity = Severity.Defect,
-        description = "Use coroutines instead of callbacks.",
-        debt = Debt.TWENTY_MINS,
-    )
-
+class NoCallbacksInFunctions(config: Config) :
+    Rule(
+        config,
+        "Use coroutines instead of callbacks.",
+    ) {
     @Suppress("BooleanPropertyNaming")
     @Configuration("allow function-type parameters with a receiver, e.g. `block: Builder.() -> Unit`")
     private val allowReceivers: Boolean by config(true)
@@ -53,7 +47,7 @@ class NoCallbacksInFunctions(config: Config) : Rule(config) {
     override fun visitNamedFunction(function: KtNamedFunction) {
         super.visitNamedFunction(function)
         if (allowExtensions && function.isExtensionDeclaration()) return
-        if (allowInline && function.isInline()) return
+        if (allowInline && function.hasModifier(KtTokens.INLINE_KEYWORD)) return
         function
             .functionTypeParameters
             ?.mapNotNull { paramText ->
@@ -66,8 +60,7 @@ class NoCallbacksInFunctions(config: Config) : Rule(config) {
             ?.takeIf { it.isNotEmpty() }
             ?.let { callbacks ->
                 report(
-                    CodeSmell(
-                        issue = issue,
+                    Finding(
                         entity = Entity.from(function),
                         message = "${function.name ?: "Function"} should not have callbacks: " +
                             callbacks.joinToString(),
