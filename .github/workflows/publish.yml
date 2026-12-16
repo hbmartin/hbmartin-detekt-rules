@@ -1,13 +1,22 @@
 name: Publish package to the Maven Central Repository
-# `published` (not `created`) so that saving a release draft, e.g. from Release Drafter,
-# does not trigger publishing; only publishing the release does.
+# Only published releases trigger an upload.
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      deployment_id:
+        description: Sonatype deployment ID to verify
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
 jobs:
   publish:
-    runs-on: ubuntu-latest
-    if: github.repository == 'hbmartin/hbmartin-detekt-rules'
+    runs-on: bp-ubuntu-latest-arm64-4x
+    if: github.repository == 'hbmartin/hbmartin-detekt-rules' && github.event_name == 'release'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Maven Central Repository
@@ -19,14 +28,43 @@ jobs:
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - name: Publish Library
         run: |
-          GRADLE_REPORTED_VERSION="refs/tags/$(./gradlew printVersion -q)"
-          if [ ${{ github.ref }} != $GRADLE_REPORTED_VERSION ]; then
-            echo "Error: Release tag (${{ github.ref }}) and gradle version ($GRADLE_REPORTED_VERSION) are not equal."
+          gradle_version=$(./gradlew printVersion -q)
+          if [ "$RELEASE_REF" != "refs/tags/$gradle_version" ]; then
+            echo "::error::Release ref $RELEASE_REF differs from Gradle version $gradle_version."
             exit 1
           fi
-          ./gradlew assemble publishAndReleaseToMavenCentral --no-configuration-cache --no-parallel
+          ./gradlew assemble publishAndReleaseToMavenCentral --no-configuration-cache --no-parallel \
+            -PSONATYPE_CLOSE_TIMEOUT_SECONDS=3600
         env:
+          RELEASE_REF: ${{ github.ref }}
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.GPG_KEY }}
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.GPG_PASSWORD }}
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+
+  verify-deployment:
+    runs-on: bp-ubuntu-latest-arm64-4x
+    if: github.repository == 'hbmartin/hbmartin-detekt-rules' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    permissions: {}
+    steps:
+      - name: Check deployment on Sonatype
+        shell: bash
+        env:
+          DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+        run: |
+          if [[ ! "$DEPLOYMENT_ID" =~ ^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]]; then
+            echo "::error::Expected a Sonatype deployment UUID."
+            exit 1
+          fi
+
+          auth=$(printf '%s:%s' "$CENTRAL_USERNAME" "$CENTRAL_PASSWORD" | base64 -w0)
+          echo "::add-mask::$auth"
+          deployment=$(curl --fail --silent --show-error --max-time 30 --request POST \
+            --header @- "https://central.sonatype.com/api/v1/publisher/status?id=$DEPLOYMENT_ID" \
+            <<< "Authorization: Bearer $auth")
+          state=$(jq --exit-status --raw-output '.deploymentState' <<< "$deployment")
+          echo "Central deployment $DEPLOYMENT_ID is $state."
+          if [[ "$state" != PUBLISHED ]]; then exit 1; fi
+          jq --raw-output '.purls[]?' <<< "$deployment"
