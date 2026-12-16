@@ -2369,6 +2369,66 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
+    fun `reports narrowed inputs when nested contravariance widens the written argument`() {
+        val code = """
+        interface In<in T>
+        class Child<U> : In<Collection<U>>
+        open class Parent<A, B>
+        class Reordered<A, B> : Parent<B, A>()
+        class ReorderedChild<U> : In<Parent<Long, U>>
+        private val narrowed = { items: Child<MutableSet<Int>> -> items.hashCode() }
+        private val reorderedHandler = { items: ReorderedChild<MutableList<Long>> -> items.hashCode() }
+        fun nested(flag: Boolean) = if (flag) {
+            { items: In<List<MutableSet<Int>>> -> items.hashCode() }
+        } else narrowed
+        fun reordered(flag: Boolean) = if (flag) {
+            { items: In<Reordered<MutableList<Long>, Long>> -> items.hashCode() }
+        } else reorderedHandler
+        """.trimIndent()
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        AvoidMutableCollections(config).lintWithContext(env, code).map {
+            it.entity.location.source.line to it.entity.ktElement.text
+        } shouldBe listOf(9 to "MutableSet<Int>", 12 to "MutableList<Long>")
+    }
+
+    @Test
+    fun `reports narrowed inputs forwarded through enclosing class parameters`() {
+        val code = """
+        interface Out<out T> { fun value(): T }
+        class Outer<T> { abstract inner class Inner<U> : Out<Pair<T, U>> }
+        fun nested(flag: Boolean) = if (flag) {
+            { items: Out<Pair<MutableSet<Int>, MutableList<Long>>> -> items.value().second.size }
+        } else {
+            { items: Outer<MutableSet<Int>>.Inner<MutableList<Long>> -> items.value().second.size }
+        }
+        """.trimIndent()
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        AvoidMutableCollections(config).lintWithContext(env, code).map {
+            it.entity.location.source.line to it.entity.ktElement.text
+        } shouldBe listOf(4 to "MutableSet<Int>", 4 to "MutableList<Long>", 6 to "MutableList<Long>")
+    }
+
+    @Test
+    fun `reports mutable bounds of forwarded star projections in narrowed inputs`() {
+        val code = """
+        interface Out<out T> { fun value(): T }
+        @Suppress("AvoidMutableCollections")
+        abstract class Bounded<U : MutableList<Int>> : Out<U>
+        abstract class Unbounded<U> : Out<U>
+        fun bounded(flag: Boolean) = if (flag) {
+            { items: Out<MutableList<Int>> -> items.value().clear() }
+        } else {
+            { items: Bounded<*> -> items.value().clear() }
+        }
+        fun unbounded() = (fun(): Out<MutableList<Int>> = TODO()) as (() -> Unbounded<*>)
+        """.trimIndent()
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        AvoidMutableCollections(config).lintWithContext(env, code).map {
+            it.entity.location.source.line to it.entity.ktElement.text
+        } shouldBe listOf(6 to "MutableList<Int>")
+    }
+
+    @Test
     fun `reports the specific exposed occurrence of a repeated written type`() {
         val code = """
         fun repeated(flag: Boolean) = if (flag) {
