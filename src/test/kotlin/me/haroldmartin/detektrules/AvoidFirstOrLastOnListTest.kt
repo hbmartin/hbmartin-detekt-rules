@@ -1,16 +1,16 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
-import io.gitlab.arturbosch.detekt.test.TestConfig
-import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
+import dev.detekt.api.Config
+import dev.detekt.test.junit.KotlinCoreEnvironmentTest
+import dev.detekt.test.TestConfig
+import dev.detekt.test.lintWithContext
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.string.shouldContain
-import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
+import dev.detekt.test.utils.KotlinEnvironmentContainer
 import org.junit.jupiter.api.Test
 
 @KotlinCoreEnvironmentTest
-internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment) {
+internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentContainer) {
     @Test
     fun `reports first() call on list`() {
         val code = """
@@ -19,7 +19,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val shouldErrorAgain = testTypeImplementingList.first()
         val shouldNotError = testTypeImplementingList.firstOrNull()
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 2
     }
 
@@ -32,7 +32,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
             val emitHere = shouldError.first()
         }
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -44,7 +44,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val shouldErrorAgain = testTypeImplementingList.last()
         val shouldNotError = testTypeImplementingList.lastOrNull()
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 2
     }
 
@@ -59,7 +59,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
             }
         }
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -83,7 +83,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
             )
         }
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 2
     }
 
@@ -96,7 +96,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
             shouldError.first()
         }
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -105,7 +105,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val code = """
         fun testing(things: List<String>?): String? = things?.first()
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -114,7 +114,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val code = """
         val shouldError = listOf(1, 2, 3).first { it > 1 }
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldContain "firstOrNull { ... }"
     }
@@ -125,7 +125,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val things = listOf("hi")
         val shouldError: () -> String = things::first
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -137,7 +137,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val shouldNotError = listOf("hi").singleOrNull()
         val shouldNotErrorAgain = listOf("hi").elementAtOrNull(4)
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 2
     }
 
@@ -147,7 +147,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val shouldError = listOf(1, 2, 3).reduce { acc, i -> acc + i }
         val shouldNotError = listOf(1, 2, 3).reduceOrNull { acc, i -> acc + i }
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -158,7 +158,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val shouldErrorAgain = sequenceOf("hi").first()
         val shouldErrorEvenMore = intArrayOf(1, 2).first()
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 3
     }
 
@@ -168,7 +168,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         fun makeList(): List<String> = listOf("hi")
         val shouldError = makeList().first()
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -179,7 +179,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val shouldNotError = listOf("hi").first()
         """
         val config = TestConfig("methods" to listOf("last"))
-        val findings = AvoidFirstOrLastOnList(config).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(config).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldContain "lastOrNull"
     }
@@ -194,7 +194,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         }
         val a = HasFirstButNotList().first()
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 0
     }
 
@@ -206,7 +206,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         }
         val a = first()
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 0
     }
 
@@ -216,7 +216,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val shouldNotError = listOf("hi").firstOrNull()
         val shouldNotErrorEither = mapOf("hi" to 1).values.firstOrNull()
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 0
     }
 
@@ -227,7 +227,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val shouldNotError = listOf("hi").size
         val shouldNotErrorEither = ::first
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 0
     }
 
@@ -240,7 +240,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val values = map.values.last()
         val entries = map.entries.single()
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 4
     }
 
@@ -251,7 +251,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val shouldErrorAgain = "hi".max()
         val shouldNotError = "hi".firstOrNull()
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 2
     }
 
@@ -261,7 +261,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val shouldError = (1..10).first()
         val shouldNotError = (1..10).firstOrNull()
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -272,7 +272,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val shouldErrorAgain = listOf(1).run { last() }
         val shouldNotError = with(listOf(1)) { firstOrNull() }
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 2
         findings[0].message shouldContain "in `first()`"
     }
@@ -282,7 +282,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val code = """
         fun <T> List<T>.head(): T = first()
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -291,7 +291,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val code = """
         val shouldError = with(listOf(1)) { first { it > 0 } }
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldContain "firstOrNull { ... }"
     }
@@ -303,7 +303,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val lastOfArray: (Array<Int>) -> Int = Array<Int>::last
         val heads = listOf(listOf(1)).map(List<Int>::first)
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 3
         findings[0].message shouldContain "::firstOrNull"
     }
@@ -313,7 +313,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val code = """
         fun firstOf(x: Any) = if (x is List<*>) x.first() else null
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -323,7 +323,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         import kotlin.collections.first as head
         val shouldError = listOf(1).head()
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldContain ".firstOrNull()"
     }
@@ -333,7 +333,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val code = """
         val shouldError = listOf(listOf(1)).first().first()
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 2
     }
 
@@ -343,7 +343,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val shouldError = with(listOf(1)) { first() + last() }
         """
         val config = TestConfig("methods" to listOf("last"))
-        val findings = AvoidFirstOrLastOnList(config).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(config).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldContain "lastOrNull"
     }
@@ -356,7 +356,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val shouldNotErrorEither: (List<Int>) -> Int = List<Int>::first
         val shouldError = listOf(1).last()
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldContain "lastOrNull"
     }
@@ -370,7 +370,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val boundProperty = IntRange.EMPTY::last
         val shouldError = (1..2).first()
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -380,7 +380,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinCoreEnvironment
         val shouldNotError = mapOf(1 to 2).maxBy { it.value }
         val shouldError = mapOf(1 to 2).keys.max()
         """
-        val findings = AvoidFirstOrLastOnList(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 }

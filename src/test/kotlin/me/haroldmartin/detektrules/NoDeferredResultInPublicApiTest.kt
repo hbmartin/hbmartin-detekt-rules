@@ -1,14 +1,14 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
-import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
+import dev.detekt.api.Config
+import dev.detekt.test.junit.KotlinCoreEnvironmentTest
+import dev.detekt.test.lintWithContext
 import io.kotest.matchers.collections.shouldHaveSize
-import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
+import dev.detekt.test.utils.KotlinEnvironmentContainer
 import org.junit.jupiter.api.Test
 
 @KotlinCoreEnvironmentTest
-internal class NoDeferredResultInPublicApiTest(private val env: KotlinCoreEnvironment) {
+internal class NoDeferredResultInPublicApiTest(private val env: KotlinEnvironmentContainer) {
     @Test
     fun `reports public function returning Deferred`() {
         val code = """
@@ -20,7 +20,7 @@ internal class NoDeferredResultInPublicApiTest(private val env: KotlinCoreEnviro
             fun fetchThing(): Deferred<String> = scope.async { "thing" }
         }
         """
-        val findings = NoDeferredResultInPublicApi(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoDeferredResultInPublicApi(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -35,7 +35,7 @@ internal class NoDeferredResultInPublicApiTest(private val env: KotlinCoreEnviro
             val thing: Deferred<String> = scope.async { "thing" }
         }
         """
-        val findings = NoDeferredResultInPublicApi(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoDeferredResultInPublicApi(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -52,7 +52,7 @@ internal class NoDeferredResultInPublicApiTest(private val env: KotlinCoreEnviro
             suspend fun thing(): String = fetchThing().await()
         }
         """
-        val findings = NoDeferredResultInPublicApi(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoDeferredResultInPublicApi(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 0
     }
 
@@ -68,7 +68,7 @@ internal class NoDeferredResultInPublicApiTest(private val env: KotlinCoreEnviro
             return deferred.await()
         }
         """
-        val findings = NoDeferredResultInPublicApi(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoDeferredResultInPublicApi(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 0
     }
 
@@ -80,7 +80,7 @@ internal class NoDeferredResultInPublicApiTest(private val env: KotlinCoreEnviro
         fun customDeferred(): Deferred<String> = Deferred()
         fun nullableDeferred(): kotlinx.coroutines.Deferred<String>? = null
         """
-        val findings = NoDeferredResultInPublicApi(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoDeferredResultInPublicApi(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -99,7 +99,7 @@ internal class NoDeferredResultInPublicApiTest(private val env: KotlinCoreEnviro
             override val pending: Deferred<String> = TODO()
         }
         """
-        val findings = NoDeferredResultInPublicApi(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoDeferredResultInPublicApi(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 2
     }
 
@@ -122,7 +122,7 @@ internal class NoDeferredResultInPublicApiTest(private val env: KotlinCoreEnviro
             }
         }
         """
-        val findings = NoDeferredResultInPublicApi(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoDeferredResultInPublicApi(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 0
     }
 }

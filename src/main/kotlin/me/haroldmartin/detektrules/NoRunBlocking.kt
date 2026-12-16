@@ -1,12 +1,9 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.CodeSmell
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.api.Debt
-import io.gitlab.arturbosch.detekt.api.Entity
-import io.gitlab.arturbosch.detekt.api.Issue
-import io.gitlab.arturbosch.detekt.api.Rule
-import io.gitlab.arturbosch.detekt.api.Severity
+import dev.detekt.api.Config
+import dev.detekt.api.Entity
+import dev.detekt.api.Finding
+import dev.detekt.api.Rule
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 
@@ -25,22 +22,18 @@ import org.jetbrains.kotlin.psi.KtNameReferenceExpression
  * suspend fun fetchThing(): Thing = api.getThing()
  * </compliant>
  */
-class NoRunBlocking(config: Config) : Rule(config) {
-    override val issue = Issue(
-        id = javaClass.simpleName,
-        severity = Severity.CodeSmell,
-        description = "runBlocking blocks the current thread and can deadlock or freeze the UI. " +
+class NoRunBlocking(config: Config) :
+    Rule(
+        config,
+        "runBlocking blocks the current thread and can deadlock or freeze the UI. " +
             "Prefer suspend functions and structured concurrency.",
-        debt = Debt.TWENTY_MINS,
-    )
-
+    ) {
     override fun visitCallExpression(expression: KtCallExpression) {
         super.visitCallExpression(expression)
         val callee = expression.calleeExpression as? KtNameReferenceExpression ?: return
         if (callee.getReferencedName() == "runBlocking") {
             report(
-                CodeSmell(
-                    issue = issue,
+                Finding(
                     entity = Entity.from(expression),
                     message = "Avoid runBlocking, prefer suspend functions and structured concurrency.",
                 ),

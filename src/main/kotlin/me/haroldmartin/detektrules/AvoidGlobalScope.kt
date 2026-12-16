@@ -1,12 +1,9 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.CodeSmell
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.api.Debt
-import io.gitlab.arturbosch.detekt.api.Entity
-import io.gitlab.arturbosch.detekt.api.Issue
-import io.gitlab.arturbosch.detekt.api.Rule
-import io.gitlab.arturbosch.detekt.api.Severity
+import dev.detekt.api.Config
+import dev.detekt.api.Entity
+import dev.detekt.api.Finding
+import dev.detekt.api.Rule
 import org.jetbrains.kotlin.psi.KtImportDirective
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtReferenceExpression
@@ -25,14 +22,11 @@ import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
  * scope.launch { doWork() }
  * </compliant>
  */
-class AvoidGlobalScope(config: Config) : Rule(config) {
-    override val issue = Issue(
-        id = javaClass.simpleName,
-        severity = Severity.CodeSmell,
-        description = "GlobalScope coroutines are unstructured, prefer a lifecycle-aware CoroutineScope.",
-        debt = Debt.TWENTY_MINS,
-    )
-
+class AvoidGlobalScope(config: Config) :
+    Rule(
+        config,
+        "GlobalScope coroutines are unstructured, prefer a lifecycle-aware CoroutineScope.",
+    ) {
     override fun visitReferenceExpression(expression: KtReferenceExpression) {
         super.visitReferenceExpression(expression)
         if (
@@ -40,8 +34,7 @@ class AvoidGlobalScope(config: Config) : Rule(config) {
             expression.getStrictParentOfType<KtImportDirective>() == null
         ) {
             report(
-                CodeSmell(
-                    issue = issue,
+                Finding(
                     entity = Entity.from(expression),
                     message = "Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.",
                 ),

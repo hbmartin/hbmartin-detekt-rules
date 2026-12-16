@@ -1,17 +1,15 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.CodeSmell
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.api.Debt
-import io.gitlab.arturbosch.detekt.api.Entity
-import io.gitlab.arturbosch.detekt.api.Issue
-import io.gitlab.arturbosch.detekt.api.Rule
-import io.gitlab.arturbosch.detekt.api.Severity
-import io.gitlab.arturbosch.detekt.api.config
-import io.gitlab.arturbosch.detekt.api.internal.Configuration
-import io.gitlab.arturbosch.detekt.api.internal.RequiresTypeResolution
-import org.jetbrains.kotlin.descriptors.CallableDescriptor
-import org.jetbrains.kotlin.descriptors.FunctionDescriptor
+import dev.detekt.api.Config
+import dev.detekt.api.Configuration
+import dev.detekt.api.Entity
+import dev.detekt.api.Finding
+import dev.detekt.api.RequiresAnalysisApi
+import dev.detekt.api.Rule
+import dev.detekt.api.config
+import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
@@ -40,27 +38,24 @@ import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
  * fun List<Int>.biggest() = maxOrNull()
  * </compliant>
  */
-@RequiresTypeResolution
-class AvoidFirstOrLastOnList(config: Config) : Rule(config) {
-    override val issue = Issue(
-        id = javaClass.simpleName,
-        severity = Severity.Defect,
-        description = "It is dangerous to call throwing accessors such as .first() or .last() on a collection, " +
+class AvoidFirstOrLastOnList(config: Config) :
+    Rule(
+        config,
+        "It is dangerous to call throwing accessors such as .first() or .last() on a collection, " +
             "sequence, array, or string since they throw an exception if no matching element is present. " +
             "Prefer the *OrNull variants, e.g. .firstOrNull() or .lastOrNull(), instead.",
-        debt = Debt.FIVE_MINS,
-    )
-
+    ),
+    RequiresAnalysisApi {
     @Configuration("accessor methods that throw when no element matches, each of which has an *OrNull equivalent")
     private val methods: List<String> by config(DEFAULT_THROWING_ACCESSORS)
 
     override fun visitCallExpression(expression: KtCallExpression) {
         super.visitCallExpression(expression)
-        val name = expression.resolvedDescriptor(bindingContext)?.throwingAccessorName() ?: return
+        val name =
+            analyzeWithSession(expression) { resolvedFunction(expression)?.let { throwingAccessorName(it) } } ?: return
         val hint = expression.argumentsHint
         report(
-            CodeSmell(
-                issue = issue,
+            Finding(
                 entity = Entity.from(expression),
                 message = "Use .${name}OrNull$hint instead of .$name$hint " +
                     "in `${expression.getQualifiedExpressionForSelectorOrThis().text}`",
@@ -70,22 +65,23 @@ class AvoidFirstOrLastOnList(config: Config) : Rule(config) {
 
     override fun visitCallableReferenceExpression(expression: KtCallableReferenceExpression) {
         super.visitCallableReferenceExpression(expression)
-        val name = expression.resolvedDescriptor(bindingContext)?.throwingAccessorName() ?: return
+        val name =
+            analyzeWithSession(expression) { resolvedCallable(expression)?.let { throwingAccessorName(it) } } ?: return
         report(
-            CodeSmell(
-                issue = issue,
+            Finding(
                 entity = Entity.from(expression),
                 message = "Use ::${name}OrNull instead of ::$name in `${expression.text}`",
             ),
         )
     }
 
-    // The descriptor's name (rather than the call's text) also catches import aliases.
-    private fun CallableDescriptor.throwingAccessorName(): String? = name.asString().takeIf { candidate ->
-        this is FunctionDescriptor && candidate in methods &&
-            isInPackage(STDLIB_ACCESSOR_PACKAGES) &&
-            declaredReceiverType?.isOrExtendsAnyOf(RECEIVER_FQ_NAMES) == true
-    }
+    // The symbol's name (rather than the call's text) also catches import aliases.
+    private fun KaSession.throwingAccessorName(callable: KaCallableSymbol): String? =
+        callable.callableId?.callableName?.asString()?.takeIf { candidate ->
+            callable is KaNamedFunctionSymbol && candidate in methods &&
+                callable.isInPackage(STDLIB_ACCESSOR_PACKAGES) &&
+                declaredReceiverType(callable)?.let { isOrExtendsAnyOf(it, RECEIVER_FQ_NAMES) } == true
+        }
 }
 
 private val DEFAULT_THROWING_ACCESSORS = listOf(

@@ -11,9 +11,10 @@ A third-party detekt rule set (`HbmartinRuleSet`) published to Maven Central as 
 
 ## Version constraints
 
-- detekt 1.23.x is built on Kotlin 2.0.21, so the Kotlin Gradle plugin stays at 2.0.21. Every dependency must have Kotlin metadata readable by it (≤ 2.1). `.github/dependabot.yml` ignores the upgrades known to break this (kotest 6, kotlinx-collections-immutable 0.5, vanniktech publish ≥ 0.36, ben-manes versions ≥ 0.55, Kotlin ≥ 2.1). This is also why `PluginFunctionalTest` is Java: `gradleTestKit()` brings in the Gradle 9 API with Kotlin 2.2+ metadata.
+- This branch targets detekt 2 (`dev.detekt`, currently 2.0.0-alpha.8), which is built on Kotlin 2.5.0. The rules run on detekt's own compiler and stdlib, so the Kotlin Gradle plugin stays on detekt's Kotlin, and `apiVersion`/`languageVersion` are pinned to 2.5. `.github/dependabot.yml` caps Kotlin below the next minor; raise it with each detekt upgrade.
+- detekt 2 has no K1 compiler on its classpath: no `BindingContext`, descriptors, or pseudocode CFG. Rules use the Kotlin Analysis API. The 1.x line (detekt 1.23, K1, AvoidMutableCollections' flow analysis) lives on `main` until detekt 2.0.0 is stable, then on `release/1.x`.
 - The build uses a JDK 21 toolchain but emits Java 17 bytecode (`BytecodeTargetTest` guards this) so consumers on JDK 17 can load the rules.
-- detekt 1.23.8 cannot run on JDK 25.
+- `PluginFunctionalTest` is Java for historical reasons: under detekt 1.23 the Gradle TestKit API's Kotlin metadata was too new for the build's Kotlin.
 
 ## Adding or changing a rule
 
@@ -21,15 +22,17 @@ A third-party detekt rule set (`HbmartinRuleSet`) published to Maven Central as 
 - Every option is a `private val x by config(default)` annotated with `@Configuration("...")`.
 - Register the rule in `HbmartinRuleSetProvider` (alphabetical) and update the count in `HbmartinRuleSetProviderTest`.
 - Add the rule and its options to `src/main/resources/config/config.yml` and to the README's configuration block and rule list. `ConfigDriftTest` fails if the provider, `config.yml`, `@Configuration` properties, and README drift apart. Rules missing from `config.yml` are silently inactive for users.
-- Any rule that reads `bindingContext` must be annotated `@RequiresTypeResolution`. Plain `detekt` skips such rules silently; only `detekt*Main` tasks run them. List them in the README's type resolution note.
-- Prefer resolved descriptors and fully qualified names over matching source text. `StdlibCalls.kt` has helpers for resolving calls and callable references.
+- Any rule that resolves symbols or types must implement `RequiresAnalysisApi` and do that work inside `analyzeWithSession(element) { ... }` (`StdlibCalls.kt`), which bridges the Analysis API's context-parameter `analyze` to the `KaSession` extension helpers. Plain `detekt` skips such rules silently; only `detekt*Main` tasks run them. List them in the README's type resolution note.
+- Prefer resolved symbols and fully qualified names over matching source text. `StdlibCalls.kt` has `KaSession` helpers for resolving calls and callable references. Use stable Analysis API calls where they exist, and opt in to `KaExperimentalApi` per file only where needed (e.g. `KtCallableReferenceExpression.resolveSymbol()`). `KaFunctionCall.argumentMapping` and `partiallyAppliedSymbol` are deprecated at error level: use `valueArgumentMapping`, `.symbol`, `dispatchReceiver`, and `extensionReceiver`.
 
 ## Self-lint gotchas
 
-The repo runs its own rules on itself, so rule code can't use `!!`, `as` casts (use `as?`), `.first()`/`.last()`, constant indexing like `xs[0]`, mutable collections, or `lateinit`. Also: `//` comments (not KDoc) on private helpers, at most 2 `return`s per function, multi-line `when` branches need braces on every branch, import `getResolvedCall` from `org.jetbrains.kotlin.resolve.calls.util`. Mutable collections are allowed only when they live for a single file visit: a private memo cache (as in `MutableValueFlow`), or the visited or in-progress set of one walk (as in `CallTypeCache` and `ScopeCallbackFlow.reaches`). Put them behind `@Suppress("AvoidMutableCollections")` or inside a `buildSet` builder.
+The repo runs its own rules on itself, so rule code can't use `!!`, `as` casts (use `as?`), `.first()`/`.last()`, constant indexing like `xs[0]`, mutable collections, or `lateinit`. Also: `//` comments (not KDoc) on private helpers, at most 2 `return`s per function, multi-line `when` branches need braces on every branch, and ktlint's `BlankLineBetweenWhenConditions` wants blank lines between the conditions of a `when` with any multi-line branch (`./gradlew detektMain --auto-correct` fixes formatting). Mutable collections are allowed only when they live for a single file visit: a private memo cache (as in `CollectionValueFlow`), or the visited or in-progress set of one walk (as in `CallTypeCache`). Put them behind `@Suppress("AvoidMutableCollections")` or inside a `buildSet` builder.
 
 ## Test snippets and platform differences
 
-- Tests use `@KotlinCoreEnvironmentTest` with `compileAndLintWithContext(env, code)`. Use `lintWithContext` for snippets that can't compile as a script (e.g. a top-level `typealias`), and wrap `const val`s in an `object`.
+- Rules that implement `RequiresAnalysisApi` are tested with `@KotlinCoreEnvironmentTest` (from `dev.detekt.test.junit`) and `lintWithContext(env, code)`; PSI-only rules use `lint(code)`. Both compile the snippet as a regular `dummy.kt` file under `-Pcompile-test-snippets`, not as a script, so put statements inside a function.
+- `lintWithContext` closes its analysis session on return. `SharedPsiApplication` (auto-registered for every test class) keeps the IntelliJ application alive so findings' PSI (`entity.ktElement.text`) stays readable.
+- AvoidMutableCollections tests that need the 1.x flow analysis are kept as the spec and disabled with `@Disabled(NEEDS_FLOW_ANALYSIS)`, class-wide for the `Callback*`, `Receiver*`, and `Sequence*` files.
 - Type resolution in tests can differ by platform and JDK: an unqualified `ArrayList` resolved differently on macOS and Ubuntu (commit `6867971`). CI runs only Ubuntu and Windows, with no macOS job. So avoid `ArrayList`, `HashMap`, and other `java.*` types in snippets (use Kotlin-only fixtures such as a class delegating to `MutableList`). If a test behaves differently locally on macOS, check it on Linux before trusting it.
 - An unresolved snippet can make a "does not report" test pass for the wrong reason. Put a positive case in the same snippet as each negative one.

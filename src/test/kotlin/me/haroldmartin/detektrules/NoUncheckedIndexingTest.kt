@@ -1,22 +1,22 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
-import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
+import dev.detekt.api.Config
+import dev.detekt.test.junit.KotlinCoreEnvironmentTest
+import dev.detekt.test.lintWithContext
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
-import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
+import dev.detekt.test.utils.KotlinEnvironmentContainer
 import org.junit.jupiter.api.Test
 
 @KotlinCoreEnvironmentTest
-internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
+internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContainer) {
     @Test
     fun `reports constant index on list and suggests firstOrNull for zero`() {
         val code = """
         fun head(xs: List<Int>) = xs[0]
         """
-        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldBe "Use .firstOrNull() or .getOrNull(0) instead of [0] in `xs[0]`"
     }
@@ -26,7 +26,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
         val code = """
         fun third(xs: List<Int>) = xs[2]
         """
-        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldBe "Use .getOrNull(2) instead of [2] in `xs[2]`"
     }
@@ -36,7 +36,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
         val code = """
         fun broken(xs: List<Int>) = xs[-1]
         """
-        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldContain "always out of bounds"
     }
@@ -48,7 +48,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
         val primitive = intArrayOf(1)[1]
         fun firstArgument(vararg values: Int) = values[0]
         """
-        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 3
     }
 
@@ -57,7 +57,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
         val code = """
         fun initial(name: String) = name[0]
         """
-        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -72,8 +72,8 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
             longs[0]
         }
         """
-        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
-        findings.map { it.entity.ktElement?.text } shouldBe listOf("bytes[0]", "shorts[0]", "ints[0]", "longs[0]")
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf("bytes[0]", "shorts[0]", "ints[0]", "longs[0]")
     }
 
     @Test
@@ -92,7 +92,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
             }
         }
         """
-        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 3
         findings[0].message shouldBe "Use .getOrNull(Indices.SECOND) instead of [Indices.SECOND] in `xs[Indices.SECOND]`"
     }
@@ -102,7 +102,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
         val code = """
         fun corner(grid: List<List<Int>>) = grid[0][1]
         """
-        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 2
     }
 
@@ -113,7 +113,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
         fun head(xs: ImmutableList<Int>) = xs[0]
         fun headOf(x: Any) = if (x is List<*>) x[0] else null
         """
-        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 2
     }
 
@@ -127,7 +127,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
         }
         fun shouldError(xs: List<Int>) = xs[0]
         """
-        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -143,7 +143,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
         val fromGridPair = Grid()[0, 1]
         val shouldError = listOf(1)[0]
         """
-        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -162,7 +162,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
             val shouldError = xs[0]
         }
         """
-        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -174,8 +174,8 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
             grid[0][1] = 2
         }
         """
-        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
-        findings.map { it.entity.ktElement?.text } shouldBe listOf("lists[0]", "grid[0]")
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf("lists[0]", "grid[0]")
     }
 
     @Test
@@ -186,7 +186,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
         val safe = listOf(1).getOrNull(0)
         val shouldError = listOf(1)[0]
         """
-        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
 
@@ -203,8 +203,8 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
         val negative = "abc"[-1]
         val pastConstantEnd = Values.TEXT[3]
         """
-        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
-        findings.map { it.entity.ktElement?.text } shouldBe listOf("\"\"[0]", "\"abc\"[3]", "\"abc\"[-1]", "Values.TEXT[3]")
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf("\"\"[0]", "\"abc\"[3]", "\"abc\"[-1]", "Values.TEXT[3]")
     }
 
     @Test
@@ -236,8 +236,8 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
         """
         // `copied` holds "" through `withGetter`'s getter. `alias` does hold "abc", but a val copied from another
         // plain val is still reported, since that val could have a custom getter too.
-        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
-        findings.map { it.entity.ktElement?.text } shouldBe listOf(
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
             "Values.withGetter[0]",
             "Values.copied[0]",
             "alias[1]",
@@ -253,7 +253,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinCoreEnvironment) {
         fun byRegex(text: String) = Regex(",").split(text)[0]
         fun value(entry: String) = entry.split("=")[1]
         """
-        val findings = NoUncheckedIndexing(Config.empty).compileAndLintWithContext(env, code)
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldContain "getOrNull(1)"
     }

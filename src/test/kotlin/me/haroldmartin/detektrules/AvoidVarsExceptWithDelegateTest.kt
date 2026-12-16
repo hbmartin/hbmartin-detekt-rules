@@ -1,15 +1,13 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
-import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
+import dev.detekt.api.Config
+import dev.detekt.test.TestConfig
+import dev.detekt.test.lint
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
-import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.junit.jupiter.api.Test
 
-@KotlinCoreEnvironmentTest
-internal class AvoidVarsExceptWithDelegateTest(private val env: KotlinCoreEnvironment) {
+internal class AvoidVarsExceptWithDelegateTest {
     @Test
     fun `reports on vars with unknown delegates`() {
         val code = """
@@ -19,7 +17,7 @@ internal class AvoidVarsExceptWithDelegateTest(private val env: KotlinCoreEnviro
         var delegated by remember { mutableStateOf(default) }
         var delegatedUnknown by notInDefaultDelegate { mutableStateOf(default) }
         """
-        val findings = AvoidVarsExceptWithDelegate(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidVarsExceptWithDelegate(Config.empty).lint(code)
         findings shouldHaveSize 2
         findings[0].message shouldBe "Property shouldError is a `var`iable, please make it a val."
         findings[1].message shouldBe "Property delegatedUnknown is a delegated `var`iable but the " +
@@ -33,8 +31,8 @@ internal class AvoidVarsExceptWithDelegateTest(private val env: KotlinCoreEnviro
         var delegatedUnknown by notInDefaultDelegate { mutableStateOf(default) }
         """
         val findings = AvoidVarsExceptWithDelegate(
-            config = KeyedConfig("allowedDelegates", listOf("notInDefaultDelegate")),
-        ).compileAndLintWithContext(env, code)
+            config = TestConfig("allowedDelegates" to listOf("notInDefaultDelegate")),
+        ).lint(code)
         findings shouldHaveSize 0
     }
 
@@ -48,7 +46,7 @@ internal class AvoidVarsExceptWithDelegateTest(private val env: KotlinCoreEnviro
 
         var delegated by 1
         """
-        val findings = AvoidVarsExceptWithDelegate(Config.empty).compileAndLintWithContext(env, code)
+        val findings = AvoidVarsExceptWithDelegate(Config.empty).lint(code)
         findings shouldHaveSize 1
         findings[0].message shouldBe "Property delegated is a delegated `var`iable but the delegate is " +
             "not allowed. Change to val or configure allowed delegates regex list"

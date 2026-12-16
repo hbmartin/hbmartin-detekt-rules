@@ -1,14 +1,11 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
-import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
+import dev.detekt.api.Config
+import dev.detekt.test.lint
 import io.kotest.matchers.collections.shouldHaveSize
-import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.junit.jupiter.api.Test
 
-@KotlinCoreEnvironmentTest
-internal class DontForceCastTest(private val env: KotlinCoreEnvironment) {
+internal class DontForceCastTest {
     @Test
     fun `reports unsafe casting`() {
         val code = """
@@ -16,7 +13,7 @@ internal class DontForceCastTest(private val env: KotlinCoreEnvironment) {
         val shouldError: String = y as String
         val shouldNotError: String? = y as? String
         """
-        val findings = DontForceCast(Config.empty).compileAndLintWithContext(env, code)
+        val findings = DontForceCast(Config.empty).lint(code)
         findings shouldHaveSize 1
     }
 
@@ -39,7 +36,7 @@ internal class DontForceCastTest(private val env: KotlinCoreEnvironment) {
             println(payload)
         }
         """
-        val findings = DontForceCast(Config.empty).compileAndLintWithContext(env, code)
+        val findings = DontForceCast(Config.empty).lint(code)
         findings shouldHaveSize 1
     }
 }

@@ -1,7 +1,7 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.test.compileAndLint
+import dev.detekt.api.Config
+import dev.detekt.test.lint
 import io.kotest.matchers.collections.shouldHaveSize
 import org.junit.jupiter.api.Test
 
@@ -18,7 +18,7 @@ internal class AvoidGlobalScopeTest {
             }
         }
         """
-        val findings = AvoidGlobalScope(Config.empty).compileAndLint(code)
+        val findings = AvoidGlobalScope(Config.empty).lint(code)
         findings shouldHaveSize 1
     }
 
@@ -33,7 +33,7 @@ internal class AvoidGlobalScopeTest {
             }
         }
         """
-        val findings = AvoidGlobalScope(Config.empty).compileAndLint(code)
+        val findings = AvoidGlobalScope(Config.empty).lint(code)
         findings shouldHaveSize 1
     }
 
@@ -50,7 +50,7 @@ internal class AvoidGlobalScopeTest {
             }
         }
         """
-        val findings = AvoidGlobalScope(Config.empty).compileAndLint(code)
+        val findings = AvoidGlobalScope(Config.empty).lint(code)
         findings shouldHaveSize 0
     }
 }

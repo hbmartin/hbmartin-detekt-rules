@@ -1,14 +1,11 @@
 package me.haroldmartin.detektrules
 
-import io.gitlab.arturbosch.detekt.api.Config
-import io.gitlab.arturbosch.detekt.rules.KotlinCoreEnvironmentTest
-import io.gitlab.arturbosch.detekt.test.compileAndLintWithContext
+import dev.detekt.api.Config
+import dev.detekt.test.lint
 import io.kotest.matchers.collections.shouldHaveSize
-import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.junit.jupiter.api.Test
 
-@KotlinCoreEnvironmentTest
-internal class WhenBranchSingleLineOrBracesTest(private val env: KotlinCoreEnvironment) {
+internal class WhenBranchSingleLineOrBracesTest {
     @Test
     fun `reports on branches with newline and no brace`() {
         val code = """
@@ -20,7 +17,7 @@ internal class WhenBranchSingleLineOrBracesTest(private val env: KotlinCoreEnvir
                 "no"
         }
         """
-        val findings = WhenBranchSingleLineOrBraces(Config.empty).compileAndLintWithContext(env, code)
+        val findings = WhenBranchSingleLineOrBraces(Config.empty).lint(code)
         findings shouldHaveSize 2
     }
 
@@ -37,7 +34,7 @@ internal class WhenBranchSingleLineOrBracesTest(private val env: KotlinCoreEnvir
             }
         }
         """
-        val findings = WhenBranchSingleLineOrBraces(Config.empty).compileAndLintWithContext(env, code)
+        val findings = WhenBranchSingleLineOrBraces(Config.empty).lint(code)
         findings shouldHaveSize 0
     }
 
@@ -50,7 +47,7 @@ internal class WhenBranchSingleLineOrBracesTest(private val env: KotlinCoreEnvir
             else -> "no"
         }
         """
-        val findings = WhenBranchSingleLineOrBraces(Config.empty).compileAndLintWithContext(env, code)
+        val findings = WhenBranchSingleLineOrBraces(Config.empty).lint(code)
         findings shouldHaveSize 0
     }
 
@@ -63,7 +60,7 @@ internal class WhenBranchSingleLineOrBracesTest(private val env: KotlinCoreEnvir
             else ->           "no"
         }
         """
-        val findings = WhenBranchSingleLineOrBraces(Config.empty).compileAndLintWithContext(env, code)
+        val findings = WhenBranchSingleLineOrBraces(Config.empty).lint(code)
         findings shouldHaveSize 2
     }
 
@@ -76,7 +73,7 @@ internal class WhenBranchSingleLineOrBracesTest(private val env: KotlinCoreEnvir
             else ->"no"
         }
         """
-        val findings = WhenBranchSingleLineOrBraces(Config.empty).compileAndLintWithContext(env, code)
+        val findings = WhenBranchSingleLineOrBraces(Config.empty).lint(code)
         findings shouldHaveSize 2
     }
 }
