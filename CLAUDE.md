@@ -7,12 +7,12 @@ A third-party detekt rule set (`HbmartinRuleSet`) published to Maven Central as 
 - `./gradlew test` — unit tests. Add `-Pcompile-test-snippets` (as CI does) to also compile every test snippet.
 - `./gradlew functionalTest` — TestKit test that runs `detektMain` in a throwaway consumer project against the built jar. Needs network (Gradle Plugin Portal, Maven Central) and takes about a minute.
 - `./gradlew detektMain` — lints this repo with detekt `allRules = true`, the ruleauthors set, and these rules themselves. Must report zero issues.
-- CI (`.github/workflows/pre-merge.yml`) runs `assemble test functionalTest detektMain jacocoTestReport -Pcompile-test-snippets` on Ubuntu and Windows.
+- CI (`.github/workflows/pre-merge.yml`) runs `assemble test functionalTest detektMain jacocoTestReport dokkaGenerate -Pcompile-test-snippets` on Ubuntu and Windows.
 
 ## Version constraints
 
-- This branch targets detekt 2 (`dev.detekt`, currently 2.0.0-alpha.8), which is built on Kotlin 2.5.0. The rules run on detekt's own compiler and stdlib, so the Kotlin Gradle plugin stays on detekt's Kotlin, and `apiVersion`/`languageVersion` are pinned to 2.5. `.github/dependabot.yml` caps Kotlin below the next minor; raise it with each detekt upgrade.
-- detekt 2 has no K1 compiler on its classpath: no `BindingContext`, descriptors, or pseudocode CFG. Rules use the Kotlin Analysis API. The 1.x line (detekt 1.23, K1, AvoidMutableCollections' flow analysis) lives on `main` until detekt 2.0.0 is stable, then on `release/1.x`.
+- `main` targets detekt 2 (`dev.detekt`, currently 2.0.0-alpha.8), which is built on Kotlin 2.5.0. The rules run on detekt's own compiler and stdlib, so the Kotlin Gradle plugin stays on detekt's Kotlin, and `apiVersion`/`languageVersion` are pinned to 2.5. `.github/dependabot.yml` caps Kotlin below the next feature release (`>= 2.5.20`); raise it with each detekt upgrade.
+- detekt 2 has no K1 compiler on its classpath: no `BindingContext`, descriptors, or pseudocode CFG. Rules use the Kotlin Analysis API. The 1.x line (detekt 1.23, K1, AvoidMutableCollections' flow analysis) is preserved at the `1.1.0` tag / pre-v2 commit `f4e02fa3`.
 - The build uses a JDK 21 toolchain but emits Java 17 bytecode (`BytecodeTargetTest` guards this) so consumers on JDK 17 can load the rules.
 - `PluginFunctionalTest` is Java for historical reasons: under detekt 1.23 the Gradle TestKit API's Kotlin metadata was too new for the build's Kotlin.
 
@@ -33,6 +33,6 @@ The repo runs its own rules on itself, so rule code can't use `!!`, `as` casts (
 
 - Rules that implement `RequiresAnalysisApi` are tested with `@KotlinCoreEnvironmentTest` (from `dev.detekt.test.junit`) and `lintWithContext(env, code)`; PSI-only rules use `lint(code)`. Both compile the snippet as a regular `dummy.kt` file under `-Pcompile-test-snippets`, not as a script, so put statements inside a function.
 - `lintWithContext` closes its analysis session on return. `SharedPsiApplication` (auto-registered for every test class) keeps the IntelliJ application alive so findings' PSI (`entity.ktElement.text`) stays readable.
-- AvoidMutableCollections tests that need the 1.x flow analysis are kept as the spec and disabled with `@Disabled(NEEDS_FLOW_ANALYSIS)`, class-wide for the `Callback*`, `Receiver*`, and `Sequence*` files.
+- AvoidMutableCollections tests that need the 1.x flow analysis are kept as the spec and disabled with `@Disabled(NEEDS_FLOW_ANALYSIS)` (class-wide for the remaining `Callback*`, `Receiver*`, and `Sequence*` files, plus `PluginFunctionalTest.detektMainTracksCallbacksThroughJvmHashSets`); deleted K1-internal and bounds test suites are tracked in `docs/flow-analysis-restoration.md`.
 - Type resolution in tests can differ by platform and JDK: an unqualified `ArrayList` resolved differently on macOS and Ubuntu (commit `6867971`). CI runs only Ubuntu and Windows, with no macOS job. So avoid `ArrayList`, `HashMap`, and other `java.*` types in snippets (use Kotlin-only fixtures such as a class delegating to `MutableList`). If a test behaves differently locally on macOS, check it on Linux before trusting it.
 - An unresolved snippet can make a "does not report" test pass for the wrong reason. Put a positive case in the same snippet as each negative one.

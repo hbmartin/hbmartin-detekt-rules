@@ -17,13 +17,19 @@ The published 1.1.0 ruleset works with detekt 1.23.x. Use the [1.x instructions]
 
 ### 2.0 preview
 
-This branch targets detekt `2.0.0-alpha.8` and its `dev.detekt` Gradle plugin. Build the preview from this checkout with JDK 21 and `./gradlew assemble`. Copy `build/libs/hbmartin-detekt-rules-2.0.0-SNAPSHOT.jar` into the consumer project's `libs` directory and add it to that project's dependencies.
+`main` targets detekt `2.0.0-alpha.8` and its `dev.detekt` Gradle plugin (JDK 21 to build, Java 17 bytecode for consumers). Build the preview from this checkout with `./gradlew assemble`, copy `build/libs/hbmartin-detekt-rules-2.0.0-SNAPSHOT.jar` into the consumer project's `libs` directory, and apply the detekt 2 plugin with the jar on `detektPlugins`:
 
 ```kotlin
-detektPlugins(files("libs/hbmartin-detekt-rules-2.0.0-SNAPSHOT.jar"))
+plugins {
+    id("dev.detekt") version "2.0.0-alpha.8"
+}
+
+dependencies {
+    detektPlugins(files("libs/hbmartin-detekt-rules-2.0.0-SNAPSHOT.jar"))
+}
 ```
 
-The stable `2.0.0` ruleset is planned for the stable detekt 2 release. The 1.x line is maintained on `main` until it moves to the planned `release/1.x` branch.
+The stable `2.0.0` ruleset is planned for the stable detekt 2 release. Use the [`1.1.0` tag](https://github.com/hbmartin/hbmartin-detekt-rules/tree/1.1.0) for the detekt 1.23.x line.
 
 Add the [ruleset configuration](#configuration) to your detekt YAML and see [Upgrading from 1.x](#upgrading-from-1x) for migration steps. AvoidFirstOrLastOnList, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoDeferredResultInPublicApi, and NoUncheckedIndexing need type resolution.
 
@@ -135,7 +141,7 @@ Finds uses of `GlobalScope`. Coroutines launched in `GlobalScope` are not bound 
 
 ### AvoidMutableCollections
 
-Finds declarations of mutable collections e.g. `MutableList<>`. These are highly likely to lead to bugs, prefer to use functional patterns to create new lists modified as needed. Reports mutable declarations individually, including explicit types, expressions that create or return a mutable collection, and untyped declarations that alias one (e.g. `val alias = source`). A later use of a variable whose declaration was reported, such as `source.apply { clear() }`, does not get another finding. A value passed through a call that returns it or a view of it (e.g. `also`, `let { it }`, `run { ... }`, `keys`, or `subList()`) is the same collection. A lambda's result counts as the call's result only for standard library and kotlinx.coroutines calls known to return it (e.g. `run`, `with`, `use`, `getOrElse`, `fold`, or `withContext`). With any other call, such as your own inline helper, the collection is reported both inside the lambda and where the call's result is declared. When a `by lazy { ... }` delegate uses Kotlin’s standard `Lazy.getValue`, the rule reports the delegate expression like an initializer. Usages inside the standard library collection builders (`buildList`, `buildSet`, `buildMap`) and kotlinx.collections.immutable's `mutate`, and platform types from Java interop, are not reported. The `allowPrivateAndLocal` option allows mutable collections in private declarations and local scopes (function, lambda, accessor, and `init` bodies), but still reports a non-private function or property whose inferred type exposes a mutable collection, or that returns a lambda or anonymous function with a mutable collection in its signature. Since 2.0 the rule decides from types and the shape of each expression, without flow analysis: it doesn't follow values through smart casts, generic reads such as `box.value`, iteration, or delegates other than `lazy`, so a later use of an already reported collection through one of those is reported again. With `allowPrivateAndLocal`, a lambda whose signature reaches a public result only through a container or another call, such as `fun handlers() = listOf({ items: MutableList<Int> -> items.size })`, is not reported. [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidMutableCollectionsTest.kt) for triggering and non-triggering examples.
+Finds declarations of mutable collections e.g. `MutableList<>`. These are highly likely to lead to bugs, prefer to use functional patterns to create new lists modified as needed. Reports mutable declarations individually, including explicit types, expressions that create or return a mutable collection, and untyped declarations that alias one (e.g. `val alias = source`). A later use of a variable whose declaration was reported, such as `source.apply { clear() }`, does not get another finding. A value passed through a call that returns it or a view of it (e.g. `also`, `let { it }`, `run { ... }`, `keys`, or `subList()`) is the same collection. A lambda's result counts as the call's result only for standard library and kotlinx.coroutines calls known to return it (e.g. `run`, `with`, `use`, `getOrElse`, `fold`, or `withContext`). With any other call, such as your own inline helper, the collection is reported both inside the lambda and where the call's result is declared. When a `by lazy { ... }` delegate uses Kotlin’s standard `Lazy.getValue`, the rule reports the delegate expression like an initializer. Usages inside the standard library collection builders (`buildList`, `buildSet`, `buildMap`) and kotlinx.collections.immutable's `mutate`, and platform types from Java interop, are not reported. The `allowPrivateAndLocal` option allows mutable collections in private declarations and local scopes (function, lambda, accessor, and `init` bodies), but still reports a non-private function or property whose inferred type exposes a mutable collection, or that returns a lambda or anonymous function with a mutable collection in its signature. Since 2.0 the rule decides from types and the shape of each expression, without flow analysis: it doesn't follow values through smart casts, generic reads such as `box.value`, iteration, or delegates other than `lazy`, so a later use of an already reported collection through one of those is reported again. With `allowPrivateAndLocal`, a lambda whose signature reaches a public result only through a local variable, a container, an object property/callback registration, or another call (such as `fun handlers() = listOf({ items: MutableList<Int> -> items.size })`) is not reported, nor are non-`lazy` delegated properties or inferred nested mutable container types. [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidMutableCollectionsTest.kt) for triggering and non-triggering examples.
 
 ### AvoidToIntOrThrowingConversions
 
@@ -191,7 +197,7 @@ To try the preview, first migrate your build to detekt `2.0.0-alpha.8` and the `
 * Use the local snapshot dependency from the [preview instructions](#20-preview).
 * Keep the existing rule IDs and option names under `HbmartinRuleSet`. detekt 2 requires YAML booleans such as `active: true` and `allowPrivateAndLocal: false`. Use YAML sequences for list options, for example `methods: ['first', 'last']`.
 * Regenerate baselines: detekt 2 writes finding IDs in a new format, so 1.x baselines no longer match.
-* AvoidMutableCollections no longer does flow analysis (see [its description](#avoidmutablecollections)). Expect new findings where a smart cast, a generic read, or iteration reaches a collection that was already reported, and fewer findings for lambdas exposed through containers under `allowPrivateAndLocal`.
+* AvoidMutableCollections no longer does flow analysis (see [its description](#avoidmutablecollections)). Expect new findings where a smart cast, a generic read, or iteration reaches a collection that was already reported, and fewer findings for lambdas exposed through local variables, containers, or object registrations under `allowPrivateAndLocal`.
 
 ## Contributing
 

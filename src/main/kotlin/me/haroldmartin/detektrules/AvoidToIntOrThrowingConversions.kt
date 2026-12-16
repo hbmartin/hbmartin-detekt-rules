@@ -69,12 +69,14 @@ class AvoidToIntOrThrowingConversions(config: Config) :
     }
 
     // Numeric conversions such as `Double.toInt()` live in the `kotlin` package and never throw.
-    private fun KaSession.throwingConversionName(callable: KaCallableSymbol): String? =
-        callable.callableId?.callableName?.asString()?.takeIf { candidate ->
-            candidate in methods &&
-                callable.isInPackage(STDLIB_TEXT_PACKAGES) &&
-                declaredReceiverType(callable)?.fqNameString == "kotlin.String"
-        }
+    private fun KaSession.throwingConversionName(callable: KaCallableSymbol): String? {
+        val id = callable.callableId ?: return null
+        val candidate = id.callableName.asString()
+        val isMatch = candidate in methods &&
+            callable.isInPackage(STDLIB_TEXT_PACKAGES) &&
+            declaredReceiverType(callable)?.fqNameString == "kotlin.String"
+        return candidate.takeIf { isMatch }
+    }
 }
 
 private val STDLIB_TEXT_PACKAGES = setOf("kotlin.text")

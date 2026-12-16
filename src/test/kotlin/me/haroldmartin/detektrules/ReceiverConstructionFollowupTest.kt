@@ -3188,11 +3188,7 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinEnvironme
     private fun findingsAfterConstruction(body: String, fixture: Fixture): List<String?> {
         val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true))
         val code = constructionCode(body, fixture.members, fixture.topLevel)
-        val findings = if (fixture.compiles) {
-            rule.lintWithContext(env, code)
-        } else {
-            rule.lintWithContext(env, code)
-        }
+        val findings = rule.lintWithContext(env, code, allowCompilationErrors = !fixture.compiles)
         return findings.mapNotNull { (it.entity.ktElement.parent as? KtParameter)?.name }
     }
 
@@ -3224,11 +3220,5 @@ internal class ReceiverConstructionFollowupTest(private val env: KotlinEnvironme
 }
 
 private const val WIDE_ALLOCATIONS = 400
-
-private const val CHAINED_SCOPE_SITES = 9
-
-private const val CHAINED_SCOPE_CALLS = 4
-
-private const val CAPTURED_SCOPE_CALLS = 6
 
 private const val REFLECTIVE_CALL = "handle.isAccessible = true; handle.call(this@Registry.apply {})"

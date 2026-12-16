@@ -383,4 +383,16 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
         val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
+
+    @Test
+    fun `reports member accessors on ArrayDeque`() {
+        val code = """
+        val deque = ArrayDeque(listOf(1, 2))
+        val shouldError = deque.first()
+        val shouldErrorLast = deque.last()
+        val shouldNotError = deque.firstOrNull()
+        """
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        findings shouldHaveSize 2
+    }
 }

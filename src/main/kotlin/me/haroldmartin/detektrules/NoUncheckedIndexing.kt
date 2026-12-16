@@ -6,6 +6,8 @@ import dev.detekt.api.Finding
 import dev.detekt.api.RequiresAnalysisApi
 import dev.detekt.api.Rule
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.resolution.KaCompoundArrayAccessCall
+import org.jetbrains.kotlin.analysis.api.resolution.successfulCallOrNull
 import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
 import org.jetbrains.kotlin.analysis.api.resolution.successfulVariableAccessCall
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
@@ -75,8 +77,7 @@ class NoUncheckedIndexing(config: Config) :
     // Matches the standard library `get` functions and their overrides, which excludes `Map` and custom operators.
     private fun KaSession.isStdlibIndexedGet(expression: KtArrayAccessExpression): Boolean {
         val function = expression.resolveToCall()?.successfulFunctionCallOrNull()?.symbol ?: return false
-        return (sequenceOf(function) + function.allOverriddenSymbols)
-            .any { it.callableId?.asSingleFqName()?.asString() in INDEXED_GET_FQ_NAMES }
+        return matchesOrOverrides(function, INDEXED_GET_FQ_NAMES)
     }
 
     private fun KaSession.hasInBoundsConstantString(expression: KtArrayAccessExpression, index: Int): Boolean {
@@ -91,21 +92,23 @@ class NoUncheckedIndexing(config: Config) :
     private fun KaSession.stableConstantValValue(receiver: KtExpression): String? {
         val reference = (receiver as? KtQualifiedExpression)?.selectorExpression ?: receiver
         val variable = (reference as? KtNameReferenceExpression)
-            ?.resolveToCall()?.successfulVariableAccessCall()?.symbol
+            ?.resolveToCall()
+            ?.run { successfulVariableAccessCall()?.symbol }
             ?.takeIf { it.isVal }
-        val isStable = when (variable) {
-            is KaPropertySymbol -> variable.modality == KaSymbolModality.FINAL && variable.getter?.isNotDefault != true
-            else -> variable != null
+        val isStable = if (variable is KaPropertySymbol) {
+            variable.modality == KaSymbolModality.FINAL && variable.getter?.isNotDefault != true
+        } else {
+            variable != null
         }
         val initializer = (variable?.psi as? KtProperty)?.initializer?.takeIf { isStable }
-        return initializer?.evaluate()?.value as? String
+        return initializer?.let(KtPsiUtil::safeDeparenthesize)?.evaluate()?.value as? String
     }
 
     private fun KaSession.isOnNonEmptyResult(expression: KtArrayAccessExpression): Boolean {
         val array = expression.arrayExpression?.let(KtPsiUtil::safeDeparenthesize)
         val call = (array as? KtQualifiedExpression)?.selectorExpression ?: array
         val function = call?.resolveToCall()?.successfulFunctionCallOrNull()?.symbol
-        return function?.callableId?.asSingleFqName()?.asString() in NON_EMPTY_RESULT_FQ_NAMES
+        return function?.fqNameString in NON_EMPTY_RESULT_FQ_NAMES
     }
 }
 
@@ -124,9 +127,12 @@ private fun KaSession.isWritten(expression: KtArrayAccessExpression): Boolean {
 
 private fun KaSession.isElementAssignment(assignment: KtBinaryExpression): Boolean = when (assignment.operationToken) {
     KtTokens.EQ -> true
-    in KtTokens.AUGMENTED_ASSIGNMENTS -> assignment.resolveToCall()?.successfulFunctionCallOrNull() == null
+    in KtTokens.AUGMENTED_ASSIGNMENTS -> isCompoundArrayAccess(assignment)
     else -> false
 }
+
+private fun KaSession.isCompoundArrayAccess(assignment: KtBinaryExpression): Boolean =
+    assignment.resolveToCall()?.successfulCallOrNull<KaCompoundArrayAccessCall>() != null
 
 private val INCREMENTS = setOf(KtTokens.PLUSPLUS, KtTokens.MINUSMINUS)
 
