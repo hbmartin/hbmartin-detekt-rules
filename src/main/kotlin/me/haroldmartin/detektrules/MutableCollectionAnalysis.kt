@@ -15,6 +15,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaTypeAliasSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaTypeParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
+import org.jetbrains.kotlin.analysis.api.types.KaCapturedType
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
 import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
@@ -455,7 +456,7 @@ internal class MutableCollectionAnalysis(
             parameter != null -> {
                 val projection = arguments[parameter]
                 val argument = if (projection is KaStarTypeProjection) instantiated else projection?.type
-                argument?.let { exposesMutable(written, it, path) } == true
+                argument?.starBounds().orEmpty().any { exposesMutable(written, it, path) }
             }
 
             path.isEmpty() -> false
@@ -493,6 +494,13 @@ internal class MutableCollectionAnalysis(
             argument != null && templateArgument != null &&
                 templatePathExposesMutable(argument, templateArgument, instantiatedArgument, suffix, arguments)
         }
+    }
+
+    // A forwarded star reaches the path as a captured type, whose supertypes are the parameter's substituted bounds.
+    // Walk those, since a captured type has no type arguments of its own.
+    private fun KaType.starBounds(): List<KaType> = with(session) {
+        val type = unwrap()
+        if (type is KaCapturedType) type.directSupertypes.toList() else listOf(type)
     }
 
     private fun KaClassType.viewedAs(classifier: ClassId): KaClassType? =

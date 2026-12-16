@@ -2415,17 +2415,35 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         @Suppress("AvoidMutableCollections")
         abstract class Bounded<U : MutableList<Int>> : Out<U>
         abstract class Unbounded<U> : Out<U>
+        @Suppress("AvoidMutableCollections")
+        abstract class Deep<U : List<MutableSet<Int>>> : Out<U>
+        abstract class Substituted<A, U : List<A>> : Out<U>
         fun bounded(flag: Boolean) = if (flag) {
             { items: Out<MutableList<Int>> -> items.value().clear() }
         } else {
             { items: Bounded<*> -> items.value().clear() }
         }
         fun unbounded() = (fun(): Out<MutableList<Int>> = TODO()) as (() -> Unbounded<*>)
+        fun deep(flag: Boolean) = if (flag) {
+            { items: Out<List<MutableSet<Int>>> -> items.value().size }
+        } else {
+            { items: Deep<*> -> items.value().size }
+        }
+        fun substituted(flag: Boolean) = if (flag) {
+            { items: Out<List<MutableSet<Int>>> -> items.value().size }
+        } else {
+            { items: Substituted<MutableSet<Int>, *> -> items.value().size }
+        }
         """.trimIndent()
         val config = TestConfig("allowPrivateAndLocal" to true)
         AvoidMutableCollections(config).lintWithContext(env, code).map {
             it.entity.location.source.line to it.entity.ktElement.text
-        } shouldBe listOf(6 to "MutableList<Int>")
+        } shouldBe listOf(
+            9 to "MutableList<Int>",
+            15 to "MutableSet<Int>",
+            20 to "MutableSet<Int>",
+            22 to "MutableSet<Int>",
+        )
     }
 
     @Test
