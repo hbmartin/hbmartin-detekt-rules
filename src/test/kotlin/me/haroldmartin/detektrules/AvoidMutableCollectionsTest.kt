@@ -2113,6 +2113,82 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
+    fun `reports mutable slots that a returned function widens`() {
+        val code = """
+        fun returns(flag: Boolean) = if (flag) {
+            fun(): MutableList<Int> = mutableListOf()
+        } else {
+            fun(): MutableSet<Int> = mutableSetOf()
+        }
+        fun nested(flag: Boolean) = if (flag) {
+            fun(): List<MutableList<Long>> = emptyList()
+        } else {
+            fun(): Set<MutableSet<Long>> = emptySet()
+        }
+        fun parameters(flag: Boolean) = if (flag) {
+            { items: MutableList<Byte> -> items.size }
+        } else {
+            { items: MutableSet<Byte> -> items.size }
+        }
+        fun readOnly(flag: Boolean) = if (flag) {
+            fun(): MutableList<Short> = mutableListOf()
+        } else {
+            fun(): List<Short> = emptyList()
+        }
+        fun destructured() = { (first: MutableCollection<Char>, _): Pair<MutableList<Char>, Int> -> first.size }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        val findings = AvoidMutableCollections(config).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "MutableList<Int>",
+            "MutableSet<Int>",
+            "MutableList<Long>",
+            "MutableSet<Long>",
+            "MutableList<Char>",
+        )
+    }
+
+    @Test
+    fun `does not crash on a vararg in a function type`() {
+        val code = """
+        fun typed(callback: (vararg items: MutableList<Int>) -> Unit) {}
+        fun untyped(callback: (vararg MutableSet<Int>) -> Unit) {}
+        fun ordinary(vararg values: MutableList<Long>) = values.size
+        """
+        val findings = AvoidMutableCollections(Config.empty)
+            .lintWithContext(env, code, allowCompilationErrors = true)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "MutableList<Int>",
+            "MutableSet<Int>",
+            "MutableList<Long>",
+        )
+    }
+
+    @Test
+    fun `reports mutable context parameters of anonymous functions`() {
+        val code = """
+        fun handler() = context(items: MutableList<Int>) fun() { items.clear() }
+        fun mixed() = context(first: MutableSet<Int>) fun(second: List<Int>): MutableMap<Int, Int> =
+            mutableMapOf(second.size to first.size)
+        fun nested() = context(groups: Map<Int, MutableList<Long>>) fun(): Int = groups.size
+        fun callback() = context(callback: (MutableSet<Short>) -> Unit) fun() {}
+        fun readOnly() = context(items: List<Long>) fun(): Int = items.size
+        private fun hidden() = context(items: MutableSet<Long>) fun() { items.clear() }
+        """
+        val exposed = listOf(
+            "MutableList<Int>",
+            "MutableSet<Int>",
+            "MutableMap<Int, Int>",
+            "MutableList<Long>",
+            "MutableSet<Short>",
+        )
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        AvoidMutableCollections(config).lintWithContext(env, code).map { it.entity.ktElement.text } shouldBe exposed
+        AvoidMutableCollections(Config.empty).lintWithContext(env, code).map { it.entity.ktElement.text } shouldBe
+            exposed + "MutableSet<Long>"
+    }
+
+    @Test
     @Disabled(NEEDS_FLOW_ANALYSIS)
     fun `reports lambda signatures exposed through calls and containers`() {
         val code = """

@@ -87,14 +87,29 @@ internal class MutableCollectionAnalysis(
     }
 
     private fun typeOf(reference: KtTypeReference): KaType? = writtenType(reference)
-        .takeIf(::isMutableCollection)
+        ?.takeIf(::isMutableCollection)
         ?.takeUnless { isPrivateAndLocalAllowed && isTypeUseAllowed(reference, it) }
 
     // FIR resolves the outer vararg annotation to an array. The parameter symbol exposes its written element type.
-    private fun writtenType(reference: KtTypeReference): KaType = with(session) {
-        val parameter = (reference.parent as? KtParameter)
-            ?.takeIf { it.typeReference == reference && it.hasModifier(KtTokens.VARARG_KEYWORD) }
-        (parameter?.symbol as? KaValueParameterSymbol)?.returnType ?: reference.type
+    // Only a function's or constructor's parameter can be a vararg, and a function type's parameter has no symbol.
+    private fun writtenType(reference: KtTypeReference): KaType? = with(session) {
+        val parameter = (reference.parent as? KtParameter)?.takeIf {
+            it.typeReference == reference && it.ownerFunction != null && it.hasModifier(KtTokens.VARARG_KEYWORD)
+        }
+        (parameter?.symbol as? KaValueParameterSymbol)?.returnType ?: resolvedType(reference)
+    }
+
+    // FIR keeps no element for a type nested in an anonymous function's context parameter, so the Analysis API
+    // throws on it. Such a type is read from its enclosing type at the same position.
+    private fun resolvedType(reference: KtTypeReference): KaType? = with(session) {
+        val enclosing = reference.takeIf { it.isNestedInFunctionValueContext }
+            ?.getStrictParentOfType<KtTypeReference>()
+        if (enclosing == null) {
+            reference.type
+        } else {
+            val index = enclosing.typeElement?.typeArgumentsAsTypes.orEmpty().indexOf(reference)
+            (resolvedType(enclosing)?.lowerBoundIfFlexible() as? KaClassType)?.typeArguments?.getOrNull(index)?.type
+        }
     }
 
     private fun componentType(entry: KtDestructuringDeclarationEntry): KaType? =
@@ -254,14 +269,15 @@ internal class MutableCollectionAnalysis(
         type.allSupertypes.any { it.lowerBoundIfFlexible().hasMutableCollectionClassifier }
     }
 
-    // A local function value exposes only the parts of its signature retained in the public result.
+    // A local function value exposes only the parts of its signature that stay mutable in the public result. A type
+    // outside every slot, such as a destructured lambda parameter's entry, is a local binding.
     private fun isTypeUseAllowed(reference: KtTypeReference, type: KaType): Boolean {
         val function = reference.getStrictParentOfType<KtFunction>()
             ?.takeIf { it.isFunctionValue && it.bodyExpression?.isAncestor(reference, strict = false) != true }
             ?: return isInPrivateOrLocalScope(reference)
-        val exposed = exposedFunctionType(function.valueExpression)
-        val slot = exposed?.let { function.signatureSlot(reference, it) }
-        return slot?.includesType(type) != true
+        val slot = exposedFunctionType(function.valueExpression)?.let(function::signatureSlots)
+            ?.firstOrNull { (root, _) -> root.isAncestor(reference, strict = false) }
+        return slot?.let { (root, exposed) -> resolvedType(root)?.let { exposesMutable(it, exposed, type) } } != true
     }
 
     private fun isInPrivateOrLocalScope(element: PsiElement): Boolean =
@@ -299,9 +315,27 @@ internal class MutableCollectionAnalysis(
         else -> null
     }?.takeIf { it.isFunctionValue }
 
-    private fun KaType.includesType(type: KaType): Boolean = with(session) {
-        withNullability(false).semanticallyEquals(type.withNullability(false)) ||
-            (this@includesType as? KaClassType)?.typeArguments.orEmpty().any { it.type?.includesType(type) == true }
+    // Whether `exposed` is a mutable collection at a position where `written` has `target`. Inference may have
+    // widened a written type, e.g. a `MutableList` and a `MutableSet` branch to `MutableCollection`.
+    private fun exposesMutable(written: KaType, exposed: KaType, target: KaType): Boolean = with(session) {
+        val isTarget = written.withNullability(false).semanticallyEquals(target.withNullability(false))
+        (isTarget && isMutableCollection(exposed)) ||
+            alignedArguments(written, exposed).any { (argument, exposedArgument) ->
+                exposesMutable(argument, exposedArgument, target)
+            }
+    }
+
+    // Pairs each type argument of the exposed type with the written argument at that position, read through the
+    // written type's supertype with the exposed classifier. Star projections have no type and are skipped.
+    private fun alignedArguments(written: KaType, exposed: KaType): List<Pair<KaType, KaType>> = with(session) {
+        exposed.classTypes().flatMap { exposedClass ->
+            val aligned = (sequenceOf(written) + written.allSupertypes)
+                .mapNotNull { it.lowerBoundIfFlexible() as? KaClassType }
+                .firstOrNull { it.classId == exposedClass.classId }
+            aligned?.typeArguments.orEmpty().zip(exposedClass.typeArguments).mapNotNull { (argument, exposedArgument) ->
+                argument.type?.let { type -> exposedArgument.type?.let { type to it } }
+            }
+        }
     }
 }
 
@@ -366,15 +400,31 @@ private fun KaType?.asFunctionType(): KaFunctionType? = when (this) {
     else -> null
 }
 
-private fun KtFunction.signatureSlot(reference: KtTypeReference, type: KaFunctionType): KaType? {
-    val index = valueParameters.indexOfFirst { it.typeReference?.isAncestor(reference, strict = false) == true }
-    return when {
-        index >= 0 -> type.parameterTypes.getOrNull(index)
-        receiverTypeReference?.isAncestor(reference, strict = false) == true -> type.receiverType
-        typeReference?.isAncestor(reference, strict = false) == true -> type.returnType
-        else -> null
-    }
+// The class types an exposed type is made of.
+private fun KaType.classTypes(): List<KaClassType> = when (this) {
+    is KaClassType -> listOf(this)
+    is KaFlexibleType -> lowerBound.classTypes()
+    is KaDefinitelyNotNullType -> original.classTypes()
+    is KaIntersectionType -> conjuncts.flatMap { it.classTypes() }
+    else -> emptyList()
 }
+
+// Each type written in a function value's signature, with the type at the same position in its exposed type.
+private fun KtFunction.signatureSlots(type: KaFunctionType): List<Pair<KtTypeReference, KaType>> {
+    val slots = contextParameters.map { it.typeReference }.zip(type.contextParameterTypes) +
+        listOf(receiverTypeReference to type.receiverType) +
+        valueParameters.map { it.typeReference }.zip(type.parameterTypes) +
+        listOf(typeReference to type.returnType)
+    return slots.mapNotNull { (root, exposed) -> root?.let { written -> exposed?.let { written to it } } }
+}
+
+// A type written inside, rather than as, the type of an anonymous function's context parameter.
+private val KtTypeReference.isNestedInFunctionValueContext: Boolean
+    get() = parents.filterIsInstance<KtParameter>().any { parameter ->
+        parameter.isContextParameter &&
+            parameter.typeReference?.isAncestor(this, strict = true) == true &&
+            parameter.getStrictParentOfType<KtFunction>()?.isFunctionValue == true
+    }
 
 // A type parameter of a mutable class, such as MutableEntry.value's V, is not itself a mutable classifier.
 private val KaType.hasMutableCollectionClassifier: Boolean
