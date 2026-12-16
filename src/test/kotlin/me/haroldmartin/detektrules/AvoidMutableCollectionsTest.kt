@@ -2189,6 +2189,155 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
+    fun `resolves written alias arguments inside an anonymous context parameter`() {
+        val code = """
+        typealias Flipped<A, B> = Pair<B, A>
+        typealias Wrapped<T> = List<List<T>>
+        typealias Deep<A, B> = Wrapped<Flipped<A, B>>
+        typealias Unused<T> = String
+        fun flipped() = context(value: Flipped<MutableList<Int>, String>) fun() {}
+        fun wrapped() = context(value: Wrapped<MutableSet<Long>>) fun() {}
+        fun deep() = context(value: Deep<Nothing, Wrapped<MutableMap<Int, Int>>>) fun() {}
+        fun unused() = context(value: Unused<MutableList<Byte>>) fun() {}
+        """.trimIndent()
+        val exposed = listOf(
+            5 to "MutableList<Int>",
+            6 to "MutableSet<Long>",
+            7 to "MutableMap<Int, Int>",
+        )
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        AvoidMutableCollections(config).lintWithContext(env, code).map {
+            it.entity.location.source.line to it.entity.ktElement.text
+        } shouldBe exposed
+        AvoidMutableCollections(Config.empty).lintWithContext(env, code).map {
+            it.entity.location.source.line to it.entity.ktElement.text
+        } shouldBe exposed + (8 to "MutableList<Byte>")
+    }
+
+    @Test
+    fun `resolves generic type annotations in anonymous context parameters`() {
+        val code = """
+        import kotlin.collections.MutableList as Items
+        @Target(AnnotationTarget.TYPE) annotation class Mark<T>()
+        fun <T> annotated() = context(value: @Mark<Items<T>> String) fun() {}
+        fun nested() = context(value: List<@Mark<MutableSet<Long>> String>) fun() {}
+        fun readOnly() = context(value: @Mark<List<Int>> MutableSet<Int>) fun() {}
+        """.trimIndent()
+        AvoidMutableCollections(Config.empty).lintWithContext(env, code).map {
+            it.entity.location.source.line to it.entity.ktElement.text
+        } shouldBe listOf(3 to "Items<T>", 4 to "MutableSet<Long>", 5 to "@Mark<List<Int>> MutableSet<Int>")
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        AvoidMutableCollections(config).lintWithContext(env, code).map { it.entity.ktElement.text } shouldBe
+            listOf("@Mark<List<Int>> MutableSet<Int>")
+    }
+
+    @Test
+    fun `aligns mixed callback inputs without shifting implicit slots`() {
+        val code = """
+        fun mixedContext(flag: Boolean) = if (flag) {
+            context(first: MutableList<*>) fun(other: MutableList<String>): Int = first.size + other.size
+        } else {
+            fun(items: MutableSet<*>, other: MutableList<String>): Int = items.size + other.size
+        }
+        fun mixedReceiver(flag: Boolean) = if (flag) {
+            fun MutableList<Int>.(other: MutableList<Char>): Int = size + other.size
+        } else {
+            fun(items: MutableSet<Int>, other: MutableList<Char>): Int = items.size + other.size
+        }
+        fun adapted() = run<(MutableList<Long>, Int) -> Int> {
+            context(items: MutableList<Long>) fun(n: Int) = items.size + n
+        }
+        fun expectedReceiver() = run<MutableList<Int>.(MutableMap<Char, Char>) -> Int> {
+            { map: MutableMap<Char, Char> -> size + map.size }
+        }
+        """.trimIndent()
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        AvoidMutableCollections(config).lintWithContext(env, code).map {
+            it.entity.location.source.line to it.entity.ktElement.text
+        } shouldBe listOf(
+            2 to "MutableList<String>",
+            4 to "MutableList<String>",
+            7 to "MutableList<Char>",
+            9 to "MutableList<Char>",
+            12 to "MutableList<Long>",
+            15 to "MutableMap<Char, Char>",
+        )
+    }
+
+    @Test
+    fun `preserves nested mutable input arguments when a callback narrows`() {
+        val code = """
+        fun handlers(flag: Boolean) = if (flag) {
+            { items: Collection<MutableList<Int>> -> items.size }
+        } else {
+            { items: List<MutableList<Int>> -> items.size }
+        }
+        fun nested(flag: Boolean) = if (flag) {
+            fun(): (Collection<MutableSet<Long>>) -> Unit = TODO()
+        } else {
+            fun(): (List<MutableSet<Long>>) -> Unit = TODO()
+        }
+        """.trimIndent()
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        AvoidMutableCollections(config).lintWithContext(env, code).map {
+            it.entity.location.source.line to it.entity.ktElement.text
+        } shouldBe listOf(
+            2 to "MutableList<Int>",
+            4 to "MutableList<Int>",
+            7 to "MutableSet<Long>",
+            9 to "MutableSet<Long>",
+        )
+    }
+
+    @Test
+    fun `only reports written arguments carried through a generic supertype`() {
+        val code = """
+        interface Out<out T>
+        class Left<Unused> : Out<MutableList<Int>>
+        class Right : Out<MutableSet<Int>>
+        class Forward<T> : Out<List<T>>
+        fun erased(flag: Boolean) = if (flag) {
+            fun(): Left<MutableList<Int>> = TODO()
+        } else {
+            fun(): Right = TODO()
+        }
+        fun retained(flag: Boolean) = if (flag) {
+            fun(): Forward<MutableList<Long>> = TODO()
+        } else {
+            fun(): Out<Set<MutableSet<Long>>> = TODO()
+        }
+        """.trimIndent()
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        AvoidMutableCollections(config).lintWithContext(env, code).map {
+            it.entity.location.source.line to it.entity.ktElement.text
+        } shouldBe listOf(
+            2 to "MutableList<Int>",
+            3 to "MutableSet<Int>",
+            11 to "MutableList<Long>",
+            13 to "MutableSet<Long>",
+        )
+    }
+
+    @Test
+    fun `reports the specific exposed occurrence of a repeated written type`() {
+        val code = """
+        fun repeated(flag: Boolean) = if (flag) {
+            fun(): Pair<MutableList<Int>, MutableList<Int>> = TODO()
+        } else {
+            fun(): Pair<List<Int>, MutableList<Int>> = TODO()
+        }
+        fun varargs() = fun(vararg items: MutableSet<Long>): Int = items.size
+        """.trimIndent()
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        val findings = AvoidMutableCollections(config).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe
+            listOf("MutableList<Int>", "MutableList<Int>", "MutableSet<Long>")
+        findings.map { it.entity.location.source.line } shouldBe listOf(2, 4, 6)
+        findings.first().entity.location.source.column shouldBe
+            code.lineSequence().elementAt(1).lastIndexOf("MutableList<Int>") + 1
+    }
+
+    @Test
     @Disabled(NEEDS_FLOW_ANALYSIS)
     fun `reports lambda signatures exposed through calls and containers`() {
         val code = """
