@@ -401,9 +401,8 @@ internal class MutableCollectionAnalysis(
         }
         val wider = written.supertypeWithClassifier(exposed.classId)
         if (wider == null) {
-            // A callback input can narrow. Compare it via the exposed type's view of the written classifier.
-            val narrower = exposed.supertypeWithClassifier(written.classId)
-            narrower != null && exposesMutable(written, narrower, listOf(index) + suffix)
+            // A callback input can narrow. Follow the written argument through the exposed class's declaration.
+            narrowedPathExposesMutable(written, exposed, listOf(index) + suffix)
         } else {
             // Project the occurrence through the generic declaration, before substituting actual types. A fixed
             // supertype argument has no dependency on the written argument, even if the two types are equal.
@@ -413,6 +412,46 @@ internal class MutableCollectionAnalysis(
                 .orEmpty().any { prefix ->
                     exposesMutable(wider, exposed, prefix + suffix)
                 }
+        }
+    }
+
+    // The exposed class narrows the written classifier. Walk its generic declaration before substituting actual
+    // types: the written argument reaches the exposed type only through one of the exposed class's own parameters.
+    private fun narrowedPathExposesMutable(written: KaClassType, exposed: KaClassType, path: List<Int>): Boolean =
+        with(session) {
+            val template = exposed.symbol.defaultType as? KaClassType ?: return false
+            val arguments = template.typeArguments.zip(exposed.typeArguments) { parameter, argument ->
+                (parameter.type?.unwrap() as? KaTypeParameterType)?.symbol to argument.type
+            }
+            templatePathExposesMutable(written, template, path, arguments)
+        }
+
+    // A path that ends inside the template lands on a fixed argument, which has no dependency on the written one. A
+    // written classifier narrower than the template's at a nested level has no aligned view and stays unreported.
+    private fun templatePathExposesMutable(
+        written: KaType,
+        template: KaType,
+        path: List<Int>,
+        arguments: List<Pair<KaTypeParameterSymbol?, KaType?>>,
+    ): Boolean {
+        val parameter = (template.unwrap() as? KaTypeParameterType)?.symbol
+        val index = path.firstOrNull()
+        return when {
+            parameter != null -> arguments.firstOrNull { (symbol, _) -> symbol == parameter }?.second
+                ?.let { exposesMutable(written, it, path) } == true
+
+            index == null -> false
+
+            else -> written.classTypes().any { source ->
+                template.classTypes().any { target ->
+                    val aligned = target.takeIf { it.classId == source.classId }
+                        ?: target.supertypeWithClassifier(source.classId)
+                    val argument = source.argumentType(index)
+                    val templateArgument = aligned?.argumentType(index)
+                    argument != null && templateArgument != null &&
+                        templatePathExposesMutable(argument, templateArgument, path.drop(1), arguments)
+                }
+            }
         }
     }
 

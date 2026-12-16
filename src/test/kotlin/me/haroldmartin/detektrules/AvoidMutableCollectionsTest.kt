@@ -2326,6 +2326,49 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
+    fun `only reports narrowed inputs carried through the exposed class's own parameters`() {
+        val code = """
+        interface Out<out T>
+        class Left<U> : Out<MutableList<Int>>
+        class Right<U> : Out<U>
+        class Nested<U> : Out<List<U>>
+        class SetBox : Out<MutableSet<Int>>
+        fun fixedArgument(flag: Boolean) = if (flag) {
+            { items: Out<MutableList<Int>> -> items.hashCode() }
+        } else {
+            { items: Left<String> -> items.hashCode() }
+        }
+        fun fixedSubtype(flag: Boolean) = if (flag) {
+            { items: Out<MutableCollection<Int>> -> items.hashCode() }
+        } else {
+            { items: SetBox -> items.hashCode() }
+        }
+        fun fixedCast() = (fun(): Out<MutableList<Int>> = TODO()) as (() -> Left<String>)
+        fun forwarded(flag: Boolean) = if (flag) {
+            { items: Out<MutableList<Long>> -> items.hashCode() }
+        } else {
+            { items: Right<MutableList<Long>> -> items.hashCode() }
+        }
+        fun nested(flag: Boolean) = if (flag) {
+            { items: Out<Collection<MutableSet<Long>>> -> items.hashCode() }
+        } else {
+            { items: Nested<MutableSet<Long>> -> items.hashCode() }
+        }
+        """.trimIndent()
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        AvoidMutableCollections(config).lintWithContext(env, code).map {
+            it.entity.location.source.line to it.entity.ktElement.text
+        } shouldBe listOf(
+            2 to "MutableList<Int>",
+            5 to "MutableSet<Int>",
+            18 to "MutableList<Long>",
+            20 to "MutableList<Long>",
+            23 to "MutableSet<Long>",
+            25 to "MutableSet<Long>",
+        )
+    }
+
+    @Test
     fun `reports the specific exposed occurrence of a repeated written type`() {
         val code = """
         fun repeated(flag: Boolean) = if (flag) {
