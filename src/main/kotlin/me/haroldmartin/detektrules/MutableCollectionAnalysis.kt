@@ -20,8 +20,10 @@ import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
 import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
 import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
 import org.jetbrains.kotlin.analysis.api.types.KaIntersectionType
+import org.jetbrains.kotlin.analysis.api.types.KaStarTypeProjection
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
+import org.jetbrains.kotlin.analysis.api.types.KaTypeProjection
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.psi.KtAnnotationEntry
@@ -394,66 +396,107 @@ internal class MutableCollectionAnalysis(
         exposed: KaClassType,
         index: Int,
         suffix: List<Int>,
-    ): Boolean = with(session) {
+    ): Boolean {
         if (written.classId == exposed.classId) {
-            val argument = written.argumentType(index) ?: return false
-            return exposed.argumentType(index)?.let { exposesMutable(argument, it, suffix) } == true
+            val argument = written.argumentType(index)
+            val exposedArgument = exposed.argumentType(index)
+            return argument != null && exposedArgument != null && exposesMutable(argument, exposedArgument, suffix)
         }
         val wider = written.supertypeWithClassifier(exposed.classId)
-        if (wider == null) {
+        return if (wider == null) {
             // A callback input can narrow. Follow the written argument through the exposed class's declaration.
             narrowedPathExposesMutable(written, exposed, listOf(index) + suffix)
         } else {
-            // Project the occurrence through the generic declaration, before substituting actual types. A fixed
-            // supertype argument has no dependency on the written argument, even if the two types are equal.
-            val template = written.symbol.defaultType
-            val parameter = (template as? KaClassType)?.argumentType(index) as? KaTypeParameterType
-            parameter?.let { template.supertypeWithClassifier(exposed.classId)?.pathsTo(it.symbol) }
-                .orEmpty().any { prefix ->
-                    exposesMutable(wider, exposed, prefix + suffix)
-                }
+            written.widenedArgumentPaths(exposed.classId, index).any { prefix ->
+                exposesMutable(wider, exposed, prefix + suffix)
+            }
         }
     }
 
-    // The exposed class narrows the written classifier. Walk its generic declaration before substituting actual
-    // types: the written argument reaches the exposed type only through one of the exposed class's own parameters.
+    // Project the occurrence before substituting actual types. A fixed supertype argument has no dependency on
+    // the written argument, even if the two types are equal.
+    private fun KaClassType.widenedArgumentPaths(superclass: ClassId, index: Int): List<List<Int>> = with(session) {
+        val template = symbol.defaultType as? KaClassType ?: return emptyList()
+        val parameter = template.argumentType(index) as? KaTypeParameterType
+        parameter?.let { template.supertypeWithClassifier(superclass)?.pathsTo(it.symbol) }.orEmpty()
+    }
+
+    // Check the exposed declaration's generic supertype for dependencies on its own and enclosing type parameters.
     private fun narrowedPathExposesMutable(written: KaClassType, exposed: KaClassType, path: List<Int>): Boolean =
         with(session) {
             val template = exposed.symbol.defaultType as? KaClassType ?: return false
-            val arguments = template.typeArguments.zip(exposed.typeArguments) { parameter, argument ->
-                (parameter.type?.unwrap() as? KaTypeParameterType)?.symbol to argument.type
+            val supertype = template.supertypeWithClassifier(written.classId) ?: return false
+            val exposedQualifiers = exposed.qualifiers.associateBy { it.symbol }
+            val arguments = template.qualifiers.flatMap { qualifier ->
+                val projections = exposedQualifiers[qualifier.symbol]?.typeArguments.orEmpty()
+                qualifier.typeArguments.zip(projections) { parameter, projection ->
+                    (parameter.type?.unwrap() as? KaTypeParameterType)?.let { it.symbol to projection }
+                }.filterNotNull()
+            }.toMap()
+            // The instantiated supertype supplies the bounds of forwarded stars along the same occurrence path.
+            val instantiated = if (arguments.values.any { it is KaStarTypeProjection }) {
+                exposed.supertypeWithClassifier(written.classId)
+            } else {
+                null
             }
-            templatePathExposesMutable(written, template, path, arguments)
+            templatePathExposesMutable(written, supertype, instantiated, path, arguments)
         }
 
-    // A path that ends inside the template lands on a fixed argument, which has no dependency on the written one. A
-    // written classifier narrower than the template's at a nested level has no aligned view and stays unreported.
+    // A path that ends inside the template lands on a fixed argument, which has no dependency on the written one.
     private fun templatePathExposesMutable(
         written: KaType,
         template: KaType,
+        instantiated: KaType?,
         path: List<Int>,
-        arguments: List<Pair<KaTypeParameterSymbol?, KaType?>>,
+        arguments: Map<KaTypeParameterSymbol, KaTypeProjection>,
     ): Boolean {
         val parameter = (template.unwrap() as? KaTypeParameterType)?.symbol
-        val index = path.firstOrNull()
         return when {
-            parameter != null -> arguments.firstOrNull { (symbol, _) -> symbol == parameter }?.second
-                ?.let { exposesMutable(written, it, path) } == true
+            parameter != null -> {
+                val projection = arguments[parameter]
+                val argument = if (projection is KaStarTypeProjection) instantiated else projection?.type
+                argument?.let { exposesMutable(written, it, path) } == true
+            }
 
-            index == null -> false
+            path.isEmpty() -> false
 
             else -> written.classTypes().any { source ->
                 template.classTypes().any { target ->
-                    val aligned = target.takeIf { it.classId == source.classId }
-                        ?: target.supertypeWithClassifier(source.classId)
-                    val argument = source.argumentType(index)
-                    val templateArgument = aligned?.argumentType(index)
-                    argument != null && templateArgument != null &&
-                        templatePathExposesMutable(argument, templateArgument, path.drop(1), arguments)
+                    alignedTemplatePathExposesMutable(source, target, instantiated, path, arguments)
                 }
             }
         }
     }
+
+    private fun alignedTemplatePathExposesMutable(
+        written: KaClassType,
+        template: KaClassType,
+        instantiated: KaType?,
+        path: List<Int>,
+        arguments: Map<KaTypeParameterSymbol, KaTypeProjection>,
+    ): Boolean {
+        val index = path.firstOrNull() ?: return false
+        val suffix = path.drop(1)
+        val aligned = template.viewedAs(written.classId)
+        return if (aligned == null) {
+            // Contravariance can make the written classifier narrower at a nested level.
+            val wider = written.supertypeWithClassifier(template.classId)
+            wider != null && written.widenedArgumentPaths(template.classId, index).any { prefix ->
+                templatePathExposesMutable(wider, template, instantiated, prefix + suffix, arguments)
+            }
+        } else {
+            val argument = written.argumentType(index)
+            val templateArgument = aligned.argumentType(index)
+            val instantiatedArgument = instantiated?.classTypes()?.firstNotNullOfOrNull { type ->
+                type.viewedAs(written.classId)?.argumentType(index)
+            }
+            argument != null && templateArgument != null &&
+                templatePathExposesMutable(argument, templateArgument, instantiatedArgument, suffix, arguments)
+        }
+    }
+
+    private fun KaClassType.viewedAs(classifier: ClassId): KaClassType? =
+        takeIf { it.classId == classifier } ?: supertypeWithClassifier(classifier)
 
     private fun KaType.supertypeWithClassifier(classId: ClassId): KaClassType? = with(session) {
         allSupertypes.flatMap { it.classTypes() }.firstOrNull { it.classId == classId }
