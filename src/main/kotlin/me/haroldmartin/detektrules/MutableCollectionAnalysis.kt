@@ -273,12 +273,12 @@ internal class MutableCollectionAnalysis(
 
             is KtCallExpression -> isCoveredCall(expression)
 
-            is KtThisExpression -> !isCollectionUseAllowed(expression) &&
-                with(session) { thisReceiverOwner(expression) }?.let { isReportedReceiver(it, next) } == true
+            is KtThisExpression -> with(session) { thisReceiverOwner(expression) }
+                ?.let { isReportedReceiver(it, next, isUseAllowed = isCollectionUseAllowed(expression)) } == true
 
             is KtSuperExpression -> !isCollectionUseAllowed(expression)
 
-            is KtNameReferenceExpression -> !isCollectionUseAllowed(expression) && isCoveredValue(expression, next)
+            is KtNameReferenceExpression -> isCoveredValue(expression, next)
 
             else -> false
         }
@@ -314,13 +314,10 @@ internal class MutableCollectionAnalysis(
         return when {
             selector is KtCallExpression -> isCoveredCall(selector)
             flow.sharesReceiver(selector) -> isCoveredExpression(expression.receiverExpression, visited)
-            selector is KtNameReferenceExpression -> isCoveredNameReference(selector, visited)
+            selector is KtNameReferenceExpression -> isCoveredValue(selector, visited)
             else -> false
         }
     }
-
-    private fun isCoveredNameReference(selector: KtNameReferenceExpression, visited: Set<KtExpression>): Boolean =
-        !isCollectionUseAllowed(selector) && isCoveredValue(selector, visited)
 
     private fun isCoveredOrigin(origin: CollectionValueFlow.ValueOrigin, visited: Set<KtExpression>): Boolean =
         when (origin) {
@@ -328,25 +325,39 @@ internal class MutableCollectionAnalysis(
             is CollectionValueFlow.ValueOrigin.ImplicitReceiver -> isReportedReceiver(origin.owner, visited)
         }
 
-    private fun isReportedReceiver(owner: KaSymbol, visited: Set<KtExpression>): Boolean {
-        flow.receiverOrigin(owner)?.let { return isCoveredOrigin(it, visited) }
-        return when (val psi = owner.psi) {
-            is KtFunctionLiteral -> psi.receiverTypeReference?.let { typeOf(it) != null } != false
+    // A receiver forwarded from a scope call is covered by that value, which is checked where it is written, outside
+    // the lambda. It is also covered by a reported receiver type written on an anonymous function. Other receivers are
+    // covered by their declaration, unless this use is in an allowed scope.
+    private fun isReportedReceiver(
+        owner: KaSymbol,
+        visited: Set<KtExpression>,
+        isUseAllowed: Boolean = false,
+    ): Boolean {
+        val origin = flow.receiverOrigin(owner)
+        val isDeclarationCovered = !isUseAllowed && when (val psi = owner.psi) {
+            is KtFunctionLiteral -> origin == null && psi.receiverTypeReference?.let { typeOf(it) != null } != false
             is KtCallableDeclaration -> psi.receiverTypeReference?.let { typeOf(it) != null } == true
             is KtClassOrObject -> true
             else -> owner is KaClassSymbol
         }
+        return isDeclarationCovered || origin?.let { isCoveredOrigin(it, visited) } == true
     }
 
     // A variable declared with a mutable type that was itself reported, or a scope/fold parameter forwarded from a
-    // reported value. Smart casts and generic reads are not followed, so such a use is reported again.
+    // reported value. The forwarded value is checked where it is written, outside the lambda, so the scope of this use
+    // applies only to the declaration. A forwarded parameter's declaration counts only with a reported written type.
+    // Smart casts and generic reads are not followed, so such a use is reported again.
     private fun isCoveredValue(reference: KtNameReferenceExpression, visited: Set<KtExpression>): Boolean {
         val variable = with(session) { reference.resolveToCall()?.successfulVariableAccessCall()?.symbol }
             ?: return false
         val origin = (variable as? KaValueParameterSymbol)?.let(flow::parameterOrigin)
-        return origin?.let { isCoveredOrigin(it, visited) }
-            ?: (isMutableCollection(variable.returnType) && hasReportableDeclaration(variable))
+        val isDeclarationCovered = !isCollectionUseAllowed(reference) && isMutableCollection(variable.returnType) &&
+            if (origin == null) hasReportableDeclaration(variable) else hasReportedParameterType(variable)
+        return isDeclarationCovered || origin?.let { isCoveredOrigin(it, visited) } == true
     }
+
+    private fun hasReportedParameterType(variable: KaVariableSymbol): Boolean =
+        (variable.psi as? KtParameter)?.typeReference?.let { typeOf(it) != null } == true
 
     // Inspect the declaration rather than the type at the use site, which may be smart-cast or substituted.
     private fun hasReportableDeclaration(variable: KaVariableSymbol): Boolean = when (val declaration = variable.psi) {
