@@ -7,17 +7,19 @@ import dev.detekt.api.Finding
 import dev.detekt.api.RequiresAnalysisApi
 import dev.detekt.api.Rule
 import dev.detekt.api.config
+import dev.detekt.api.valueOrDefault
+import org.jetbrains.kotlin.psi.KtAnnotated
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtLambdaExpression
-import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtTypeReference
+import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 
 /**
  * Reports declarations of mutable collection types, e.g. `MutableList`, since shared mutable state
@@ -72,6 +74,16 @@ class AvoidMutableCollections(config: Config) :
     )
     private val allowPrivateAndLocal: Boolean by config(false)
 
+    private val suppressionNames = setOf(
+        ruleName.value,
+        HBMARTIN_RULE_SET_ID,
+        "$HBMARTIN_RULE_SET_ID.${ruleName.value}",
+        "$HBMARTIN_RULE_SET_ID:${ruleName.value}",
+        "ALL",
+        "all",
+        "All",
+    ) + config.valueOrDefault(Config.ALIASES_KEY, emptyList<String>())
+
     // The whole file visit runs inside one analysis session, which the analysis holds until the visit ends.
     @Suppress("AvoidVarsExceptWithDelegate")
     private var fileAnalysis: MutableCollectionAnalysis? = null
@@ -81,7 +93,7 @@ class AvoidMutableCollections(config: Config) :
 
     override fun visit(root: KtFile) {
         analyzeWithSession(root) {
-            fileAnalysis = MutableCollectionAnalysis(this, allowPrivateAndLocal)
+            fileAnalysis = MutableCollectionAnalysis(this, allowPrivateAndLocal, ::isSuppressedAt)
             try {
                 super.visit(root)
             } finally {
@@ -97,12 +109,12 @@ class AvoidMutableCollections(config: Config) :
 
     override fun visitProperty(property: KtProperty) {
         super.visitProperty(property)
-        analysis.valueExpression(property)?.reportInferredMutableType(property)
+        analysis.valueExpression(property)?.reportInferredMutableType()
     }
 
     override fun visitNamedFunction(function: KtNamedFunction) {
         super.visitNamedFunction(function)
-        function.bodyExpression?.reportInferredMutableType(function)
+        function.bodyExpression?.reportInferredMutableType()
         analysis.reportableExposedReturn(function)?.let { reportMutableCollection(function, it) }
     }
 
@@ -131,8 +143,25 @@ class AvoidMutableCollections(config: Config) :
         )
     }
 
-    private fun KtExpression.reportInferredMutableType(declaration: KtNamedDeclaration) {
-        val type = analysis.reportableInferredType(this, declaration) ?: return
+    private fun KtExpression.reportInferredMutableType() {
+        val type = analysis.reportableInferredType(this) ?: return
         reportMutableCollection(KtPsiUtil.safeDeparenthesize(this), type)
+    }
+
+    // Match Detekt's annotation suppression at a source site before using it to cover a later expression.
+    private fun isSuppressedAt(element: KtElement): Boolean = element.parentsWithSelf
+        .filterIsInstance<KtAnnotated>()
+        .flatMap { it.annotationEntries.asSequence() }
+        .filter { it.typeReference?.text in SUPPRESSION_ANNOTATIONS }
+        .flatMap { it.valueArguments.asSequence() }
+        .mapNotNull { it.getArgumentExpression()?.text }
+        .any { argument ->
+            val withoutPrefix = SUPPRESSION_PREFIX.replace(input = argument, replacement = "")
+            withoutPrefix.replace(oldValue = "\"", newValue = "") in suppressionNames
+        }
+
+    private companion object {
+        val SUPPRESSION_ANNOTATIONS = setOf("Suppress", "SuppressWarnings")
+        val SUPPRESSION_PREFIX = Regex("detekt[.:]", RegexOption.IGNORE_CASE)
     }
 }

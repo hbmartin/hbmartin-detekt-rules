@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
+import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.gradle.testkit.runner.GradleRunner;
@@ -53,10 +54,33 @@ class PluginFunctionalTest {
     @Test
     void detektMainLoadsThePluginWithItsDefaultConfigAndReportsFindings() throws IOException {
         preparePlugin();
+        String fixture = """
+            fun forceUnwrap(value: String?): String = value!!
+            fun head(values: List<Int>): Int = values.first()
+            fun second(values: List<Int>): Int = values[1]
+            fun makeMutable(): MutableList<Int> = mutableListOf(1)
+
+            class Box<T>(val value: T)
+            val boxes = buildList { add(Box(mutableListOf(2))) }
+            val viaLet = boxes.single().value.let(
+                @Suppress("detekt.AvoidMutableCollections") { suppressedItem: MutableList<Int> -> suppressedItem }
+            ).size
+            val viaRun = boxes.single().value.run(
+                @Suppress("HbmartinRuleSet:AvoidMutableCollections") fun MutableList<Int>.() = this
+            ).size
+            val control = boxes.single().value.let { controlItem: MutableList<Int> -> controlItem }.size
+            """;
+        write("src/main/kotlin/Fixture.kt", fixture);
         String report = runDetekt();
         for (String rule : EXPECTED_RULES) {
             assertTrue(report.contains("source=\"detekt." + rule + "\""), rule + " not reported in:\n" + report);
         }
+        assertTrue(reportsAfter(report, fixture, "val viaLet = boxes.single().value."), report);
+        assertTrue(reportsAfter(report, fixture, "val viaRun = boxes.single().value."), report);
+        assertFalse(reportsParameter(report, fixture, "suppressedItem"), report);
+        assertFalse(reportsAfter(report, fixture, "@Suppress(\"HbmartinRuleSet:AvoidMutableCollections\") fun "), report);
+        assertFalse(reportsAfter(report, fixture, "val control = boxes.single().value."), report);
+        assertTrue(reportsParameter(report, fixture, "controlItem"), report);
     }
 
     @Test
@@ -67,6 +91,7 @@ class PluginFunctionalTest {
               AvoidMutableCollections:
                 active: true
                 allowPrivateAndLocal: true
+                aliases: [MutableSource]
             """);
         String fixture = """
             fun localOnly(): Int {
@@ -75,6 +100,9 @@ class PluginFunctionalTest {
             }
             fun exposedMutable() = mutableListOf(2)
             fun exposedCallback() = { items: MutableList<Int> -> items.size }
+            private val hidden: List<Int> = mutableListOf(3)
+            val viaSuppressedCast = (@Suppress("MutableSource") (hidden as MutableList<Int>)).let { it }.size
+            val viaUnsuppressedCast = (hidden as MutableList<Int>).let { it }.size
             """;
         write("src/main/kotlin/Fixture.kt", fixture);
         String report = runDetekt();
@@ -86,6 +114,9 @@ class PluginFunctionalTest {
             "Public inferred mutable return should be reported:\n" + report
         );
         assertTrue(reportsParameter(report, fixture, "items"), report);
+        assertTrue(reportsAfter(report, fixture, "MutableList<Int>))."), report);
+        assertFalse(reportsAfter(report, fixture, "val viaUnsuppressedCast = (hidden as MutableList<Int>)."), report);
+        assertTrue(reportsAfter(report, fixture, "val viaUnsuppressedCast = (hidden as "), report);
     }
 
     @Test
@@ -123,17 +154,21 @@ class PluginFunctionalTest {
     }
 
     private boolean reportsParameter(String report, String fixture, String parameter) {
-        String declaration = "{ " + parameter + ": ";
+        return reportsAfter(report, fixture, "{ " + parameter + ": ");
+    }
+
+    private boolean reportsAfter(String report, String fixture, String prefix) {
         List<String> lines = fixture.lines().toList();
         int[] matchingLines = IntStream.range(0, lines.size())
-            .filter(index -> lines.get(index).contains(declaration))
+            .filter(index -> lines.get(index).contains(prefix))
             .toArray();
-        assertEquals(1, matchingLines.length, "Expected one fixture declaration for " + parameter);
+        assertEquals(1, matchingLines.length, "Expected one fixture line containing " + prefix);
         int index = matchingLines[0];
-        int column = lines.get(index).indexOf(declaration) + declaration.length() + 1;
-        return report.lines().anyMatch(error -> error.contains("line=\"" + (index + 1) + "\"")
-            && error.contains("column=\"" + column + "\"")
-            && error.contains("source=\"detekt.AvoidMutableCollections\""));
+        int column = lines.get(index).indexOf(prefix) + prefix.length() + 1;
+        // A finding on a multiline expression can put its location and rule ID on different lines in the XML.
+        String location = "<error line=\"" + (index + 1) + "\" column=\"" + column + "\"";
+        String rule = "source=\"detekt.AvoidMutableCollections\"";
+        return Pattern.compile(Pattern.quote(location) + "[^>]*" + Pattern.quote(rule)).matcher(report).find();
     }
 
     private void preparePlugin() throws IOException {
@@ -187,12 +222,6 @@ class PluginFunctionalTest {
                 pluginJar.toAbsolutePath().toString().replace('\\', '/')
             ));
         write("gradle.properties", "org.gradle.configuration-cache=false\n");
-        write("src/main/kotlin/Fixture.kt", """
-            fun forceUnwrap(value: String?): String = value!!
-            fun head(values: List<Int>): Int = values.first()
-            fun second(values: List<Int>): Int = values[1]
-            fun makeMutable(): MutableList<Int> = mutableListOf(1)
-            """);
     }
 
     private static void deleteQuietly(Path root) throws IOException {

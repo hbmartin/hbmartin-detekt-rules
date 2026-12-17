@@ -10,14 +10,12 @@ import org.jetbrains.kotlin.analysis.api.renderer.types.impl.KaTypeRendererForSo
 import org.jetbrains.kotlin.analysis.api.resolution.successfulVariableAccessCall
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaBackingFieldSymbol
-import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaTypeAliasSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaTypeParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
-import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaCapturedType
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
@@ -92,6 +90,7 @@ import java.util.IdentityHashMap
 internal class MutableCollectionAnalysis(
     private val session: KaSession,
     private val isPrivateAndLocalAllowed: Boolean,
+    private val isSuppressedAt: (KtElement) -> Boolean,
 ) {
     private val flow = CollectionValueFlow(session)
 
@@ -105,8 +104,7 @@ internal class MutableCollectionAnalysis(
 
     fun reportableCallType(expression: KtCallExpression): String? = resolveCallType(expression)?.let(::render)
 
-    fun reportableInferredType(value: KtExpression, declaration: KtNamedDeclaration): String? =
-        inferredMutableType(value, declaration)?.let(::render)
+    fun reportableInferredType(value: KtExpression): String? = inferredMutableType(value)?.let(::render)
 
     fun reportableExposedReturn(function: KtFunction): String? {
         val isUntypedValue = isPrivateAndLocalAllowed && function.isFunctionValue && function.typeReference == null
@@ -116,11 +114,8 @@ internal class MutableCollectionAnalysis(
 
     fun reportableType(reference: KtTypeReference): String? = typeOf(reference)?.let(::render)
 
-    fun reportableComponentType(entry: KtDestructuringDeclarationEntry): String? {
-        val isImplicitEntry = entry.typeReference == null && entry.nameIdentifier?.text != "_" && !entry.isInParameter
-        if (!isImplicitEntry || isCollectionUseAllowed(entry)) return null
-        return componentType(entry)?.let(::render)
-    }
+    fun reportableComponentType(entry: KtDestructuringDeclarationEntry): String? =
+        reportableComponent(entry)?.let(::render)
 
     // The expression a property's value comes from: its initializer, a `by lazy { ... }` delegate, or its getter's
     // body.
@@ -138,6 +133,7 @@ internal class MutableCollectionAnalysis(
     private fun typeOf(reference: KtTypeReference): KaType? = writtenType(reference)
         ?.takeIf(::isMutableCollection)
         ?.takeUnless { isPrivateAndLocalAllowed && isTypeUseAllowed(reference) }
+        ?.takeUnless { isSuppressedAt(reference) }
 
     // FIR resolves the outer vararg annotation to an array. Only a real parameter has an element type symbol.
     private fun writtenType(reference: KtTypeReference): KaType? = with(session) {
@@ -188,10 +184,18 @@ internal class MutableCollectionAnalysis(
     private fun componentType(entry: KtDestructuringDeclarationEntry): KaType? =
         with(session) { entry.returnType }.takeIf { isMutableCollection(it) }
 
-    private fun inferredMutableType(value: KtExpression, declaration: KtNamedDeclaration): KaType? {
-        val type = inferredDeclarationType(value)?.takeIf { isMutableCollection(it) } ?: return null
+    private fun reportableComponent(entry: KtDestructuringDeclarationEntry): KaType? {
+        val isImplicitEntry = entry.typeReference == null && entry.nameIdentifier?.text != "_" && !entry.isInParameter
+        if (!isImplicitEntry || isCollectionUseAllowed(entry) || isSuppressedAt(entry)) return null
+        return componentType(entry)
+    }
+
+    private fun inferredMutableType(value: KtExpression): KaType? {
+        val declaration = inferredDeclaration(value) ?: return null
         val isAllowedScope = isPrivateAndLocalAllowed && !isExposed(declaration) && isInPrivateOrLocalScope(value)
-        return type.takeUnless { isAllowedScope || isInsideCollectionBuilder(value) }
+        return returnTypeOf(declaration).takeIf(::isMutableCollection)?.takeUnless {
+            isAllowedScope || isInsideCollectionBuilder(value) || isSuppressedAt(KtPsiUtil.safeDeparenthesize(value))
+        }
     }
 
     private fun isCollectionUseAllowed(element: KtElement): Boolean {
@@ -205,10 +209,10 @@ internal class MutableCollectionAnalysis(
 
     private fun reportableCollectionType(expression: KtCallExpression): KaType? {
         val type = with(session) { expression.expressionType }
-            ?.takeIf { isMutableCollection(it) && !isCollectionUseAllowed(expression) }
+            ?.takeIf { isMutableCollection(it) && !isCollectionUseAllowed(expression) && !isSuppressedAt(expression) }
             ?: return null
         val isCoveredByResult = generateSequence<KtExpression>(expression, flow::enclosingResult).any { result ->
-            inferredDeclarationType(result)?.let(::isMutableCollection) == true ||
+            inferredMutableType(result) != null ||
                 declaredResultType(result)?.let { covers(it, type) } == true
         }
         return type.takeUnless { isCoveredByResult }
@@ -221,13 +225,19 @@ internal class MutableCollectionAnalysis(
 
     private fun computeCoveredBySource(expression: KtCallExpression): Boolean {
         val lambdaResults = flow.returnedLambdaResults(expression)
-        return if (lambdaResults.isNotEmpty()) {
-            val branches = lambdaResults.filterNot(::isNothingExpression)
-            val isLambdaCovered = branches.isNotEmpty() && branches.all { isCoveredExpression(it, emptySet()) }
-            val hasReceiverResult = flow.returnsReceiverOrLambda(expression)
-            isLambdaCovered && (!hasReceiverResult || isCallReceiverCovered(expression, emptySet()))
-        } else {
-            flow.sharesReceiver(expression) && isCallReceiverCovered(expression, emptySet())
+        return when {
+            flow.hasOpaqueResultCallback(expression) -> {
+                false
+            }
+
+            lambdaResults.isEmpty() -> {
+                flow.sharesReceiver(expression) && isCallReceiverCovered(expression, emptySet())
+            }
+
+            else -> {
+                allBranchesCovered(lambdaResults, emptySet()) &&
+                    flow.nonLambdaResultOrigin(expression)?.let { isCoveredOrigin(it, emptySet()) } != false
+            }
         }
     }
 
@@ -293,10 +303,7 @@ internal class MutableCollectionAnalysis(
             allBranchesCovered(listOfNotNull(expression.left, expression.right), visited)
 
     private fun isReportedCast(expression: KtBinaryExpressionWithTypeRHS): Boolean =
-        !isCollectionUseAllowed(expression) && expression.right?.let(::isMutableTypeReference) == true
-
-    private fun isMutableTypeReference(reference: KtTypeReference): Boolean =
-        isMutableCollection(with(session) { reference.type })
+        !isCollectionUseAllowed(expression) && expression.right?.let(::typeOf) != null
 
     private fun allBranchesCovered(branches: List<KtExpression>, visited: Set<KtExpression>): Boolean {
         val active = branches.filterNot(::isNothingExpression)
@@ -323,78 +330,83 @@ internal class MutableCollectionAnalysis(
         when (origin) {
             is CollectionValueFlow.ValueOrigin.Expression -> isCoveredExpression(origin.expression, visited)
             is CollectionValueFlow.ValueOrigin.ImplicitReceiver -> isReportedReceiver(origin.owner, visited)
+            CollectionValueFlow.ValueOrigin.Unknown -> false
         }
 
-    // A receiver forwarded from a scope call is covered by that value, which is checked where it is written, outside
-    // the lambda. It is also covered by a reported receiver type written on an anonymous function. Other receivers are
-    // covered by their declaration, unless this use is in an allowed scope.
+    // A receiver is covered by its origin or by a mutable type reported on its declaration.
     private fun isReportedReceiver(
         owner: KaSymbol,
         visited: Set<KtExpression>,
         isUseAllowed: Boolean = false,
     ): Boolean {
         val origin = flow.receiverOrigin(owner)
-        val isDeclarationCovered = !isUseAllowed && when (val psi = owner.psi) {
-            is KtFunctionLiteral -> origin == null && psi.receiverTypeReference?.let { typeOf(it) != null } != false
-            is KtCallableDeclaration -> psi.receiverTypeReference?.let { typeOf(it) != null } == true
-            is KtClassOrObject -> true
-            else -> owner is KaClassSymbol
+        val isDeclarationCovered = when (val psi = owner.psi) {
+            is KtFunctionLiteral -> {
+                psi.receiverTypeReference?.let { typeOf(it) != null }
+                    ?: (origin == null && !isUseAllowed && !isSuppressedAt(psi))
+            }
+
+            is KtCallableDeclaration -> {
+                psi.receiverTypeReference?.let(::typeOf) != null
+            }
+
+            is KtClassOrObject -> {
+                psi.superTypeListEntries.any { it.typeReference?.let(::typeOf) != null }
+            }
+
+            else -> {
+                false
+            }
         }
         return isDeclarationCovered || origin?.let { isCoveredOrigin(it, visited) } == true
     }
 
-    // A variable declared with a mutable type that was itself reported, or a scope/fold parameter forwarded from a
-    // reported value. The forwarded value is checked where it is written, outside the lambda, so the scope of this use
-    // applies only to the declaration. A forwarded parameter's declaration counts only with a reported written type.
-    // Smart casts and generic reads are not followed, so such a use is reported again.
+    // A written or inferred type counts at its declaration, even when the reference is in a local scope.
+    // Implicit bindings have no such reporting site and only count when they have no known forwarding origin.
     private fun isCoveredValue(reference: KtNameReferenceExpression, visited: Set<KtExpression>): Boolean {
         val variable = with(session) { reference.resolveToCall()?.successfulVariableAccessCall()?.symbol }
             ?: return false
         val origin = (variable as? KaValueParameterSymbol)?.let(flow::parameterOrigin)
-        val isDeclarationCovered = !isCollectionUseAllowed(reference) && isMutableCollection(variable.returnType) &&
-            if (origin == null) hasReportableDeclaration(variable) else hasReportedParameterType(variable)
+        val declaration = variable.psi
+        val isImplicitBindingCovered = origin == null && variable !is KaPropertySymbol &&
+            !isCollectionUseAllowed(reference) && (declaration !is KtElement || !isSuppressedAt(declaration))
+        val isDeclarationCovered = isMutableCollection(variable.returnType) &&
+            hasReportableDeclaration(declaration, isImplicitBindingCovered)
         return isDeclarationCovered || origin?.let { isCoveredOrigin(it, visited) } == true
     }
 
-    private fun hasReportedParameterType(variable: KaVariableSymbol): Boolean =
-        (variable.psi as? KtParameter)?.typeReference?.let { typeOf(it) != null } == true
+    private fun hasReportableDeclaration(declaration: PsiElement?, isImplicitBindingCovered: Boolean): Boolean =
+        when (declaration) {
+            is KtProperty -> {
+                val explicitType = declaration.declaredTypeReference
+                if (explicitType != null) {
+                    typeOf(explicitType) != null
+                } else {
+                    valueExpression(declaration)?.let(::inferredMutableType) != null
+                }
+            }
 
-    // Inspect the declaration rather than the type at the use site, which may be smart-cast or substituted.
-    private fun hasReportableDeclaration(variable: KaVariableSymbol): Boolean = when (val declaration = variable.psi) {
-        is KtProperty -> {
-            val explicitType = declaration.declaredTypeReference
-            val value = valueExpression(declaration)
-            when {
-                explicitType != null -> typeOf(explicitType) != null
-                value != null -> inferredMutableType(value, declaration) != null
-                else -> false
+            is KtParameter -> {
+                declaration.typeReference?.let { typeOf(it) != null } ?: isImplicitBindingCovered
+            }
+
+            is KtDestructuringDeclarationEntry -> {
+                val isInferredParameter = declaration.isInParameter && isImplicitBindingCovered
+                declaration.typeReference?.let { typeOf(it) != null }
+                    ?: (isInferredParameter || reportableComponent(declaration) != null)
+            }
+
+            else -> {
+                isImplicitBindingCovered
             }
         }
 
-        is KtParameter -> {
-            declaration.typeReference?.let { typeOf(it) != null } != false
-        }
-
-        is KtDestructuringDeclarationEntry -> {
-            declaration.typeReference?.let { typeOf(it) != null }
-                ?: (componentType(declaration) != null || declaration.isInParameter)
-        }
-
-        // Inferred lambda parameters and other implicit bindings still represent an existing collection.
-        else -> {
-            variable !is KaPropertySymbol
-        }
-    }
-
-    private fun inferredDeclarationType(value: KtExpression): KaType? {
-        val declaration: KtCallableDeclaration? = when (val parent = value.parent) {
-            is KtProperty -> parent.takeIf { it.declaredTypeReference == null }
-            is KtNamedFunction -> parent.takeIf { it.name != null && it.typeReference == null && !it.hasBlockBody() }
-            is KtPropertyAccessor -> parent.takeIf { it.isInferredExpressionGetter() }?.property
-            is KtPropertyDelegate -> lazyProperty(value)?.takeIf { it.declaredTypeReference == null }
-            else -> null
-        }
-        return declaration?.let(::returnTypeOf)
+    private fun inferredDeclaration(value: KtExpression): KtCallableDeclaration? = when (val parent = value.parent) {
+        is KtProperty -> parent.takeIf { it.declaredTypeReference == null }
+        is KtNamedFunction -> parent.takeIf { it.name != null && it.typeReference == null && !it.hasBlockBody() }
+        is KtPropertyAccessor -> parent.takeIf { it.isInferredExpressionGetter() }?.property
+        is KtPropertyDelegate -> lazyProperty(value)?.takeIf { it.declaredTypeReference == null }
+        else -> null
     }
 
     private fun returnTypeOf(declaration: KtCallableDeclaration): KaType = with(session) { declaration.returnType }
@@ -435,8 +447,8 @@ internal class MutableCollectionAnalysis(
 
     // The declaration's explicit type reference already reports this type, so don't report it twice.
     private fun covers(reference: KtTypeReference, type: KaType): Boolean = with(session) {
-        val declared = reference.type
-        isMutableCollection(declared) && type.isSubtypeOf(declared)
+        val declared = typeOf(reference)
+        declared != null && type.isSubtypeOf(declared)
     }
 
     private fun isInsideCollectionBuilder(element: KtElement): Boolean = element.parents
@@ -480,24 +492,6 @@ internal class MutableCollectionAnalysis(
         } == true
     }
 
-    private fun isInPrivateOrLocalScope(element: PsiElement): Boolean {
-        val isInScopeBody = element.parents.filterIsInstance<KtDeclaration>()
-            .any { it.scopeBody()?.isAncestor(element, strict = false) == true }
-        val exposedConstructorProperty = element.parents.filterIsInstance<KtParameter>()
-            .firstOrNull {
-                it.hasValOrVar() && !it.isPrivate() && it.typeReference?.isAncestor(element, strict = false) == true
-            }
-            ?.ownerFunction as? KtPrimaryConstructor
-        val isInPrivateDeclaration = element.parents.filterIsInstance<KtNamedDeclaration>()
-            .any { it.isPrivate() && it != exposedConstructorProperty }
-        return isInScopeBody || isInPrivateDeclaration
-    }
-
-    // A named declaration outside every private declaration, local scope, and local class exposes its inferred type.
-    private fun isExposed(declaration: KtNamedDeclaration): Boolean =
-        declaration.name != null && !declaration.isPrivate() && !isInPrivateOrLocalScope(declaration) &&
-            declaration.parents.filterIsInstance<KtClassOrObject>().none { it.isLocal }
-
     private fun exposedFunctionType(value: KtExpression): KaFunctionType? {
         val result = generateSequence(value, flow::enclosingResult).lastOrNull() ?: value
         val outerFunction = returningFunctionValue(result)
@@ -510,7 +504,8 @@ internal class MutableCollectionAnalysis(
             is KtNamedDeclaration -> parent
             else -> null
         }
-        return inferredDeclarationType(result).asFunctionType()?.takeIf { declaration?.let(::isExposed) == true }
+        return inferredDeclaration(result)?.let(::returnTypeOf).asFunctionType()
+            ?.takeIf { declaration?.let(::isExposed) == true }
     }
 
     // Reaching the body of a function value moves through its return type. Forwarding calls have already
@@ -854,6 +849,24 @@ internal class MutableCollectionAnalysis(
         }
     }
 }
+
+private fun isInPrivateOrLocalScope(element: PsiElement): Boolean {
+    val isInScopeBody = element.parents.filterIsInstance<KtDeclaration>()
+        .any { it.scopeBody()?.isAncestor(element, strict = false) == true }
+    val exposedConstructorProperty = element.parents.filterIsInstance<KtParameter>()
+        .firstOrNull {
+            it.hasValOrVar() && !it.isPrivate() && it.typeReference?.isAncestor(element, strict = false) == true
+        }
+        ?.ownerFunction as? KtPrimaryConstructor
+    val isInPrivateDeclaration = element.parents.filterIsInstance<KtNamedDeclaration>()
+        .any { it.isPrivate() && it != exposedConstructorProperty }
+    return isInScopeBody || isInPrivateDeclaration
+}
+
+// A named declaration outside every private declaration, local scope, and local class exposes its inferred type.
+private fun isExposed(declaration: KtNamedDeclaration): Boolean =
+    declaration.name != null && !declaration.isPrivate() && !isInPrivateOrLocalScope(declaration) &&
+        declaration.parents.filterIsInstance<KtClassOrObject>().none { it.isLocal }
 
 // Destructured lambda and loop parameters only read elements, like plain lambda and loop parameters.
 private val KtDestructuringDeclarationEntry.isInParameter: Boolean
