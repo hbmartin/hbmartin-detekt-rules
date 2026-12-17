@@ -65,6 +65,8 @@ internal class CollectionValueFlow(val session: KaSession) {
         data class Expression(val expression: KtExpression) : ValueOrigin
 
         data class ImplicitReceiver(val owner: KaSymbol) : ValueOrigin
+
+        data object Unknown : ValueOrigin
     }
 
     // Private memo caches for one file visit, the one place rule code may hold mutable collections.
@@ -198,27 +200,37 @@ internal class CollectionValueFlow(val session: KaSession) {
             .toList()
     }
 
-    // The receiver value forwarded into a scope lambda's `this`, e.g. `x` in `x.run { ... }`, `x.apply { ... }`,
-    // or `with(x) { ... }`.
-    fun receiverOrigin(owner: KaSymbol): ValueOrigin? {
+    // Kotlin can adapt a function value between an extension receiver and a first positional parameter.
+    fun receiverOrigin(owner: KaSymbol): ValueOrigin? =
+        (owner as? KaFunctionSymbol)?.takeIf { it.receiverParameter != null }?.let { inputOrigin(it, 0) }
+
+    fun parameterOrigin(parameter: KaValueParameterSymbol): ValueOrigin? {
+        val owner = with(session) { parameter.containingDeclaration } as? KaFunctionSymbol ?: return null
+        val index = owner.valueParameters.indexOf(parameter)
+        val receiverSlots = if (owner.receiverParameter != null) 1 else 0
+        return owner.takeIf { index >= 0 }?.let { inputOrigin(it, index + receiverSlots) }
+    }
+
+    private fun inputOrigin(owner: KaFunctionSymbol, index: Int): ValueOrigin? {
         val function = (owner.psi as? KtFunction)?.takeIf { it.isFunctionValue }
         val (call, argument) = function?.run { valueExpression.argumentCall() } ?: return null
-        return with(session) { receiverOriginOf(call, argument) }
+        return with(session) { forwardedInputOrigin(call, argument, index) }
     }
 
-    // The value forwarded into a scope or fold lambda parameter, e.g. `x` for `it` in `x.let { it }` or `init` for
-    // `acc` in `items.fold(init) { acc, _ -> acc }`.
-    fun parameterOrigin(parameter: KaValueParameterSymbol): ValueOrigin? {
-        val owner = with(session) { parameter.containingDeclaration } as? KaFunctionSymbol
-        val function = (owner?.psi as? KtFunction)?.takeIf { it.isFunctionValue }
-        val index = owner?.run { valueParameters.indexOf(parameter) } ?: -1
-        val (call, argument) = function?.takeIf { index >= 0 }?.run { valueExpression.argumentCall() } ?: return null
-        return with(session) { parameterOriginOf(call = call, argument = argument, parameterIndex = index) }
+    // A callback may contribute some results without accounting for a value returned when it is never invoked.
+    fun nonLambdaResultOrigin(call: KtCallExpression): ValueOrigin? = with(session) {
+        val resolved = call.resolveToCall()?.successfulFunctionCallOrNull() ?: return ValueOrigin.Unknown
+        when (resolved.symbol.fqNameString) {
+            in RECEIVER_OR_LAMBDA_FQ_NAMES -> callReceiverOrigin(call) ?: ValueOrigin.Unknown
+            in FOLD_ACCUMULATOR_INDEX -> foldInitialResultOrigin(call, resolved)
+            in REDUCTION_FQ_NAMES -> reductionSingletonOrigin(call)
+            in LOOKUP_FQ_NAMES -> ValueOrigin.Unknown
+            else -> null
+        }
     }
 
-    // Whether `call` can return its receiver in addition to its lambda result (e.g. `Collection.ifEmpty`).
-    fun returnsReceiverOrLambda(call: KtCallExpression): Boolean =
-        session.resolvedFunction(call)?.fqNameString == COLLECTION_IF_EMPTY_FQ_NAME
+    fun hasOpaqueResultCallback(call: KtCallExpression): Boolean =
+        call.valueArguments.any { yieldsResultOf(call, it) && it.functionValue() == null }
 
     // A lambda's or anonymous function's result, which a call such as `run` returns and `by lazy` delegates.
     private fun lambdaResultCall(expression: KtExpression, enclosing: PsiElement?): KtExpression? = when (enclosing) {
@@ -333,35 +345,23 @@ private fun KaSession.isWithReceiverArgument(call: KtCallExpression, argument: V
     return firstParameter != null && mapped == firstParameter
 }
 
-private fun KaSession.receiverOriginOf(
+private fun KaSession.forwardedInputOrigin(
     call: KtCallExpression,
     argument: ValueArgument,
+    inputIndex: Int,
 ): CollectionValueFlow.ValueOrigin? {
     val resolved = call.resolveToCall()?.successfulFunctionCallOrNull()
         ?.takeIf { isFunctionArgument(call, argument) }
         ?: return null
-    val fqName = resolved.symbol.fqNameString
+    val name = resolved.symbol.fqNameString
+    val isReceiverInput = inputIndex == 0 && name in RECEIVER_FORWARDING_SCOPE_FQ_NAMES &&
+        resolved.symbol.receiverParameter != null
+    val isFoldAccumulator = FOLD_ACCUMULATOR_INDEX[name] == inputIndex &&
+        resolved.symbol.returnType is KaTypeParameterType
     return when {
-        fqName == WITH_FQ_NAME -> firstParameterArgument(resolved)?.let(CollectionValueFlow.ValueOrigin::Expression)
-        fqName in RECEIVER_THIS_SCOPE_FQ_NAMES && resolved.symbol.receiverParameter != null -> callReceiverOrigin(call)
-        else -> null
-    }
-}
-
-private fun KaSession.parameterOriginOf(
-    call: KtCallExpression,
-    argument: ValueArgument,
-    parameterIndex: Int,
-): CollectionValueFlow.ValueOrigin? {
-    val resolved = call.resolveToCall()?.successfulFunctionCallOrNull()
-        ?.takeIf { isFunctionArgument(call, argument) }
-        ?: return null
-    val fqName = resolved.symbol.fqNameString
-    val isReceiverParam =
-        parameterIndex == 0 && fqName in RECEIVER_PARAM_SCOPE_FQ_NAMES && resolved.symbol.receiverParameter != null
-    return when {
-        isReceiverParam -> callReceiverOrigin(call)
-        FOLD_ACCUMULATOR_INDEX[fqName] == parameterIndex -> firstParameterOrigin(resolved)
+        inputIndex == 0 && name == WITH_FQ_NAME -> firstParameterOrigin(resolved)
+        isReceiverInput -> callReceiverOrigin(call)
+        isFoldAccumulator -> firstParameterOrigin(resolved)
         else -> null
     }
 }
@@ -372,6 +372,28 @@ private fun KaSession.firstParameterOrigin(resolved: KaFunctionCall<*>): Collect
 private fun KaSession.firstParameterArgument(resolved: KaFunctionCall<*>): KtExpression? {
     val firstParameter = resolved.symbol.valueParameters.firstOrNull() ?: return null
     return resolved.valueArgumentMapping.entries.firstOrNull { (_, param) -> param.symbol == firstParameter }?.key
+}
+
+// A fold can return its initial value directly only when the receiver can be empty.
+private fun KaSession.foldInitialResultOrigin(
+    call: KtCallExpression,
+    resolved: KaFunctionCall<*>,
+): CollectionValueFlow.ValueOrigin? = if (fixedSizeReceiverElements(call)?.isNotEmpty() == true) {
+    null
+} else {
+    firstParameterOrigin(resolved) ?: CollectionValueFlow.ValueOrigin.Unknown
+}
+
+// A reduction can return the sole element without invoking its callback.
+private fun KaSession.reductionSingletonOrigin(call: KtCallExpression): CollectionValueFlow.ValueOrigin? {
+    val elements = fixedSizeReceiverElements(call) ?: return CollectionValueFlow.ValueOrigin.Unknown
+    return elements.singleOrNull()?.getArgumentExpression()?.let(CollectionValueFlow.ValueOrigin::Expression)
+}
+
+private fun KaSession.fixedSizeReceiverElements(call: KtCallExpression): List<KtValueArgument>? {
+    val factory = call.getQualifiedExpressionForSelector()?.run { receiverExpression.valueCall() }
+    if (factory == null || resolvedFunction(factory)?.fqNameString !in FIXED_SIZE_COLLECTION_FACTORIES) return null
+    return factory.valueArguments.takeIf { elements -> elements.all { it.getSpreadElement() == null } }
 }
 
 private fun KaSession.callReceiverOrigin(call: KtCallExpression): CollectionValueFlow.ValueOrigin? {
@@ -438,9 +460,14 @@ private const val COLLECTION_IF_EMPTY_FQ_NAME = "kotlin.collections.ifEmpty"
 
 private val SCOPE_FUNCTION_FQ_NAMES = setOf("kotlin.let", "kotlin.run")
 
-private val RECEIVER_THIS_SCOPE_FQ_NAMES = setOf("kotlin.run", "kotlin.apply")
+private val RECEIVER_FORWARDING_SCOPE_FQ_NAMES = SCOPE_FUNCTION_FQ_NAMES +
+    setOf("kotlin.apply", "kotlin.also", "kotlin.takeIf", "kotlin.takeUnless")
 
-private val RECEIVER_PARAM_SCOPE_FQ_NAMES = setOf("kotlin.let", "kotlin.also", "kotlin.takeIf", "kotlin.takeUnless")
+private val RECEIVER_OR_LAMBDA_FQ_NAMES = setOf(
+    COLLECTION_IF_EMPTY_FQ_NAME,
+    "kotlin.text.ifEmpty",
+    "kotlin.text.ifBlank",
+)
 
 private val FOLD_ACCUMULATOR_INDEX = mapOf(
     "kotlin.collections.fold" to 0,
@@ -455,60 +482,61 @@ private val FOLD_ACCUMULATOR_INDEX = mapOf(
     "kotlin.text.foldRightIndexed" to 2,
 )
 
-private val RESULT_FORWARDING_FQ_NAMES = SCOPE_FUNCTION_FQ_NAMES + setOf(
-    // Standard library.
-    WITH_FQ_NAME,
-    "kotlin.synchronized",
-    "kotlin.use",
-    "kotlin.io.use",
-    "kotlin.io.useLines",
-    "kotlin.io.path.useLines",
-    COLLECTION_IF_EMPTY_FQ_NAME,
-    "kotlin.collections.getOrPut",
-    "kotlin.collections.getOrElse",
-    "kotlin.collections.elementAtOrElse",
-    "kotlin.collections.fold",
-    "kotlin.collections.foldIndexed",
-    "kotlin.collections.foldRight",
-    "kotlin.collections.foldRightIndexed",
+private val REDUCTION_FQ_NAMES = setOf(
     "kotlin.collections.reduce",
     "kotlin.collections.reduceIndexed",
     "kotlin.collections.reduceOrNull",
     "kotlin.collections.reduceIndexedOrNull",
     "kotlin.collections.reduceRight",
-    "kotlin.collections.reduceRightIndexed",
     "kotlin.collections.reduceRightOrNull",
+    "kotlin.collections.reduceRightIndexed",
     "kotlin.collections.reduceRightIndexedOrNull",
-    "kotlin.sequences.elementAtOrElse",
-    "kotlin.sequences.fold",
-    "kotlin.sequences.foldIndexed",
     "kotlin.sequences.reduce",
     "kotlin.sequences.reduceIndexed",
     "kotlin.sequences.reduceOrNull",
     "kotlin.sequences.reduceIndexedOrNull",
-    "kotlin.text.ifEmpty",
-    "kotlin.text.ifBlank",
-    "kotlin.text.fold",
-    "kotlin.text.foldIndexed",
-    "kotlin.text.foldRight",
-    "kotlin.text.foldRightIndexed",
-    "kotlin.concurrent.withLock",
-    "kotlin.concurrent.read",
-    "kotlin.concurrent.write",
+)
+
+private val LOOKUP_FQ_NAMES = setOf(
+    "kotlin.collections.getOrPut",
+    "kotlin.collections.getOrElse",
+    "kotlin.collections.elementAtOrElse",
+    "kotlin.sequences.elementAtOrElse",
     "kotlin.concurrent.getOrSet",
     "kotlin.getOrElse",
-    "kotlin.fold",
-    // kotlinx.coroutines.
-    "kotlinx.coroutines.withContext",
-    "kotlinx.coroutines.coroutineScope",
-    "kotlinx.coroutines.supervisorScope",
-    "kotlinx.coroutines.withTimeout",
-    "kotlinx.coroutines.withTimeoutOrNull",
-    "kotlinx.coroutines.runBlocking",
-    "kotlinx.coroutines.runInterruptible",
-    "kotlinx.coroutines.sync.withLock",
-    "kotlinx.coroutines.sync.withPermit",
 )
+
+private val FIXED_SIZE_COLLECTION_FACTORIES = setOf(
+    "kotlin.arrayOf",
+    "kotlin.collections.listOf",
+    "kotlin.collections.mutableListOf",
+    "kotlin.sequences.sequenceOf",
+)
+
+private val RESULT_FORWARDING_FQ_NAMES = SCOPE_FUNCTION_FQ_NAMES + RECEIVER_OR_LAMBDA_FQ_NAMES +
+    REDUCTION_FQ_NAMES + LOOKUP_FQ_NAMES + FOLD_ACCUMULATOR_INDEX.keys + setOf(
+        // Standard library.
+        WITH_FQ_NAME,
+        "kotlin.synchronized",
+        "kotlin.use",
+        "kotlin.io.use",
+        "kotlin.io.useLines",
+        "kotlin.io.path.useLines",
+        "kotlin.concurrent.withLock",
+        "kotlin.concurrent.read",
+        "kotlin.concurrent.write",
+        "kotlin.fold",
+        // kotlinx.coroutines.
+        "kotlinx.coroutines.withContext",
+        "kotlinx.coroutines.coroutineScope",
+        "kotlinx.coroutines.supervisorScope",
+        "kotlinx.coroutines.withTimeout",
+        "kotlinx.coroutines.withTimeoutOrNull",
+        "kotlinx.coroutines.runBlocking",
+        "kotlinx.coroutines.runInterruptible",
+        "kotlinx.coroutines.sync.withLock",
+        "kotlinx.coroutines.sync.withPermit",
+    )
 
 private val RECEIVER_SHARING_FQ_NAMES = setOf(
     // Calls that return their receiver.

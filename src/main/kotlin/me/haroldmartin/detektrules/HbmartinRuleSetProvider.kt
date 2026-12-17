@@ -4,13 +4,15 @@ import dev.detekt.api.RuleSet
 import dev.detekt.api.RuleSetId
 import dev.detekt.api.RuleSetProvider
 
+internal const val HBMARTIN_RULE_SET_ID = "HbmartinRuleSet"
+
 /**
  * Provides Hbmartin's rule set: a somewhat opinionated set of rules primarily intended to avoid
  * crashes and bugs related to mutability and nullability. Its default configuration is shipped in
  * `config/config.yml`.
  */
 class HbmartinRuleSetProvider : RuleSetProvider {
-    override val ruleSetId: RuleSetId = RuleSetId("HbmartinRuleSet")
+    override val ruleSetId: RuleSetId = RuleSetId(HBMARTIN_RULE_SET_ID)
 
     override fun instance(): RuleSet = RuleSet(
         ruleSetId,

@@ -3292,15 +3292,90 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         val hiddenRun = hidden.run { this }.size
         val hiddenWith = with(hidden) { this }.size
         val hiddenFold = listOf(1).fold(hidden) { acc, _ -> acc }.size
-        """
+        """.trimIndent()
         val config = TestConfig("allowPrivateAndLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
-        findings.map { it.entity.ktElement.text } shouldBe listOf(
-            "mutableListOf(2)",
-            "let { it }",
-            "run { this }",
-            "with(hidden) { this }",
-            "fold(hidden) { acc, _ -> acc }",
+        findings.map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe listOf(
+            2 to "mutableListOf(2)",
+            7 to "let { it }",
+            8 to "run { this }",
+            9 to "with(hidden) { this }",
+            10 to "fold(hidden) { acc, _ -> acc }",
+        )
+    }
+
+    @Test
+    fun `uses the reported declaration through nested and adapted scope callbacks`() {
+        val code = """
+        private val hidden = mutableListOf(1)
+        val visible = mutableListOf(2)
+        val typed: MutableList<Int> = mutableListOf(3)
+        val viaNested = run { visible.let { it } }.size
+        val viaTyped = run { typed.let { it } }.size
+        val viaLet = visible.let(fun MutableList<Int>.() = this).size
+        val viaRun = visible.run(fun(items: MutableList<Int>) = items).size
+        val viaWith = with(visible, fun(items: MutableList<Int>) = items).size
+        val hiddenNested = run { hidden.let { it } }.size
+        val hiddenLet = hidden.let(fun MutableList<Int>.() = this).size
+        val hiddenRun = hidden.run(fun(items: MutableList<Int>) = items).size
+        val hiddenWith = with(hidden, fun(items: MutableList<Int>) = items).size
+        """.trimIndent()
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        val findings = AvoidMutableCollections(config).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe listOf(
+            2 to "mutableListOf(2)",
+            3 to "MutableList<Int>",
+            9 to "run { hidden.let { it } }",
+            10 to "let(fun MutableList<Int>.() = this)",
+            11 to "run(fun(items: MutableList<Int>) = items)",
+            12 to "with(hidden, fun(items: MutableList<Int>) = items)",
+        )
+    }
+
+    @Test
+    fun `requires a reportable class supertype to cover its receiver`() {
+        val code = """
+        open class Source {
+            val viaLet = let { if (it is MutableList<*>) it else null }?.size
+            val viaRun = run { this as? MutableList<*> }?.size
+            val viaWith = with(this) { this as? MutableList<*> }?.size
+        }
+        class Bag : MutableList<Int> by mutableListOf(1) {
+            val viaLet = let { it }.size
+            val viaRun = run { subList(0, 1) }.size
+        }
+        """.trimIndent()
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        val findings = AvoidMutableCollections(config).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe listOf(
+            2 to "let { if (it is MutableList<*>) it else null }",
+            3 to "run { this as? MutableList<*> }",
+            4 to "with(this) { this as? MutableList<*> }",
+            6 to "MutableList<Int>",
+        )
+    }
+
+    @Test
+    fun `requires coverage for results returned without invoking the callback`() {
+        val code = """
+        private val hidden = mutableListOf(1)
+        val visible = mutableListOf(2)
+        val viaFold = visible.let { covered -> emptyList<Int>().fold(initial = hidden) { _, _ -> covered } }.size
+        val viaRight = visible.let { covered -> emptyList<Int>().foldRight(hidden) { _, _ -> covered } }.size
+        val viaLookup = visible.let { covered -> mapOf(1 to hidden).getOrElse(1) { covered } }.size
+        val viaReduce = visible.let { covered -> listOf(hidden).reduce { _, _ -> covered } }.size
+        val coveredFold = visible.let { covered -> emptyList<Int>().fold(visible) { _, _ -> covered } }.size
+        val nonEmptyFold = visible.let { covered -> listOf(1).fold(hidden) { _, _ -> covered } }.size
+        val coveredReduce = visible.let { covered -> listOf(visible).reduce { _, _ -> covered } }.size
+        """.trimIndent()
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        val findings = AvoidMutableCollections(config).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe listOf(
+            2 to "mutableListOf(2)",
+            3 to "let { covered -> emptyList<Int>().fold(initial = hidden) { _, _ -> covered } }",
+            4 to "let { covered -> emptyList<Int>().foldRight(hidden) { _, _ -> covered } }",
+            5 to "let { covered -> mapOf(1 to hidden).getOrElse(1) { covered } }",
+            6 to "let { covered -> listOf(hidden).reduce { _, _ -> covered } }",
         )
     }
 
