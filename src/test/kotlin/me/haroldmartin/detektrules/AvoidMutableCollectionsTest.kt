@@ -498,6 +498,49 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             AvoidMutableCollections(Config.empty).lintWithContext(env, code)
         }
         findings.map { it.entity.ktElement.text } shouldBe listOf("mutableListOf(1)", "also {}")
+        val firstAlso = code.lineSequence().elementAt(4).indexOf("also {}") + 1
+        val location = findings.last().entity.location.source
+        (location.line to location.column) shouldBe (5 to firstAlso)
+    }
+
+    @Test
+    fun `reuses shared sources across distinct getter cycles within the file visit budget`() {
+        val depth = 28
+        val useAndBaseGetter = """
+            fun use(node: Node) =
+                (@Suppress("AvoidMutableCollections") (node.items$depth as MutableList<Int>)).subList(1, 1).size
+
+            class Node(private val next: Node?, private val flag: Boolean, private val other: Boolean) {
+                val items0: List<Int>
+                    get() = if (next == null) mutableListOf(0)
+                        else (@Suppress("AvoidMutableCollections") (next.items0 as MutableList<Int>)).subList(0, 1)
+        """.trimIndent()
+        val getters = (1..depth).joinToString("\n\n") { level ->
+            val previous = level - 1
+            """
+                val items$level: List<Int>
+                    get() = when {
+                        next == null -> mutableListOf($level)
+                        flag -> next.items$previous
+                        other -> next.items$previous
+                        else -> (@Suppress("AvoidMutableCollections") (next.items$level as MutableList<Int>)).subList(0, 1)
+                    }
+            """.trimIndent().prependIndent("    ")
+        }
+        val code = "$useAndBaseGetter\n\n$getters\n}"
+        val sourceCall = Regex("""mutableListOf\(\d+\)|subList\(0, 1\)""")
+        val expected = code.lineSequence().mapIndexedNotNull { index, line ->
+            sourceCall.find(line)?.let { Triple(index + 1, it.range.first + 1, it.value) }
+        }.toList()
+        expected shouldHaveSize (2 * (depth + 1))
+
+        val findings = assertTimeoutPreemptively(Duration.ofSeconds(30)) {
+            AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        }
+        findings.map {
+            val location = it.entity.location.source
+            Triple(location.line, location.column, it.entity.ktElement.text)
+        } shouldBe expected
     }
 
     @Test
