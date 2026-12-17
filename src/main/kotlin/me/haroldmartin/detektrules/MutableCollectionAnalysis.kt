@@ -90,7 +90,7 @@ import java.util.IdentityHashMap
 internal class MutableCollectionAnalysis(
     private val session: KaSession,
     private val isPrivateAndLocalAllowed: Boolean,
-    private val isSuppressedAt: (KtElement) -> Boolean,
+    private val suppressions: MutableCollectionSuppressions,
 ) {
     private val flow = CollectionValueFlow(session)
 
@@ -243,16 +243,16 @@ internal class MutableCollectionAnalysis(
         expression.getQualifiedExpressionForSelector()?.run { isCoveredExpression(receiverExpression, visited) }
             ?: (flow.sharedImplicitReceiver(expression)?.let { isReportedReceiver(it, visited) } == true)
 
-    private fun isCoveredCall(expression: KtCallExpression): Boolean =
-        resolveCallType(expression) != null || isCoveredBySource(expression)
+    private fun isCoveredCall(expression: KtCallExpression): Boolean {
+        val hasVisibleFinding = resolveCallType(expression) != null && !suppressions.appliesTo(expression)
+        return hasVisibleFinding || isCoveredBySource(expression)
+    }
 
     // Every non-Nothing value that this expression can produce is already reported at its creation, declaration,
-    // or cast site. Detekt hides findings inside a suppressed expression, so a value leaving one, e.g. a suppressed
-    // callback's result or cast, is reported where it's used. A name still resolves to its declaration: suppressing
-    // a declaration also accepts its later uses.
+    // or cast site. Suppression affects coverage at that source, while wrappers and uses still follow their origins.
     @Suppress("CyclomaticComplexMethod")
     private fun isCoveredExpression(expression: KtExpression, visited: Set<KtExpression>): Boolean {
-        if (expression in visited || isSuppressedAt(expression)) return false
+        if (expression in visited) return false
         val next = visited + expression
         return when (expression) {
             is KtParenthesizedExpression,
@@ -303,7 +303,8 @@ internal class MutableCollectionAnalysis(
             allBranchesCovered(listOfNotNull(expression.left, expression.right), visited)
 
     private fun isReportedCast(expression: KtBinaryExpressionWithTypeRHS): Boolean =
-        !isCollectionUseAllowed(expression) && expression.right?.let(::typeOf) != null
+        !isCollectionUseAllowed(expression) &&
+            expression.right?.takeUnless { suppressions.appliesTo(it) }?.let(::typeOf) != null
 
     private fun allBranchesCovered(branches: List<KtExpression>, visited: Set<KtExpression>): Boolean {
         val active = branches.filterNot(::isNothingExpression)
@@ -340,7 +341,7 @@ internal class MutableCollectionAnalysis(
         isUseAllowed: Boolean = false,
     ): Boolean {
         val origin = flow.receiverOrigin(owner)
-        val isDeclarationCovered = when (val psi = owner.psi) {
+        val isDeclarationCovered = when (val psi = owner.psi?.takeUnless(suppressions::enclosesBinding)) {
             is KtFunctionLiteral -> {
                 psi.receiverTypeReference?.let { typeOf(it) != null }
                     ?: (origin == null && !isUseAllowed)
@@ -366,11 +367,14 @@ internal class MutableCollectionAnalysis(
     private fun isCoveredValue(reference: KtNameReferenceExpression, visited: Set<KtExpression>): Boolean {
         val variable = with(session) { reference.resolveToCall()?.successfulVariableAccessCall()?.symbol }
             ?: return false
-        val origin = (variable as? KaValueParameterSymbol)?.let(flow::parameterOrigin)
+        val parameter = variable as? KaValueParameterSymbol
+        val origin = parameter?.let(flow::parameterOrigin)
         val declaration = variable.psi
+        val binding = declaration ?: with(session) { parameter?.containingDeclaration?.psi }
         val isImplicitBindingCovered = origin == null && variable !is KaPropertySymbol &&
             !isCollectionUseAllowed(reference)
         val isDeclarationCovered = isMutableCollection(variable.returnType) &&
+            binding?.let(suppressions::enclosesBinding) != true &&
             hasReportableDeclaration(declaration, isImplicitBindingCovered)
         return isDeclarationCovered || origin?.let { isCoveredOrigin(it, visited) } == true
     }
@@ -382,7 +386,9 @@ internal class MutableCollectionAnalysis(
                 if (explicitType != null) {
                     typeOf(explicitType) != null
                 } else {
-                    valueExpression(declaration)?.let(::inferredMutableType) != null
+                    valueExpression(declaration)
+                        ?.takeUnless { suppressions.suppressesPropertyValue(value = it, property = declaration) }
+                        ?.let(::inferredMutableType) != null
                 }
             }
 
