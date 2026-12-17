@@ -1,5 +1,5 @@
 name: Publish package to the Maven Central Repository
-# Only published releases trigger an upload.
+# Publish a GitHub release, or retry an existing published tag.
 on:
   release:
     types: [published]
@@ -7,7 +7,9 @@ on:
     inputs:
       deployment_id:
         description: Sonatype deployment ID to verify
-        required: true
+        type: string
+      release_tag:
+        description: Published GitHub release tag to retry
         type: string
 
 permissions:
@@ -16,9 +18,33 @@ permissions:
 jobs:
   publish:
     runs-on: bp-ubuntu-latest-arm64-4x
-    if: github.repository == 'hbmartin/hbmartin-detekt-rules' && github.event_name == 'release'
+    if: github.repository == 'hbmartin/hbmartin-detekt-rules' && (github.event_name == 'release' || inputs.release_tag != '')
     steps:
+      - name: Select release tag
+        id: release
+        shell: bash
+        env:
+          REQUESTED_TAG: ${{ inputs.release_tag }}
+          DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "release" ]]; then
+            ref="$GITHUB_REF"
+          else
+            if [[ -n "$DEPLOYMENT_ID" || ! "$REQUESTED_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+              echo "::error::Provide a release tag as the only workflow input."
+              exit 1
+            fi
+            curl --fail --silent --show-error --max-time 30 \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$REQUESTED_TAG" \
+              | jq --exit-status --arg tag "$REQUESTED_TAG" '.draft == false and .tag_name == $tag' >/dev/null
+            ref="refs/tags/$REQUESTED_TAG"
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.release.outputs.ref }}
       - name: Set up Maven Central Repository
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -28,6 +54,8 @@ jobs:
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - name: Publish Library
         run: |
+          # Install the wrapper distribution before capturing the version.
+          ./gradlew --version >/dev/null
           gradle_version=$(./gradlew printVersion -q)
           if [ "$RELEASE_REF" != "refs/tags/$gradle_version" ]; then
             echo "::error::Release ref $RELEASE_REF differs from Gradle version $gradle_version."
@@ -36,7 +64,7 @@ jobs:
           ./gradlew assemble publishAndReleaseToMavenCentral --no-configuration-cache --no-parallel \
             -PSONATYPE_CLOSE_TIMEOUT_SECONDS=3600
         env:
-          RELEASE_REF: ${{ github.ref }}
+          RELEASE_REF: ${{ steps.release.outputs.ref }}
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.GPG_KEY }}
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.GPG_PASSWORD }}
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
@@ -44,7 +72,7 @@ jobs:
 
   verify-deployment:
     runs-on: bp-ubuntu-latest-arm64-4x
-    if: github.repository == 'hbmartin/hbmartin-detekt-rules' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.repository == 'hbmartin/hbmartin-detekt-rules' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag == ''
     permissions: {}
     steps:
       - name: Check deployment on Sonatype
