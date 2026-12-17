@@ -376,8 +376,17 @@ internal class MutableCollectionAnalysis(
         val isDeclarationCovered = isMutableCollection(variable.returnType) &&
             binding?.let(suppressions::enclosesBinding) != true &&
             hasReportableDeclaration(declaration, isImplicitBindingCovered)
-        return isDeclarationCovered || origin?.let { isCoveredOrigin(it, visited) } == true
+        return isDeclarationCovered || isCoveredPropertyValue(declaration, visited) ||
+            origin?.let { isCoveredOrigin(it, visited) } == true
     }
+
+    // A `val` whose own finding is suppressed or hidden still holds its value, which may be covered at its source. A
+    // `var` can be reassigned, and a getter that reads `field` can return another value, so neither follows its
+    // initializer.
+    private fun isCoveredPropertyValue(declaration: PsiElement?, visited: Set<KtExpression>): Boolean =
+        (declaration as? KtProperty)?.takeIf { !it.isVar && (it.initializer == null || it.getter?.hasBody() != true) }
+            ?.let(::valueExpression)
+            ?.let { isCoveredExpression(it, visited) } == true
 
     private fun hasReportableDeclaration(declaration: PsiElement?, isImplicitBindingCovered: Boolean): Boolean =
         when (declaration) {
