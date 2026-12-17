@@ -32,7 +32,9 @@ import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
  * `use`, `getOrElse`, `fold`, or `withContext`; with any other call, such as your own inline helper, the
  * collection is reported both inside the lambda and where the call's result is declared. A `by lazy { ... }`
  * delegate using Kotlin's standard `Lazy.getValue` is reported at the delegate expression. Later uses of a
- * variable whose declaration was reported, e.g. `source.apply { clear() }`, are not reported again.
+ * variable whose declaration was reported, e.g. `source.apply { clear() }`, are not reported again, and neither
+ * are later uses of a suppressed declaration. When a suppressed lambda, anonymous function, or cast passes its
+ * collection out to a call, the call is reported instead.
  * Expressions inside the standard library collection builders (`buildList`, `buildSet`, and `buildMap`) and
  * kotlinx.collections.immutable's `mutate` are not reported, since their whole purpose is localized mutation
  * that produces a read-only collection. Set `allowPrivateAndLocal` to allow mutable collections in private
@@ -74,15 +76,16 @@ class AvoidMutableCollections(config: Config) :
     )
     private val allowPrivateAndLocal: Boolean by config(false)
 
-    private val suppressionNames = setOf(
-        ruleName.value,
-        HBMARTIN_RULE_SET_ID,
-        "$HBMARTIN_RULE_SET_ID.${ruleName.value}",
-        "$HBMARTIN_RULE_SET_ID:${ruleName.value}",
-        "ALL",
-        "all",
-        "All",
-    ) + config.valueOrDefault(Config.ALIASES_KEY, emptyList<String>())
+    // Detekt matches `@Suppress` against the rule instance's ID, e.g. `AvoidMutableCollections/strict`, which a
+    // rule can't read. Accept every instance of this rule in the rule set's config: the rule uses suppression only
+    // to report an outer expression again, so an extra name can't hide a finding.
+    private val instanceIds = config.parent?.subConfigKeys().orEmpty()
+        .filter { it.startsWith("${ruleName.value}/") } + ruleName.value
+
+    private val suppressionNames = instanceIds.flatMap { id ->
+        listOf(id, "$HBMARTIN_RULE_SET_ID.$id", "$HBMARTIN_RULE_SET_ID:$id")
+    }.toSet() + setOf(HBMARTIN_RULE_SET_ID, "ALL", "all", "All") +
+        config.valueOrDefault(Config.ALIASES_KEY, emptyList<String>())
 
     // The whole file visit runs inside one analysis session, which the analysis holds until the visit ends.
     @Suppress("AvoidVarsExceptWithDelegate")
@@ -148,7 +151,7 @@ class AvoidMutableCollections(config: Config) :
         reportMutableCollection(KtPsiUtil.safeDeparenthesize(this), type)
     }
 
-    // Match Detekt's annotation suppression at a source site before using it to cover a later expression.
+    // Match Detekt's annotation suppression of an expression whose value flows out to a later one.
     private fun isSuppressedAt(element: KtElement): Boolean = element.parentsWithSelf
         .filterIsInstance<KtAnnotated>()
         .flatMap { it.annotationEntries.asSequence() }

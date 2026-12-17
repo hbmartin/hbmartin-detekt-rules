@@ -133,7 +133,6 @@ internal class MutableCollectionAnalysis(
     private fun typeOf(reference: KtTypeReference): KaType? = writtenType(reference)
         ?.takeIf(::isMutableCollection)
         ?.takeUnless { isPrivateAndLocalAllowed && isTypeUseAllowed(reference) }
-        ?.takeUnless { isSuppressedAt(reference) }
 
     // FIR resolves the outer vararg annotation to an array. Only a real parameter has an element type symbol.
     private fun writtenType(reference: KtTypeReference): KaType? = with(session) {
@@ -186,16 +185,15 @@ internal class MutableCollectionAnalysis(
 
     private fun reportableComponent(entry: KtDestructuringDeclarationEntry): KaType? {
         val isImplicitEntry = entry.typeReference == null && entry.nameIdentifier?.text != "_" && !entry.isInParameter
-        if (!isImplicitEntry || isCollectionUseAllowed(entry) || isSuppressedAt(entry)) return null
+        if (!isImplicitEntry || isCollectionUseAllowed(entry)) return null
         return componentType(entry)
     }
 
     private fun inferredMutableType(value: KtExpression): KaType? {
         val declaration = inferredDeclaration(value) ?: return null
         val isAllowedScope = isPrivateAndLocalAllowed && !isExposed(declaration) && isInPrivateOrLocalScope(value)
-        return returnTypeOf(declaration).takeIf(::isMutableCollection)?.takeUnless {
-            isAllowedScope || isInsideCollectionBuilder(value) || isSuppressedAt(KtPsiUtil.safeDeparenthesize(value))
-        }
+        return returnTypeOf(declaration).takeIf(::isMutableCollection)
+            ?.takeUnless { isAllowedScope || isInsideCollectionBuilder(value) }
     }
 
     private fun isCollectionUseAllowed(element: KtElement): Boolean {
@@ -209,7 +207,7 @@ internal class MutableCollectionAnalysis(
 
     private fun reportableCollectionType(expression: KtCallExpression): KaType? {
         val type = with(session) { expression.expressionType }
-            ?.takeIf { isMutableCollection(it) && !isCollectionUseAllowed(expression) && !isSuppressedAt(expression) }
+            ?.takeIf { isMutableCollection(it) && !isCollectionUseAllowed(expression) }
             ?: return null
         val isCoveredByResult = generateSequence<KtExpression>(expression, flow::enclosingResult).any { result ->
             inferredMutableType(result) != null ||
@@ -249,10 +247,12 @@ internal class MutableCollectionAnalysis(
         resolveCallType(expression) != null || isCoveredBySource(expression)
 
     // Every non-Nothing value that this expression can produce is already reported at its creation, declaration,
-    // or cast site.
+    // or cast site. Detekt hides findings inside a suppressed expression, so a value leaving one, e.g. a suppressed
+    // callback's result or cast, is reported where it's used. A name still resolves to its declaration: suppressing
+    // a declaration also accepts its later uses.
     @Suppress("CyclomaticComplexMethod")
     private fun isCoveredExpression(expression: KtExpression, visited: Set<KtExpression>): Boolean {
-        if (expression in visited) return false
+        if (expression in visited || isSuppressedAt(expression)) return false
         val next = visited + expression
         return when (expression) {
             is KtParenthesizedExpression,
@@ -343,7 +343,7 @@ internal class MutableCollectionAnalysis(
         val isDeclarationCovered = when (val psi = owner.psi) {
             is KtFunctionLiteral -> {
                 psi.receiverTypeReference?.let { typeOf(it) != null }
-                    ?: (origin == null && !isUseAllowed && !isSuppressedAt(psi))
+                    ?: (origin == null && !isUseAllowed)
             }
 
             is KtCallableDeclaration -> {
@@ -369,7 +369,7 @@ internal class MutableCollectionAnalysis(
         val origin = (variable as? KaValueParameterSymbol)?.let(flow::parameterOrigin)
         val declaration = variable.psi
         val isImplicitBindingCovered = origin == null && variable !is KaPropertySymbol &&
-            !isCollectionUseAllowed(reference) && (declaration !is KtElement || !isSuppressedAt(declaration))
+            !isCollectionUseAllowed(reference)
         val isDeclarationCovered = isMutableCollection(variable.returnType) &&
             hasReportableDeclaration(declaration, isImplicitBindingCovered)
         return isDeclarationCovered || origin?.let { isCoveredOrigin(it, visited) } == true
