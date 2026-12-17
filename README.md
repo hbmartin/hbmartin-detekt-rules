@@ -15,21 +15,27 @@ These are my opinions. There are many like them but these are mine. 😄
 
 The published 1.1.0 ruleset works with detekt 1.23.x. Use the [1.x instructions](https://github.com/hbmartin/hbmartin-detekt-rules/blob/1.1.0/README.md) for that release.
 
-### 2.0 preview
+### 2.0 beta
 
-`main` targets detekt `2.0.0-alpha.8` and its `dev.detekt` Gradle plugin (JDK 21 to build, Java 17 bytecode for consumers). Build the preview from this checkout with `./gradlew assemble`, copy `build/libs/hbmartin-detekt-rules-2.0.0-SNAPSHOT.jar` into the consumer project's `libs` directory, and apply the detekt 2 plugin with the jar on `detektPlugins`:
+`2.0.0-beta.1` targets detekt `2.0.0-alpha.8` and its `dev.detekt` Gradle plugin. The ruleset is built with JDK 21 and emits Java 17 bytecode.
+
+Add the plugin and ruleset dependency to your `build.gradle.kts`. If you declare dependency repositories in `settings.gradle.kts`, add `mavenCentral()` there.
 
 ```kotlin
 plugins {
     id("dev.detekt") version "2.0.0-alpha.8"
 }
 
+repositories {
+    mavenCentral()
+}
+
 dependencies {
-    detektPlugins(files("libs/hbmartin-detekt-rules-2.0.0-SNAPSHOT.jar"))
+    detektPlugins("me.haroldmartin:hbmartin-detekt-rules:2.0.0-beta.1")
 }
 ```
 
-The stable `2.0.0` ruleset is planned for the stable detekt 2 release. Use the [`1.1.0` tag](https://github.com/hbmartin/hbmartin-detekt-rules/tree/1.1.0) for the detekt 1.23.x line.
+The stable `2.0.0` ruleset is planned for the stable detekt 2 release.
 
 Add the [ruleset configuration](#configuration) to your detekt YAML and see [Upgrading from 1.x](#upgrading-from-1x) for migration steps. AvoidFirstOrLastOnList, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoDeferredResultInPublicApi, and NoUncheckedIndexing need type resolution.
 
@@ -192,12 +198,12 @@ A stylistic rule that require that either a when expression be on a single line 
 
 ## Upgrading from 1.x
 
-To try the preview, first migrate your build to detekt `2.0.0-alpha.8` and the `dev.detekt` Gradle plugin. See the [detekt migration guide](https://detekt.dev/changelog-2.0.0/).
+To try the beta, first migrate your build to detekt `2.0.0-alpha.8` and the `dev.detekt` Gradle plugin. See the [detekt migration guide](https://detekt.dev/changelog-2.0.0/).
 
-* Use the local snapshot dependency from the [preview instructions](#20-preview).
+* Use the Maven Central dependency from the [beta instructions](#20-beta).
 * Keep the existing rule IDs and option names under `HbmartinRuleSet`. detekt 2 requires YAML booleans such as `active: true` and `allowPrivateAndLocal: false`. Use YAML sequences for list options, for example `methods: ['first', 'last']`.
-* Regenerate baselines: detekt 2 writes finding IDs in a new format, so 1.x baselines no longer match.
-* AvoidMutableCollections no longer does flow analysis (see [its description](#avoidmutablecollections)). Expect new findings where a smart cast, a generic read, or iteration reaches a collection that was already reported, and fewer findings for lambdas exposed through local variables, containers, or object registrations under `allowPrivateAndLocal`.
+* Regenerate your baselines to pick up the new finding ID format in detekt 2.
+* Expect changes to `AvoidMutableCollections` findings involving smart casts, generic reads, or iteration. With `allowPrivateAndLocal`, callbacks exposed indirectly through local variables, containers, or registrations can produce fewer findings. See the [known flow-analysis gaps](docs/flow-analysis-restoration.md).
 
 ## Contributing
 

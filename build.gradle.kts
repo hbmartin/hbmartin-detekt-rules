@@ -12,7 +12,7 @@ plugins {
 }
 
 group = "me.haroldmartin.detektrules"
-version = "2.0.0-SNAPSHOT"
+version = "2.0.0-beta.1"
 
 dependencies {
     compileOnly(libs.detekt.api)
