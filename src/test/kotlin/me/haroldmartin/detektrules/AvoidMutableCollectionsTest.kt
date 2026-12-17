@@ -442,6 +442,130 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
+    fun `reports recursive getter sources regardless of declaration order`() {
+        val node = """
+            class Node(private val next: Node?) {
+                val items: List<Int>
+                    get() = if (next == null) mutableListOf(1)
+                        else (@Suppress("AvoidMutableCollections") (next.items as MutableList<Int>)).subList(0, 1)
+            }
+        """.trimIndent()
+        val use = """
+            fun use(node: Node) =
+                (@Suppress("AvoidMutableCollections") (node.items as MutableList<Int>)).subList(1, 1).size
+        """.trimIndent()
+
+        listOf("$node\n$use", "$use\n$node").forEach { code ->
+            val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+            findings.map { it.entity.ktElement.text } shouldBe listOf("mutableListOf(1)", "subList(0, 1)")
+        }
+    }
+
+    @Test
+    fun `reuses shared conditional alias sources within the file visit budget`() {
+        val depth = 28
+        val aliases = (1..depth).joinToString("\n") { level ->
+            val previous = "alias${level - 1}"
+            """val alias$level = @Suppress("AvoidMutableCollections") if (flag) $previous else $previous"""
+        }
+        val code = """
+            val alias0 = mutableListOf(1)
+            fun inspect(flag: Boolean) {
+                $aliases
+                println(alias$depth.subList(0, 1).size)
+            }
+        """.trimIndent()
+
+        val findings = assertTimeoutPreemptively(Duration.ofSeconds(30)) {
+            AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        }
+        findings.map { it.entity.ktElement.text } shouldBe listOf("mutableListOf(1)")
+    }
+
+    @Test
+    fun `follows final property aliases while reporting later uses of overridable values`() {
+        val code = """
+            val cache = mutableListOf(1)
+            open class Base {
+                open val items = @Suppress("AvoidMutableCollections") cache
+                val alias = @Suppress("AvoidMutableCollections") cache
+                    @Deprecated("Use items when dispatch is required") get
+            }
+            class Derived : Base() {
+                override val items = @Suppress("AvoidMutableCollections") mutableListOf(2)
+            }
+            fun inspect(receiver: Base) {
+                println(receiver.items.subList(0, 1).size)
+                println(receiver.alias.subList(1, 1).size)
+            }
+        """.trimIndent()
+
+        val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf("mutableListOf(1)", "subList(0, 1)")
+    }
+
+    @Test
+    fun `requires a reportable backing source before deduplicating property reads`() {
+        val code = """
+            private val holder = @Suppress("AvoidMutableCollections") object {
+                val custom: MutableList<Int> get() = field
+                val default: MutableList<Int>
+
+                init {
+                    custom = mutableListOf(1)
+                    default = mutableListOf(2)
+                }
+            }
+            val inferred = mutableListOf(3)
+                get() {
+                    println(field.subList(0, 0).size)
+                    return field
+                }
+            val typed: MutableList<Int> = mutableListOf(4)
+                get() {
+                    println(field.subList(0, 0).size)
+                    return field
+                }
+            val suppressedInitializer = @Suppress("AvoidMutableCollections") mutableListOf(5, 6)
+                get() = field
+            fun inspect() {
+                println(holder.custom.subList(0, 1).size)
+                println(holder.default.subList(1, 1).size)
+                println(suppressedInitializer.subList(0, 2).size)
+            }
+        """.trimIndent()
+
+        val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe
+            listOf("mutableListOf(3)", "MutableList<Int>", "subList(0, 1)", "subList(1, 1)", "subList(0, 2)")
+    }
+
+    @Test
+    fun `requires every actual block getter return to be covered`() {
+        val code = """
+            val cache = mutableListOf(1)
+            private val covered: MutableList<Int>
+                get() { return cache }
+            private val mixed: MutableList<Int>
+                get() {
+                    if (cache.isEmpty()) return cache
+                    return mutableListOf(2)
+                }
+            private val trailingExpression: MutableList<Int>
+                get() {
+                    return mutableListOf(3)
+                    cache
+                }
+            val coveredSize = covered.subList(0, 0).size
+            val mixedSize = mixed.subList(0, 1).size
+            val trailingExpressionSize = trailingExpression.subList(1, 1).size
+        """.trimIndent()
+
+        val findings = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true)).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf("mutableListOf(1)", "subList(0, 1)", "subList(1, 1)")
+    }
+
+    @Test
     fun `reports outer calls when their suppressed callbacks create the collection`() {
         val code = """
             fun examine() {
