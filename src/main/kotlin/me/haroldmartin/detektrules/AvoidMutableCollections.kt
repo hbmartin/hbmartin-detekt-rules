@@ -31,7 +31,8 @@ import org.jetbrains.kotlin.psi.KtTypeReference
  * delegate using Kotlin's standard `Lazy.getValue` is reported at the delegate expression. Later uses of a
  * variable whose declaration was reported or suppressed, e.g. `source.apply { clear() }`, are covered by the
  * declaration. Suppressing only an initializer, getter body, callback, or cast can move the finding to an
- * unsuppressed use if the collection has no other covered source.
+ * unsuppressed use if the collection has no other covered source. A `var`'s initializer doesn't count as a covered
+ * source, since an assignment can replace it.
  * Expressions inside the standard library collection builders (`buildList`, `buildSet`, and `buildMap`) and
  * kotlinx.collections.immutable's `mutate` are not reported, since their whole purpose is localized mutation
  * that produces a read-only collection. Set `allowPrivateAndLocal` to allow mutable collections in private

@@ -390,17 +390,26 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             val getterOnly get() = @Suppress("AvoidMutableCollections") mutableListOf(1)
             @Suppress("AvoidMutableCollections")
             val declaration = mutableListOf(1)
+            val hiddenAlias = @Suppress("AvoidMutableCollections") initializerOnly
+            val cache = mutableListOf(1)
+            var reassignable = @Suppress("AvoidMutableCollections") cache
             fun examine() {
                 println(initializerOnly.subList(0, 1).size)
                 println(getterOnly.subList(0, 1).size)
                 println(declaration.subList(0, 1).size)
+                println(hiddenAlias.subList(0, 1).size)
+                println(reassignable.subList(0, 1).size)
             }
         """.trimIndent()
 
+        // An alias follows its source, which here is itself suppressed. A var's initializer isn't its only value.
         val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
         findings.map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe listOf(
-            6 to "subList(0, 1)",
-            7 to "subList(0, 1)",
+            6 to "mutableListOf(1)",
+            9 to "subList(0, 1)",
+            10 to "subList(0, 1)",
+            12 to "subList(0, 1)",
+            13 to "subList(0, 1)",
         )
     }
 
@@ -408,7 +417,15 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     fun `keeps a visible source through suppressed forwarding expressions and callbacks`() {
         val code = """
             val cache = mutableListOf(1)
+            val alias = @Suppress("AvoidMutableCollections") cache
+            val getterAlias get() = @Suppress("AvoidMutableCollections") cache
             fun examine() {
+                println(alias.subList(0, 1).size)
+                println(getterAlias.subList(0, 1).size)
+                println(0.let(@Suppress("AvoidMutableCollections") {
+                    val local = cache
+                    local
+                }).size)
                 println((@Suppress("AvoidMutableCollections") cache).subList(0, 1).size)
                 println((@Suppress("AvoidMutableCollections") cache.also { }).subList(0, 1).size)
                 println(cache.let { @Suppress("AvoidMutableCollections") it }.size)
