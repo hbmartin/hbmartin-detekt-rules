@@ -9,15 +9,17 @@ import java.util.IdentityHashMap
  * Results that encounter no cycle cutoffs are settled for the rest of the visit. Cycle-dependent results record
  * the active keys that supplied cutoffs and the cyclic inactive keys entered normally, and are reused whenever
  * the current active stack has the same active/inactive state for those keys — even if unrelated frames have
- * entered or left the stack.
+ * entered or left the stack. A chain that adds a distinct cycle at each level can retain a quadratic number
+ * of dependency entries.
  *
  * Callers must pass deterministic, key-consistent `evaluate` lambdas on a single thread. Queries created with
  * `cacheCompleted = false` still participate in cycle detection and propagate dependencies to enclosing queries
  * without caching their own completed results.
  */
 internal class CoverageQueries {
+    // Matching can iterate this set. LinkedHashSet keeps iteration proportional to the live stack depth.
     @Suppress("AvoidMutableCollections")
-    private val active = HashSet<Entry<*>>()
+    private val active = LinkedHashSet<Entry<*>>()
 
     @Suppress("AvoidVarsExceptWithDelegate")
     private var current: Dependencies? = null
