@@ -483,6 +483,96 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
+    fun `reuses receiver chain coverage above a cyclic getter within the file visit budget`() {
+        val chain = ".also {}".repeat(28)
+        val code = """
+            val flag = true
+            val items: List<Int> get() = if (flag) mutableListOf(1) else fallback
+            val fallback: List<Int> get() = items
+            fun inspect() {
+                println((@Suppress("AvoidMutableCollections") (items as MutableList<Int>))$chain.size)
+            }
+        """.trimIndent()
+
+        val findings = assertTimeoutPreemptively(Duration.ofSeconds(30)) {
+            AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        }
+        findings.map { it.entity.ktElement.text } shouldBe listOf("mutableListOf(1)", "also {}")
+    }
+
+    @Test
+    fun `reuses conditional alias sources above a recursive getter within the file visit budget`() {
+        val depth = 28
+        val aliases = (1..depth).joinToString("\n") { level ->
+            val previous = "alias${level - 1}"
+            """val alias$level = @Suppress("AvoidMutableCollections") if (flag) $previous else $previous"""
+        }
+        val code = """
+            class Node(private val next: Node?) {
+                val items: List<Int>
+                    get() = if (next == null) mutableListOf(1)
+                        else (@Suppress("AvoidMutableCollections") (next.items as MutableList<Int>)).subList(0, 1)
+            }
+            fun inspect(flag: Boolean, node: Node) {
+                val alias0 = @Suppress("AvoidMutableCollections") (node.items as MutableList<Int>)
+                $aliases
+                println(alias$depth.subList(1, 1).size)
+            }
+        """.trimIndent()
+
+        val findings = assertTimeoutPreemptively(Duration.ofSeconds(30)) {
+            AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        }
+        findings.map { it.entity.ktElement.text } shouldBe listOf("mutableListOf(1)", "subList(0, 1)")
+    }
+
+    @Test
+    fun `reuses receiver chain coverage inside a recursive getter within the file visit budget`() {
+        val chain = ".also {}".repeat(28)
+        val code = """
+            class Node(private val next: Node?) {
+                val items: List<Int>
+                    get() = if (next == null) mutableListOf(1)
+                        else (@Suppress("AvoidMutableCollections") (next.items as MutableList<Int>))$chain
+            }
+            fun use(node: Node) =
+                (@Suppress("AvoidMutableCollections") (node.items as MutableList<Int>)).subList(1, 1).size
+        """.trimIndent()
+
+        val findings = assertTimeoutPreemptively(Duration.ofSeconds(30)) {
+            AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        }
+        findings.map { it.entity.ktElement.text } shouldBe listOf("mutableListOf(1)")
+    }
+
+    @Test
+    fun `reuses conditional alias sources inside a recursive getter within the file visit budget`() {
+        val depth = 28
+        val aliases = (1..depth).joinToString("\n") { level ->
+            val previous = "alias${level - 1}"
+            "val alias$level: List<Int> = if (flag) $previous else $previous"
+        }
+        val code = """
+            class Node(private val next: Node?, private val flag: Boolean) {
+                val items: List<Int>
+                    get() {
+                        val alias0: List<Int> = if (next == null) mutableListOf(1)
+                            else (@Suppress("AvoidMutableCollections") (next.items as MutableList<Int>)).subList(0, 1)
+                        $aliases
+                        return alias$depth
+                    }
+            }
+            fun use(node: Node) =
+                (@Suppress("AvoidMutableCollections") (node.items as MutableList<Int>)).subList(1, 1).size
+        """.trimIndent()
+
+        val findings = assertTimeoutPreemptively(Duration.ofSeconds(30)) {
+            AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        }
+        findings.map { it.entity.ktElement.text } shouldBe listOf("mutableListOf(1)", "subList(0, 1)")
+    }
+
+    @Test
     fun `follows final property aliases while reporting later uses of overridable values`() {
         val code = """
             val cache = mutableListOf(1)
