@@ -1,6 +1,7 @@
 package me.haroldmartin.detektrules
 
 import dev.detekt.test.utils.compileContentForTest
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.junit.jupiter.api.Test
@@ -70,5 +71,327 @@ internal class CoverageQueriesTest {
 
         covered(depth) shouldBe true
         evaluations.toList() shouldBe List(depth + 1) { 1 }
+    }
+
+    @Test
+    fun `propagates active dependencies from cache hits to enclosing frames`() {
+        val keys = compileContentForTest(
+            """
+            val root = false
+            val branch1 = false
+            val branch2 = false
+            val outer = false
+            val mid = false
+            """.trimIndent(),
+        ).declarations
+        val root = keys[0]
+        val branch1 = keys[1]
+        val branch2 = keys[2]
+        val outer = keys[3]
+        val mid = keys[4]
+
+        fun run(warmRoot: Boolean): Pair<Boolean, Int> {
+            val coverage = CoverageQueries()
+            val query = coverage.query<KtDeclaration, Boolean>(onCycle = false)
+            var midEvaluations = 0
+
+            fun resolve(key: KtDeclaration): Boolean = query.resolve(key) {
+                when (this) {
+                    root -> {
+                        val first = resolve(branch1)
+                        (first && resolve(branch2)) || !first
+                    }
+
+                    branch1 -> {
+                        resolve(mid)
+                    }
+
+                    branch2 -> {
+                        resolve(outer)
+                    }
+
+                    outer -> {
+                        resolve(mid)
+                    }
+
+                    mid -> {
+                        midEvaluations += 1
+                        !resolve(root)
+                    }
+
+                    else -> {
+                        error("Unexpected query key")
+                    }
+                }
+            }
+
+            if (warmRoot) {
+                resolve(root) shouldBe true
+                // branch2 -> outer -> mid hits mid's cached entry while root is active.
+                midEvaluations shouldBe 1
+            }
+            return resolve(outer) to midEvaluations
+        }
+
+        val (coldAnswer, _) = run(warmRoot = false)
+        val (warmAnswer, warmMidEvals) = run(warmRoot = true)
+        coldAnswer shouldBe false
+        warmAnswer shouldBe false
+        warmMidEvals shouldBe 2
+    }
+
+    @Test
+    fun `avoids single-slot cache thrashing across a shared cyclic hub and promotes LRU entries`() {
+        val depth = 20
+        val keys = compileContentForTest(
+            buildString {
+                appendLine("val hub = false")
+                appendLine("val ctxA = false")
+                appendLine("val ctxB = false")
+                appendLine("val shared = false")
+                for (level in 0..depth) {
+                    appendLine("val a$level = false")
+                }
+            },
+        ).declarations
+        val hub = keys[0]
+        val ctxA = keys[1]
+        val ctxB = keys[2]
+        val shared = keys[3]
+        val chain = keys.drop(4)
+
+        val coverage = CoverageQueries()
+        val query = coverage.query<KtDeclaration, Boolean>(onCycle = false)
+        val chainEvals = IntArray(depth + 1)
+
+        fun resolveChain(key: KtDeclaration): Boolean = query.resolve(key) {
+            when (this) {
+                hub -> {
+                    (0 until depth).all { idx -> resolveChain(chain[idx]) }
+                }
+
+                else -> {
+                    val level = chain.indexOf(this)
+                    chainEvals[level] += 1
+                    require(chainEvals[level] <= 2) { "Thrashed at level $level" }
+                    if (level == 0) {
+                        resolveChain(hub) || true
+                    } else {
+                        val first = resolveChain(chain[level - 1])
+                        val viaHub = resolveChain(hub) || true
+                        val second = resolveChain(chain[level - 1])
+                        first && viaHub && second
+                    }
+                }
+            }
+        }
+
+        resolveChain(chain[depth]) shouldBe true
+        chainEvals.max() shouldBe 2
+
+        // Exercise multi-context LRU lookup and promotion when matching a non-first contextual entry.
+        val lruCoverage = CoverageQueries()
+        val lruQuery = lruCoverage.query<KtDeclaration, Int>(onCycle = 1)
+        var sharedEvals = 0
+        fun resolveShared(key: KtDeclaration): Int = lruQuery.resolve(key) {
+            when (this) {
+                ctxA -> resolveShared(shared) + resolveShared(ctxB) + resolveShared(shared)
+                ctxB -> resolveShared(shared)
+                shared -> {
+                    sharedEvals += 1
+                    resolveShared(ctxA) + resolveShared(ctxB)
+                }
+                else -> error("Unexpected key")
+            }
+        }
+
+        // ctxA -> shared (cached for {ctxA}), then ctxB -> shared (cached for {ctxA, ctxB}, now front),
+        // then ctxA -> shared hits the non-first contextual entry {ctxA} and promotes it.
+        resolveShared(ctxA) shouldBe 6
+        sharedEvals shouldBe 2
+    }
+
+    @Test
+    fun `handles nested cycles with multiple cutoffs, repeated cutoffs, and deep stacks`() {
+        val keys = compileContentForTest(
+            """
+            val outer = false
+            val inner = false
+            val leaf = false
+            val pad1 = false
+            val pad2 = false
+            val pad3 = false
+            """.trimIndent(),
+        ).declarations
+        val outer = keys[0]
+        val inner = keys[1]
+        val leaf = keys[2]
+        val pad1 = keys[3]
+        val pad2 = keys[4]
+        val pad3 = keys[5]
+
+        val coverage = CoverageQueries()
+        val query = coverage.query<KtDeclaration, Boolean>(onCycle = false)
+        var innerEvals = 0
+
+        fun resolve(key: KtDeclaration): Boolean = query.resolve(key) {
+            when (this) {
+                // Evaluate inner directly, then under a deeper padded stack (active.size > reqInactive.size).
+                outer -> {
+                    val direct = resolve(inner)
+                    (direct && resolve(pad1)) || !direct
+                }
+                pad1 -> resolve(pad2)
+                pad2 -> resolve(pad3)
+                pad3 -> resolve(inner)
+                // Hit outer cutoff twice (deduplicating cutoff) and hit inner cutoff via leaf (size > 1 removal).
+                inner -> {
+                    innerEvals += 1
+                    !resolve(outer) && !resolve(outer) && resolve(leaf)
+                }
+                leaf -> !resolve(inner) && !resolve(outer)
+                else -> error("Unexpected key")
+            }
+        }
+
+        resolve(outer) shouldBe true
+        innerEvals shouldBe 1
+        // Top-level hit on outer's baseCompleted (enclosing == null) and invalidation when outer exits for inner.
+        resolve(outer) shouldBe true
+        innerEvals shouldBe 1
+        resolve(inner) shouldBe false
+        innerEvals shouldBe 2
+    }
+
+    @Test
+    fun `re-evaluates non-caching queries while cutting cycles and propagating dependencies`() {
+        val (outer, helper, cyclic) = compileContentForTest(
+            """
+            val outer = false
+            val helper = false
+            val cyclic = false
+            """.trimIndent(),
+        ).declarations
+        val coverage = CoverageQueries()
+        val caching = coverage.query<KtDeclaration, Boolean>(onCycle = false, cacheCompleted = true)
+        val nonCaching = coverage.query<KtDeclaration, Boolean>(onCycle = false, cacheCompleted = false)
+        var helperEvals = 0
+
+        fun resolveCaching(key: KtDeclaration): Boolean = caching.resolve(key) {
+            when (this) {
+                outer -> nonCaching.resolve(helper) {
+                    helperEvals += 1
+                    !resolveCaching(cyclic)
+                }
+
+                cyclic -> {
+                    resolveCaching(outer)
+                }
+
+                else -> {
+                    error("Unexpected key")
+                }
+            }
+        }
+
+        // Repeated calls to a non-caching query re-evaluate even when acyclic.
+        var directEvals = 0
+        fun directNonCaching(): Boolean = nonCaching.resolve(helper) {
+            directEvals += 1
+            true
+        }
+        directNonCaching() shouldBe true
+        directNonCaching() shouldBe true
+        directEvals shouldBe 2
+
+        // Warm outer first (active = {}): outer -> helper -> !cyclic -> outer (cutoff=false) => cyclic=false => outer=true.
+        resolveCaching(outer) shouldBe true
+        helperEvals shouldBe 1
+
+        // Now resolve cyclic (active = {cyclic}): outer must miss cache because cyclic is in its requiredInactive.
+        resolveCaching(cyclic) shouldBe true
+        helperEvals shouldBe 2
+    }
+
+    @Test
+    fun `isolates distinct queries sharing the same PSI key and caches null values`() {
+        val key = compileContentForTest("val shared = 0").declarations.single()
+        val coverage = CoverageQueries()
+        val nullableQuery = coverage.query<KtDeclaration, String?>(onCycle = "cycle")
+        val boolQuery = coverage.query<KtDeclaration, Boolean>(onCycle = false)
+        var nullableEvals = 0
+        var boolEvals = 0
+
+        val first = nullableQuery.resolve(key) {
+            nullableEvals += 1
+            // Same PSI element active in nullableQuery must not trigger a cycle in boolQuery.
+            val nested = boolQuery.resolve(key) {
+                boolEvals += 1
+                true
+            }
+            nested shouldBe true
+            null
+        }
+        val second = nullableQuery.resolve(key) {
+            nullableEvals += 1
+            "unexpected"
+        }
+
+        first shouldBe null
+        second shouldBe null
+        nullableEvals shouldBe 1
+        boolEvals shouldBe 1
+    }
+
+    @Test
+    fun `restores stack state without caching when evaluation throws`() {
+        val (outer, inner) = compileContentForTest(
+            """
+            val outer = false
+            val inner = false
+            """.trimIndent(),
+        ).declarations
+        val coverage = CoverageQueries()
+        val query = coverage.query<KtDeclaration, Boolean>(onCycle = false)
+        var shouldFail = true
+        var innerEvals = 0
+
+        fun resolve(key: KtDeclaration): Boolean = query.resolve(key) {
+            when (this) {
+                outer -> resolve(inner)
+                inner -> {
+                    innerEvals += 1
+                    check(!shouldFail) { "boom" }
+                    true
+                }
+                else -> error("Unexpected key")
+            }
+        }
+
+        shouldThrow<IllegalStateException> { resolve(outer) }
+        shouldFail = false
+        resolve(outer) shouldBe true
+        resolve(outer) shouldBe true
+        innerEvals shouldBe 2
+    }
+
+    @Test
+    fun `settles acyclic diamond DAGs in linear time`() {
+        val depth = 200
+        val keys = compileContentForTest(
+            (0..depth).joinToString("\n") { "val node$it = false" },
+        ).declarations
+        val coverage = CoverageQueries()
+        val query = coverage.query<KtDeclaration, Boolean>(onCycle = false)
+        val evals = IntArray(depth + 1)
+
+        fun resolve(level: Int): Boolean = query.resolve(keys[level]) {
+            evals[level] += 1
+            level == 0 || (resolve(level - 1) && resolve(level - 1))
+        }
+
+        resolve(depth) shouldBe true
+        resolve(depth) shouldBe true
+        evals.toList() shouldBe List(depth + 1) { 1 }
     }
 }

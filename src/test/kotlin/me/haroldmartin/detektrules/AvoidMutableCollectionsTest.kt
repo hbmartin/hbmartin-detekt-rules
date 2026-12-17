@@ -544,6 +544,56 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
+    fun `reuses shared getter sources across a cyclic hub within the file visit budget`() {
+        val depth = 20
+        val hubBranches = (0 until depth).joinToString("\n") { level ->
+            "                pick == $level -> next.items$level"
+        }
+        val header = """
+            fun use(node: Node) =
+                (@Suppress("AvoidMutableCollections") (node.items$depth as MutableList<Int>)).subList(1, 1).size
+
+            class Node(private val next: Node?, private val pick: Int) {
+                val hub: List<Int>
+                    get() = when {
+                        next == null -> mutableListOf(0)
+            $hubBranches
+                        else -> next.items$depth
+                    }
+
+                val items0: List<Int>
+                    get() = if (next == null) mutableListOf(0)
+                        else (@Suppress("AvoidMutableCollections") (next.hub as MutableList<Int>)).subList(0, 1)
+        """.trimIndent()
+        val getters = (1..depth).joinToString("\n\n") { level ->
+            val previous = level - 1
+            """
+                val items$level: List<Int>
+                    get() = when {
+                        next == null -> mutableListOf($level)
+                        pick == 0 -> next.items$previous
+                        pick == 1 -> (@Suppress("AvoidMutableCollections") (next.hub as MutableList<Int>)).subList(0, 1)
+                        else -> next.items$previous
+                    }
+            """.trimIndent().prependIndent("    ")
+        }
+        val code = "$header\n\n$getters\n}"
+        val sourceCall = Regex("""mutableListOf\(\d+\)|subList\(0, 1\)""")
+        val expected = code.lineSequence().mapIndexedNotNull { index, line ->
+            sourceCall.find(line)?.let { Triple(index + 1, it.range.first + 1, it.value) }
+        }.toList()
+        expected shouldHaveSize (1 + 2 * (depth + 1))
+
+        val findings = assertTimeoutPreemptively(Duration.ofSeconds(30)) {
+            AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        }
+        findings.map {
+            val location = it.entity.location.source
+            Triple(location.line, location.column, it.entity.ktElement.text)
+        } shouldBe expected
+    }
+
+    @Test
     fun `reuses conditional alias sources above a recursive getter within the file visit budget`() {
         val depth = 28
         val aliases = (1..depth).joinToString("\n") { level ->
