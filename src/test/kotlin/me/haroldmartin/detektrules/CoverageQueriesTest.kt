@@ -141,24 +141,18 @@ internal class CoverageQueriesTest {
     }
 
     @Test
-    fun `avoids single-slot cache thrashing across a shared cyclic hub and promotes LRU entries`() {
+    fun `avoids single-slot cache thrashing across a shared cyclic hub`() {
         val depth = 20
         val keys = compileContentForTest(
             buildString {
                 appendLine("val hub = false")
-                appendLine("val ctxA = false")
-                appendLine("val ctxB = false")
-                appendLine("val shared = false")
                 for (level in 0..depth) {
                     appendLine("val a$level = false")
                 }
             },
         ).declarations
-        val hub = keys[0]
-        val ctxA = keys[1]
-        val ctxB = keys[2]
-        val shared = keys[3]
-        val chain = keys.drop(4)
+        val hub = keys.first()
+        val chain = keys.drop(1)
 
         val coverage = CoverageQueries()
         val query = coverage.query<KtDeclaration, Boolean>(onCycle = false)
@@ -188,27 +182,33 @@ internal class CoverageQueriesTest {
 
         resolveChain(chain[depth]) shouldBe true
         chainEvals.max() shouldBe 2
+    }
 
-        // Exercise multi-context LRU lookup and promotion when matching a non-first contextual entry.
-        val lruCoverage = CoverageQueries()
-        val lruQuery = lruCoverage.query<KtDeclaration, Int>(onCycle = 1)
-        var sharedEvals = 0
-        fun resolveShared(key: KtDeclaration): Int = lruQuery.resolve(key) {
-            when (this) {
-                ctxA -> resolveShared(shared) + resolveShared(ctxB) + resolveShared(shared)
-                ctxB -> resolveShared(shared)
-                shared -> {
-                    sharedEvals += 1
-                    resolveShared(ctxA) + resolveShared(ctxB)
-                }
-                else -> error("Unexpected key")
+    @Test
+    fun `promotes a reused context and evicts the least recently used context`() {
+        val keys = compileContentForTest(
+            (0..5).joinToString("\n") { "val key$it = $it" },
+        ).declarations
+        val sharedKey = keys.first()
+        val contexts = keys.drop(1)
+        val coverage = CoverageQueries()
+        val cached = coverage.query<KtDeclaration, Int>(onCycle = -1)
+        val uncached = coverage.query<KtDeclaration, Int>(onCycle = 0, cacheCompleted = false)
+        var sharedEvaluations = 0
+
+        fun resolveContext(index: Int): Int = uncached.resolve(contexts[index]) {
+            2 + cached.resolve(sharedKey) {
+                sharedEvaluations += 1
+                // Only the active context returns 0. Other contexts return 2 + the shared cutoff of -1.
+                contexts.indices.first { resolveContext(it) == 0 }
             }
         }
 
-        // ctxA -> shared (cached for {ctxA}), then ctxB -> shared (cached for {ctxA, ctxB}, now front),
-        // then ctxA -> shared hits the non-first contextual entry {ctxA} and promotes it.
-        resolveShared(ctxA) shouldBe 6
-        sharedEvals shouldBe 2
+        val evaluationsAfterEachRead = listOf(0, 1, 2, 3, 0, 4, 0, 1).map { index ->
+            resolveContext(index) shouldBe index + 2
+            sharedEvaluations
+        }
+        evaluationsAfterEachRead shouldBe listOf(1, 2, 3, 4, 4, 5, 5, 6)
     }
 
     @Test
@@ -376,7 +376,7 @@ internal class CoverageQueriesTest {
     }
 
     @Test
-    fun `settles acyclic diamond DAGs in linear time`() {
+    fun `settles acyclic diamond DAGs without retaining dependency sets`() {
         val depth = 200
         val keys = compileContentForTest(
             (0..depth).joinToString("\n") { "val node$it = false" },
@@ -393,5 +393,17 @@ internal class CoverageQueriesTest {
         resolve(depth) shouldBe true
         resolve(depth) shouldBe true
         evals.toList() shouldBe List(depth + 1) { 1 }
+
+        val entries = query.readField("entries") as Map<*, *>
+        entries.size shouldBe depth + 1
+        entries.values.forEach { value ->
+            val entry = requireNotNull(value)
+            requireNotNull(entry.readField("settled")).readField("value") shouldBe true
+            entry.readField("baseCompleted") shouldBe null
+            entry.readField("contextual") shouldBe emptyList<Any>()
+        }
     }
+
+    private fun Any.readField(name: String): Any? =
+        javaClass.getDeclaredField(name).apply { isAccessible = true }.get(this)
 }
