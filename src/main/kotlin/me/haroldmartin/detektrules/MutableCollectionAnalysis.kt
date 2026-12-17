@@ -812,41 +812,6 @@ internal class MutableCollectionAnalysis(
         val arguments: Map<KaTypeParameterSymbol, KaTypeProjection>,
         val visited: Set<ExposureState>,
     )
-
-    // Queries share cycle cutoffs even though their active keys and settled results are independent.
-    private class CoverageQueries {
-        @Suppress("AvoidVarsExceptWithDelegate")
-        private var cutoffs = 0
-
-        fun <K : PsiElement, V> query(onCycle: V, cacheCompleted: Boolean = true): Query<K, V> =
-            Query(onCycle, cacheCompleted)
-
-        inner class Query<K : PsiElement, V>(private val onCycle: V, cacheCompleted: Boolean) {
-            @Suppress("AvoidMutableCollections")
-            private val active = IdentityHashMap<K, Unit>()
-
-            @Suppress("AvoidMutableCollections")
-            private val settled = if (cacheCompleted) IdentityHashMap<K, V>() else null
-
-            fun resolve(key: K, evaluate: K.() -> V): V {
-                if (settled != null && settled.containsKey(key)) return settled.getValue(key)
-                return if (active.put(key, Unit) != null) {
-                    cutoffs++
-                    onCycle
-                } else {
-                    val startingCutoffs = cutoffs
-                    try {
-                        val result = key.evaluate()
-                        // Any active caller can observe a provisional result and must retry on its next query.
-                        if (cutoffs == startingCutoffs) settled?.put(key, result)
-                        result
-                    } finally {
-                        active.remove(key)
-                    }
-                }
-            }
-        }
-    }
 }
 
 private fun isInPrivateOrLocalScope(element: PsiElement): Boolean {
