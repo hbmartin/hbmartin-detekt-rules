@@ -339,6 +339,52 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
+    fun `does not report later uses of a suppressed declaration`() {
+        val code = """
+        @Suppress("AvoidMutableCollections")
+        val cache = mutableListOf<Int>()
+        val control = mutableListOf<Int>()
+        val typed: @Suppress("AvoidMutableCollections") MutableList<Int> = mutableListOf()
+        fun reset() {
+            cache.apply { clear() }
+            cache.also { it.clear() }
+            println(cache.let { it }.size)
+            println(cache.subList(0, 0).size)
+            control.apply { clear() }
+            control.also { it.clear() }
+            println(control.let { it }.size)
+            println(control.subList(0, 0).size)
+            typed.apply { clear() }
+        }
+        fun bind(@Suppress("AvoidMutableCollections") items: MutableList<Int>, controlItems: MutableList<Int>) {
+            items.also { it.clear() }
+            controlItems.also { it.clear() }
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf("mutableListOf<Int>()", "MutableList<Int>")
+    }
+
+    // Kotlin can't parse an annotation on a lambda parameter, so the parameter-only case uses an anonymous function.
+    @Test
+    fun `reports a call returning from a suppressed callback but not from a suppressed parameter`() {
+        val code = """
+        class Box<T>(val value: T)
+        fun use() {
+            val boxes = buildList { add(Box(mutableListOf(2))) }
+            println(boxes.single().value.let(fun(@Suppress("AvoidMutableCollections") item: MutableList<Int>) = item).size)
+            println(boxes.single().value.let(@Suppress("AvoidMutableCollections") { whole: MutableList<Int> -> whole }).size)
+            println(boxes.single().value.let { control: MutableList<Int> -> control }.size)
+        }
+        """
+        val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "let(@Suppress(\"AvoidMutableCollections\") { whole: MutableList<Int> -> whole })",
+            "MutableList<Int>",
+        )
+    }
+
+    @Test
     fun `does not report reading mutable elements of a declared collection`() {
         val code = """
         val lists: List<MutableList<Int>> = listOf()

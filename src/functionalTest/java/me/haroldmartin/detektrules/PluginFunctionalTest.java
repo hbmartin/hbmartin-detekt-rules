@@ -120,6 +120,38 @@ class PluginFunctionalTest {
     }
 
     @Test
+    void detektMainMatchesAvoidMutableCollectionsSuppressionsToACustomInstanceId() throws IOException {
+        preparePlugin();
+        write("callback-fixture.yml", """
+            HbmartinRuleSet:
+              AvoidMutableCollections:
+                active: false
+              AvoidMutableCollections/strict:
+                active: true
+            """);
+        String fixture = """
+            class Box<T>(val value: T)
+            val boxes = buildList { add(Box(mutableListOf(2))) }
+            val viaStrict = boxes.single().value.let(
+                @Suppress("AvoidMutableCollections/strict") { strictItem: MutableList<Int> -> strictItem }
+            ).size
+            val control = boxes.single().value.let { controlItem: MutableList<Int> -> controlItem }.size
+            @Suppress("AvoidMutableCollections")
+            val plainSuppressed: MutableList<Int> = mutableListOf(3)
+            """;
+        write("src/main/kotlin/Fixture.kt", fixture);
+        String report = runDetekt();
+        String strict = "AvoidMutableCollections/strict";
+        assertTrue(reportsAfter(report, fixture, "val viaStrict = boxes.single().value.", strict), report);
+        assertFalse(reportsParameter(report, fixture, "strictItem", strict), report);
+        assertFalse(reportsAfter(report, fixture, "val control = boxes.single().value.", strict), report);
+        assertTrue(reportsParameter(report, fixture, "controlItem", strict), report);
+        // Detekt matches the instance ID, so the plain rule name doesn't suppress this instance.
+        assertTrue(reportsAfter(report, fixture, "val plainSuppressed: ", strict), report);
+        assertFalse(report.contains("source=\"detekt.AvoidMutableCollections\""), report);
+    }
+
+    @Test
     @Disabled("Needs flow analysis, which AvoidMutableCollections 2.0 doesn't have yet")
     void detektMainTracksCallbacksThroughJvmHashSets() throws IOException {
         preparePlugin();
@@ -154,10 +186,18 @@ class PluginFunctionalTest {
     }
 
     private boolean reportsParameter(String report, String fixture, String parameter) {
-        return reportsAfter(report, fixture, "{ " + parameter + ": ");
+        return reportsParameter(report, fixture, parameter, "AvoidMutableCollections");
+    }
+
+    private boolean reportsParameter(String report, String fixture, String parameter, String ruleId) {
+        return reportsAfter(report, fixture, "{ " + parameter + ": ", ruleId);
     }
 
     private boolean reportsAfter(String report, String fixture, String prefix) {
+        return reportsAfter(report, fixture, prefix, "AvoidMutableCollections");
+    }
+
+    private boolean reportsAfter(String report, String fixture, String prefix, String ruleId) {
         List<String> lines = fixture.lines().toList();
         int[] matchingLines = IntStream.range(0, lines.size())
             .filter(index -> lines.get(index).contains(prefix))
@@ -167,7 +207,7 @@ class PluginFunctionalTest {
         int column = lines.get(index).indexOf(prefix) + prefix.length() + 1;
         // A finding on a multiline expression can put its location and rule ID on different lines in the XML.
         String location = "<error line=\"" + (index + 1) + "\" column=\"" + column + "\"";
-        String rule = "source=\"detekt.AvoidMutableCollections\"";
+        String rule = "source=\"detekt." + ruleId + "\"";
         return Pattern.compile(Pattern.quote(location) + "[^>]*" + Pattern.quote(rule)).matcher(report).find();
     }
 
