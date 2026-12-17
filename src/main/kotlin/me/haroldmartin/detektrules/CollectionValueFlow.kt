@@ -13,11 +13,15 @@ import org.jetbrains.kotlin.analysis.api.resolution.KaSmartCastedReceiverValue
 import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
 import org.jetbrains.kotlin.analysis.api.resolution.successfulVariableAccessCall
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaBackingFieldSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaReceiverParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
 import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
 import org.jetbrains.kotlin.lexer.KtTokens
@@ -41,12 +45,14 @@ import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtPostfixExpression
 import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.KtPropertyAccessor
 import org.jetbrains.kotlin.psi.KtPropertyDelegate
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtTryExpression
+import org.jetbrains.kotlin.psi.KtTypeReference
 import org.jetbrains.kotlin.psi.KtValueArgument
 import org.jetbrains.kotlin.psi.KtValueArgumentList
 import org.jetbrains.kotlin.psi.KtWhenEntry
@@ -169,6 +175,35 @@ internal class CollectionValueFlow(val session: KaSession) {
 
     // The declaration a `return` leaves: a function, accessor, or labeled lambda.
     fun returnTarget(expression: KtReturnExpression): PsiElement? = with(session) { expression.resolveSymbol()?.psi }
+
+    fun valueExpression(property: KtProperty): KtExpression? =
+        property.initializer ?: session.standardLazyDelegate(property) ?: property.getter?.bodyExpression
+
+    // Assignments and overrides can replace the value read from a property.
+    fun propertyForSourceTracing(variable: KaVariableSymbol): KtProperty? {
+        val isOverridable = variable is KaPropertySymbol && variable.modality != KaSymbolModality.FINAL
+        return (variable.psi as? KtProperty)?.takeUnless { it.isVar || isOverridable }
+    }
+
+    fun propertyReadSources(property: KtProperty): List<KtExpression> {
+        val getter = property.getter?.takeIf { it.hasBody() }
+        return if (getter != null) {
+            resultExpressions(getter)
+        } else {
+            listOfNotNull(valueExpression(property))
+        }
+    }
+
+    fun backingFieldTypeReference(property: KtProperty): KtTypeReference? = property.fieldDeclaration?.typeReference
+        ?: property.typeReference
+        ?: property.getter?.takeIf(::returnsField)?.typeReference
+
+    private fun returnsField(getter: KtPropertyAccessor): Boolean = resultExpressions(getter).asSequence()
+        .flatMap(::valueSources)
+        .filterIsInstance<KtNameReferenceExpression>()
+        .any { reference ->
+            with(session) { reference.resolveToCall()?.successfulVariableAccessCall()?.symbol } is KaBackingFieldSymbol
+        }
 
     // The value of this call, or of the property it delegates, is the result of the lambda passed as this argument.
     fun yieldsResultOf(call: KtCallExpression, argument: ValueArgument): Boolean =

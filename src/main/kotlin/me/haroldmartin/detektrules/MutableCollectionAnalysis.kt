@@ -16,6 +16,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaTypeAliasSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaTypeParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaCapturedType
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
@@ -66,7 +67,6 @@ import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPropertyAccessor
 import org.jetbrains.kotlin.psi.KtPropertyDelegate
 import org.jetbrains.kotlin.psi.KtPsiFactory
-import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtSuperExpression
@@ -97,10 +97,11 @@ internal class MutableCollectionAnalysis(
     @Suppress("AvoidMutableCollections")
     private val annotationTypes = IdentityHashMap<KtTypeReference, KaType?>()
 
-    @Suppress("AvoidMutableCollections")
-    private val coveredSources = IdentityHashMap<KtCallExpression, Boolean>()
-
-    private val callTypes = CallTypeCache()
+    private val coverage = CoverageQueries()
+    private val callTypes = coverage.query<KtCallExpression, KaType?>(onCycle = null)
+    private val callSources = coverage.query<KtCallExpression, Boolean>(onCycle = false)
+    private val propertySources = coverage.query<KtProperty, Boolean>(onCycle = false)
+    private val expressions = coverage.query<KtExpression, Boolean>(onCycle = false, cacheCompleted = false)
 
     fun reportableCallType(expression: KtCallExpression): String? = resolveCallType(expression)?.let(::render)
 
@@ -117,10 +118,7 @@ internal class MutableCollectionAnalysis(
     fun reportableComponentType(entry: KtDestructuringDeclarationEntry): String? =
         reportableComponent(entry)?.let(::render)
 
-    // The expression a property's value comes from: its initializer, a `by lazy { ... }` delegate, or its getter's
-    // body.
-    fun valueExpression(property: KtProperty): KtExpression? =
-        property.initializer ?: session.standardLazyDelegate(property) ?: property.getter?.bodyExpression
+    fun valueExpression(property: KtProperty): KtExpression? = flow.valueExpression(property)
 
     private fun render(type: KaType): String = with(session) {
         type.render(KaTypeRendererForSource.WITH_SHORT_NAMES, Variance.INVARIANT)
@@ -219,7 +217,7 @@ internal class MutableCollectionAnalysis(
     // A call that shares its receiver or returns a lambda's result is covered only when every possible source
     // value is already reported.
     private fun isCoveredBySource(expression: KtCallExpression): Boolean =
-        coveredSources.getOrPut(expression) { computeCoveredBySource(expression) }
+        callSources.resolve(expression, ::computeCoveredBySource)
 
     private fun computeCoveredBySource(expression: KtCallExpression): Boolean {
         val lambdaResults = flow.returnedLambdaResults(expression)
@@ -229,19 +227,19 @@ internal class MutableCollectionAnalysis(
             }
 
             lambdaResults.isEmpty() -> {
-                flow.sharesReceiver(expression) && isCallReceiverCovered(expression, emptySet())
+                flow.sharesReceiver(expression) && isCallReceiverCovered(expression)
             }
 
             else -> {
-                allBranchesCovered(lambdaResults, emptySet()) &&
-                    flow.nonLambdaResultOrigin(expression)?.let { isCoveredOrigin(it, emptySet()) } != false
+                allBranchesCovered(lambdaResults) &&
+                    flow.nonLambdaResultOrigin(expression)?.let(::isCoveredOrigin) != false
             }
         }
     }
 
-    private fun isCallReceiverCovered(expression: KtCallExpression, visited: Set<KtExpression>): Boolean =
-        expression.getQualifiedExpressionForSelector()?.run { isCoveredExpression(receiverExpression, visited) }
-            ?: (flow.sharedImplicitReceiver(expression)?.let { isReportedReceiver(it, visited) } == true)
+    private fun isCallReceiverCovered(expression: KtCallExpression): Boolean =
+        expression.getQualifiedExpressionForSelector()?.run { isCoveredExpression(receiverExpression) }
+            ?: (flow.sharedImplicitReceiver(expression)?.let { isReportedReceiver(it) } == true)
 
     private fun isCoveredCall(expression: KtCallExpression): Boolean {
         val hasVisibleFinding = resolveCallType(expression) != null && !suppressions.appliesTo(expression)
@@ -251,64 +249,45 @@ internal class MutableCollectionAnalysis(
     // Every non-Nothing value that this expression can produce is already reported at its creation, declaration,
     // or cast site. Suppression affects coverage at that source, while wrappers and uses still follow their origins.
     @Suppress("CyclomaticComplexMethod")
-    private fun isCoveredExpression(expression: KtExpression, visited: Set<KtExpression>): Boolean {
-        if (expression in visited) return false
-        val next = visited + expression
-        return when (expression) {
+    private fun isCoveredExpression(expression: KtExpression): Boolean = expressions.resolve(expression) {
+        when (expression) {
             is KtParenthesizedExpression,
             is KtAnnotatedExpression,
             is KtLabeledExpression,
-            -> KtPsiUtil.deparenthesizeOnce(expression)
-                ?.takeUnless { it == expression }
-                ?.let { isCoveredExpression(it, next) } == true
+            is KtPostfixExpression,
+            is KtBlockExpression,
+            -> flow.valueParts(expression).singleOrNull()?.let(::isCoveredExpression) == true
 
-            is KtPostfixExpression -> isCoveredNotNull(expression, next)
+            is KtBinaryExpressionWithTypeRHS -> isReportedCast(expression) || isCoveredExpression(expression.left)
 
-            is KtBlockExpression -> expression.statements.lastOrNull()?.let { isCoveredExpression(it, next) } == true
+            is KtBinaryExpression,
+            is KtIfExpression,
+            is KtWhenExpression,
+            is KtTryExpression,
+            -> allBranchesCovered(flow.valueParts(expression))
 
-            is KtBinaryExpressionWithTypeRHS -> isReportedCast(expression) || isCoveredExpression(expression.left, next)
-
-            is KtBinaryExpression -> isCoveredElvis(expression, next)
-
-            is KtIfExpression -> allBranchesCovered(listOfNotNull(expression.then, expression.`else`), next)
-
-            is KtWhenExpression -> allBranchesCovered(expression.entries.mapNotNull { it.expression }, next)
-
-            is KtTryExpression -> allBranchesCovered(
-                listOf(expression.tryBlock) + expression.catchClauses.mapNotNull { it.catchBody },
-                next,
-            )
-
-            is KtQualifiedExpression -> isCoveredQualified(expression, next)
+            is KtQualifiedExpression -> isCoveredQualified(expression)
 
             is KtCallExpression -> isCoveredCall(expression)
 
             is KtThisExpression -> with(session) { thisReceiverOwner(expression) }
-                ?.let { isReportedReceiver(it, next, isUseAllowed = isCollectionUseAllowed(expression)) } == true
+                ?.let { isReportedReceiver(it, isUseAllowed = isCollectionUseAllowed(expression)) } == true
 
             is KtSuperExpression -> !isCollectionUseAllowed(expression)
 
-            is KtNameReferenceExpression -> isCoveredValue(expression, next)
+            is KtNameReferenceExpression -> isCoveredValue(expression)
 
             else -> false
         }
     }
 
-    private fun isCoveredNotNull(expression: KtPostfixExpression, visited: Set<KtExpression>): Boolean =
-        expression.operationToken == KtTokens.EXCLEXCL &&
-            expression.baseExpression?.let { isCoveredExpression(it, visited) } == true
-
-    private fun isCoveredElvis(expression: KtBinaryExpression, visited: Set<KtExpression>): Boolean =
-        expression.operationToken == KtTokens.ELVIS &&
-            allBranchesCovered(listOfNotNull(expression.left, expression.right), visited)
-
     private fun isReportedCast(expression: KtBinaryExpressionWithTypeRHS): Boolean =
         !isCollectionUseAllowed(expression) &&
             expression.right?.takeUnless { suppressions.appliesTo(it) }?.let(::typeOf) != null
 
-    private fun allBranchesCovered(branches: List<KtExpression>, visited: Set<KtExpression>): Boolean {
+    private fun allBranchesCovered(branches: List<KtExpression>): Boolean {
         val active = branches.filterNot(::isNothingExpression)
-        return active.isNotEmpty() && active.all { isCoveredExpression(it, visited) }
+        return active.isNotEmpty() && active.all(::isCoveredExpression)
     }
 
     private fun isNothingExpression(expression: KtExpression): Boolean = with(session) {
@@ -317,29 +296,24 @@ internal class MutableCollectionAnalysis(
         type.isNothingType || isNullableNothing
     }
 
-    private fun isCoveredQualified(expression: KtQualifiedExpression, visited: Set<KtExpression>): Boolean {
+    private fun isCoveredQualified(expression: KtQualifiedExpression): Boolean {
         val selector = expression.selectorExpression ?: return false
         return when {
             selector is KtCallExpression -> isCoveredCall(selector)
-            flow.sharesReceiver(selector) -> isCoveredExpression(expression.receiverExpression, visited)
-            selector is KtNameReferenceExpression -> isCoveredValue(selector, visited)
+            flow.sharesReceiver(selector) -> isCoveredExpression(expression.receiverExpression)
+            selector is KtNameReferenceExpression -> isCoveredValue(selector)
             else -> false
         }
     }
 
-    private fun isCoveredOrigin(origin: CollectionValueFlow.ValueOrigin, visited: Set<KtExpression>): Boolean =
-        when (origin) {
-            is CollectionValueFlow.ValueOrigin.Expression -> isCoveredExpression(origin.expression, visited)
-            is CollectionValueFlow.ValueOrigin.ImplicitReceiver -> isReportedReceiver(origin.owner, visited)
-            CollectionValueFlow.ValueOrigin.Unknown -> false
-        }
+    private fun isCoveredOrigin(origin: CollectionValueFlow.ValueOrigin): Boolean = when (origin) {
+        is CollectionValueFlow.ValueOrigin.Expression -> isCoveredExpression(origin.expression)
+        is CollectionValueFlow.ValueOrigin.ImplicitReceiver -> isReportedReceiver(origin.owner)
+        CollectionValueFlow.ValueOrigin.Unknown -> false
+    }
 
     // A receiver is covered by its origin or by a mutable type reported on its declaration.
-    private fun isReportedReceiver(
-        owner: KaSymbol,
-        visited: Set<KtExpression>,
-        isUseAllowed: Boolean = false,
-    ): Boolean {
+    private fun isReportedReceiver(owner: KaSymbol, isUseAllowed: Boolean = false): Boolean {
         val origin = flow.receiverOrigin(owner)
         val isDeclarationCovered = when (val psi = owner.psi?.takeUnless(suppressions::enclosesBinding)) {
             is KtFunctionLiteral -> {
@@ -359,34 +333,45 @@ internal class MutableCollectionAnalysis(
                 false
             }
         }
-        return isDeclarationCovered || origin?.let { isCoveredOrigin(it, visited) } == true
+        return isDeclarationCovered || origin?.let(::isCoveredOrigin) == true
     }
 
     // A written or inferred type counts at its declaration, even when the reference is in a local scope.
     // Implicit bindings have no such reporting site and only count when they have no known forwarding origin.
-    private fun isCoveredValue(reference: KtNameReferenceExpression, visited: Set<KtExpression>): Boolean {
+    private fun isCoveredValue(reference: KtNameReferenceExpression): Boolean {
         val variable = with(session) { reference.resolveToCall()?.successfulVariableAccessCall()?.symbol }
             ?: return false
-        val parameter = variable as? KaValueParameterSymbol
-        val origin = parameter?.let(flow::parameterOrigin)
-        val declaration = variable.psi
-        val binding = declaration ?: with(session) { parameter?.containingDeclaration?.psi }
-        val isImplicitBindingCovered = origin == null && variable !is KaPropertySymbol &&
-            !isCollectionUseAllowed(reference)
-        val isDeclarationCovered = isMutableCollection(variable.returnType) &&
-            binding?.let(suppressions::enclosesBinding) != true &&
-            hasReportableDeclaration(declaration, isImplicitBindingCovered)
-        return isDeclarationCovered || isCoveredPropertyValue(declaration, visited) ||
-            origin?.let { isCoveredOrigin(it, visited) } == true
+        return if (variable is KaBackingFieldSymbol) {
+            isCoveredBackingField(variable)
+        } else {
+            val parameter = variable as? KaValueParameterSymbol
+            val origin = parameter?.let(flow::parameterOrigin)
+            val declaration = variable.psi
+            val binding = declaration ?: with(session) { parameter?.containingDeclaration?.psi }
+            val isImplicitBindingCovered = origin == null && variable !is KaPropertySymbol &&
+                !isCollectionUseAllowed(reference)
+            val isDeclarationCovered = isMutableCollection(variable.returnType) &&
+                binding?.let(suppressions::enclosesBinding) != true &&
+                hasReportableDeclaration(declaration, isImplicitBindingCovered)
+            isDeclarationCovered || isCoveredPropertyValue(variable) || origin?.let(::isCoveredOrigin) == true
+        }
     }
 
-    // A `val` whose own finding is suppressed or hidden still holds its value, which may be covered at its source. A
-    // `var` can be reassigned, and a getter that reads `field` can return another value, so neither follows its
-    // initializer.
-    private fun isCoveredPropertyValue(declaration: PsiElement?, visited: Set<KtExpression>): Boolean =
-        (declaration as? KtProperty)?.takeIf { !it.isVar && (it.initializer == null || it.getter?.hasBody() != true) }
-            ?.let(::valueExpression)
-            ?.let { isCoveredExpression(it, visited) } == true
+    // The declaration finding can be hidden while a stable read still yields a covered value.
+    private fun isCoveredPropertyValue(variable: KaVariableSymbol): Boolean {
+        val property = flow.propertyForSourceTracing(variable) ?: return false
+        return propertySources.resolve(property) { allBranchesCovered(flow.propertyReadSources(this)) }
+    }
+
+    private fun isCoveredBackingField(field: KaBackingFieldSymbol): Boolean {
+        val type = field.returnType
+        val property = (field.owningProperty.psi as? KtProperty)
+            ?.takeIf { isMutableCollection(type) && !suppressions.enclosesBinding(it) }
+            ?: return false
+        return flow.backingFieldTypeReference(property)?.let { covers(it, type) } == true ||
+            property.initializer?.takeUnless { suppressions.suppressesPropertyValue(it, property) }
+                ?.let(::inferredMutableType) != null
+    }
 
     private fun hasReportableDeclaration(declaration: PsiElement?, isImplicitBindingCovered: Boolean): Boolean =
         when (declaration) {
@@ -433,9 +418,7 @@ internal class MutableCollectionAnalysis(
     // The type written where this expression becomes a declaration's value: a property, a parameter default, or the
     // result of a function or getter. A getter's type covers the backing initializer only if it can return `field`.
     private fun declaredResultType(value: KtExpression): KtTypeReference? = when (val declaration = value.parent) {
-        is KtProperty -> declaration.takeIf { it.initializer == value }?.let { property ->
-            property.typeReference ?: property.getter?.takeIf(::returnsField)?.typeReference
-        }
+        is KtProperty -> declaration.takeIf { it.initializer == value }?.let(flow::backingFieldTypeReference)
 
         is KtParameter -> declaration.takeIf { it.defaultValue == value }?.typeReference
 
@@ -452,13 +435,6 @@ internal class MutableCollectionAnalysis(
 
         else -> null
     }
-
-    private fun returnsField(getter: KtPropertyAccessor): Boolean = flow.resultExpressions(getter).asSequence()
-        .flatMap(flow::valueSources)
-        .filterIsInstance<KtNameReferenceExpression>()
-        .any { reference ->
-            with(session) { reference.resolveToCall()?.successfulVariableAccessCall()?.symbol } is KaBackingFieldSymbol
-        }
 
     // The declaration's explicit type reference already reports this type, so don't report it twice.
     private fun covers(reference: KtTypeReference, type: KaType): Boolean = with(session) {
@@ -837,28 +813,36 @@ internal class MutableCollectionAnalysis(
         val visited: Set<ExposureState>,
     )
 
-    // An active call counts as unreported to break a cycle for the current walk. Its callers can observe that
-    // provisional answer, so none of those active queries can settle a cached result.
-    private class CallTypeCache {
-        @Suppress("AvoidMutableCollections")
-        private val settled = IdentityHashMap<KtCallExpression, KaType?>()
+    // Queries share cycle cutoffs even though their active keys and settled results are independent.
+    private class CoverageQueries {
+        @Suppress("AvoidVarsExceptWithDelegate")
+        private var cutoffs = 0
 
-        @Suppress("AvoidMutableCollections")
-        private val active = IdentityHashMap<KtCallExpression, Boolean>()
+        fun <K : PsiElement, V> query(onCycle: V, cacheCompleted: Boolean = true): Query<K, V> =
+            Query(onCycle, cacheCompleted)
 
-        fun resolve(expression: KtCallExpression, evaluate: KtCallExpression.() -> KaType?): KaType? {
-            if (settled.containsKey(expression)) return settled[expression]
-            return if (active.containsKey(expression)) {
-                active.replaceAll { _, _ -> true }
-                null
-            } else {
-                active[expression] = false
-                try {
-                    val type = expression.evaluate()
-                    if (active[expression] == false) settled[expression] = type
-                    type
-                } finally {
-                    active.remove(expression)
+        inner class Query<K : PsiElement, V>(private val onCycle: V, cacheCompleted: Boolean) {
+            @Suppress("AvoidMutableCollections")
+            private val active = IdentityHashMap<K, Unit>()
+
+            @Suppress("AvoidMutableCollections")
+            private val settled = if (cacheCompleted) IdentityHashMap<K, V>() else null
+
+            fun resolve(key: K, evaluate: K.() -> V): V {
+                if (settled != null && settled.containsKey(key)) return settled.getValue(key)
+                return if (active.put(key, Unit) != null) {
+                    cutoffs++
+                    onCycle
+                } else {
+                    val startingCutoffs = cutoffs
+                    try {
+                        val result = key.evaluate()
+                        // Any active caller can observe a provisional result and must retry on its next query.
+                        if (cutoffs == startingCutoffs) settled?.put(key, result)
+                        result
+                    } finally {
+                        active.remove(key)
+                    }
                 }
             }
         }
