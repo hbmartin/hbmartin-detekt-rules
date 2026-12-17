@@ -18,6 +18,8 @@ import org.gradle.testkit.runner.GradleRunner;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Runs {@code detektMain} in a throwaway consumer project that applies the built rules jar exactly as users do,
@@ -128,12 +130,24 @@ class PluginFunctionalTest {
                 active: false
               AvoidMutableCollections/strict:
                 active: true
+                aliases: [MutableCallback]
+              AvoidMutableCollections/inactive:
+                active: false
             """);
         String fixture = """
             class Box<T>(val value: T)
             val boxes = buildList { add(Box(mutableListOf(2))) }
             val viaStrict = boxes.single().value.let(
                 @Suppress("AvoidMutableCollections/strict") { strictItem: MutableList<Int> -> strictItem }
+            ).size
+            val viaAlias = boxes.single().value.let(
+                @Suppress("MutableCallback") { aliasItem: MutableList<Int> -> aliasItem }
+            ).size
+            val viaDefault = boxes.single().value.let(
+                @Suppress("AvoidMutableCollections") { defaultItem: MutableList<Int> -> defaultItem }
+            ).size
+            val viaInactive = boxes.single().value.let(
+                @Suppress("AvoidMutableCollections/inactive") { inactiveItem: MutableList<Int> -> inactiveItem }
             ).size
             val control = boxes.single().value.let { controlItem: MutableList<Int> -> controlItem }.size
             @Suppress("AvoidMutableCollections")
@@ -144,11 +158,42 @@ class PluginFunctionalTest {
         String strict = "AvoidMutableCollections/strict";
         assertTrue(reportsAfter(report, fixture, "val viaStrict = boxes.single().value.", strict), report);
         assertFalse(reportsParameter(report, fixture, "strictItem", strict), report);
-        assertFalse(reportsAfter(report, fixture, "val control = boxes.single().value.", strict), report);
+        assertTrue(reportsAfter(report, fixture, "val viaAlias = boxes.single().value.", strict), report);
+        assertFalse(reportsParameter(report, fixture, "aliasItem", strict), report);
+        assertTrue(reportsParameter(report, fixture, "defaultItem", strict), report);
+        assertTrue(reportsParameter(report, fixture, "inactiveItem", strict), report);
         assertTrue(reportsParameter(report, fixture, "controlItem", strict), report);
-        // Detekt matches the instance ID, so the plain rule name doesn't suppress this instance.
         assertTrue(reportsAfter(report, fixture, "val plainSuppressed: ", strict), report);
-        assertFalse(report.contains("source=\"detekt.AvoidMutableCollections\""), report);
+        assertEquals(6L, findingCount(report, strict), report);
+        assertEquals(0L, findingCount(report, "AvoidMutableCollections"), report);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void detektMainIgnoresFileSuppressionsForOtherInstances(boolean strictActive) throws IOException {
+        preparePlugin();
+        write("callback-fixture.yml", """
+            HbmartinRuleSet:
+              AvoidMutableCollections:
+                active: true
+              AvoidMutableCollections/strict:
+                active: %s
+            """.formatted(strictActive));
+        String fixture = """
+            @file:Suppress("AvoidMutableCollections/strict")
+
+            val cache = mutableListOf(1)
+            fun read(): Int {
+                cache.also { it.clear() }
+                cache.apply { clear() }
+                return cache.let { it }.size + cache.subList(0, 0).size
+            }
+            """;
+        write("src/main/kotlin/Fixture.kt", fixture);
+        String report = runDetekt();
+        assertTrue(reportsAfter(report, fixture, "val cache = "), report);
+        assertEquals(1L, findingCount(report, "AvoidMutableCollections"), report);
+        assertEquals(0L, findingCount(report, "AvoidMutableCollections/strict"), report);
     }
 
     @Test
@@ -211,6 +256,11 @@ class PluginFunctionalTest {
         return Pattern.compile(Pattern.quote(location) + "[^>]*" + Pattern.quote(rule)).matcher(report).find();
     }
 
+    private long findingCount(String report, String ruleId) {
+        String rule = "source=\"detekt." + ruleId + "\"";
+        return Pattern.compile(Pattern.quote(rule)).matcher(report).results().count();
+    }
+
     private void preparePlugin() throws IOException {
         // Detekt caches plugin class loaders by file path across Gradle TestKit runs.
         Path pluginJar = projectDir.resolve("hbmartin-detekt-rules.jar");
@@ -261,7 +311,11 @@ class PluginFunctionalTest {
                 System.getProperty("detektVersion"),
                 pluginJar.toAbsolutePath().toString().replace('\\', '/')
             ));
-        write("gradle.properties", "org.gradle.configuration-cache=false\n");
+        // TestKit reuses the daemon while Detekt loads the plugin separately for each fixture.
+        write("gradle.properties", """
+            org.gradle.configuration-cache=false
+            org.gradle.jvmargs=-Xmx512m -XX:MaxMetaspaceSize=768m
+            """);
     }
 
     private static void deleteQuietly(Path root) throws IOException {

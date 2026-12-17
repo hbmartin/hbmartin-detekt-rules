@@ -7,8 +7,6 @@ import dev.detekt.api.Finding
 import dev.detekt.api.RequiresAnalysisApi
 import dev.detekt.api.Rule
 import dev.detekt.api.config
-import dev.detekt.api.valueOrDefault
-import org.jetbrains.kotlin.psi.KtAnnotated
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtElement
@@ -19,7 +17,6 @@ import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtTypeReference
-import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 
 /**
  * Reports declarations of mutable collection types, e.g. `MutableList`, since shared mutable state
@@ -32,9 +29,9 @@ import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
  * `use`, `getOrElse`, `fold`, or `withContext`; with any other call, such as your own inline helper, the
  * collection is reported both inside the lambda and where the call's result is declared. A `by lazy { ... }`
  * delegate using Kotlin's standard `Lazy.getValue` is reported at the delegate expression. Later uses of a
- * variable whose declaration was reported, e.g. `source.apply { clear() }`, are not reported again, and neither
- * are later uses of a suppressed declaration. When a suppressed lambda, anonymous function, or cast passes its
- * collection out to a call, the call is reported instead.
+ * variable whose declaration was reported or suppressed, e.g. `source.apply { clear() }`, are covered by the
+ * declaration. Suppressing only an initializer, getter body, callback, or cast can move the finding to an
+ * unsuppressed use if the collection has no other covered source.
  * Expressions inside the standard library collection builders (`buildList`, `buildSet`, and `buildMap`) and
  * kotlinx.collections.immutable's `mutate` are not reported, since their whole purpose is localized mutation
  * that produces a read-only collection. Set `allowPrivateAndLocal` to allow mutable collections in private
@@ -76,16 +73,7 @@ class AvoidMutableCollections(config: Config) :
     )
     private val allowPrivateAndLocal: Boolean by config(false)
 
-    // Detekt matches `@Suppress` against the rule instance's ID, e.g. `AvoidMutableCollections/strict`, which a
-    // rule can't read. Accept every instance of this rule in the rule set's config: the rule uses suppression only
-    // to report an outer expression again, so an extra name can't hide a finding.
-    private val instanceIds = config.parent?.subConfigKeys().orEmpty()
-        .filter { it.startsWith("${ruleName.value}/") } + ruleName.value
-
-    private val suppressionNames = instanceIds.flatMap { id ->
-        listOf(id, "$HBMARTIN_RULE_SET_ID.$id", "$HBMARTIN_RULE_SET_ID:$id")
-    }.toSet() + setOf(HBMARTIN_RULE_SET_ID, "ALL", "all", "All") +
-        config.valueOrDefault(Config.ALIASES_KEY, emptyList<String>())
+    private val suppressions = MutableCollectionSuppressions(config, ruleName.value)
 
     // The whole file visit runs inside one analysis session, which the analysis holds until the visit ends.
     @Suppress("AvoidVarsExceptWithDelegate")
@@ -96,7 +84,7 @@ class AvoidMutableCollections(config: Config) :
 
     override fun visit(root: KtFile) {
         analyzeWithSession(root) {
-            fileAnalysis = MutableCollectionAnalysis(this, allowPrivateAndLocal, ::isSuppressedAt)
+            fileAnalysis = MutableCollectionAnalysis(this, allowPrivateAndLocal, suppressions)
             try {
                 super.visit(root)
             } finally {
@@ -149,22 +137,5 @@ class AvoidMutableCollections(config: Config) :
     private fun KtExpression.reportInferredMutableType() {
         val type = analysis.reportableInferredType(this) ?: return
         reportMutableCollection(KtPsiUtil.safeDeparenthesize(this), type)
-    }
-
-    // Match Detekt's annotation suppression of an expression whose value flows out to a later one.
-    private fun isSuppressedAt(element: KtElement): Boolean = element.parentsWithSelf
-        .filterIsInstance<KtAnnotated>()
-        .flatMap { it.annotationEntries.asSequence() }
-        .filter { it.typeReference?.text in SUPPRESSION_ANNOTATIONS }
-        .flatMap { it.valueArguments.asSequence() }
-        .mapNotNull { it.getArgumentExpression()?.text }
-        .any { argument ->
-            val withoutPrefix = SUPPRESSION_PREFIX.replace(input = argument, replacement = "")
-            withoutPrefix.replace(oldValue = "\"", newValue = "") in suppressionNames
-        }
-
-    private companion object {
-        val SUPPRESSION_ANNOTATIONS = setOf("Suppress", "SuppressWarnings")
-        val SUPPRESSION_PREFIX = Regex("detekt[.:]", RegexOption.IGNORE_CASE)
     }
 }

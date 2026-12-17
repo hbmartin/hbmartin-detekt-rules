@@ -365,6 +365,84 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         findings.map { it.entity.ktElement.text } shouldBe listOf("mutableListOf<Int>()", "MutableList<Int>")
     }
 
+    @Test
+    fun `reports a later use when only the cast target type is suppressed`() {
+        val code = """
+            fun examine(values: List<Int>, value: Any) {
+                println((values as @Suppress("AvoidMutableCollections") MutableList<Int>).let { it }.size)
+                println((value as? @Suppress("AvoidMutableCollections") MutableList<Int>)?.let { it }?.size)
+                println((values as MutableList<Int>).let { it }.size)
+            }
+        """.trimIndent()
+
+        val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe listOf(
+            2 to "let { it }",
+            3 to "let { it }",
+            4 to "MutableList<Int>",
+        )
+    }
+
+    @Test
+    fun `reports later uses when only the inferred initializer or getter is suppressed`() {
+        val code = """
+            val initializerOnly = (@Suppress("AvoidMutableCollections") mutableListOf(1))
+            val getterOnly get() = @Suppress("AvoidMutableCollections") mutableListOf(1)
+            @Suppress("AvoidMutableCollections")
+            val declaration = mutableListOf(1)
+            fun examine() {
+                println(initializerOnly.subList(0, 1).size)
+                println(getterOnly.subList(0, 1).size)
+                println(declaration.subList(0, 1).size)
+            }
+        """.trimIndent()
+
+        val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe listOf(
+            6 to "subList(0, 1)",
+            7 to "subList(0, 1)",
+        )
+    }
+
+    @Test
+    fun `keeps a visible source through suppressed forwarding expressions and callbacks`() {
+        val code = """
+            val cache = mutableListOf(1)
+            fun examine() {
+                println((@Suppress("AvoidMutableCollections") cache).subList(0, 1).size)
+                println((@Suppress("AvoidMutableCollections") cache.also { }).subList(0, 1).size)
+                println(cache.let { @Suppress("AvoidMutableCollections") it }.size)
+                println(cache.let(@Suppress("AvoidMutableCollections") { it }).size)
+                println(cache.let(@Suppress("AvoidMutableCollections") { item: MutableList<Int> -> item }).size)
+                println(0.let(@Suppress("AvoidMutableCollections") { cache }).size)
+                println(cache.run(@Suppress("AvoidMutableCollections") fun MutableList<Int>.() = subList(0, 1)).size)
+            }
+        """.trimIndent()
+
+        val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe
+            listOf(1 to "mutableListOf(1)")
+    }
+
+    @Test
+    fun `reports outer calls when their suppressed callbacks create the collection`() {
+        val code = """
+            fun examine() {
+                println(run(@Suppress("AvoidMutableCollections") {
+                    val local = mutableListOf(1)
+                    local
+                }).size)
+                println(run(@Suppress("AvoidMutableCollections") { mutableListOf(1).also { } }).size)
+            }
+        """.trimIndent()
+
+        val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line to it.entity.ktElement.text.substringBefore('\n') } shouldBe listOf(
+            2 to "run(@Suppress(\"AvoidMutableCollections\") {",
+            6 to "run(@Suppress(\"AvoidMutableCollections\") { mutableListOf(1).also { } })",
+        )
+    }
+
     // Kotlin can't parse an annotation on a lambda parameter, so the parameter-only case uses an anonymous function.
     @Test
     fun `reports a call returning from a suppressed callback but not from a suppressed parameter`() {
