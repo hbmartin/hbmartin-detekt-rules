@@ -31,8 +31,11 @@ jobs:
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - name: Build, test, and run Detekt
         run: ./gradlew assemble test functionalTest detektMain jacocoTestReport dokkaGenerate -Pcompile-test-snippets
-      - name: Upload coverage reports to Codecov
+      - name: Upload coverage reports to Coveralls
         if: matrix.os == 'ubuntu-latest'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        env:
-          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+        uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
+        with:
+          file: build/reports/jacoco/test/jacocoTestReport.xml
+          format: jacoco
+          # JaCoCo reports paths relative to the source root, not the repo root.
+          base-path: src/main/kotlin
