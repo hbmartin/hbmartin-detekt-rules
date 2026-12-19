@@ -62,10 +62,7 @@ import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 import java.util.IdentityHashMap
 
-// How a value moves through expressions, so one collection is reported once however it is wrapped, chosen, or
-// passed along. `enclosingResult` walks up to the expression a value becomes, and `valueParts` walks down to the
-// expressions a value can come from. Keep the two in step. Only the structure of single expressions is followed:
-// values are not traced through variables, smart casts, or callbacks.
+// One description per expression supplies both its result ownership and its possible value sources.
 internal class CollectionValueFlow(val session: KaSession) {
     sealed interface ValueOrigin {
         data class Expression(val expression: KtExpression) : ValueOrigin
@@ -88,81 +85,122 @@ internal class CollectionValueFlow(val session: KaSession) {
     @Suppress("AvoidMutableCollections")
     private val yieldsResultCache = IdentityHashMap<ValueArgument, Boolean>()
 
+    enum class Kind { LEAF, WRAPPER, CAST, BRANCHES, SELECTOR, VIEW, COPY, CALLBACK, OPAQUE, NO_VALUE }
+
+    // Children give result ownership in the PSI. Sources give the possible values for coverage.
+    // For example, an empty fold can yield its seed even though the seed is an independent argument.
+    data class Result(
+        val kind: Kind,
+        val children: List<KtExpression> = emptyList(),
+        val sources: List<ValueOrigin> = children.map(ValueOrigin::Expression),
+    )
+
+    @Suppress("AvoidMutableCollections")
+    private val relationships = IdentityHashMap<KtExpression, Result>()
+
+    fun result(expression: KtExpression): Result = relationships.getOrPut(expression) { describe(expression) }
+
     // This selector's result is its receiver, or a view backed by it, so the two are one collection.
     fun sharesReceiver(expression: KtExpression): Boolean =
         receiverSharing.getOrPut(expression) { session.computeReceiverSharing(expression, this) }
 
-    // The expression whose value includes this one's: a wrapper, a chosen branch, a qualified expression whose
-    // selector is this one or shares this receiver, or the call that returns the lambda this one is the result of.
-    fun enclosingResult(expression: KtExpression): KtExpression? = when (val enclosing = expression.parent) {
-        is KtParenthesizedExpression,
-        is KtAnnotatedExpression,
-        is KtLabeledExpression,
-        -> enclosing as? KtExpression
-
-        is KtBinaryExpressionWithTypeRHS -> enclosing.takeIf { it.left == expression }
-
-        is KtTryExpression -> enclosing.takeIf { it.tryBlock == expression }
-
-        is KtPostfixExpression -> enclosing.takeIf { it.operationToken == KtTokens.EXCLEXCL }
-
-        is KtBinaryExpression -> enclosing.takeIf { it.operationToken == KtTokens.ELVIS }
-
-        is KtQualifiedExpression -> enclosing.takeIf { qualified ->
-            qualified.selectorExpression == expression ||
-                qualified.selectorExpression?.let(::sharesReceiver) == true
+    // Look up the enclosing construct, then use its one description to decide if it owns this result.
+    fun enclosingResult(expression: KtExpression): KtExpression? {
+        val owner = when (val parent = expression.parent) {
+            is KtContainerNode, is KtWhenEntry, is KtCatchClause -> parent.parent as? KtExpression
+            is KtFunction, is KtReturnExpression -> lambdaResultCall(expression, parent)
+            is KtValueArgument -> expression.argumentCall()?.first
+            is KtExpression -> parent
+            else -> null
         }
-
-        is KtBlockExpression -> enclosing.takeIf { it.statements.lastOrNull() == expression }
-
-        is KtContainerNode -> (enclosing.parent as? KtIfExpression)?.takeIf { it.condition != expression }
-
-        is KtWhenEntry -> enclosing.takeIf { it.expression == expression }?.parent as? KtWhenExpression
-
-        is KtCatchClause -> enclosing.takeIf { it.catchBody == expression }?.parent as? KtTryExpression
-
-        else -> lambdaResultCall(expression, enclosing) ?: withReceiverCall(expression)
+        return owner?.takeIf { expression in result(it).children }
     }
 
-    // The expressions whose value can become this one's: the inverse of `enclosingResult`. A lambda is a function
-    // value of its own, so it has no parts; its results are parts of the call that returns them.
-    fun valueParts(expression: KtExpression): List<KtExpression> = when (expression) {
-        is KtParenthesizedExpression,
-        is KtAnnotatedExpression,
-        is KtLabeledExpression,
-        -> listOfNotNull(KtPsiUtil.deparenthesizeOnce(expression)?.takeUnless { it == expression })
-
-        is KtBinaryExpressionWithTypeRHS -> listOf(expression.left)
-
-        is KtPostfixExpression -> listOfNotNull(
-            expression.baseExpression?.takeIf { expression.operationToken == KtTokens.EXCLEXCL },
-        )
-
-        is KtBinaryExpression -> listOfNotNull(expression.left, expression.right)
-            .takeIf { expression.operationToken == KtTokens.ELVIS }
-            .orEmpty()
-
-        is KtIfExpression -> listOfNotNull(expression.then, expression.`else`)
-
-        is KtWhenExpression -> expression.entries.mapNotNull { it.expression }
-
-        is KtTryExpression -> listOf(expression.tryBlock) + expression.catchClauses.mapNotNull { it.catchBody }
-
-        is KtBlockExpression -> listOfNotNull(expression.statements.lastOrNull())
-
-        is KtQualifiedExpression -> listOfNotNull(
-            expression.selectorExpression,
-            expression.receiverExpression.takeIf { expression.selectorExpression?.let(::sharesReceiver) == true },
-        )
-
-        is KtCallExpression -> returnedLambdaResults(expression)
-
-        else -> emptyList()
+    @Suppress("CyclomaticComplexMethod")
+    private fun describe(expression: KtExpression): Result = when (expression) {
+        is KtParenthesizedExpression, is KtAnnotatedExpression, is KtLabeledExpression -> unwrap(expression)
+        is KtBinaryExpressionWithTypeRHS -> Result(Kind.CAST, listOf(expression.left))
+        is KtPostfixExpression -> postfix(expression)
+        is KtBlockExpression -> wrapper(expression.statements.lastOrNull())
+        is KtBinaryExpression -> binary(expression)
+        is KtIfExpression -> branches(listOfNotNull(expression.then, expression.`else`))
+        is KtWhenExpression -> branches(expression.entries.mapNotNull { it.expression })
+        is KtTryExpression -> branches(tryResults(expression))
+        is KtQualifiedExpression -> qualified(expression)
+        is KtCallExpression -> callResult(expression)
+        else -> Result(Kind.LEAF)
     }
 
-    // This expression and every expression whose value can become its value.
+    private fun unwrap(expression: KtExpression): Result =
+        wrapper(KtPsiUtil.deparenthesizeOnce(expression)?.takeUnless { it == expression })
+
+    private fun postfix(expression: KtPostfixExpression): Result =
+        wrapper(expression.baseExpression?.takeIf { expression.operationToken == KtTokens.EXCLEXCL })
+
+    private fun binary(expression: KtBinaryExpression): Result = if (expression.operationToken == KtTokens.ELVIS) {
+        branches(listOfNotNull(expression.left, expression.right))
+    } else {
+        Result(Kind.LEAF)
+    }
+
+    private fun tryResults(expression: KtTryExpression): List<KtExpression> =
+        listOf(expression.tryBlock) + expression.catchClauses.mapNotNull { it.catchBody }
+
+    private fun wrapper(child: KtExpression?): Result = Result(Kind.WRAPPER, listOfNotNull(child))
+
+    private fun branches(children: List<KtExpression>): Result {
+        val sources = children.filterNot(::isNothingExpression).map(ValueOrigin::Expression)
+        return Result(if (sources.isEmpty()) Kind.NO_VALUE else Kind.BRANCHES, children, sources)
+    }
+
+    private fun qualified(expression: KtQualifiedExpression): Result {
+        val selector = expression.selectorExpression ?: return Result(Kind.LEAF)
+        val receiver = expression.receiverExpression.takeIf { sharesReceiver(selector) }
+        val source = if (selector is KtCallExpression) selector else receiver ?: selector
+        return Result(Kind.SELECTOR, listOfNotNull(selector, receiver), listOf(ValueOrigin.Expression(source)))
+    }
+
+    private fun callResult(call: KtCallExpression): Result {
+        val results = returnedLambdaResults(call)
+        val isShared = sharesReceiver(call)
+        val receiver = if (isShared) withReceiverArgument(call) else null
+        val children = results + listOfNotNull(receiver)
+        return when {
+            hasOpaqueResultCallback(call) -> {
+                Result(Kind.OPAQUE, children, listOf(ValueOrigin.Unknown))
+            }
+
+            results.isNotEmpty() -> {
+                val origins = branches(results).sources + listOfNotNull(nonLambdaResultOrigin(call))
+                Result(Kind.CALLBACK, children, origins)
+            }
+
+            isShared -> {
+                val origin = with(session) { callReceiverOrigin(call) } ?: ValueOrigin.Unknown
+                Result(Kind.VIEW, children, listOf(origin))
+            }
+
+            session.resolvedFunction(call)?.fqNameString in COPIES -> {
+                Result(Kind.COPY)
+            }
+
+            else -> {
+                Result(Kind.OPAQUE)
+            }
+        }
+    }
+
+    private fun withReceiverArgument(call: KtCallExpression): KtExpression? =
+        call.valueArguments.firstOrNull { session.isWithReceiverArgument(call, it) }?.getArgumentExpression()
+
+    fun isNothingExpression(expression: KtExpression): Boolean = with(session) {
+        val type = expression.expressionType ?: return false
+        val isNull = type.isMarkedNullable && type.withNullability(false).isNothingType
+        type.isNothingType || isNull
+    }
+
     fun valueSources(expression: KtExpression): Sequence<KtExpression> =
-        sequenceOf(expression) + valueParts(expression).asSequence().flatMap(::valueSources)
+        sequenceOf(expression) + result(expression).children.asSequence().flatMap(::valueSources)
 
     // The values a body produces: an expression body (a lambda's body is one) and each `return` that targets it.
     fun resultExpressions(declaration: KtDeclarationWithBody): List<KtExpression> =
@@ -227,7 +265,7 @@ internal class CollectionValueFlow(val session: KaSession) {
 
     // The results of the lambdas whose result this call returns or delegates, e.g. `mutableListOf(1)` in
     // `run { mutableListOf(1) }` or `by lazy { mutableListOf(1) }`.
-    fun returnedLambdaResults(call: KtCallExpression): List<KtExpression> = lambdaResultsCache.getOrPut(call) {
+    private fun returnedLambdaResults(call: KtCallExpression): List<KtExpression> = lambdaResultsCache.getOrPut(call) {
         call.valueArguments.asSequence()
             .filter { yieldsResultOf(call, it) }
             .mapNotNull { it.functionValue() }
@@ -253,7 +291,7 @@ internal class CollectionValueFlow(val session: KaSession) {
     }
 
     // A callback may contribute some results without accounting for a value returned when it is never invoked.
-    fun nonLambdaResultOrigin(call: KtCallExpression): ValueOrigin? = with(session) {
+    private fun nonLambdaResultOrigin(call: KtCallExpression): ValueOrigin? = with(session) {
         val resolved = call.resolveToCall()?.successfulFunctionCallOrNull() ?: return ValueOrigin.Unknown
         when (resolved.symbol.fqNameString) {
             in RECEIVER_OR_LAMBDA_FQ_NAMES -> callReceiverOrigin(call) ?: ValueOrigin.Unknown
@@ -264,7 +302,7 @@ internal class CollectionValueFlow(val session: KaSession) {
         }
     }
 
-    fun hasOpaqueResultCallback(call: KtCallExpression): Boolean =
+    private fun hasOpaqueResultCallback(call: KtCallExpression): Boolean =
         call.valueArguments.any { yieldsResultOf(call, it) && it.functionValue() == null }
 
     // A lambda's or anonymous function's result, which a call such as `run` returns and `by lazy` delegates.
@@ -282,11 +320,6 @@ internal class CollectionValueFlow(val session: KaSession) {
     private fun returnResultCall(expression: KtExpression, returnExpression: KtReturnExpression): KtCallExpression? {
         val target = if (returnExpression.returnedExpression == expression) returnTarget(returnExpression) else null
         return (target as? KtFunction)?.takeIf { it.isFunctionValue }?.let(::resultCall)
-    }
-
-    private fun withReceiverCall(expression: KtExpression): KtCallExpression? {
-        val (call, argument) = expression.argumentCall() ?: return null
-        return call.takeIf { session.isWithReceiverArgument(it, argument) && sharesReceiver(it) }
     }
 
     // The call whose result is this function value's result, e.g. `run { ... }` or `by lazy { ... }`, but not
@@ -489,6 +522,12 @@ internal val KtDeclaration.isFunctionValue: Boolean
         val isAnonymous = this is KtNamedFunction && name == null
         return this is KtFunctionLiteral || isAnonymous
     }
+
+private val COPIES = setOf(
+    "kotlin.collections.toMutableList",
+    "kotlin.collections.toMutableMap",
+    "kotlin.collections.toMutableSet",
+)
 
 private const val WITH_FQ_NAME = "kotlin.with"
 private const val COLLECTION_IF_EMPTY_FQ_NAME = "kotlin.collections.ifEmpty"
