@@ -104,7 +104,8 @@ internal class MutableCollectionAnalysis(
         val inferred = function.bodyExpression?.let(::inferredDeclaration)
         val result = inferred?.let(::returnTypeOf) as? KaClassType
         return result?.takeUnless { it is KaFunctionType || types.isMutableCollection(it) }
-            ?.let(types::mutableArguments).orEmpty()
+            ?.let(types::mutableArguments)
+            .orEmpty()
             .map { "${it.path} (${render(it.type)})" }
     }
 

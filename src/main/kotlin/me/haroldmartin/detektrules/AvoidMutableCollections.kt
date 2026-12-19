@@ -109,12 +109,13 @@ class AvoidMutableCollections(config: Config) :
         super.visitNamedFunction(function)
         function.bodyExpression?.reportInferredMutableType()
         analysis.reportableExposedReturn(function)?.let { reportMutableCollection(function, it) }
+        val name = function.name ?: return
         val positions = analysis.reportableResultArguments(function)
         if (positions.isNotEmpty()) {
             report(
                 Finding(
                     entity = Entity.atName(function),
-                    message = "${function.name} exposes mutable collections at ${positions.joinToString()}",
+                    message = "$name exposes mutable collections at ${positions.joinToString()}",
                 ),
             )
         }
