@@ -27,8 +27,17 @@ import org.jetbrains.kotlin.types.Variance
 // Semantic questions about types within a single analysis session. The caller chooses which
 // declarations and written positions to inspect and where to report the results.
 internal class CollectionTypes(private val session: KaSession) {
+    @Suppress("AvoidVarsExceptWithDelegate")
+    var classifications = 0
+        private set
+
+    fun isMutableCollection(type: KaType): Boolean {
+        classifications++
+        return classify(type)
+    }
+
     // Flexible (platform) types from Java interop count only when both bounds are definitely mutable.
-    fun isMutableCollection(type: KaType): Boolean = when (type) {
+    private fun classify(type: KaType): Boolean = when (type) {
         is KaErrorType -> false
         is KaFlexibleType -> isMutableCollection(type.lowerBound) && isMutableCollection(type.upperBound)
         is KaIntersectionType -> type.conjuncts.any(::isMutableCollection)

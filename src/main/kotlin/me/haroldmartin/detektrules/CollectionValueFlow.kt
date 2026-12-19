@@ -100,6 +100,8 @@ internal class CollectionValueFlow(val session: KaSession) {
     @Suppress("AvoidMutableCollections")
     private val relationships = IdentityHashMap<KtExpression, Result>()
 
+    val relationshipCount: Int get() = relationships.size
+
     fun result(expression: KtExpression): Result = relationships.getOrPut(expression) { describe(expression) }
 
     // This selector's result is its receiver, or a view backed by it, so the two are one collection.

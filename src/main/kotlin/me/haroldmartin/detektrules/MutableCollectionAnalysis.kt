@@ -87,17 +87,26 @@ internal class MutableCollectionAnalysis(
         reportableCollectionType(expression)?.let { candidates.record(expression, render(it), expression) }
     }
 
-    fun findings(): List<Finding> = candidates.selected(selectedCalls())
+    data class Work(val classifications: Int, val relationships: Int, val nodes: Int, val edges: Int)
+
+    data class Result(val findings: List<Finding>, val work: Work)
 
     // Only reachable origins enter the graph. In particular, a hidden factory never seeds
     // coverage, even if this particular detekt instance eventually emits the site.
-    private fun selectedCalls(): Set<KtCallExpression> {
+    fun result(): Result {
         val graph = sourceGraph()
         val solution = CollectionCoverage(graph).solve()
-        return calls.keys.filter { call ->
+        val selected = calls.keys.filter { call ->
             val key = ValueOrigin.Expression(call)
             key in solution.selected || key !in solution.covered
         }.toSet()
+        val work = Work(
+            classifications = types.classifications,
+            relationships = flow.relationshipCount,
+            nodes = solution.visits,
+            edges = solution.edgeVisits,
+        )
+        return Result(candidates.selected(selected), work)
     }
 
     @Suppress("AvoidMutableCollections")
@@ -239,18 +248,24 @@ internal class MutableCollectionAnalysis(
     private fun inferredMutableType(value: KtExpression): KaType? {
         val declaration = inferredDeclaration(value) ?: return null
         val isAllowedScope = isPrivateAndLocalAllowed && !isExposed(declaration) && isInPrivateOrLocalScope(value)
-        return returnTypeOf(declaration).takeIf(types::isMutableCollection)
-            ?.takeUnless { isAllowedScope || isInsideCollectionBuilder(value) }
+        return if (isAllowedScope || isInsideCollectionBuilder(value)) {
+            null
+        } else {
+            returnTypeOf(declaration).takeIf(types::isMutableCollection)
+        }
     }
 
     private fun isCollectionUseAllowed(element: KtElement): Boolean {
         val isAllowedScope = isPrivateAndLocalAllowed && isInPrivateOrLocalScope(element)
-        return isInsideCollectionBuilder(element) || isAllowedScope
+        return isAllowedScope || isInsideCollectionBuilder(element)
     }
 
+    private fun callType(expression: KtCallExpression): KaType? = with(session) { expression.expressionType }
+
     private fun reportableCollectionType(expression: KtCallExpression): KaType? {
-        val type = with(session) { expression.expressionType }
-            ?.takeIf { types.isMutableCollection(it) && !isCollectionUseAllowed(expression) }
+        val type = expression.takeUnless(::isCollectionUseAllowed)
+            ?.let(::callType)
+            ?.takeIf(types::isMutableCollection)
             ?: return null
         val isCoveredByResult = generateSequence<KtExpression>(expression, flow::enclosingResult).any { result ->
             inferredMutableType(result) != null ||
@@ -458,8 +473,10 @@ internal class MutableCollectionAnalysis(
             is KtNamedDeclaration -> parent
             else -> null
         }
-        return inferredDeclaration(result)?.let(::returnTypeOf).asFunctionType()
-            ?.takeIf { declaration?.let(::isExposed) == true }
+        return declaration?.takeIf(::isExposed)
+            ?.let { inferredDeclaration(result) }
+            ?.let(::returnTypeOf)
+            .asFunctionType()
     }
 
     // Reaching the body of a function value moves through its return type. Forwarding calls have already
