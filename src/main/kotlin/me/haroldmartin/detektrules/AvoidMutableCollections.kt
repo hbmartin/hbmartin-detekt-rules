@@ -39,8 +39,10 @@ import org.jetbrains.kotlin.psi.KtTypeReference
  * in its signature, is still reported. Platform types from Java interop, e.g. `(MutableList..List)`, are not
  * reported since they are only possibly mutable.
  *
- * The rule decides from types and the shape of each expression, without flow analysis. It doesn't follow
- * values through smart casts, generic reads such as `box.value`, iteration, or delegates other than `lazy`,
+ * The rule collects possible sources in the current file and omits a duplicate only when all producing
+ * paths are covered. A recursive getter cannot prove its own coverage. The first eligible forwarding
+ * call on that path remains visible. The rule does not infer identity through smart casts, generic
+ * reads such as `box.value`, iteration, or delegates other than `lazy`,
  * so a later use of an already reported collection through one of those is reported again.
  * In both modes the rule checks the resolved signature, including nested arguments, callback inputs and
  * results, aliases, bounded stars and delegated properties. It reports remaining positions together on the
