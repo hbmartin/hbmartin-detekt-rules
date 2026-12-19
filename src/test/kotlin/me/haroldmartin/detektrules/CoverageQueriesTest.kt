@@ -8,6 +8,23 @@ import org.junit.jupiter.api.Test
 
 internal class CoverageQueriesTest {
     @Test
+    fun `worklist and recursive proofs agree on acyclic forwarding diamonds`() {
+        val (a, b, c, d) = compileContentForTest("val a = 1\nval b = a\nval c = a\nval d = b + c").declarations
+        for (seed in listOf(true, false)) {
+            val graph = mapOf(a to emptyList(), b to listOf(a), c to listOf(a), d to listOf(b, c))
+            val cache = CoverageQueries().query<KtDeclaration, Boolean>(onCycle = false)
+            fun covered(key: KtDeclaration): Boolean = cache.resolve(key) {
+                if (key == a) seed else graph.getValue(key).all(::covered)
+            }
+            val nodes = graph.mapValues { (key, sources) ->
+                val kind = if (key == a && seed) CollectionCoverage.Kind.COVERED else CollectionCoverage.Kind.ALL
+                CollectionCoverage.Node(kind, sources)
+            }
+            CollectionCoverage(nodes).solve().covered shouldBe graph.keys.filter(::covered).toSet()
+        }
+    }
+
+    @Test
     fun `preserves cycle answers after warming the cache from another entry`() {
         val (a, b, h, x) = compileContentForTest(
             """
