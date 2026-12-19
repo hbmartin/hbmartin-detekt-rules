@@ -1,5 +1,5 @@
 package me.haroldmartin.detektrules
 
-// AvoidMutableCollections 2.0 has no flow analysis: the K1 control-flow engine it used in 1.x doesn't exist under
-// detekt 2's Analysis API. Disabled tests and docs/flow-analysis-restoration.md record the behavior to restore.
-internal const val NEEDS_FLOW_ANALYSIS = "Needs flow analysis, which AvoidMutableCollections 2.0 doesn't have yet"
+// These 1.x fixtures mix signature checks with assumptions about runtime behavior. See the decisions
+// in docs/avoid-mutable-collections-tests.md before adapting individual cases for detekt 2.
+internal const val NEEDS_FLOW_ANALYSIS = "Historical 1.x fixture. See docs/avoid-mutable-collections-tests.md"
