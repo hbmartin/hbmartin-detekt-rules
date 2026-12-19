@@ -23,12 +23,9 @@ import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.analysis.api.types.KaTypePointer
 import org.jetbrains.kotlin.lexer.KtTokens
-import org.jetbrains.kotlin.psi.KtAnnotatedExpression
 import org.jetbrains.kotlin.psi.KtAnnotationEntry
 import org.jetbrains.kotlin.psi.KtAnonymousInitializer
-import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
-import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtClassOrObject
@@ -44,30 +41,22 @@ import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtFunctionType
-import org.jetbrains.kotlin.psi.KtIfExpression
-import org.jetbrains.kotlin.psi.KtLabeledExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtNullableType
 import org.jetbrains.kotlin.psi.KtParameter
-import org.jetbrains.kotlin.psi.KtParenthesizedExpression
-import org.jetbrains.kotlin.psi.KtPostfixExpression
 import org.jetbrains.kotlin.psi.KtPrimaryConstructor
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPropertyAccessor
 import org.jetbrains.kotlin.psi.KtPropertyDelegate
 import org.jetbrains.kotlin.psi.KtPsiFactory
-import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtSuperExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
-import org.jetbrains.kotlin.psi.KtTryExpression
 import org.jetbrains.kotlin.psi.KtTypeElement
 import org.jetbrains.kotlin.psi.KtTypeReference
 import org.jetbrains.kotlin.psi.KtUserType
-import org.jetbrains.kotlin.psi.KtWhenExpression
-import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.isPrivate
@@ -249,27 +238,12 @@ internal class MutableCollectionAnalysis(
     private fun isCoveredBySource(expression: KtCallExpression): Boolean =
         callSources.resolve(expression, ::computeCoveredBySource)
 
-    private fun computeCoveredBySource(expression: KtCallExpression): Boolean {
-        val lambdaResults = flow.returnedLambdaResults(expression)
-        return when {
-            flow.hasOpaqueResultCallback(expression) -> {
-                false
-            }
+    private fun computeCoveredBySource(expression: KtCallExpression): Boolean = sourcesCovered(expression)
 
-            lambdaResults.isEmpty() -> {
-                flow.sharesReceiver(expression) && isCallReceiverCovered(expression)
-            }
-
-            else -> {
-                allBranchesCovered(lambdaResults) &&
-                    flow.nonLambdaResultOrigin(expression)?.let(::isCoveredOrigin) != false
-            }
-        }
+    private fun sourcesCovered(expression: KtExpression): Boolean {
+        val sources = flow.result(expression).sources
+        return sources.isNotEmpty() && sources.all(::isCoveredOrigin)
     }
-
-    private fun isCallReceiverCovered(expression: KtCallExpression): Boolean =
-        expression.getQualifiedExpressionForSelector()?.run { isCoveredExpression(receiverExpression) }
-            ?: (flow.sharedImplicitReceiver(expression)?.let { isReportedReceiver(it) } == true)
 
     private fun isCoveredCall(expression: KtCallExpression): Boolean {
         val hasVisibleFinding = selectCall(expression) && calls[expression] == CollectionCandidates.Visibility.VISIBLE
@@ -278,25 +252,9 @@ internal class MutableCollectionAnalysis(
 
     // Every non-Nothing value that this expression can produce is already reported at its creation, declaration,
     // or cast site. Suppression affects coverage at that source, while wrappers and uses still follow their origins.
-    @Suppress("CyclomaticComplexMethod")
     private fun isCoveredExpression(expression: KtExpression): Boolean = expressions.resolve(expression) {
         when (expression) {
-            is KtParenthesizedExpression,
-            is KtAnnotatedExpression,
-            is KtLabeledExpression,
-            is KtPostfixExpression,
-            is KtBlockExpression,
-            -> flow.valueParts(expression).singleOrNull()?.let(::isCoveredExpression) == true
-
-            is KtBinaryExpressionWithTypeRHS -> isReportedCast(expression) || isCoveredExpression(expression.left)
-
-            is KtBinaryExpression,
-            is KtIfExpression,
-            is KtWhenExpression,
-            is KtTryExpression,
-            -> allBranchesCovered(flow.valueParts(expression))
-
-            is KtQualifiedExpression -> isCoveredQualified(expression)
+            is KtBinaryExpressionWithTypeRHS -> isReportedCast(expression) || sourcesCovered(expression)
 
             is KtCallExpression -> isCoveredCall(expression)
 
@@ -307,7 +265,7 @@ internal class MutableCollectionAnalysis(
 
             is KtNameReferenceExpression -> isCoveredValue(expression)
 
-            else -> false
+            else -> sourcesCovered(expression)
         }
     }
 
@@ -316,24 +274,8 @@ internal class MutableCollectionAnalysis(
             expression.right?.takeUnless { suppressions.appliesTo(it) }?.let(::typeOf) != null
 
     private fun allBranchesCovered(branches: List<KtExpression>): Boolean {
-        val active = branches.filterNot(::isNothingExpression)
+        val active = branches.filterNot(flow::isNothingExpression)
         return active.isNotEmpty() && active.all(::isCoveredExpression)
-    }
-
-    private fun isNothingExpression(expression: KtExpression): Boolean = with(session) {
-        val type = expression.expressionType ?: return false
-        val isNullableNothing = type.isMarkedNullable && type.withNullability(false).isNothingType
-        type.isNothingType || isNullableNothing
-    }
-
-    private fun isCoveredQualified(expression: KtQualifiedExpression): Boolean {
-        val selector = expression.selectorExpression ?: return false
-        return when {
-            selector is KtCallExpression -> isCoveredCall(selector)
-            flow.sharesReceiver(selector) -> isCoveredExpression(expression.receiverExpression)
-            selector is KtNameReferenceExpression -> isCoveredValue(selector)
-            else -> false
-        }
     }
 
     private fun isCoveredOrigin(origin: CollectionValueFlow.ValueOrigin): Boolean = when (origin) {

@@ -134,6 +134,50 @@ internal class AvoidMutableCollectionsContractTest(private val env: KotlinEnviro
         } shouldBe listOf(Triple(2, 18, "Mutable collection type MutableList<Int> used in also { it.clear() }"))
     }
 
+    @Test
+    fun `all returning branches must be covered for run let and with`() {
+        val code = """
+            fun use(flag: Boolean, known: MutableList<Int>) {
+                val missing = @Suppress("AvoidMutableCollections") mutableListOf(1)
+                run { if (flag) known else missing }.also {}
+                missing.let { if (flag) known else it }.also {}
+                with(missing) { if (flag) known else this }.also {}
+                run { if (flag) known else error("exit") }.also {}
+                known.let { if (flag) known else it }.also {}
+                with(known) { if (flag) known else this }.also {}
+            }
+        """.trimIndent()
+        sites(code) shouldBe listOf(
+            "MutableList<Int>",
+            "run { if (flag) known else missing }",
+            "let { if (flag) known else it }",
+            "with(missing) { if (flag) known else this }",
+        )
+        sites(code, allowLocal) shouldBe listOf("MutableList<Int>")
+    }
+
+    @Test
+    fun `only resolved builders exempt their bodies and only views share the input`() {
+        val code = """
+            fun <T> buildList(block: () -> T): T = block()
+            fun use(input: MutableList<Int>) {
+                input.subList(0, 1).also {}
+                input.toMutableList().also {}
+                buildList { mutableSetOf(2) }.also {}
+                kotlin.collections.buildList { add(mutableSetOf(3)) }
+                val hidden = @Suppress("AvoidMutableCollections") mutableListOf(4)
+                emptyList<Int>().fold(hidden) { _, _ -> input }.also {}
+            }
+        """.trimIndent()
+        sites(code) shouldBe listOf(
+            "MutableList<Int>",
+            "toMutableList()",
+            "buildList { mutableSetOf(2) }",
+            "mutableSetOf(2)",
+            "fold(hidden) { _, _ -> input }",
+        )
+    }
+
     private fun sites(code: String, config: Config = Config.empty): List<String> =
         AvoidMutableCollections(config).lintWithContext(env, code).map { it.entity.ktElement.text }
 }
