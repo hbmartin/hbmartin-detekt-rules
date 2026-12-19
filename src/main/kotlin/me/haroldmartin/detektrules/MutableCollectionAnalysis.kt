@@ -84,6 +84,7 @@ internal class MutableCollectionAnalysis(
 ) {
     private val flow = CollectionValueFlow(session)
     private val types = CollectionTypes(session)
+    private val sites = CollectionSignatureSites(flow, types, isPrivateAndLocalAllowed)
 
     @Suppress("AvoidMutableCollections")
     private val annotationTypes = IdentityHashMap<KtTypeReference, KaType?>()
@@ -98,16 +99,29 @@ internal class MutableCollectionAnalysis(
 
     fun reportableInferredType(value: KtExpression): String? = inferredMutableType(value)?.let(::render)
 
-    // Existing expression and callback sites take precedence for mutable and function roots.
-    fun reportableResultArguments(function: KtNamedFunction): List<String> {
-        if (!isPrivateAndLocalAllowed || !isExposed(function)) return emptyList()
-        val inferred = function.bodyExpression?.let(::inferredDeclaration)
-        val result = inferred?.let(::returnTypeOf) as? KaClassType
-        return result?.takeUnless { it is KaFunctionType || types.isMutableCollection(it) }
-            ?.let(types::mutableArguments)
-            .orEmpty()
-            .map { "${it.path} (${render(it.type)})" }
+    fun reportableResultArguments(declaration: KtCallableDeclaration): List<String> {
+        val value = when (declaration) {
+            is KtProperty -> valueExpression(declaration)
+            is KtNamedFunction -> declaration.bodyExpression
+            else -> null
+        }
+        val isDelegated = declaration is KtProperty && isIndirectDelegate(declaration)
+        val isInferred = isDelegated || value?.let(::inferredDeclaration) == declaration
+        val isPrivateScope = isPrivateAndLocalAllowed && !isExposed(declaration)
+        val isAllowed = isPrivateScope || isInsideCollectionBuilder(declaration)
+        if (!isInferred || isAllowed) return emptyList()
+        val result = returnTypeOf(declaration)
+        return buildList {
+            if (isDelegated && types.isMutableCollection(result)) add("property type (${render(result)})")
+            if (result is KaClassType) {
+                sites.remaining(value, result).forEach { add("${it.path} (${render(it.type)})") }
+            }
+        }
     }
+
+    private fun isIndirectDelegate(property: KtProperty): Boolean =
+        property.declaredTypeReference == null && property.delegateExpression != null &&
+            valueExpression(property) == null
 
     fun reportableExposedReturn(function: KtFunction): String? {
         val isUntypedValue = isPrivateAndLocalAllowed && function.isFunctionValue && function.typeReference == null
@@ -115,7 +129,14 @@ internal class MutableCollectionAnalysis(
         return returnType?.takeIf(types::isMutableCollection)?.let(::render)
     }
 
-    fun reportableType(reference: KtTypeReference): String? = typeOf(reference)?.let(::render)
+    fun reportableType(reference: KtTypeReference): String? {
+        val type = writtenType(reference) ?: return null
+        val hasImplicitType = type is KaClassType && types.hasImplicitMutableArgument(type)
+        val isMutable = types.isMutableCollection(type) || hasImplicitType
+        return type.takeIf { isMutable && !isInsideCollectionBuilder(reference) }
+            ?.takeUnless { isPrivateAndLocalAllowed && isTypeUseAllowed(reference) }
+            ?.let(::render)
+    }
 
     fun reportableComponentType(entry: KtDestructuringDeclarationEntry): String? =
         reportableComponent(entry)?.let(::render)
@@ -377,6 +398,8 @@ internal class MutableCollectionAnalysis(
                 val explicitType = declaration.declaredTypeReference
                 if (explicitType != null) {
                     typeOf(explicitType) != null
+                } else if (isIndirectDelegate(declaration)) {
+                    !isCollectionUseAllowed(declaration)
                 } else {
                     valueExpression(declaration)
                         ?.takeUnless { suppressions.suppressesPropertyValue(value = it, property = declaration) }
