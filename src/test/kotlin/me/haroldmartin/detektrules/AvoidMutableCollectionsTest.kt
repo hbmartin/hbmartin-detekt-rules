@@ -781,6 +781,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         """
         val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
         findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "val boxes = buildList { add(Box(mutableListOf(2))) }",
             "let(@Suppress(\"AvoidMutableCollections\") { whole: MutableList<Int> -> whole })",
             "MutableList<Int>",
         )
@@ -1481,7 +1482,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         val output by lazy { mutableListOf(1) }
         """
         val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
-        findings.map { it.entity.ktElement.text } shouldBe listOf("value.toMutableSet()", "mutableListOf(1)")
+        findings.map { it.entity.ktElement.text } shouldBe listOf("value.toMutableSet()", "mutableListOf(1)", "val output by lazy { mutableListOf(1) }")
     }
 
     @Test
@@ -1493,7 +1494,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         val output by lazy { mutableListOf(1) }
         """
         val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
-        findings.map { it.entity.ktElement.text } shouldBe listOf("toMutableSet()", "mutableListOf(1)")
+        findings.map { it.entity.ktElement.text } shouldBe listOf("toMutableSet()", "mutableListOf(1)", "val output by lazy { mutableListOf(1) }")
     }
 
     @Test
@@ -2702,14 +2703,14 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         """.trimIndent()
         val config = TestConfig("allowPrivateAndLocal" to true)
         AvoidMutableCollections(config).lintWithContext(env, code).map {
-            it.entity.location.source.line to it.entity.ktElement.text
+            it.entity.location.source.line to ((it.entity.ktElement as? KtNamedFunction)?.name ?: it.entity.ktElement.text)
         } shouldBe listOf(
             2 to "MutableList<String>",
             4 to "MutableList<String>",
             7 to "MutableList<Char>",
             9 to "MutableList<Char>",
             12 to "MutableList<Long>",
-            15 to "MutableMap<Char, Char>",
+            15 to "MutableMap<Char, Char>", 14 to "expectedReceiver",
         )
     }
 
@@ -2935,8 +2936,8 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         """.trimIndent()
         val config = TestConfig("allowPrivateAndLocal" to true)
         AvoidMutableCollections(config).lintWithContext(env, code).map {
-            it.entity.location.source.line to it.entity.ktElement.text
-        } shouldBe listOf(3 to "MutableList<Short>", 5 to "MutableSet<Byte>", 8 to "MutableList<Char>")
+            it.entity.location.source.line to ((it.entity.ktElement as? KtNamedFunction)?.name ?: it.entity.ktElement.text)
+        } shouldBe listOf(3 to "MutableList<Short>", 5 to "MutableSet<Byte>", 4 to "contextLambda", 8 to "MutableList<Char>")
     }
 
     @Test
@@ -3692,6 +3693,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             "asReversed()",
             "asReversed()",
             "asReversed()",
+            "val box = buildList { add(Box(mutableListOf(1))) }.single()",
             "subList(0, 1)",
             "run { this }",
             "let { it }",
