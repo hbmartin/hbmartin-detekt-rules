@@ -1,6 +1,6 @@
-# AvoidMutableCollections flow-analysis restoration
+# AvoidMutableCollections historical flow-analysis fixtures
 
-Use the existing tests marked `NEEDS_FLOW_ANALYSIS` (plus `PluginFunctionalTest.detektMainTracksCallbacksThroughJvmHashSets`) and the 1.x fixtures below to validate a future K2 flow implementation. The links pin the original snippets and assertions to the base of the detekt 2 port (`f4e02fa3`).
+The [behavioral spec](avoid-mutable-collections.md) and [disabled test decisions](avoid-mutable-collections-tests.md) define the refactor scope. The former restoration checklist below is a historical reference. Its links preserve deleted snippets and assertions from the base of the detekt 2 port (`f4e02fa3`). Reuse the stress inputs when useful. Exact callback schedules, receiver reachability and runtime cast predictions are outside the target.
 
 ## Reported callbacks
 
