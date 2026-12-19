@@ -2,10 +2,11 @@ package me.haroldmartin.detektrules
 
 import dev.detekt.test.TestConfig
 import dev.detekt.test.junit.KotlinCoreEnvironmentTest
-import dev.detekt.test.lintWithContext
+import dev.detekt.test.utils.KotlinAnalysisApiEngine
 import dev.detekt.test.utils.KotlinEnvironmentContainer
 import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.shouldBe
+import org.jetbrains.kotlin.config.LanguageVersionSettingsImpl
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertTimeoutPreemptively
@@ -17,8 +18,14 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
 
     private fun checkWork(code: String, seconds: Long, names: List<String>): MutableCollectionAnalysis.Work {
         val rule = AvoidMutableCollections(config)
-        val findings = assertTimeoutPreemptively(Duration.ofSeconds(seconds)) {
-            rule.lintWithContext(env, code)
+        // lintWithContext also times compiler startup and diagnostics. Compile the full
+        // input first, then apply the original file-visit limit to the rule itself.
+        val findings = KotlinAnalysisApiEngine().use { engine ->
+            val settings = LanguageVersionSettingsImpl.DEFAULT
+            val file = engine.compile(
+                code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, false, settings,
+            )
+            assertTimeoutPreemptively(Duration.ofSeconds(seconds)) { rule.visitFile(file, settings) }
         }
         findings.map { (it.entity.ktElement as? KtNamedFunction)?.name } shouldBe names
         val work = checkNotNull(rule.lastWork)
