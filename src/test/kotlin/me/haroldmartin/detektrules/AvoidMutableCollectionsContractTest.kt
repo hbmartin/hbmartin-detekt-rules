@@ -13,6 +13,63 @@ internal class AvoidMutableCollectionsContractTest(private val env: KotlinEnviro
     private val allowLocal = TestConfig("allowPrivateAndLocal" to true)
 
     @Test
+    fun `reports the list and pair that expose callback inputs on the function names`() {
+        val code = """
+            fun handlers() = listOf({ items: MutableList<Int> -> items.size })
+            fun pair() = 1 to { items: MutableList<Int> -> items.size }
+            private fun hidden() = listOf({ items: MutableList<Int> -> items.size })
+            fun counted() = listOf({ items: MutableList<Int> -> items.size }).size
+            fun erased() = listOf<Any>({ items: MutableList<Int> -> items.size })
+            fun local() {
+                fun hiddenHere() = listOf({ items: MutableList<Int> -> items.size })
+            }
+        """.trimIndent()
+
+        val findings = AvoidMutableCollections(allowLocal).lintWithContext(env, code)
+        findings.map { it.entity.location.source.run { line to column } } shouldBe listOf(1 to 5, 2 to 5)
+        findings.map { it.message } shouldBe listOf(
+            "handlers exposes mutable collections at argument 1 → parameter 1 (MutableList<Int>)",
+            "pair exposes mutable collections at argument 2 → parameter 1 (MutableList<Int>)",
+        )
+        sites(code) shouldBe List(6) { "MutableList<Int>" }
+    }
+
+    @Test
+    fun `combines distinct mutable positions in an inferred result without following the factory`() {
+        val code = """
+            class Box<T>(val contents: T)
+            fun <T> wrap(value: T) = Box(value)
+            fun routes() = wrap({ xs: MutableSet<Int> -> xs } to listOf(mutableListOf(1)))
+            fun explicit(): List<MutableSet<Int>> = listOf(mutableSetOf())
+            fun direct() = mutableListOf(2)
+            @Suppress("AvoidMutableCollections")
+            fun suppressed() = listOf(mutableListOf(3))
+        """.trimIndent()
+
+        val findings = AvoidMutableCollections(allowLocal).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line } shouldBe listOf(3, 4, 5)
+        findings.first().message shouldBe
+            "routes exposes mutable collections at argument 1 → argument 1 → parameter 1 (MutableSet<Int>), " +
+            "argument 1 → argument 1 → return (MutableSet<Int>), argument 1 → argument 2 → argument 1 (MutableList<Int>)"
+        findings.drop(1).map { it.entity.ktElement.text } shouldBe listOf("MutableSet<Int>", "mutableListOf(2)")
+    }
+
+    @Test
+    fun `keeps receiver and context positions but stops at an unbounded star`() {
+        val code = """
+            fun receivers() = listOf(fun MutableList<Long>.(): Int = size)
+            fun contexts() = listOf(context(items: MutableSet<Int>) fun() { items.clear() })
+            fun unknown() = receivers() as List<*>
+        """.trimIndent()
+
+        val findings = AvoidMutableCollections(allowLocal).lintWithContext(env, code)
+        findings.map { it.message } shouldBe listOf(
+            "receivers exposes mutable collections at argument 1 → receiver (MutableList<Long>)",
+            "contexts exposes mutable collections at argument 1 → context 1 (MutableSet<Int>)",
+        )
+    }
+
+    @Test
     fun `retains only the exposed callback input when local use is allowed`() {
         val code = """
             fun handler() = { items: MutableList<Int> -> items.size }

@@ -98,6 +98,17 @@ internal class MutableCollectionAnalysis(
 
     fun reportableInferredType(value: KtExpression): String? = inferredMutableType(value)?.let(::render)
 
+    // Existing expression and callback sites take precedence for mutable and function roots.
+    fun reportableResultArguments(function: KtNamedFunction): List<String> {
+        if (!isPrivateAndLocalAllowed || !isExposed(function)) return emptyList()
+        val inferred = function.bodyExpression?.let(::inferredDeclaration)
+        val result = inferred?.let(::returnTypeOf) as? KaClassType
+        return result?.takeUnless { it is KaFunctionType || types.isMutableCollection(it) }
+            ?.let(types::mutableArguments)
+            .orEmpty()
+            .map { "${it.path} (${render(it.type)})" }
+    }
+
     fun reportableExposedReturn(function: KtFunction): String? {
         val isUntypedValue = isPrivateAndLocalAllowed && function.isFunctionValue && function.typeReference == null
         val returnType = function.takeIf { isUntypedValue }?.let { exposedFunctionType(it.valueExpression)?.returnType }

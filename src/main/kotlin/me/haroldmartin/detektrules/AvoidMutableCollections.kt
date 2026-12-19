@@ -43,11 +43,12 @@ import org.jetbrains.kotlin.psi.KtTypeReference
  *
  * The rule decides from types and the shape of each expression, without flow analysis. It doesn't follow
  * values through smart casts, generic reads such as `box.value`, iteration, or delegates other than `lazy`,
- * so a later use of an already reported collection through one of those is reported again. With
- * `allowPrivateAndLocal`, a lambda whose signature reaches a public result only through a local variable,
- * a container, an object property/callback registration, or another call (e.g.
- * `fun handlers() = listOf({ items: MutableList<Int> -> items.size })`) is not reported, nor are non-`lazy`
- * delegated properties or inferred nested mutable container types.
+ * so a later use of an already reported collection through one of those is reported again.
+ * With `allowPrivateAndLocal`, the rule checks concrete type arguments in an exposed function's inferred
+ * container result, including callback inputs and outputs. For example,
+ * `fun handlers() = listOf({ items: MutableList<Int> -> items.size })` reports once on `handlers`.
+ * Returning only the list's size or widening its element to `Any` removes that exposure. Indirectly returned
+ * callbacks outside containers, inferred nested property types and non-`lazy` delegates can still be missed.
  *
  * <noncompliant>
  * val things = mutableListOf("hi")
@@ -108,6 +109,16 @@ class AvoidMutableCollections(config: Config) :
         super.visitNamedFunction(function)
         function.bodyExpression?.reportInferredMutableType()
         analysis.reportableExposedReturn(function)?.let { reportMutableCollection(function, it) }
+        val name = function.name ?: return
+        val positions = analysis.reportableResultArguments(function)
+        if (positions.isNotEmpty()) {
+            report(
+                Finding(
+                    entity = Entity.atName(function),
+                    message = "$name exposes mutable collections at ${positions.joinToString()}",
+                ),
+            )
+        }
     }
 
     override fun visitLambdaExpression(lambdaExpression: KtLambdaExpression) {
