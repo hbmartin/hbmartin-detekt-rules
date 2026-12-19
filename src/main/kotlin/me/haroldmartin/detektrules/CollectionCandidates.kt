@@ -1,0 +1,55 @@
+package me.haroldmartin.detektrules
+
+import dev.detekt.api.Entity
+import dev.detekt.api.Finding
+import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
+import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtCallableDeclaration
+import org.jetbrains.kotlin.psi.KtElement
+import org.jetbrains.kotlin.psi.KtTypeReference
+
+// Only in-scope sites enter the file's candidate list. A suppressed binding still accounts
+// for reads. A hidden producer cannot establish coverage. Detekt filters the final findings
+// for the current rule instance, which can differ from the set of active IDs we have here.
+internal class CollectionCandidates(private val suppressions: MutableCollectionSuppressions) {
+    enum class Visibility { VISIBLE, ACCEPTED, HIDDEN }
+
+    private data class Site(val finding: Finding, val call: KtCallExpression?, val visibility: Visibility)
+
+    @Suppress("AvoidMutableCollections")
+    private val sites = mutableListOf<Site>()
+
+    fun record(element: KtElement, type: String, call: KtCallExpression? = null) {
+        val finding = Finding(
+            entity = Entity.from(element),
+            message = "Mutable collection type $type used in ${element.text}",
+        )
+        sites.add(Site(finding, call, visibility(element)))
+    }
+
+    fun signature(declaration: KtCallableDeclaration, positions: List<String>) {
+        val name = declaration.name ?: return
+        if (positions.isNotEmpty()) {
+            val message = "$name exposes mutable collections at ${positions.joinToString()}"
+            val finding = Finding(entity = Entity.atName(declaration), message = message)
+            sites.add(Site(finding, null, visibility(declaration)))
+        }
+    }
+
+    private fun visibility(element: KtElement): Visibility = when {
+        !suppressions.appliesTo(element) -> Visibility.VISIBLE
+        element is KtCallableDeclaration -> Visibility.ACCEPTED
+        element is KtTypeReference && element.parent !is KtBinaryExpressionWithTypeRHS -> Visibility.ACCEPTED
+        else -> Visibility.HIDDEN
+    }
+
+    fun calls(): Map<KtCallExpression, Visibility> = sites.mapNotNull { site ->
+        site.call?.let { it to site.visibility }
+    }.toMap()
+
+    fun selected(calls: Set<KtCallExpression>): List<Finding> = sites.asSequence()
+        .filter { it.call == null || it.call in calls }
+        .map { it.finding }
+        .sortedWith(compareBy({ it.entity.location.source.line }, { it.entity.location.source.column }))
+        .toList()
+}

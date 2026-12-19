@@ -1344,14 +1344,14 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
         findings.map { it.entity.ktElement.text } shouldBe listOf(
             "mutableListOf(1)",
-            "mutableListOf(2)",
             "keep(existing) { mutableListOf(2) }",
+            "mutableListOf(2)",
             "with(Unit) { mutableListOf(3) }",
-            "MutableList<Int>",
             "listOf<MutableList<Int>>().getOrElse(0) { mutableListOf(4) }",
+            "MutableList<Int>",
             "Result.success(1).fold({ mutableListOf(it) }, { mutableListOf(0) })",
-            "mutableListOf(6)",
             "measured { mutableListOf(6) }",
+            "mutableListOf(6)",
         )
     }
 
@@ -1387,16 +1387,16 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             "mutableListOf<Int>()",
             "mutableListOf(2)",
             "mutableSetOf<Int>()",
-            "MutableList<Int>",
             "listOf<MutableList<Int>>().elementAtOrElse(0) { mutableListOf(4) }",
-            "mutableListOf<Char>()",
+            "MutableList<Int>",
             "\"x\".fold(mutableListOf<Char>()) { _, c -> mutableListOf(c) }",
-            "mutableListOf<Int>()",
-            "\"x\".foldIndexed(mutableListOf<Int>()) { i, _, _ -> mutableListOf(i) }",
             "mutableListOf<Char>()",
-            "\"x\".foldRight(mutableListOf<Char>()) { c, _ -> mutableListOf(c) }",
+            "\"x\".foldIndexed(mutableListOf<Int>()) { i, _, _ -> mutableListOf(i) }",
             "mutableListOf<Int>()",
+            "\"x\".foldRight(mutableListOf<Char>()) { c, _ -> mutableListOf(c) }",
+            "mutableListOf<Char>()",
             "\"x\".foldRightIndexed(mutableListOf<Int>()) { i, _, _ -> mutableListOf(i) }",
+            "mutableListOf<Int>()",
         )
     }
 
@@ -1482,7 +1482,11 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         val output by lazy { mutableListOf(1) }
         """
         val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
-        findings.map { it.entity.ktElement.text } shouldBe listOf("value.toMutableSet()", "mutableListOf(1)", "val output by lazy { mutableListOf(1) }")
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "value.toMutableSet()",
+            "val output by lazy { mutableListOf(1) }",
+            "mutableListOf(1)",
+        )
     }
 
     @Test
@@ -1494,7 +1498,11 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         val output by lazy { mutableListOf(1) }
         """
         val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
-        findings.map { it.entity.ktElement.text } shouldBe listOf("toMutableSet()", "mutableListOf(1)", "val output by lazy { mutableListOf(1) }")
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "toMutableSet()",
+            "val output by lazy { mutableListOf(1) }",
+            "mutableListOf(1)",
+        )
     }
 
     @Test
@@ -2710,7 +2718,8 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             7 to "MutableList<Char>",
             9 to "MutableList<Char>",
             12 to "MutableList<Long>",
-            15 to "MutableMap<Char, Char>", 14 to "expectedReceiver",
+            14 to "expectedReceiver",
+            15 to "MutableMap<Char, Char>",
         )
     }
 
@@ -2937,7 +2946,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         val config = TestConfig("allowPrivateAndLocal" to true)
         AvoidMutableCollections(config).lintWithContext(env, code).map {
             it.entity.location.source.line to ((it.entity.ktElement as? KtNamedFunction)?.name ?: it.entity.ktElement.text)
-        } shouldBe listOf(3 to "MutableList<Short>", 5 to "MutableSet<Byte>", 4 to "contextLambda", 8 to "MutableList<Char>")
+        } shouldBe listOf(3 to "MutableList<Short>", 4 to "contextLambda", 5 to "MutableSet<Byte>", 8 to "MutableList<Char>")
     }
 
     @Test
