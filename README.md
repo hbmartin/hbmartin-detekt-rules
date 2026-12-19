@@ -203,9 +203,11 @@ To try the beta, first migrate your build to detekt `2.0.0-alpha.8` and the `dev
 * Use the Maven Central dependency from the [beta instructions](#20-beta).
 * Keep the existing rule IDs and option names under `HbmartinRuleSet`. detekt 2 requires YAML booleans such as `active: true` and `allowPrivateAndLocal: false`. Use YAML sequences for list options, for example `methods: ['first', 'last']`.
 * Regenerate your baselines to pick up the new finding ID format in detekt 2.
-* Expect changes to `AvoidMutableCollections` findings involving smart casts, generic reads, or iteration. With `allowPrivateAndLocal`, callbacks exposed indirectly through local variables, containers, or registrations can produce fewer findings. See the [known flow-analysis gaps](docs/flow-analysis-restoration.md).
+* Expect changes to `AvoidMutableCollections` findings involving smart casts, generic reads, or iteration. With `allowPrivateAndLocal`, callbacks exposed indirectly through local variables, containers, or registrations can produce fewer findings. See the [current beta behavior](#avoidmutablecollections).
 
 ## Contributing
+
+For the `AvoidMutableCollections` refactor, see the [implementation plan](docs/avoid-mutable-collections-plan.md), [behavioral spec](docs/avoid-mutable-collections.md) and [disabled test decisions](docs/avoid-mutable-collections-tests.md).
 
 * Jump in and modify this project! Start by cloning it with `git clone git@github.com:hbmartin/hbmartin-detekt-rules.git`, then open it in IntelliJ and run the tests.
 * Read the [detekt documentation](https://detekt.dev/docs/introduction/extensions/) to learn more about how to write rules.
