@@ -136,7 +136,7 @@ class PluginFunctionalTest {
             """);
         String fixture = """
             class Box<T>(val value: T)
-            val boxes = buildList { add(Box(mutableListOf(2))) }
+            internal val boxes = buildList { add(Box(mutableListOf(2))) }
             val viaStrict = boxes.single().value.let(
                 @Suppress("AvoidMutableCollections/strict") { strictItem: MutableList<Int> -> strictItem }
             ).size
@@ -164,7 +164,10 @@ class PluginFunctionalTest {
         assertTrue(reportsParameter(report, fixture, "inactiveItem", strict), report);
         assertTrue(reportsParameter(report, fixture, "controlItem", strict), report);
         assertTrue(reportsAfter(report, fixture, "val plainSuppressed: ", strict), report);
-        assertEquals(6L, findingCount(report, strict), report);
+        // Local mutation inside the builder is exempt. The inferred list still exposes Box<MutableList<Int>>.
+        assertTrue(reportsAfter(report, fixture, "internal val ", strict), report);
+        assertFalse(reportsAfter(report, fixture, "add(Box(", strict), report);
+        assertEquals(7L, findingCount(report, strict), report);
         assertEquals(0L, findingCount(report, "AvoidMutableCollections"), report);
     }
 
