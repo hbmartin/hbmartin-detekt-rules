@@ -4,6 +4,7 @@
 package me.haroldmartin.detektrules
 
 import com.intellij.psi.PsiElement
+import dev.detekt.api.Finding
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.renderer.types.impl.KaTypeRendererForSource
@@ -89,13 +90,23 @@ internal class MutableCollectionAnalysis(
     @Suppress("AvoidMutableCollections")
     private val annotationTypes = IdentityHashMap<KtTypeReference, KaType?>()
 
+    val candidates = CollectionCandidates(suppressions)
+    private val calls by lazy { candidates.calls() }
+
     private val coverage = CoverageQueries()
-    private val callTypes = coverage.query<KtCallExpression, KaType?>(onCycle = null)
+    private val reportedCalls = coverage.query<KtCallExpression, Boolean>(onCycle = false)
     private val callSources = coverage.query<KtCallExpression, Boolean>(onCycle = false)
     private val propertySources = coverage.query<KtProperty, Boolean>(onCycle = false)
     private val expressions = coverage.query<KtExpression, Boolean>(onCycle = false, cacheCompleted = false)
 
-    fun reportableCallType(expression: KtCallExpression): String? = resolveCallType(expression)?.let(::render)
+    fun collectCall(expression: KtCallExpression) {
+        reportableCollectionType(expression)?.let { candidates.record(expression, render(it), expression) }
+    }
+
+    fun findings(): List<Finding> = candidates.selected(selectedCalls())
+
+    // This adapter is the only point where selection enters recursive coverage.
+    private fun selectedCalls(): Set<KtCallExpression> = calls.keys.filter(::selectCall).toSet()
 
     fun reportableInferredType(value: KtExpression): String? = inferredMutableType(value)?.let(::render)
 
@@ -218,8 +229,8 @@ internal class MutableCollectionAnalysis(
         return isInsideCollectionBuilder(element) || isAllowedScope
     }
 
-    private fun resolveCallType(expression: KtCallExpression): KaType? = callTypes.resolve(expression) {
-        reportableCollectionType(this)?.takeUnless { isCoveredBySource(this) }
+    private fun selectCall(expression: KtCallExpression): Boolean = reportedCalls.resolve(expression) {
+        this in calls && !isCoveredBySource(this)
     }
 
     private fun reportableCollectionType(expression: KtCallExpression): KaType? {
@@ -261,7 +272,7 @@ internal class MutableCollectionAnalysis(
             ?: (flow.sharedImplicitReceiver(expression)?.let { isReportedReceiver(it) } == true)
 
     private fun isCoveredCall(expression: KtCallExpression): Boolean {
-        val hasVisibleFinding = resolveCallType(expression) != null && !suppressions.appliesTo(expression)
+        val hasVisibleFinding = selectCall(expression) && calls[expression] == CollectionCandidates.Visibility.VISIBLE
         return hasVisibleFinding || isCoveredBySource(expression)
     }
 

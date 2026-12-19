@@ -116,6 +116,24 @@ internal class AvoidMutableCollectionsContractTest(private val env: KotlinEnviro
             listOf(2 to "MutableSet<Int>")
     }
 
+    @Test
+    fun `a new file visit starts with no findings or accepted bindings`() {
+        val rule = AvoidMutableCollections(Config.empty)
+        val first = """
+            @Suppress("AvoidMutableCollections") val items = mutableListOf(1)
+            val size = items.also { it.clear() }.size
+            val other = mutableSetOf(2)
+        """.trimIndent()
+        rule.lintWithContext(env, first).map { it.entity.ktElement.text } shouldBe listOf("mutableSetOf(2)")
+        val second = """
+            val items = @Suppress("AvoidMutableCollections") mutableListOf(1)
+            val size = items.also { it.clear() }.size
+        """.trimIndent()
+        rule.lintWithContext(env, second).map {
+            it.entity.location.source.run { Triple(line, column, it.message) }
+        } shouldBe listOf(Triple(2, 18, "Mutable collection type MutableList<Int> used in also { it.clear() }"))
+    }
+
     private fun sites(code: String, config: Config = Config.empty): List<String> =
         AvoidMutableCollections(config).lintWithContext(env, code).map { it.entity.ktElement.text }
 }
