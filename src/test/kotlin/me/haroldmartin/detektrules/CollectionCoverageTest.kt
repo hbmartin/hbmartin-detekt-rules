@@ -55,7 +55,11 @@ internal class CollectionCoverageTest {
             "fromB" to Node(Kind.CALL, listOf("b")),
             "outside" to Node(Kind.CALL, listOf("a", "b")),
         )
-        CollectionCoverage(nodes).solve().selected shouldBe setOf("fromA", "fromB")
+        for (order in listOf(nodes, nodes.toList().reversed().toMap())) {
+            val result = CollectionCoverage(order).solve()
+            result.selected shouldBe setOf("fromA", "fromB")
+            result.covered shouldBe nodes.keys
+        }
     }
 
     @Test
@@ -110,6 +114,73 @@ internal class CollectionCoverageTest {
             val result = CollectionCoverage(order).solve()
             result.selected shouldBe setOf("factory", "x", "y", "first")
             result.covered shouldBe nodes.keys
+        }
+    }
+
+    @Test
+    fun `a malformed cycle propagates through non call wrappers before downstream uses`() {
+        val nodes = mapOf(
+            "factory" to Node<String>(Kind.CALL),
+            "read" to Node(Kind.READ, listOf("factory", "later")),
+            "first" to Node(Kind.CALL, listOf("read", "hidden")),
+            "hidden" to Node(Kind.ALL, listOf("first")),
+            "later" to Node(Kind.CALL, listOf("hidden")),
+        )
+        for (order in listOf(nodes, nodes.toList().reversed().toMap())) {
+            val result = CollectionCoverage(order).solve()
+            result.selected shouldBe setOf("factory", "first")
+            result.covered shouldBe nodes.keys
+        }
+    }
+
+    @Test
+    fun `propagation on cyclic shared diamonds and hubs is linear in nodes and edges`() {
+        for (depth in listOf(20, 1_000)) {
+            val diamond = buildMap {
+                put(0, Node(Kind.READ, listOf(depth * 3)))
+                for (index in 1..depth) {
+                    val next = index * 3
+                    put(next - 2, Node(Kind.ALL, listOf(next - 3)))
+                    put(next - 1, Node(Kind.ALL, listOf(next - 3)))
+                    put(next, Node(Kind.CALL, listOf(next - 1, next - 2)))
+                }
+            }
+            val diamondResult = CollectionCoverage(diamond.toList().reversed().toMap()).solve()
+            diamondResult.selected shouldBe setOf(3)
+            diamondResult.covered shouldBe diamond.keys
+            diamondResult.visits shouldBeLessThanOrEqual (2 * diamond.size)
+            diamondResult.edgeVisits shouldBeLessThanOrEqual (4 * diamond.values.sumOf { it.sources.size })
+
+            val hub = buildMap {
+                put(0, Node(Kind.READ, (1..depth).map { it * 2 }))
+                for (index in 1..depth) {
+                    put(index * 2 - 1, Node(Kind.ALL, listOf(0)))
+                    put(index * 2, Node(Kind.CALL, listOf(index * 2 - 1)))
+                }
+            }
+            val hubResult = CollectionCoverage(hub.toList().reversed().toMap()).solve()
+            hubResult.selected shouldBe (1..depth).map { it * 2 }.toSet()
+            hubResult.covered shouldBe hub.keys
+            hubResult.visits shouldBeLessThanOrEqual (2 * hub.size)
+            hubResult.edgeVisits shouldBeLessThanOrEqual (4 * hub.values.sumOf { it.sources.size })
+        }
+    }
+
+    @Test
+    fun `handles nested overlapping cycles, duplicate edges, and empty ALL nodes`() {
+        val nodes = mapOf(
+            "factory" to Node<String>(Kind.CALL),
+            "r1" to Node(Kind.READ, listOf("factory", "c1", "c2")),
+            "r2" to Node(Kind.READ, listOf("r1", "c2")),
+            "c1" to Node(Kind.CALL, listOf("r1", "r1")),
+            "c2" to Node(Kind.CALL, listOf("r2", "c1")),
+            "emptyAll" to Node(Kind.ALL, emptyList()),
+            "afterEmpty" to Node(Kind.CALL, listOf("emptyAll")),
+        )
+        for (order in listOf(nodes, nodes.toList().reversed().toMap())) {
+            val result = CollectionCoverage(order).solve()
+            result.selected shouldBe setOf("factory", "c1", "c2", "afterEmpty")
+            result.covered shouldBe nodes.keys - "emptyAll"
         }
     }
 }

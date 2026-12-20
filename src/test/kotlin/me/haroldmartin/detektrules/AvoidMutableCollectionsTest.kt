@@ -2725,7 +2725,8 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         }
         """.trimIndent()
         val config = TestConfig("allowPrivateAndLocal" to true)
-        AvoidMutableCollections(config).lintWithContext(env, code).map {
+        val findings = AvoidMutableCollections(config).lintWithContext(env, code)
+        findings.map {
             it.entity.location.source.line to ((it.entity.ktElement as? KtNamedFunction)?.name ?: it.entity.ktElement.text)
         } shouldBe listOf(
             2 to "MutableList<String>",
@@ -2736,6 +2737,8 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             14 to "expectedReceiver",
             15 to "MutableMap<Char, Char>",
         )
+        findings.single { it.entity.location.source.line == 14 }.message shouldBe
+            "expectedReceiver exposes mutable collections at receiver (MutableList<Int>)"
     }
 
     @Test
@@ -2923,7 +2926,9 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             it.entity.location.source.line to it.entity.ktElement.text
         } shouldBe listOf(
             9 to "MutableList<Int>",
+            11 to "Bounded<*>",
             15 to "MutableSet<Int>",
+            17 to "Deep<*>",
             20 to "MutableSet<Int>",
             22 to "MutableSet<Int>",
         )
@@ -2962,7 +2967,8 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         }
         """.trimIndent()
         val config = TestConfig("allowPrivateAndLocal" to true)
-        AvoidMutableCollections(config).lintWithContext(env, code).map {
+        val findings = AvoidMutableCollections(config).lintWithContext(env, code)
+        findings.map {
             it.entity.location.source.line to ((it.entity.ktElement as? KtNamedFunction)?.name ?: it.entity.ktElement.text)
         } shouldBe listOf(
             // No input position maps from Pair to Triple. The inferred Triple result still exposes MutableSet.
@@ -2972,6 +2978,10 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             5 to "MutableSet<Byte>",
             8 to "MutableList<Char>",
         )
+        findings.single { it.entity.location.source.line == 2 }.message shouldBe
+            "unrelated exposes mutable collections at return → argument 1 (MutableSet<Int>)"
+        findings.single { it.entity.location.source.line == 4 }.message shouldBe
+            "contextLambda exposes mutable collections at context 1 (MutableList<Int>)"
     }
 
     @Test
@@ -3940,7 +3950,34 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             6 to "MutableSet<Long>",
             7 to "MutableSet<Long>",
             18 to "MutableList<Int>",
+            20 to "Bounded<*>",
             23 to "MutableSet<Int>",
+            25 to "NestedStar<*, *>",
+        )
+    }
+
+    @Test
+    fun `reports definitely mutable arguments inside flexible Java container returns without flagging platform lists`() {
+        val code = """
+        fun flexMutable() = java.util.Collections.singletonList(mutableListOf(1))
+        fun flexNested() = listOf(java.util.Optional.of(mutableListOf(2)))
+        fun flexOptional() = java.util.Optional.of(mutableListOf(3))
+        fun flexReadOnly() = java.util.Collections.singletonList(1)
+        fun flexNestedReadOnly() = java.util.Collections.singletonList(java.util.Collections.singletonList(1))
+        """.trimIndent()
+        val allowLocal = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true)).lintWithContext(env, code)
+        allowLocal.map {
+            it.entity.location.source.line to ((it.entity.ktElement as? KtNamedFunction)?.name ?: it.entity.ktElement.text)
+        } shouldBe listOf(
+            1 to "flexMutable",
+            2 to "flexNested",
+            3 to "flexOptional",
+        )
+        val defaultMode = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        defaultMode.map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe listOf(
+            1 to "mutableListOf(1)",
+            2 to "mutableListOf(2)",
+            3 to "mutableListOf(3)",
         )
     }
 

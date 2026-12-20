@@ -1,12 +1,23 @@
 package me.haroldmartin.detektrules
 
+import com.intellij.psi.PsiElement
 import dev.detekt.api.Entity
 import dev.detekt.api.Finding
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
+import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
+import org.jetbrains.kotlin.psi.KtClassOrObject
+import org.jetbrains.kotlin.psi.KtConstructor
+import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtElement
+import org.jetbrains.kotlin.psi.KtFunction
+import org.jetbrains.kotlin.psi.KtIsExpression
+import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.KtPropertyAccessor
+import org.jetbrains.kotlin.psi.KtTypeAlias
 import org.jetbrains.kotlin.psi.KtTypeReference
+import org.jetbrains.kotlin.psi.psiUtil.parents
 
 // Only in-scope sites enter the file's candidate list. A suppressed binding still accounts
 // for reads. A hidden producer cannot establish coverage. Detekt filters the final findings
@@ -41,10 +52,32 @@ internal class CollectionCandidates(private val suppressions: MutableCollectionS
 
         element is KtCallableDeclaration -> Visibility.ACCEPTED
 
-        element is KtTypeReference && element.parent !is KtBinaryExpressionWithTypeRHS &&
+        element is KtTypeReference && isDeclarationSignatureType(element) &&
             !suppressions.enclosesBinding(element) -> Visibility.ACCEPTED
 
         else -> Visibility.HIDDEN
+    }
+
+    // Only a type belonging directly to a declaration signature can be accepted by suppression.
+    // Call type arguments, casts, type checks, callable references, and function-value headers hide only that site.
+    private fun isDeclarationSignatureType(reference: KtTypeReference): Boolean {
+        val owner = reference.parents.firstOrNull { parent ->
+            parent is KtFunction ||
+                parent is KtCallExpression ||
+                parent is KtBinaryExpressionWithTypeRHS ||
+                parent is KtIsExpression ||
+                parent is KtCallableReferenceExpression ||
+                isSignatureOwner(parent)
+        }
+        return owner != null && isSignatureOwner(owner)
+    }
+
+    private fun isSignatureOwner(element: PsiElement): Boolean = when (element) {
+        is KtFunction -> !element.isFunctionValue
+        is KtClassOrObject -> !element.isLocal
+        is KtDestructuringDeclarationEntry -> !element.isInParameter
+        is KtProperty, is KtPropertyAccessor, is KtTypeAlias, is KtConstructor<*> -> true
+        else -> false
     }
 
     fun calls(): Map<KtCallExpression, Visibility> = sites.mapNotNull { site ->

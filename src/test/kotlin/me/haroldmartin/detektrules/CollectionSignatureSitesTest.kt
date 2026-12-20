@@ -14,11 +14,14 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         val code = source.trimIndent()
         val lines = code.lines()
         val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
-        return rule.lintWithContext(env, code, *other).map { finding ->
-            val location = finding.entity.location.source
-            val token = lines[location.line - 1].drop(location.column - 1).takeWhile { it.isLetterOrDigit() || it == '_' }
-            "${location.line}:${token.ifEmpty { "lambda" }}"
-        }.sorted()
+        return rule.lintWithContext(env, code, *other)
+            .sortedWith(compareBy({ it.entity.location.source.line }, { it.entity.location.source.column }))
+            .map { finding ->
+                val location = finding.entity.location.source
+                val token = lines[location.line - 1].drop(location.column - 1)
+                    .takeWhile { it.isLetterOrDigit() || it == '_' }
+                "${location.line}:${token.ifEmpty { "lambda" }}"
+            }
     }
 
     @Test
@@ -80,7 +83,7 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
             fun shared(xs: MutableList<Int>) = listOf(xs)
         """
         val common = listOf("3:lambda", "4:nested", "5:mapped")
-        val inputs = listOf("7:accepted", "8:MutableList", "8:shared")
+        val inputs = listOf("7:accepted", "8:shared", "8:MutableList")
         sites(code, false) shouldBe listOf("2:mutableListOf") + common + "6:mutableListOf" + inputs
         sites(code, true) shouldBe common + "6:nestedFactory" + inputs
     }
@@ -98,7 +101,7 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
             fun erased(): Any = { h: Handler -> h.hashCode() }
         """
         val common = listOf("4:Opt", "5:Bound", "6:Handler", "7:Bound")
-        sites(code, true) shouldBe common.dropLast(1) + "7:bounded"
+        sites(code, true) shouldBe common
         sites(code, false) shouldBe common + "8:Handler"
     }
 
@@ -150,5 +153,178 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true))
         rule.lintWithContext(env, code, allowCompilationErrors = true)
             .map { it.entity.ktElement.text } shouldBe listOf("MutableSet<Int>")
+    }
+
+    @Test
+    fun `expression level type suppressions hide only that site in both modes`() {
+        val code = """
+            class Box<T>(val value: T)
+            private val box = Box(mutableListOf(1))
+            val callArg = listOf<@Suppress("AvoidMutableCollections") MutableList<Int>>()
+            fun nestedParam() = listOf({ xs: @Suppress("AvoidMutableCollections") MutableList<Int> -> xs.size })
+            fun nestedCast(x: Any) = x as List<@Suppress("AvoidMutableCollections") MutableList<Int>>
+            fun suppressedCallback() = @Suppress("AvoidMutableCollections") { box.value }
+            @Suppress("AvoidMutableCollections") class Bound<A, B : MutableSet<A>>
+            typealias Opt<T> = Bound<Int, T>
+            fun optCallback() = { x: Opt<*> -> x.hashCode() }
+            fun suppressedStar() = { x: @Suppress("AvoidMutableCollections") Bound<Int, *> -> x.hashCode() }
+        """
+        val common = listOf(
+            "3:callArg", "4:nestedParam", "5:nestedCast", "6:suppressedCallback", "9:Opt", "10:suppressedStar",
+        )
+        sites(code, false) shouldBe listOf("2:mutableListOf") + common
+        sites(code, true) shouldBe common
+    }
+
+    @Test
+    fun `aligns SAM lambdas, widened arguments, widened branches, and nested subtype projections`() {
+        val code = """
+            class Box<T>(val value: T)
+            private val box = Box(mutableListOf(1))
+            fun interface Handler<R, P> { fun handle(p: P): R }
+            fun <R, P> wrap(h: Handler<R, P>): List<R> = error("unused")
+            fun <R, P> keep(h: Handler<R, P>): Handler<R, P> = h
+            fun samLeak() = wrap { xs: MutableList<Int> -> box.value }
+            fun samKeep() = keep { xs: MutableList<Int> -> xs.size }
+
+            interface Super<out T>
+            class Sub<out A, out B>(val a: A, val b: B) : Super<B>
+            fun <T> forward(s: Super<T>): List<T> = error("unused")
+            fun subLeak() = forward(Sub(mutableListOf(2), box.value))
+            fun subOk() = forward(Sub("ok", mutableListOf(3)))
+
+            fun branchLeak(flag: Boolean) = if (flag) {
+                { xs: MutableSet<Int> -> box.value }
+            } else {
+                { a: Int, b: Int -> box.value }
+            }
+
+            fun <T> baseList(): () -> List<Super<T>> = { emptyList() }
+            fun nestedWiden(flag: Boolean) = if (flag) {
+                baseList()
+            } else {
+                fun(): List<Sub<String, MutableList<Int>>> = emptyList()
+            }
+        """
+        sites(code, false) shouldBe listOf(
+            "2:mutableListOf",
+            "6:samLeak", "6:MutableList",
+            "7:MutableList",
+            "12:subLeak", "12:mutableListOf",
+            "13:mutableListOf",
+            "15:branchLeak", "16:MutableSet",
+            "25:MutableList",
+        )
+        sites(code, true) shouldBe listOf(
+            "6:samLeak",
+            "7:samKeep",
+            "12:subLeak",
+            "13:subOk",
+            "15:branchLeak",
+            "25:MutableList",
+        )
+    }
+
+    @Test
+    fun `credits dispatch receivers, spreads, operators, casts, properties, indexing, and tuples`() {
+        val code = """
+            class Box<T>(val value: T) { fun wrapped(): List<T> = listOf(value) }
+            class Outer<A>(val a: A) { inner class Inner<B>(val b: B) }
+            fun <T> requireBox(value: T & Any): List<T> = listOf(value)
+            val sub = listOf(mutableListOf(1)).subList(0, 1)
+            val iter = listOf(mutableListOf(2)).iterator()
+            val member = Box(mutableListOf(3)).wrapped()
+            val inner = Outer(mutableListOf(4)).Inner("x")
+            val spread = listOf(*arrayOf(mutableListOf(5)))
+            val plusOp = listOf(mutableListOf(6)) + listOf(mutableListOf(7))
+            val zipOp = listOf(mutableListOf(8)) zip listOf(1)
+            val vals = mapOf("k" to mutableListOf(9)).values
+            val pairFirst = (listOf(mutableListOf(10)) to 1).first
+            val indexed = listOf(listOf(mutableListOf(11)))[0]
+            val dnn = requireBox(mutableListOf(12))
+            val something: Any = emptyList<Any>()
+            val castVal = something as List<MutableList<Int>>
+            val refProp = List<MutableList<Int>>::size
+            fun destructured() {
+                val (xs, _) = listOf(mutableListOf(13)) to 2
+                xs.size
+            }
+        """
+        val topLevel = listOf(
+            "4:mutableListOf", "5:mutableListOf", "6:mutableListOf", "7:mutableListOf",
+            "8:mutableListOf", "9:mutableListOf", "9:mutableListOf", "10:mutableListOf",
+            "11:mutableListOf", "12:mutableListOf", "13:mutableListOf", "14:mutableListOf",
+            "16:MutableList", "17:MutableList",
+        )
+        sites(code, false) shouldBe topLevel + "19:mutableListOf"
+        sites(code, true) shouldBe topLevel
+    }
+
+    @Test
+    fun `aligns private callbacks, local anonymous objects, inner classes, variance, and non null bounds`() {
+        val code = """
+            class Box<T>(val value: T)
+            private val box = Box(mutableListOf(1))
+            private fun privCallback() = { box.value }
+            interface Listener { fun on() }
+            val listener = object : Listener {
+                override fun on() {}
+                val helper = mutableListOf(2)
+                val typedHelper: MutableList<Int> = mutableListOf(3)
+            }
+            open class Outer<A> { inner class Inner<B> }
+            class Sub : Outer<@Suppress("AvoidMutableCollections") MutableList<Int>>() {
+                fun create(): Inner<String> = Inner()
+            }
+            class VarianceBox<A, B : List<A>>
+            class Contra<A, B : (A) -> Unit>
+            fun inProj(x: VarianceBox<in MutableList<Int>, *>) = x.hashCode()
+            fun outProj(x: Contra<out MutableList<Int>, *>) = x.hashCode()
+            fun invariantStar(x: VarianceBox<MutableList<Int>, *>) = x.hashCode()
+            fun <T : MutableList<Int>?> nonNull(x: T & Any) = x.size
+        """
+        sites(code, false) shouldBe listOf(
+            "2:mutableListOf",
+            "3:lambda",
+            "7:mutableListOf",
+            "8:MutableList",
+            "12:Inner",
+            "16:MutableList",
+            "17:MutableList",
+            "18:MutableList",
+            "19:MutableList", "19:T",
+        )
+        sites(code, true) shouldBe listOf(
+            "12:Inner",
+            "16:MutableList",
+            "17:MutableList",
+            "18:MutableList",
+            "19:MutableList", "19:T",
+        )
+    }
+
+    @Test
+    fun `reports indirect delegate property type message and widened multi argument returns`() {
+        val code = """
+            class Source<T> {
+                operator fun getValue(owner: Any?, p: kotlin.reflect.KProperty<*>): T = error("unused")
+            }
+            private val provider = Source<MutableList<Int>>()
+            val exposed by provider
+            interface Out<out T>
+            class Two<out A, out B> : Out<Pair<A, B>>
+            fun <T> outOf(): () -> Out<T> = error("unused")
+            fun widenedTwo(flag: Boolean) = if (flag) {
+                outOf()
+            } else {
+                fun(): Two<MutableList<Int>, MutableSet<Long>> = error("unused")
+            }
+        """.trimIndent()
+        val findings = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true)).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line to it.message } shouldBe listOf(
+            5 to "exposed exposes mutable collections at property type (MutableList<Int>)",
+            12 to "Mutable collection type MutableList<Int> used in MutableList<Int>",
+            12 to "Mutable collection type MutableSet<Long> used in MutableSet<Long>",
+        )
     }
 }

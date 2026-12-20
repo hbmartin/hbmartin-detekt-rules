@@ -6,12 +6,13 @@ import dev.detekt.test.junit.KotlinCoreEnvironmentTest
 import dev.detekt.test.lintWithContext
 import dev.detekt.test.utils.KotlinAnalysisApiEngine
 import dev.detekt.test.utils.KotlinEnvironmentContainer
+import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.config.LanguageVersionSettingsImpl
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.assertTimeoutPreemptively
+import org.junit.jupiter.api.assertTimeout
 import java.time.Duration
 
 @KotlinCoreEnvironmentTest
@@ -27,7 +28,7 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
             val file = engine.compile(
                 code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, false, settings,
             )
-            assertTimeoutPreemptively(Duration.ofSeconds(seconds)) { rule.visitFile(file, settings) }
+            assertTimeout(Duration.ofSeconds(seconds)) { rule.visitFile(file, settings) }
         }
         findings.map { (it.entity.ktElement as? KtNamedFunction)?.name } shouldBe names
         val work = checkNotNull(rule.lastWork)
@@ -224,12 +225,119 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
     fun `builder decisions are shared within a visit and reset on the next file`() {
         val rule = AvoidMutableCollections(Config.empty)
         val body = "mutableListOf(1)\n".repeat(50)
-        val code = "fun f() { buildList<Int> { $body } }"
-        rule.lintWithContext(env, code).size shouldBe 0
+        val code = "fun f() { buildList<Int> { $body }; mutableSetOf(2) }"
+        rule.lintWithContext(env, code).map { it.entity.ktElement.text } shouldBe listOf("mutableSetOf(2)")
         checkNotNull(rule.lastWork).builderLookups shouldBe 1
         val custom = "fun <T> buildList(body: () -> Unit) = body()\n$code"
-        rule.lintWithContext(env, custom).size shouldBe 50
+        rule.lintWithContext(env, custom).size shouldBe 51
         checkNotNull(rule.lastWork).builderLookups shouldBe 1
+    }
+
+    @Test
+    fun `non collection destructuring and local types do not trigger builder resolution`() {
+        val destructuring = """
+            fun block(body: () -> Unit) = body()
+            fun demo() {
+                block { block { block { val (a, b) = 1 to 2; a + b } } }
+                mutableListOf(1)
+            }
+        """.trimIndent()
+        val defaultRule = AvoidMutableCollections(Config.empty)
+        defaultRule.lintWithContext(env, destructuring).map { it.entity.ktElement.text } shouldBe
+            listOf("mutableListOf(1)")
+        checkNotNull(defaultRule.lastWork).builderLookups shouldBe 0
+
+        val localType = """
+            fun block(body: () -> Unit) = body()
+            fun demo() {
+                block { block { block { val xs: MutableList<Int> = mutableListOf(1); xs.size } } }
+            }
+            val exposed = mutableSetOf(2)
+        """.trimIndent()
+        val allowLocalRule = AvoidMutableCollections(config)
+        allowLocalRule.lintWithContext(env, localType).map { it.entity.ktElement.text } shouldBe
+            listOf("mutableSetOf(2)")
+        checkNotNull(allowLocalRule.lastWork).builderLookups shouldBe 0
+    }
+
+    @Test
+    fun `bounded star projection DAGs stay bounded on clean and mutable types`() {
+        val cleanLevels = (1..24).joinToString("\n") { i ->
+            "interface L$i<X : L${i - 1}<*, *>, Y : L${i - 1}<*, *>>"
+        }
+        val cleanCode = """
+            interface L0<X : Int, Y : Int>
+            $cleanLevels
+            val clean: L24<*, *>? = null
+            val positive = mutableListOf(1)
+        """.trimIndent()
+        val cleanRule = AvoidMutableCollections(Config.empty)
+        val cleanFindings = KotlinAnalysisApiEngine().use { engine ->
+            val settings = LanguageVersionSettingsImpl.DEFAULT
+            val file = engine.compile(
+                cleanCode, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, false, settings,
+            )
+            assertTimeout(Duration.ofSeconds(5)) { cleanRule.visitFile(file, settings) }
+        }
+        cleanFindings.map { it.entity.ktElement.text } shouldBe listOf("mutableListOf(1)")
+        checkNotNull(cleanRule.lastWork).classifications shouldBeLessThanOrEqual 250
+
+        val mutableLevels = (1..20).joinToString("\n") { i ->
+            "interface M$i<X : M${i - 1}<*, *>, Y : M${i - 1}<*, *>>"
+        }
+        val mutableCode = """
+            @Suppress("AvoidMutableCollections")
+            interface M0<X : MutableList<Int>, Y : MutableList<Int>>
+            $mutableLevels
+            val dense: M20<*, *>? = null
+        """.trimIndent()
+        val mutableRule = AvoidMutableCollections(Config.empty)
+        val mutableFindings = KotlinAnalysisApiEngine().use { engine ->
+            val settings = LanguageVersionSettingsImpl.DEFAULT
+            val file = engine.compile(
+                mutableCode, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, false, settings,
+            )
+            assertTimeout(Duration.ofSeconds(5)) { mutableRule.visitFile(file, settings) }
+        }
+        mutableFindings.last().entity.ktElement.text shouldBe "M20<*, *>?"
+        mutableFindings.size shouldBe 43
+        checkNotNull(mutableRule.lastWork).classifications shouldBeLessThanOrEqual 500
+    }
+
+    @Test
+    fun `default mode chains, wide branches, nested lets, and alias graphs stay bounded`() {
+        val alsoChain = "val chained = mutableListOf(1)" + ".also {}".repeat(250)
+        val whenBranches = (1..300).joinToString("\n") { "$it -> mutableListOf($it)" }
+        val nestedLets = (1..120).joinToString("") { "x.let { " } + "mutableListOf(1)" + " }".repeat(120)
+        val aliasChain = (1..200).joinToString("\n") { i -> "val c$i: List<Int> = c${i - 1}" }
+        val code = """
+            $alsoChain
+            fun wide(k: Int): List<Int> = when (k) {
+                $whenBranches
+                else -> mutableListOf(0)
+            }
+            fun deepLet(x: Int) = $nestedLets
+            fun graph() {
+                val c0: List<Int> = @Suppress("AvoidMutableCollections") mutableListOf(1)
+                $aliasChain
+                (c200 as @Suppress("AvoidMutableCollections") MutableList<Int>).also { it.clear() }
+            }
+        """.trimIndent()
+        val rule = AvoidMutableCollections(Config.empty)
+        val findings = KotlinAnalysisApiEngine().use { engine ->
+            val settings = LanguageVersionSettingsImpl.DEFAULT
+            val file = engine.compile(
+                code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, false, settings,
+            )
+            assertTimeout(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
+        }
+        findings.count { it.entity.ktElement.text == "also { it.clear() }" } shouldBe 1
+        findings.size shouldBe 306
+        val work = checkNotNull(rule.lastWork)
+        work.nodes shouldBeGreaterThan 150
+        work.edges shouldBeGreaterThan 150
+        work.nodes shouldBeLessThanOrEqual 1_500
+        work.edges shouldBeLessThanOrEqual 3_000
     }
 
     private fun constructionCode(body: String, members: String, topLevel: String = ""): String = """

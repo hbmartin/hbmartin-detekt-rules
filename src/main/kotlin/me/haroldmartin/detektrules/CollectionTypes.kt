@@ -5,7 +5,6 @@ package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.renderer.types.impl.KaTypeRendererForSource
 import org.jetbrains.kotlin.analysis.api.symbols.KaTypeAliasSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaTypeParameterSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaCapturedType
@@ -31,6 +30,15 @@ internal class CollectionTypes(private val session: KaSession) {
     var classifications = 0
         private set
 
+    @Suppress("AvoidMutableCollections")
+    private val starBoundsCache = mutableMapOf<Pair<KaClassType, Int>, List<KaType>>()
+
+    @Suppress("AvoidMutableCollections")
+    private val cleanTypes = mutableSetOf<KaType>()
+
+    @Suppress("AvoidMutableCollections")
+    private val failedExposures = mutableSetOf<ExposureState>()
+
     fun isMutableCollection(type: KaType): Boolean {
         classifications++
         return classify(type)
@@ -46,7 +54,22 @@ internal class CollectionTypes(private val session: KaSession) {
     }
 
     private fun hasMutableCollectionSupertype(type: KaType): Boolean = with(session) {
-        type.allSupertypes.any { it.lowerBoundIfFlexible().hasMutableCollectionClassifier }
+        type.allSupertypes.any(::isDefinitelyMutableClassifier)
+    }
+
+    private fun isDefinitelyMutableClassifier(type: KaType): Boolean = when (type) {
+        is KaFlexibleType -> {
+            type.lowerBound.hasMutableCollectionClassifier &&
+                type.upperBound.hasMutableCollectionClassifier
+        }
+
+        is KaDefinitelyNotNullType -> {
+            isDefinitelyMutableClassifier(type.original)
+        }
+
+        else -> {
+            type.hasMutableCollectionClassifier
+        }
     }
 
     fun exposesMutableAt(written: KaType, exposed: KaType, path: List<Int>, implicit: List<List<Int>>): Boolean =
@@ -65,15 +88,42 @@ internal class CollectionTypes(private val session: KaSession) {
     }
 
     // Only a concrete argument has a written site. A star in an alias is still implicit
-    // after substituting the alias's parameters into its expansion.
-    fun implicitMutablePaths(type: KaClassType): List<List<Int>> {
+    // after substituting the alias's parameters into its expansion. Mutability inherited
+    // solely from an already-written sibling argument does not create a second implicit site.
+    fun implicitMutablePaths(
+        type: KaClassType,
+        writtenArgCount: Int? = null,
+        limit: Int = MAX_MUTABLE_POSITIONS,
+    ): List<List<Int>> {
         val written = type.abbreviation ?: type
         val explicit = written.allTypeArguments.flatMapIndexed { index, argument ->
-            if (argument.type == null) emptyList() else argumentPrefixes(written, index)
+            val isWritten = writtenArgCount == null || index < writtenArgCount
+            if (!isWritten || argument.type == null) emptyList() else argumentPrefixes(written, index)
         }
         if (written == type && explicit.size == type.allTypeArguments.size) return emptyList()
-        return mutableArguments(type).map { it.indices }.filter { path ->
-            explicit.none { prefix -> path.take(prefix.size) == prefix }
+        val explicitRootArgs = explicit.mapNotNull { it.singleOrNull() }.toSet()
+        return mutableArguments(
+            root = type,
+            limit = limit,
+            skipPrefixes = explicit,
+            unsubstitutedRootArgs = explicitRootArgs,
+        ).map { it.indices }
+    }
+
+    // Star arguments whose upper bounds reference an explicitly written sibling argument at `index`.
+    fun siblingStarPrefixes(type: KaClassType, index: Int): List<List<Int>> = with(session) {
+        val template = type.symbol.defaultType as? KaClassType ?: return emptyList()
+        val targetParam = (template.argumentType(index)?.unwrap() as? KaTypeParameterType)?.symbol
+            ?: return emptyList()
+        buildList {
+            type.allTypeArguments.forEachIndexed { starIndex, projection ->
+                if (projection is KaStarTypeProjection) {
+                    val starParam = (template.argumentType(starIndex)?.unwrap() as? KaTypeParameterType)?.symbol
+                    starParam?.upperBounds.orEmpty().forEach { bound ->
+                        bound.pathsTo(targetParam).mapTo(this) { listOf(starIndex) + it }
+                    }
+                }
+            }
         }
     }
 
@@ -83,9 +133,26 @@ internal class CollectionTypes(private val session: KaSession) {
     // Callback inputs can narrow and outputs can widen. Match through the declared
     // supertype in the appropriate direction before comparing nested positions.
     fun alignPositions(source: KaType?, target: KaType?, paths: List<List<Int>>): List<List<Int>> {
-        if (source !is KaClassType || target !is KaClassType || source.classId == target.classId) {
-            return paths
+        if (paths.isEmpty() || source == null || target == null) return paths
+        val sources = source.containerTypes()
+        val targets = target.containerTypes()
+        return if (sources.isEmpty() || targets.isEmpty()) {
+            if (source == target) paths else paths.filter { it.isEmpty() }
+        } else {
+            sources.flatMap { sourceClass ->
+                targets.flatMap { targetClass ->
+                    alignClassPositions(source = sourceClass, target = targetClass, paths = paths)
+                }
+            }.distinct()
         }
+    }
+
+    private fun alignClassPositions(
+        source: KaClassType,
+        target: KaClassType,
+        paths: List<List<Int>>,
+    ): List<List<Int>> {
+        if (source.classId == target.classId) return alignSameClassifier(source, target, paths)
         // A narrowed input may also reorder arguments inside a contravariant parent.
         // Reuse the semantic exposure check when only one nested position can match.
         val nested = paths.filter { it.isNotEmpty() }
@@ -97,22 +164,57 @@ internal class CollectionTypes(private val session: KaSession) {
         }
     }
 
+    private fun alignSameClassifier(
+        source: KaClassType,
+        target: KaClassType,
+        paths: List<List<Int>>,
+    ): List<List<Int>> = paths.flatMap { path ->
+        val index = path.firstOrNull()
+        val suffix = path.drop(1)
+        val sourceArg = index?.let(source::argumentType)
+        val targetArg = index?.let(target::argumentType)
+        val isRecursive = index != null && suffix.isNotEmpty() && sourceArg != null && targetArg != null
+        if (isRecursive) {
+            alignPositions(source = sourceArg, target = targetArg, paths = listOf(suffix)).map { listOf(index) + it }
+        } else {
+            listOf(path)
+        }
+    }
+
     private fun projectPositions(source: KaClassType, target: KaClassType, paths: List<List<Int>>): List<List<Int>> {
         val wider = source.supertypeWithClassifier(target.classId)
-        return buildList {
-            if (emptyList<Int>() in paths) add(emptyList())
-            if (wider != null) {
+        return if (wider != null) {
+            val mapped = buildList {
+                if (emptyList<Int>() in paths) add(emptyList())
                 paths.forEach { path ->
                     val prefixes = path.firstOrNull()?.let { source.widenedArgumentPaths(target.classId, it) }
                     prefixes.orEmpty().mapTo(this) { prefix -> prefix + path.drop(1) }
                 }
-            } else {
-                target.allTypeArguments.indices.forEach { index ->
-                    target.widenedArgumentPaths(source.classId, index).forEach { prefix ->
-                        paths.filter { it.take(prefix.size) == prefix }.forEach { path ->
-                            add(listOf(index) + path.drop(prefix.size))
-                        }
+            }
+            alignSameClassifier(wider, target, mapped)
+        } else {
+            projectNarrowedPositions(source, target, paths)
+        }
+    }
+
+    private fun projectNarrowedPositions(
+        source: KaClassType,
+        target: KaClassType,
+        paths: List<List<Int>>,
+    ): List<List<Int>> = buildList {
+        if (emptyList<Int>() in paths) add(emptyList())
+        target.allTypeArguments.indices.forEach { index ->
+            val targetArg = target.argumentType(index)
+            target.widenedArgumentPaths(source.classId, index).forEach { prefix ->
+                val sourceArg = source.argumentAtPath(prefix)
+                paths.filter { it.take(prefix.size) == prefix }.forEach { path ->
+                    val suffix = path.drop(prefix.size)
+                    val aligned = if (suffix.isEmpty() || sourceArg == null || targetArg == null) {
+                        listOf(suffix)
+                    } else {
+                        alignPositions(source = sourceArg, target = targetArg, paths = listOf(suffix))
                     }
+                    aligned.mapTo(this) { listOf(index) + it }
                 }
             }
         }
@@ -120,58 +222,107 @@ internal class CollectionTypes(private val session: KaSession) {
 
     // Each occurrence has its own path, even when two slots have the same type. Only inspect
     // concrete arguments of the resolved signature, never members of the referenced classes.
-    fun mutableArguments(root: KaClassType): List<TypePosition> =
-        root.positions().flatMap { mutablePositions(it, setOf(root), emptySet()) }
+    fun mutableArguments(
+        root: KaType,
+        limit: Int = MAX_MUTABLE_POSITIONS,
+        skipPrefixes: List<List<Int>> = emptyList(),
+        unsubstitutedRootArgs: Set<Int> = emptySet(),
+    ): List<TypePosition> = PositionCollector(limit, skipPrefixes).collect(root, unsubstitutedRootArgs)
 
-    private fun mutablePositions(
-        position: TypePosition,
-        ancestors: Set<KaType>,
-        expandedStars: Set<KaTypeParameterSymbol>,
-    ): List<TypePosition> {
-        val type = position.type
-        // On incomplete code a bound can grow on every substitution, e.g. K<List<A>, *>.
-        // Stop at the same parameter on this path even if the instantiated type changed.
-        if (type is KaErrorType || type in ancestors || position.star in expandedStars) return emptyList()
-        return buildList {
-            if (isMutableCollection(type)) add(position)
-            if (type is KaClassType) {
-                val path = ancestors + type
-                val stars = position.star?.let { expandedStars + it } ?: expandedStars
-                type.positions().forEach { child ->
-                    val nested = TypePosition(
-                        path = "${position.path} → ${child.path}",
-                        type = child.type,
-                        indices = position.indices + child.indices,
-                        star = child.star,
-                    )
-                    addAll(mutablePositions(nested, path, stars))
+    @Suppress("AvoidMutableCollections")
+    private inner class PositionCollector(private val limit: Int, private val skipPrefixes: List<List<Int>>) {
+        private val output = mutableListOf<TypePosition>()
+
+        fun collect(root: KaType, unsubstitutedRootArgs: Set<Int>): List<TypePosition> {
+            root.containerTypes().forEach { container ->
+                container.positions(unsubstitutedRootArgs).forEach { child ->
+                    if (output.size < limit) visit(child, setOf(root, container), emptySet())
+                }
+            }
+            return output
+        }
+
+        private fun visit(
+            position: TypePosition,
+            ancestors: Set<KaType>,
+            expandedStars: Set<KaTypeParameterSymbol>,
+        ): Set<Any> {
+            val type = position.type
+            val star = position.star
+            return when {
+                isTerminated(position) -> emptySet()
+                type in ancestors -> setOf(type)
+                star != null && star in expandedStars -> setOf(star)
+                else -> expand(position, ancestors, expandedStars)
+            }
+        }
+
+        private fun isTerminated(position: TypePosition): Boolean {
+            val isSkipped = skipPrefixes.any { prefix -> position.indices.take(prefix.size) == prefix }
+            return output.size >= limit || isSkipped || position.type is KaErrorType || position.type in cleanTypes
+        }
+
+        private fun expand(
+            position: TypePosition,
+            ancestors: Set<KaType>,
+            expandedStars: Set<KaTypeParameterSymbol>,
+        ): Set<Any> {
+            val type = position.type
+            val star = position.star
+            val before = output.size
+            if (isMutableCollection(type)) output.add(position)
+            val path = ancestors + type
+            val stars = star?.let { expandedStars + it } ?: expandedStars
+            val cutoffs = expandNested(position = position, type = type, ancestors = path, expandedStars = stars)
+            val external = if (star != null) cutoffs - type - star else cutoffs - type
+            val isClean = output.size == before && external.isEmpty() && output.size < limit
+            val hasActiveSkip = skipPrefixes.any { prefix -> prefix.take(position.indices.size) == position.indices }
+            if (isClean && !hasActiveSkip) cleanTypes.add(type)
+            return external
+        }
+
+        private fun expandNested(
+            position: TypePosition,
+            type: KaType,
+            ancestors: Set<KaType>,
+            expandedStars: Set<KaTypeParameterSymbol>,
+        ): Set<Any> = buildSet {
+            type.containerTypes().forEach { container ->
+                val containerAncestors = ancestors + container
+                container.positions().forEach { child ->
+                    if (output.size < limit) {
+                        val nested = TypePosition(
+                            path = "${position.path} → ${child.path}",
+                            type = child.type,
+                            indices = position.indices + child.indices,
+                            star = child.star,
+                        )
+                        addAll(visit(nested, containerAncestors, expandedStars))
+                    }
                 }
             }
         }
     }
 
-    private fun KaClassType.positions(): List<TypePosition> = if (this is KaFunctionType) {
-        buildList {
-            contextParameterTypes.forEachIndexed { index, type ->
-                add(TypePosition("context ${index + 1}", type, size))
+    private fun KaClassType.positions(unsubstitutedArgs: Set<Int> = emptySet()): List<TypePosition> =
+        if (this is KaFunctionType) {
+            buildList {
+                contextParameterTypes.forEachIndexed { index, type ->
+                    add(TypePosition("context ${index + 1}", type, size))
+                }
+                receiverType?.let { add(TypePosition("receiver", it, size)) }
+                parameterTypes.forEachIndexed { index, type -> add(TypePosition("parameter ${index + 1}", type, size)) }
+                add(TypePosition("return", returnType, size))
             }
-            receiverType?.let { add(TypePosition("receiver", it, size)) }
-            parameterTypes.forEachIndexed { index, type -> add(TypePosition("parameter ${index + 1}", type, size)) }
-            add(TypePosition("return", returnType, size))
-        }
-    } else {
-        allTypeArguments.flatMapIndexed { index, projection ->
-            val star = if (projection is KaStarTypeProjection) starParameter(index) else null
-            val bounds = projection.type?.let(::listOf) ?: starArgumentBounds(this, index)
-            bounds.map {
-                TypePosition(path = "argument ${index + 1}", type = it, indices = listOf(index), star = star)
+        } else {
+            allTypeArguments.flatMapIndexed { index, projection ->
+                val star = if (projection is KaStarTypeProjection) starParameter(index) else null
+                val bounds = projection.type?.let(::listOf) ?: starArgumentBounds(this, index, unsubstitutedArgs)
+                bounds.map {
+                    TypePosition(path = "argument ${index + 1}", type = it, indices = listOf(index), star = star)
+                }
             }
         }
-    }
-
-    private fun renderQualified(type: KaType): String = with(session) {
-        type.render(KaTypeRendererForSource.WITH_QUALIFIED_NAMES, Variance.INVARIANT)
-    }
 
     // Convert a path through written type arguments to paths through the expanded semantic type. An alias's
     // parameter can occur at several positions in its expansion or can disappear entirely.
@@ -206,13 +357,8 @@ internal class CollectionTypes(private val session: KaSession) {
         visited: Set<ExposureState> = emptySet(),
     ): Boolean {
         val index = path.firstOrNull() ?: return isMutableCollection(exposed)
-        val state = ExposureState(
-            written = renderQualified(written),
-            target = renderQualified(exposed),
-            path = path,
-            isTemplate = false,
-        )
-        return if (state in visited) {
+        val state = ExposureState(written = written, target = exposed, path = path, isTemplate = false)
+        return if (state in visited || state in failedExposures) {
             false
         } else {
             val nextVisited = visited + state
@@ -222,7 +368,7 @@ internal class CollectionTypes(private val session: KaSession) {
                     exposesMutable(written = written, exposed = bound, path = path, visited = nextVisited)
                 }
             val suffix = path.drop(1)
-            hasMutableBound || written.classTypes().any { source ->
+            val isExposed = hasMutableBound || written.classTypes().any { source ->
                 exposed.classTypes().any { target ->
                     alignedPathExposesMutable(
                         written = source,
@@ -232,6 +378,8 @@ internal class CollectionTypes(private val session: KaSession) {
                     )
                 }
             }
+            if (!isExposed && visited.isEmpty()) failedExposures.add(state)
+            isExposed
         }
     }
 
@@ -274,41 +422,60 @@ internal class CollectionTypes(private val session: KaSession) {
         path: List<Int>,
         visited: Set<ExposureState>,
     ): Boolean {
-        val index = path.firstOrNull()
-        val argument = index?.let(written::argumentType) ?: return false
+        val index = path.firstOrNull() ?: return false
+        val writtenBounds = projectionBounds(written, index)
+        val exposedBounds = projectionBounds(exposed, index)
         val suffix = path.drop(1)
-        return when (val projection = exposed.allTypeArguments.getOrNull(index)) {
-            is KaStarTypeProjection -> starArgumentBounds(exposed, index).any { bound ->
-                exposesMutable(written = argument, exposed = bound, path = suffix, visited = visited)
+        return writtenBounds.any { argument ->
+            exposedBounds.any { target ->
+                exposesMutable(written = argument, exposed = target, path = suffix, visited = visited)
             }
-
-            is KaTypeArgumentWithVariance -> exposesMutable(
-                written = argument,
-                exposed = projection.type,
-                path = suffix,
-                visited = visited,
-            )
-
-            null -> false
         }
     }
+
+    private fun projectionBounds(owner: KaClassType, index: Int): List<KaType> =
+        when (val projection = owner.allTypeArguments.getOrNull(index)) {
+            is KaStarTypeProjection -> starArgumentBounds(owner, index)
+            is KaTypeArgumentWithVariance -> listOf(projection.type)
+            null -> emptyList()
+        }
 
     private fun KaClassType.starParameter(index: Int): KaTypeParameterSymbol? = with(session) {
         val template = symbol.defaultType as? KaClassType
         (template?.argumentType(index)?.unwrap() as? KaTypeParameterType)?.symbol
     }
 
-    private fun starArgumentBounds(exposed: KaClassType, index: Int): List<KaType> = with(session) {
+    private fun starArgumentBounds(
+        exposed: KaClassType,
+        index: Int,
+        unsubstitutedArgs: Set<Int> = emptySet(),
+    ): List<KaType> = if (unsubstitutedArgs.isEmpty()) {
+        starBoundsCache.getOrPut(exposed to index) { computeStarArgumentBounds(exposed, index, emptySet()) }
+    } else {
+        computeStarArgumentBounds(exposed, index, unsubstitutedArgs)
+    }
+
+    private fun computeStarArgumentBounds(
+        exposed: KaClassType,
+        index: Int,
+        unsubstitutedArgs: Set<Int>,
+    ): List<KaType> = with(session) {
         val template = exposed.symbol.defaultType as? KaClassType ?: return emptyList()
         val parameter = (template.argumentType(index)?.unwrap() as? KaTypeParameterType)?.symbol ?: return emptyList()
+        val skippedParams = unsubstitutedArgs.mapNotNull { argIndex ->
+            (template.argumentType(argIndex)?.unwrap() as? KaTypeParameterType)?.symbol
+        }.toSet()
         val exposedQualifiers = exposed.qualifiers.associateBy { it.symbol }
         val substitutor = buildSubstitutor {
             template.qualifiers.forEach { qualifier ->
                 val projections = exposedQualifiers[qualifier.symbol]?.typeArguments.orEmpty()
                 qualifier.typeArguments.zip(projections).forEach { (paramProjection, actualProjection) ->
                     val paramSymbol = (paramProjection.type?.unwrap() as? KaTypeParameterType)?.symbol
-                    val actualType = actualProjection.type
-                    if (paramSymbol != null && actualType != null) substitution(paramSymbol, actualType)
+                    val isInvariant = actualProjection is KaTypeArgumentWithVariance &&
+                        actualProjection.variance == Variance.INVARIANT
+                    if (paramSymbol != null && paramSymbol !in skippedParams && isInvariant) {
+                        substitution(paramSymbol, actualProjection.type)
+                    }
                 }
             }
         }
@@ -363,8 +530,8 @@ internal class CollectionTypes(private val session: KaSession) {
         context: NarrowedContext,
     ): Boolean {
         val state = ExposureState(
-            written = renderQualified(written),
-            target = renderQualified(template),
+            written = written,
+            target = template,
             path = path,
             isTemplate = true,
         )
@@ -454,8 +621,8 @@ internal class CollectionTypes(private val session: KaSession) {
     }
 
     private data class ExposureState(
-        val written: String,
-        val target: String,
+        val written: KaType,
+        val target: KaType,
         val path: List<Int>,
         val isTemplate: Boolean,
     )
@@ -464,12 +631,32 @@ internal class CollectionTypes(private val session: KaSession) {
         val arguments: Map<KaTypeParameterSymbol, KaTypeProjection>,
         val visited: Set<ExposureState>,
     )
+
+    private companion object {
+        const val MAX_MUTABLE_POSITIONS = 64
+    }
 }
 
-private tailrec fun KaType.unwrap(): KaType = when (this) {
+internal tailrec fun KaType.unwrap(): KaType = when (this) {
     is KaFlexibleType -> lowerBound.unwrap()
     is KaDefinitelyNotNullType -> original.unwrap()
     else -> this
+}
+
+// Container types inspected for nested mutable arguments. Flexible types use upperBound so only
+// definitely-mutable nested arguments qualify.
+private fun KaType.containerTypes(): List<KaClassType> = when (this) {
+    is KaFlexibleType -> upperBound.containerTypes()
+    is KaDefinitelyNotNullType -> original.containerTypes()
+    is KaClassType -> listOf(this)
+    is KaIntersectionType -> conjuncts.flatMap { it.containerTypes() }
+    else -> emptyList()
+}
+
+private tailrec fun KaType.argumentAtPath(path: List<Int>): KaType? {
+    val index = path.firstOrNull() ?: return this
+    val next = (unwrap() as? KaClassType)?.argumentType(index)
+    return next?.argumentAtPath(path.drop(1))
 }
 
 // The class types an exposed type is made of.

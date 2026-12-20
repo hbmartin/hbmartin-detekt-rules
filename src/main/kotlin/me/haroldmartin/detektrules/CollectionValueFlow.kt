@@ -31,6 +31,7 @@ import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCatchClause
+import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtContainerNode
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
@@ -60,6 +61,8 @@ import org.jetbrains.kotlin.psi.KtWhenExpression
 import org.jetbrains.kotlin.psi.ValueArgument
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
+import org.jetbrains.kotlin.psi.psiUtil.isAncestor
+import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 import java.util.IdentityHashMap
 
 // One description per expression supplies both its result ownership and its possible value sources.
@@ -87,6 +90,18 @@ internal class CollectionValueFlow(val session: KaSession) {
     @Suppress("AvoidMutableCollections")
     private val yieldsResultCache = IdentityHashMap<ValueArgument, Boolean>()
 
+    @Suppress("AvoidMutableCollections")
+    private val implicitReceivers = IdentityHashMap<KtExpression, KaSymbol?>()
+
+    @Suppress("AvoidMutableCollections")
+    private val lazyDelegates = IdentityHashMap<KtProperty, KtExpression?>()
+
+    @Suppress("AvoidMutableCollections")
+    private val returnsByRoot = IdentityHashMap<KtDeclaration, Map<PsiElement, List<KtExpression>>>()
+
+    @Suppress("AvoidMutableCollections")
+    private val returnedTargets = IdentityHashMap<KtExpression, Set<KaSymbol>>()
+
     enum class Kind { LEAF, WRAPPER, CAST, BRANCHES, SELECTOR, VIEW, COPY, CALLBACK, OPAQUE, NO_VALUE }
 
     // Children give result ownership in the PSI. Sources give the possible values for coverage.
@@ -96,6 +111,11 @@ internal class CollectionValueFlow(val session: KaSession) {
         val children: List<KtExpression> = emptyList(),
         val sources: List<ValueOrigin> = children.map(ValueOrigin::Expression),
     ) {
+        private val childSet: Set<KtExpression>? = if (children.size > CHILD_SET_THRESHOLD) children.toSet() else null
+
+        fun ownsChild(expression: KtExpression): Boolean =
+            if (childSet != null) expression in childSet else expression in children
+
         // A seed or singleton can supply a signature position when the callback is skipped.
         // It remains an independent argument when selecting the producer of the call result.
         fun signatureSources(): List<KtExpression> = if (kind == Kind.CALLBACK) {
@@ -125,7 +145,7 @@ internal class CollectionValueFlow(val session: KaSession) {
             is KtExpression -> parent
             else -> null
         }
-        return owner?.takeIf { expression in result(it).children }
+        return owner?.takeIf { result(it).ownsChild(expression) }
     }
 
     @Suppress("CyclomaticComplexMethod")
@@ -211,23 +231,45 @@ internal class CollectionValueFlow(val session: KaSession) {
         type.isNothingType || isNull
     }
 
-    fun valueSources(expression: KtExpression): Sequence<KtExpression> =
-        sequenceOf(expression) + result(expression).children.asSequence().flatMap(::valueSources)
+    fun valueSources(expression: KtExpression): Sequence<KtExpression> = sequence {
+        @Suppress("AvoidMutableCollections")
+        val stack = ArrayDeque<KtExpression>()
+        stack.addLast(expression)
+        while (stack.isNotEmpty()) {
+            val current = stack.removeLast()
+            yield(current)
+            result(current).children.asReversed().forEach(stack::addLast)
+        }
+    }
 
     // The values a body produces: an expression body (a lambda's body is one) and each `return` that targets it.
     fun resultExpressions(declaration: KtDeclarationWithBody): List<KtExpression> =
         resultExpressionsCache.getOrPut(declaration) {
-            val returned = declaration.collectDescendantsOfType<KtReturnExpression> { returnExpression ->
-                returnTarget(returnExpression) == declaration
-            }.mapNotNull { it.returnedExpression }
+            val returned = returnsForRoot(declaration.enclosingRootDeclaration())[declaration].orEmpty()
             listOfNotNull(declaration.bodyExpression?.takeUnless { declaration.hasBlockBody() }) + returned
+        }
+
+    private fun returnsForRoot(root: KtDeclaration): Map<PsiElement, List<KtExpression>> =
+        returnsByRoot.getOrPut(root) {
+            root.collectDescendantsOfType<KtReturnExpression>()
+                .mapNotNull { expression ->
+                    val returned = expression.returnedExpression
+                    returned?.let { returnTarget(expression)?.to(it) }
+                }
+                .groupBy(keySelector = { it.first }, valueTransform = { it.second })
         }
 
     // The declaration a `return` leaves: a function, accessor, or labeled lambda.
     fun returnTarget(expression: KtReturnExpression): PsiElement? = with(session) { expression.resolveSymbol()?.psi }
 
+    fun standardLazyDelegate(property: KtProperty): KtExpression? = if (lazyDelegates.containsKey(property)) {
+        lazyDelegates[property]
+    } else {
+        session.computeStandardLazyDelegate(property).also { lazyDelegates[property] = it }
+    }
+
     fun valueExpression(property: KtProperty): KtExpression? =
-        property.initializer ?: session.standardLazyDelegate(property) ?: property.getter?.bodyExpression
+        property.initializer ?: standardLazyDelegate(property) ?: property.getter?.bodyExpression
 
     // Assignments and overrides can replace the value read from a property.
     fun propertyForSourceTracing(variable: KaVariableSymbol): KtProperty? {
@@ -260,19 +302,65 @@ internal class CollectionValueFlow(val session: KaSession) {
         yieldsResultCache.getOrPut(argument) {
             val delegate = generateSequence<KtExpression>(call) { it.outerValueWrapper() }.lastOrNull()
             val property = (delegate?.parent as? KtPropertyDelegate)?.parent as? KtProperty
-            val isLazyInitializer = property != null && session.standardLazyDelegate(property) == delegate &&
+            val isLazyInitializer = property != null && standardLazyDelegate(property) == delegate &&
                 session.isFunctionArgument(call, argument)
             isLazyInitializer || session.returnsResultOf(call, argument)
         }
 
+    private fun implicitReceiver(expression: KtExpression): KaSymbol? = if (implicitReceivers.containsKey(expression)) {
+        implicitReceivers[expression]
+    } else {
+        session.implicitReceiverOf(expression).also { implicitReceivers[expression] = it }
+    }
+
     // The extension or lambda whose implicit receiver this call shares, e.g. `subList(0, 1)` inside
     // `fun MutableList<Int>.trim()` or `list.run { ... }`.
     fun sharedImplicitReceiver(expression: KtExpression): KaSymbol? {
-        val receiver = session.implicitReceiverOf(expression)
+        val receiver = implicitReceiver(expression)
         val isShared = receiver != null &&
             expression.getQualifiedExpressionForSelector() == null &&
             sharesReceiver(expression)
         return receiver.takeIf { isShared }
+    }
+
+    // Symbols of lambda parameters/receivers directly returned by this expression or its result children.
+    fun returnedTargetSymbols(expression: KtExpression): Set<KaSymbol> {
+        if (returnedTargets.containsKey(expression)) return returnedTargets[expression].orEmpty()
+        @Suppress("AvoidMutableCollections")
+        val stack = ArrayDeque<Pair<KtExpression, Boolean>>()
+        stack.addLast(expression to false)
+        while (stack.isNotEmpty()) {
+            val (current, isExpanded) = stack.removeLast()
+            if (returnedTargets.containsKey(current)) continue
+            val children = result(current).children
+            if (!isExpanded && children.any { !returnedTargets.containsKey(it) }) {
+                stack.addLast(current to true)
+                children.asReversed().forEach { child ->
+                    if (!returnedTargets.containsKey(child)) stack.addLast(child to false)
+                }
+            } else {
+                returnedTargets[current] = buildSet {
+                    ownTargetSymbol(current)?.let(::add)
+                    children.forEach { child -> addAll(returnedTargets[child].orEmpty()) }
+                }
+            }
+        }
+        return returnedTargets[expression].orEmpty()
+    }
+
+    private fun ownTargetSymbol(expression: KtExpression): KaSymbol? = when (expression) {
+        is KtNameReferenceExpression -> {
+            val variable = with(session) { expression.resolveToCall()?.successfulVariableAccessCall()?.symbol }
+            variable as? KaValueParameterSymbol ?: sharedImplicitReceiver(expression)
+        }
+
+        is KtThisExpression -> {
+            with(session) { thisReceiverOwner(expression) }
+        }
+
+        else -> {
+            sharedImplicitReceiver(expression)
+        }
     }
 
     // The results of the lambdas whose result this call returns or delegates, e.g. `mutableListOf(1)` in
@@ -287,20 +375,117 @@ internal class CollectionValueFlow(val session: KaSession) {
 
     // Kotlin can adapt a function value between an extension receiver and a first positional parameter.
     fun receiverOrigin(owner: KaSymbol): ValueOrigin? =
-        (owner as? KaFunctionSymbol)?.takeIf { it.receiverParameter != null }?.let { inputOrigin(it, 0) }
+        (owner as? KaFunctionSymbol)?.takeIf { it.receiverParameter != null }
+            ?.let { inputOrigins(it, 0, null).singleOrNull() }
 
-    fun parameterOrigin(parameter: KaValueParameterSymbol): ValueOrigin? {
-        val owner = with(session) { parameter.containingDeclaration } as? KaFunctionSymbol ?: return null
+    fun parameterOrigins(parameter: KaValueParameterSymbol): List<ValueOrigin> {
+        val owner = with(session) { parameter.containingDeclaration } as? KaFunctionSymbol ?: return emptyList()
         val index = owner.valueParameters.indexOf(parameter)
         val receiverSlots = if (owner.receiverParameter != null) 1 else 0
-        return owner.takeIf { index >= 0 }?.let { inputOrigin(it, index + receiverSlots) }
+        return if (index >= 0) inputOrigins(owner, index + receiverSlots, parameter) else emptyList()
     }
 
-    private fun inputOrigin(owner: KaFunctionSymbol, index: Int): ValueOrigin? {
+    private fun inputOrigins(
+        owner: KaFunctionSymbol,
+        index: Int,
+        parameter: KaValueParameterSymbol?,
+    ): List<ValueOrigin> {
         val function = (owner.psi as? KtFunction)?.takeIf { it.isFunctionValue }
-        val (call, argument) = function?.run { valueExpression.argumentCall() } ?: return null
-        return with(session) { forwardedInputOrigin(call, argument, index) }
+        val (call, argument) = function?.run { valueExpression.argumentCall() } ?: return emptyList()
+        val forwarded = with(session) { forwardedInputOrigins(call, argument, index) }
+        val feedback = if (parameter != null && forwarded.hasFeedback) {
+            AccumulatorTracer(function, parameter).trace()
+        } else {
+            emptyList()
+        }
+        return (forwarded.origins + feedback).distinct()
     }
+
+    // Subsequent fold/reduce iterations feed previous lambda results back into the accumulator.
+    // Paths that only forward the accumulator itself preserve its origins; other branches add new ones.
+    @Suppress("AvoidMutableCollections")
+    private inner class AccumulatorTracer(private val function: KtFunction, accumulator: KaValueParameterSymbol) {
+        private val queue = ArrayDeque(resultExpressions(function))
+        private val seen = IdentityHashMap<KtExpression, Boolean>()
+        private val seenParams = mutableSetOf(accumulator)
+        private val output = mutableListOf<ValueOrigin>()
+
+        fun trace(): List<ValueOrigin> {
+            while (queue.isNotEmpty()) {
+                val expr = queue.removeFirst()
+                if (seen.put(expr, true) != null || isNothingExpression(expr)) continue
+                traceExpression(expr)
+            }
+            return output
+        }
+
+        private fun traceExpression(expr: KtExpression) {
+            when (expr) {
+                is KtNameReferenceExpression -> {
+                    traceReference(expr)
+                }
+
+                is KtThisExpression -> {
+                    val owner = with(session) { thisReceiverOwner(expr) }
+                    if (owner != null && owner.isLocalTo(function)) {
+                        enqueue(receiverOrigin(owner))
+                    } else {
+                        output.add(ValueOrigin.Expression(expr))
+                    }
+                }
+
+                else -> {
+                    traceComposite(expr)
+                }
+            }
+        }
+
+        private fun traceComposite(expr: KtExpression) {
+            val res = result(expr)
+            when (res.kind) {
+                Kind.NO_VALUE -> {
+                    // Paths that only throw or return null add no collection origins.
+                }
+
+                Kind.WRAPPER, Kind.CAST, Kind.BRANCHES, Kind.SELECTOR, Kind.VIEW, Kind.CALLBACK -> {
+                    res.sources.forEach { origin ->
+                        if (origin is ValueOrigin.ImplicitReceiver && origin.owner.isLocalTo(function)) {
+                            enqueue(receiverOrigin(origin.owner))
+                        } else {
+                            enqueue(origin)
+                        }
+                    }
+                }
+
+                Kind.LEAF, Kind.COPY, Kind.OPAQUE -> {
+                    output.add(ValueOrigin.Expression(expr))
+                }
+            }
+        }
+
+        private fun traceReference(expr: KtNameReferenceExpression) {
+            val variable = with(session) { expr.resolveToCall()?.successfulVariableAccessCall()?.symbol }
+            val localParam = (variable as? KaValueParameterSymbol)?.takeIf { it.isLocalTo(function) }
+            if (localParam == null) {
+                output.add(ValueOrigin.Expression(expr))
+            } else if (seenParams.add(localParam)) {
+                parameterOrigins(localParam).forEach(::enqueue)
+            }
+        }
+
+        private fun enqueue(origin: ValueOrigin?) {
+            when (origin) {
+                is ValueOrigin.Expression -> queue.addLast(origin.expression)
+                is ValueOrigin.ImplicitReceiver, is ValueOrigin.Read, ValueOrigin.Unknown -> output.add(origin)
+                null -> Unit
+            }
+        }
+    }
+
+    private fun KaSymbol.isLocalTo(function: KtFunction): Boolean =
+        psi?.let { function.isAncestor(it, strict = true) } == true
+
+    internal data class ForwardedInput(val origins: List<ValueOrigin>, val hasFeedback: Boolean = false)
 
     // A callback may contribute some results without accounting for a value returned when it is never invoked.
     private fun nonLambdaResultOrigin(call: KtCallExpression): ValueOrigin? = with(session) {
@@ -357,22 +542,15 @@ private fun KaSession.computeReceiverSharing(expression: KtExpression, flow: Col
 private fun KaSession.lambdaMayReturnReceiver(call: KtCallExpression, flow: CollectionValueFlow): Boolean {
     val function = call.valueArguments.firstNotNullOfOrNull { argument ->
         argument.functionValue()?.takeIf { isFunctionArgument(call, argument) }
-    } ?: return false
-    return flow.resultExpressions(function).asSequence()
-        .flatMap(flow::valueSources)
-        .any { directlyRefersToReceiverOf(it, function) || flow.sharedImplicitReceiver(it) == function.symbol }
-}
-
-// This is the function value's parameter or receiver: `it`, a named parameter, or `this`.
-internal fun KaSession.directlyRefersToReceiverOf(expression: KtExpression, function: KtFunction): Boolean {
-    val target = when (expression) {
-        is KtNameReferenceExpression -> expression.resolveToCall()?.successfulVariableAccessCall()?.symbol
-        is KtThisExpression -> expression.resolveSymbol()
-        else -> null
     }
-    val symbol = function.symbol as? KaFunctionSymbol ?: return false
-    val receivers = listOfNotNull(symbol.valueParameters.singleOrNull(), symbol.receiverParameter)
-    return target != null && target in receivers
+    val symbol = function?.symbol as? KaFunctionSymbol ?: return false
+    val expected = buildSet<KaSymbol> {
+        symbol.valueParameters.singleOrNull()?.let(::add)
+        if (symbol.receiverParameter != null) add(symbol)
+    }
+    return expected.isNotEmpty() && flow.resultExpressions(function).any { expression ->
+        flow.returnedTargetSymbols(expression).any(expected::contains)
+    }
 }
 
 // The function a call or the property an access resolves to.
@@ -425,25 +603,55 @@ private fun KaSession.isWithReceiverArgument(call: KtCallExpression, argument: V
     return firstParameter != null && mapped == firstParameter
 }
 
-private fun KaSession.forwardedInputOrigin(
+private fun KaSession.forwardedInputOrigins(
     call: KtCallExpression,
     argument: ValueArgument,
     inputIndex: Int,
-): CollectionValueFlow.ValueOrigin? {
+): CollectionValueFlow.ForwardedInput {
     val resolved = call.resolveToCall()?.successfulFunctionCallOrNull()
         ?.takeIf { isFunctionArgument(call, argument) }
-        ?: return null
+        ?: return CollectionValueFlow.ForwardedInput(emptyList())
     val name = resolved.symbol.fqNameString
     val isReceiverInput = inputIndex == 0 && name in RECEIVER_FORWARDING_SCOPE_FQ_NAMES &&
         resolved.symbol.receiverParameter != null
     val isFoldAccumulator = FOLD_ACCUMULATOR_INDEX[name] == inputIndex &&
         resolved.symbol.returnType is KaTypeParameterType
     return when {
-        inputIndex == 0 && name == WITH_FQ_NAME -> firstParameterOrigin(resolved)
-        isReceiverInput -> callReceiverOrigin(call)
-        isFoldAccumulator -> firstParameterOrigin(resolved)
-        else -> null
+        inputIndex == 0 && name == WITH_FQ_NAME -> {
+            CollectionValueFlow.ForwardedInput(listOfNotNull(firstParameterOrigin(resolved)))
+        }
+
+        isReceiverInput -> {
+            CollectionValueFlow.ForwardedInput(listOfNotNull(callReceiverOrigin(call)))
+        }
+
+        isFoldAccumulator -> {
+            val isMultiStep = fixedSizeReceiverElements(call)?.size != 1
+            CollectionValueFlow.ForwardedInput(listOfNotNull(firstParameterOrigin(resolved)), hasFeedback = isMultiStep)
+        }
+
+        else -> {
+            reductionInputOrigins(call, name, inputIndex)
+        }
     }
+}
+
+private fun KaSession.reductionInputOrigins(
+    call: KtCallExpression,
+    name: String?,
+    inputIndex: Int,
+): CollectionValueFlow.ForwardedInput {
+    val role = REDUCTION_PARAMETER_ROLES[name]
+    val isRoleSlot = role != null && inputIndex in setOf(role.first, role.second)
+    if (!isRoleSlot) {
+        return CollectionValueFlow.ForwardedInput(emptyList())
+    }
+    val elements = fixedSizeReceiverElements(call)?.takeIf { it.isNotEmpty() }
+    val origins = elements.orEmpty().mapNotNull {
+        it.getArgumentExpression()?.let(CollectionValueFlow.ValueOrigin::Expression)
+    }
+    val isMultiStep = inputIndex == role.first && elements != null && elements.size > 1
+    return CollectionValueFlow.ForwardedInput(origins, hasFeedback = isMultiStep)
 }
 
 private fun KaSession.firstParameterOrigin(resolved: KaFunctionCall<*>): CollectionValueFlow.ValueOrigin? =
@@ -485,7 +693,7 @@ private fun KaSession.callReceiverOrigin(call: KtCallExpression): CollectionValu
 
 // The full delegate expression is the reporting site, even if the factory call is qualified or wrapped. Only the
 // standard `Lazy.getValue` without a `provideDelegate` makes the lambda's result the property's value.
-internal fun KaSession.standardLazyDelegate(property: KtProperty): KtExpression? {
+private fun KaSession.computeStandardLazyDelegate(property: KtProperty): KtExpression? {
     val delegate = property.delegateExpression ?: return null
     val factory = delegate.valueCall()?.let { resolvedFunction(it) }
     val call = property.delegate?.resolveCall()
@@ -535,6 +743,11 @@ internal val KtDeclaration.isFunctionValue: Boolean
         return this is KtFunctionLiteral || isAnonymous
     }
 
+private fun KtDeclarationWithBody.enclosingRootDeclaration(): KtDeclaration =
+    parentsWithSelf.filterIsInstance<KtDeclaration>().lastOrNull { it !is KtClassOrObject } ?: this
+
+private const val CHILD_SET_THRESHOLD = 4
+
 private val COPIES = setOf(
     "kotlin.collections.toMutableList",
     "kotlin.collections.toMutableMap",
@@ -568,20 +781,23 @@ private val FOLD_ACCUMULATOR_INDEX = mapOf(
     "kotlin.text.foldRightIndexed" to 2,
 )
 
-private val REDUCTION_FQ_NAMES = setOf(
-    "kotlin.collections.reduce",
-    "kotlin.collections.reduceIndexed",
-    "kotlin.collections.reduceOrNull",
-    "kotlin.collections.reduceIndexedOrNull",
-    "kotlin.collections.reduceRight",
-    "kotlin.collections.reduceRightOrNull",
-    "kotlin.collections.reduceRightIndexed",
-    "kotlin.collections.reduceRightIndexedOrNull",
-    "kotlin.sequences.reduce",
-    "kotlin.sequences.reduceIndexed",
-    "kotlin.sequences.reduceOrNull",
-    "kotlin.sequences.reduceIndexedOrNull",
+// Pair of (accumulatorIndex, elementIndex) for each reduction helper.
+private val REDUCTION_PARAMETER_ROLES = mapOf(
+    "kotlin.collections.reduce" to (0 to 1),
+    "kotlin.collections.reduceIndexed" to (1 to 2),
+    "kotlin.collections.reduceOrNull" to (0 to 1),
+    "kotlin.collections.reduceIndexedOrNull" to (1 to 2),
+    "kotlin.collections.reduceRight" to (1 to 0),
+    "kotlin.collections.reduceRightOrNull" to (1 to 0),
+    "kotlin.collections.reduceRightIndexed" to (2 to 1),
+    "kotlin.collections.reduceRightIndexedOrNull" to (2 to 1),
+    "kotlin.sequences.reduce" to (0 to 1),
+    "kotlin.sequences.reduceIndexed" to (1 to 2),
+    "kotlin.sequences.reduceOrNull" to (0 to 1),
+    "kotlin.sequences.reduceIndexedOrNull" to (1 to 2),
 )
+
+private val REDUCTION_FQ_NAMES = REDUCTION_PARAMETER_ROLES.keys
 
 private val LOOKUP_FQ_NAMES = setOf(
     "kotlin.collections.getOrPut",
