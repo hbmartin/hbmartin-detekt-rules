@@ -2,15 +2,11 @@ package me.haroldmartin.detektrules
 
 import dev.detekt.api.Config
 import dev.detekt.api.Configuration
-import dev.detekt.api.Entity
-import dev.detekt.api.Finding
 import dev.detekt.api.RequiresAnalysisApi
 import dev.detekt.api.Rule
 import dev.detekt.api.config
 import org.jetbrains.kotlin.psi.KtCallExpression
-import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
-import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtLambdaExpression
@@ -90,6 +86,7 @@ class AvoidMutableCollections(config: Config) :
             fileAnalysis = MutableCollectionAnalysis(this, allowPrivateAndLocal, suppressions)
             try {
                 super.visit(root)
+                analysis.findings().forEach(::report)
             } finally {
                 fileAnalysis = null
             }
@@ -98,64 +95,39 @@ class AvoidMutableCollections(config: Config) :
 
     override fun visitCallExpression(expression: KtCallExpression) {
         super.visitCallExpression(expression)
-        analysis.reportableCallType(expression)?.let { reportMutableCollection(expression, it) }
+        analysis.collectCall(expression)
     }
 
     override fun visitProperty(property: KtProperty) {
         super.visitProperty(property)
         analysis.valueExpression(property)?.reportInferredMutableType()
-        reportSignature(property)
+        analysis.collectSignature(property)
     }
 
     override fun visitNamedFunction(function: KtNamedFunction) {
         super.visitNamedFunction(function)
         function.bodyExpression?.reportInferredMutableType()
-        analysis.reportableExposedReturn(function)?.let { reportMutableCollection(function, it) }
-        reportSignature(function)
-    }
-
-    private fun reportSignature(declaration: KtCallableDeclaration) {
-        val name = declaration.name ?: return
-        val positions = analysis.reportableResultArguments(declaration)
-        if (positions.isNotEmpty()) {
-            report(
-                Finding(
-                    entity = Entity.atName(declaration),
-                    message = "$name exposes mutable collections at ${positions.joinToString()}",
-                ),
-            )
-        }
+        analysis.collectSignature(function)
     }
 
     override fun visitLambdaExpression(lambdaExpression: KtLambdaExpression) {
         super.visitLambdaExpression(lambdaExpression)
-        analysis.reportableExposedReturn(lambdaExpression.functionLiteral)
-            ?.let { reportMutableCollection(lambdaExpression, it) }
+        analysis.collectSignature(lambdaExpression.functionLiteral)
     }
 
     override fun visitDestructuringDeclarationEntry(entry: KtDestructuringDeclarationEntry) {
         super.visitDestructuringDeclarationEntry(entry)
-        analysis.reportableComponentType(entry)?.let { reportMutableCollection(entry, it) }
-        reportSignature(entry)
+        analysis.reportableComponentType(entry)?.let { analysis.candidates.record(entry, it) }
+        analysis.collectSignature(entry)
     }
 
     override fun visitTypeReference(typeReference: KtTypeReference) {
         super.visitTypeReference(typeReference)
-        analysis.reportableType(typeReference)?.let { reportMutableCollection(typeReference, it) }
-    }
-
-    private fun reportMutableCollection(element: KtElement, type: String) {
-        analysis.recordSite(element)
-        report(
-            Finding(
-                entity = Entity.from(element),
-                message = "Mutable collection type $type used in ${element.text}",
-            ),
-        )
+        analysis.reportableType(typeReference)?.let { analysis.candidates.record(typeReference, it) }
     }
 
     private fun KtExpression.reportInferredMutableType() {
         val type = analysis.reportableInferredType(this) ?: return
-        reportMutableCollection(KtPsiUtil.safeDeparenthesize(this), type)
+        analysis.candidates.record(KtPsiUtil.safeDeparenthesize(this), type)
     }
 }

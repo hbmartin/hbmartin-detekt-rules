@@ -40,6 +40,8 @@ Prefer the most specific site. A mutable declaration covers its own result produ
 
 Follow parentheses, labels, casts, block results, branches and Elvis alternatives. For local or final `val` reads, use the getter's actual returns when present. Otherwise use the initializer or standard `by lazy` result. A `var`, an overridable getter or an unrecognized delegate cannot establish the value read. Its own declaration can still cover a use.
 
+Across files, a mutable declaration can cover a use, but an initializer in another file cannot. For example, moving `val shared: List<Int> = mutableListOf(1)` to another file can add a finding on the first visible `also` after a suppressed cast to `MutableList<Int>`. The current file sees only the read-only declaration.
+
 Recognize calls by resolved symbol and argument role. `also` and `apply` return their receiver. Views such as `keys` and `subList` share its source. `toMutableList` creates a copy. Follow known callback results such as `let`, `run`, `with`, `use` and `withContext`. Include paths that skip a callback, such as an empty `fold` returning its seed. With opaque helpers, even inline ones, check the callback body and the call result independently.
 
 ### Decide coverage independently of visit order

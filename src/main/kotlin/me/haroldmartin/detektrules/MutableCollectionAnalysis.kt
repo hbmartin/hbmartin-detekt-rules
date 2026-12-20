@@ -4,6 +4,7 @@
 package me.haroldmartin.detektrules
 
 import com.intellij.psi.PsiElement
+import dev.detekt.api.Finding
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.renderer.types.impl.KaTypeRendererForSource
@@ -94,26 +95,56 @@ internal class MutableCollectionAnalysis(
     @Suppress("AvoidMutableCollections")
     private val annotationTypes = IdentityHashMap<KtTypeReference, KaType?>()
 
+    val candidates = CollectionCandidates(suppressions)
+
+    @Suppress("AvoidMutableCollections")
+    private val declarations = mutableListOf<KtCallableDeclaration>()
+
+    private val calls by lazy { candidates.calls() }
+
     private val coverage = CoverageQueries()
-    private val callTypes = coverage.query<KtCallExpression, KaType?>(onCycle = null)
+    private val reportedCalls = coverage.query<KtCallExpression, Boolean>(onCycle = false)
     private val callSources = coverage.query<KtCallExpression, Boolean>(onCycle = false)
     private val propertySources = coverage.query<KtProperty, Boolean>(onCycle = false)
     private val expressions = coverage.query<KtExpression, Boolean>(onCycle = false, cacheCompleted = false)
 
-    fun reportableCallType(expression: KtCallExpression): String? = resolveCallType(expression)?.let(::render)
+    fun collectSignature(declaration: KtCallableDeclaration) {
+        declarations.add(declaration)
+    }
+
+    fun collectCall(expression: KtCallExpression) {
+        reportableCollectionType(expression)?.let { candidates.record(expression, render(it), expression) }
+    }
+
+    fun findings(): List<Finding> = selectedFindings(selectedCalls())
+
+    // Declarations were collected after their children. Credit visible callback returns
+    // before checking enclosing declarations, with the final set of call sites fixed.
+    private fun selectedFindings(selected: Set<KtCallExpression>): List<Finding> {
+        candidates.recordSelected(selected, sites)
+        for (declaration in declarations) {
+            if (declaration is KtFunction && declaration.isFunctionValue) {
+                val value = declaration.valueExpression
+                reportableExposedReturn(declaration)?.let { type ->
+                    candidates.record(value, type)
+                    if (!suppressions.appliesTo(value)) sites.record(value)
+                }
+            } else {
+                candidates.signature(declaration, reportableResultArguments(declaration))
+            }
+        }
+        return candidates.selected(selected)
+    }
+
+    // This adapter is the only point where selection enters recursive coverage.
+    private fun selectedCalls(): Set<KtCallExpression> = calls.keys.filter(::selectCall).toSet()
 
     fun reportableInferredType(value: KtExpression): String? = inferredMutableType(value)?.let(::render)
-
-    fun recordSite(element: KtElement) {
-        val isAccepted = element is KtTypeReference && !suppressions.enclosesBinding(element) &&
-            element.parent !is KtBinaryExpressionWithTypeRHS
-        if (isAccepted || !suppressions.appliesTo(element)) sites.record(element)
-    }
 
     private fun checksSignature(declaration: KtCallableDeclaration): Boolean =
         (!isPrivateAndLocalAllowed || isExposed(declaration)) && !isInsideCollectionBuilder(declaration)
 
-    fun reportableResultArguments(declaration: KtCallableDeclaration): List<String> {
+    private fun reportableResultArguments(declaration: KtCallableDeclaration): List<String> {
         val value = when (declaration) {
             is KtProperty -> valueExpression(declaration)
             is KtNamedFunction -> declaration.bodyExpression
@@ -136,7 +167,7 @@ internal class MutableCollectionAnalysis(
         property.declaredTypeReference == null && property.delegateExpression != null &&
             valueExpression(property) == null
 
-    fun reportableExposedReturn(function: KtFunction): String? {
+    private fun reportableExposedReturn(function: KtFunction): String? {
         val isUntypedValue = function.isFunctionValue && function.typeReference == null
         val returnType = function.takeIf { isUntypedValue }?.let { exposedFunctionType(it.valueExpression)?.returnType }
         return returnType?.takeIf(types::isMutableCollection)
@@ -232,8 +263,8 @@ internal class MutableCollectionAnalysis(
         return isInsideCollectionBuilder(element) || isAllowedScope
     }
 
-    private fun resolveCallType(expression: KtCallExpression): KaType? = callTypes.resolve(expression) {
-        reportableCollectionType(this)?.takeUnless { isCoveredBySource(this) }
+    private fun selectCall(expression: KtCallExpression): Boolean = reportedCalls.resolve(expression) {
+        this in calls && !isCoveredBySource(this)
     }
 
     private fun reportableCollectionType(expression: KtCallExpression): KaType? {
@@ -275,7 +306,7 @@ internal class MutableCollectionAnalysis(
             ?: (flow.sharedImplicitReceiver(expression)?.let { isReportedReceiver(it) } == true)
 
     private fun isCoveredCall(expression: KtCallExpression): Boolean {
-        val hasVisibleFinding = resolveCallType(expression) != null && !suppressions.appliesTo(expression)
+        val hasVisibleFinding = selectCall(expression) && calls[expression] == CollectionCandidates.Visibility.VISIBLE
         return hasVisibleFinding || isCoveredBySource(expression)
     }
 
