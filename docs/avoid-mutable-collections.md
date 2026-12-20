@@ -16,7 +16,7 @@ Match Kotlin's mutable collection, map, entry, iterable and iterator interfaces 
 
 ### API inspection
 
-In both modes inspect written and inferred signatures, including constructor properties, receivers, context and value parameters, and results. Follow nested type arguments and function inputs and outputs. For a delegated property, inspect its resolved property type. Use substituted bounds for star projections only where they establish mutability. Stop at an unknown type, an unbounded star or a repeated type on the same path.
+In both modes inspect written and inferred signatures, including constructor properties, receivers, context and value parameters, and results. Follow nested type arguments and function inputs and outputs. For a delegated property, inspect its resolved property type. Use substituted bounds for star projections only where they establish mutability. Stop at an unknown type, an unbounded star, a repeated type or a repeated expansion of the same star parameter along one path. Check sibling positions independently.
 
 Use the final signature after substitution and widening. Match occurrences by position. A callback widened to `Any` loses its signature. A read-only `List<MutableSet<Int>>` still exposes its element. Inspect only types in the signature, without searching the fields or method bodies of referenced classes.
 
@@ -30,7 +30,7 @@ Use the final signature after substitution and widening. Match occurrences by po
 | Other inferred API exposure | One finding on the declaration name listing the remaining mutable type positions |
 | Independent mutable producer | The call that produces the collection |
 
-Prefer the most specific site. A mutable declaration covers its own result producer. A read-only declaration leaves a mutable producer reportable. Count independent arguments and copies separately. Report on the name only for positions without a reported or accepted site on that declaration.
+Prefer the most specific site. A mutable declaration covers its own result producer. A read-only declaration leaves a mutable producer reportable. Count independent arguments and copies separately. Report on the name only for positions without a reported or accepted site on that declaration. Apply this to inferred destructuring entries as well as ordinary properties. A parameter and an inferred result are separate positions. For example, accepting the parameter of `fun f(xs: MutableList<Int>) = listOf(xs)` still leaves the result on `f` visible. Suppressing only a nested factory also leaves its exposed result visible.
 
 ---
 
@@ -40,6 +40,8 @@ Prefer the most specific site. A mutable declaration covers its own result produ
 
 Follow parentheses, labels, casts, block results, branches and Elvis alternatives. For local or final `val` reads, use the getter's actual returns when present. Otherwise use the initializer or standard `by lazy` result. A `var`, an overridable getter or an unrecognized delegate cannot establish the value read. Its own declaration can still cover a use.
 
+Across files, a mutable declaration can cover a use, but an initializer in another file cannot. For example, moving `val shared: List<Int> = mutableListOf(1)` to another file can add a finding on the first visible `also` after a suppressed cast to `MutableList<Int>`. The current file sees only the read-only declaration.
+
 Recognize calls by resolved symbol and argument role. `also` and `apply` return their receiver. Views such as `keys` and `subList` share its source. `toMutableList` creates a copy. Follow known callback results such as `let`, `run`, `with`, `use` and `withContext`. Include paths that skip a callback, such as an empty `fold` returning its seed. With opaque helpers, even inline ones, check the callback body and the call result independently.
 
 ### Decide coverage independently of visit order
@@ -48,7 +50,7 @@ Omit a duplicate call only when its result is accounted for by a declaration or 
 
 - **Suppressed declaration or written declaration type.** Accept the binding and its subsequent uses. A new alias declaration is a separate decision.
 - **Suppressed initializer, getter body, callback or cast.** Hide that site only. A hidden alias still leads to its visible source. A hidden factory can leave an outer use reportable. Match active rule instance IDs and aliases. Let detekt handle file suppression.
-- **Recursive reads.** A cycle cannot cover itself. Treat an unproven recursive read as unknown. Keep the first visible forwarding call on that path, even when more identity calls follow.
+- **Recursive reads.** A cycle cannot cover itself. Treat an unproven recursive read as unknown. Keep the first visible forwarding call on each unproven read path, even when more identity calls follow. Mutually recursive getters can each have a first visible call. On malformed cycles with no read boundary, retain the calls in the loop and evaluate downstream uses against those sites.
 
 ### Acceptance examples
 
