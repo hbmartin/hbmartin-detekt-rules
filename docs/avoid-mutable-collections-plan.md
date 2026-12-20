@@ -2,10 +2,20 @@
 
 The [spec](avoid-mutable-collections.md) defines the target. The [inventory](avoid-mutable-collections-tests.md) records the 261 disabled tests at `4311a35`. Keep that snapshot stable as new tests replace the supported cases.
 
-Today a call can be considered covered because it would be reported, while the decision to report it depends on coverage. An extra `also` can change the answer for a recursive getter. Separately, the rule misses mutable types in public results when it cannot follow a callback to its destination. These need two independent decisions.
+Before the refactor a call could be considered covered because it would be reported, while the decision to report it depends on coverage. An extra `also` could change the answer for a recursive getter. Separately, the rule missed mutable types in public results when it could not follow a callback to its destination. These need two independent decisions.
 
 1. **What does this declaration expose?** Inspect its resolved signature and associate positions with sites in the source. This requires no prediction about which callbacks run.
 2. **Which uses are duplicates?** Collect candidate sites and value relationships once per file. Solve coverage from those facts, then choose sites and emit findings. No coverage query may call back into reporting.
+
+## Review order
+
+| Stage | Pull requests |
+| --- | --- |
+| Contract and tests | [#215](https://github.com/hbmartin/hbmartin-detekt-rules/pull/215), [#216](https://github.com/hbmartin/hbmartin-detekt-rules/pull/216) |
+| Signature inspection | [#217](https://github.com/hbmartin/hbmartin-detekt-rules/pull/217), [#218](https://github.com/hbmartin/hbmartin-detekt-rules/pull/218), [#219](https://github.com/hbmartin/hbmartin-detekt-rules/pull/219) |
+| Candidates and value relationships | [#220](https://github.com/hbmartin/hbmartin-detekt-rules/pull/220), [#221](https://github.com/hbmartin/hbmartin-detekt-rules/pull/221) |
+| Graph solver and switchover | [#222](https://github.com/hbmartin/hbmartin-detekt-rules/pull/222), [#223](https://github.com/hbmartin/hbmartin-detekt-rules/pull/223) |
+| Work limits and consumer verification | [#224](https://github.com/hbmartin/hbmartin-detekt-rules/pull/224) · [Enabled checks](avoid-mutable-collections-tests.md#enabled-replacements) |
 
 ## How to land the stack
 
@@ -70,6 +80,8 @@ Use the graph result in the rule. Remove the adapter, `CoverageQueries`, its cac
 ### 10. Verify cost and consumer behavior
 
 Port the remaining eight budget fixtures. Keep the original limits for 4,800 aliases, 2,000 declarations, the shared helper tree, three wide receiver cases and two reordered zip cases. Pair timeouts with work counts. Exercise the packaged rule in TestKit with an exposed callback, erased control, suppressed binding and recursive use. Update migration guidance and reconcile the inventory with replacement test names.
+
+The workload tests compile each complete snippet with error checking before starting the file-visit timer. The 5, 10 and 45 second limits measure the rule's work. Compare classification and expression counts against input size, and require equal counts at small and maximum sequence bounds. The solver tests separately count propagation over shared dependencies. Two default-mode checks also measure builder resolution. Adding non-collection calls inside five nested lambdas must require zero builder lookups. Repeated mutable calls in one builder must share the lookup, and each file visit starts fresh.
 
 **Accept when** all 23 Support rows map to enabled checks. The 12 deferred cases have no new identity guarantees. No runtime simulation from the 226 dropped cases is required. Large numeric bounds including `Int.MAX_VALUE` add no analysis work. The full CI command passes.
 

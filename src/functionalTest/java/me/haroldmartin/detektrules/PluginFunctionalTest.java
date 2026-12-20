@@ -71,6 +71,14 @@ class PluginFunctionalTest {
                 @Suppress("HbmartinRuleSet:AvoidMutableCollections") fun MutableList<Int>.() = this
             ).size
             val control = boxes.single().value.let { controlItem: MutableList<Int> -> controlItem }.size
+            @Suppress("AvoidMutableCollections")
+            val accepted = mutableListOf(9)
+            val acceptedSize = accepted.also { it.clear() }.size
+            class Node(private val next: Node?) {
+                val items: List<Int>
+                    get() = if (next == null) mutableListOf(8)
+                        else (@Suppress("AvoidMutableCollections") (next.items as MutableList<Int>)).also {}.also {}
+            }
             """;
         write("src/main/kotlin/Fixture.kt", fixture);
         String report = runDetekt();
@@ -83,6 +91,11 @@ class PluginFunctionalTest {
         assertFalse(reportsAfter(report, fixture, "@Suppress(\"HbmartinRuleSet:AvoidMutableCollections\") fun "), report);
         assertFalse(reportsAfter(report, fixture, "val control = boxes.single().value."), report);
         assertTrue(reportsParameter(report, fixture, "controlItem"), report);
+        assertFalse(reportsAfter(report, fixture, "val accepted = "), report);
+        assertFalse(reportsAfter(report, fixture, "val acceptedSize = accepted."), report);
+        assertTrue(reportsAfter(report, fixture, "get() = if (next == null) "), report);
+        assertTrue(reportsAfter(report, fixture, "next.items as MutableList<Int>))."), report);
+        assertFalse(reportsAfter(report, fixture, "next.items as MutableList<Int>)).also {}."), report);
     }
 
     @Test
@@ -105,6 +118,8 @@ class PluginFunctionalTest {
             private val hidden: List<Int> = mutableListOf(3)
             val viaSuppressedCast = (@Suppress("MutableSource") (hidden as MutableList<Int>)).let { it }.size
             val viaUnsuppressedCast = (hidden as MutableList<Int>).let { it }.size
+            internal fun handlers() = listOf({ nested: MutableList<Int> -> nested.size })
+            public fun erased() = listOf<Any>({ discarded: MutableList<Int> -> discarded.size })
             """;
         write("src/main/kotlin/Fixture.kt", fixture);
         String report = runDetekt();
@@ -119,6 +134,10 @@ class PluginFunctionalTest {
         assertTrue(reportsAfter(report, fixture, "MutableList<Int>))."), report);
         assertFalse(reportsAfter(report, fixture, "val viaUnsuppressedCast = (hidden as MutableList<Int>)."), report);
         assertTrue(reportsAfter(report, fixture, "val viaUnsuppressedCast = (hidden as "), report);
+        assertTrue(reportsAfter(report, fixture, "internal fun "), report);
+        assertFalse(reportsAfter(report, fixture, "public fun "), report);
+        assertFalse(reportsParameter(report, fixture, "nested"), report);
+        assertFalse(reportsParameter(report, fixture, "discarded"), report);
     }
 
     @Test

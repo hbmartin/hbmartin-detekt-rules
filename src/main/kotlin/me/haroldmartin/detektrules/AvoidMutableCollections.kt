@@ -76,6 +76,11 @@ class AvoidMutableCollections(config: Config) :
 
     private val suppressions = MutableCollectionSuppressions(config, ruleName.value)
 
+    // Tests can compare work across inputs without retaining any PSI, types or symbols.
+    @Suppress("AvoidVarsExceptWithDelegate")
+    internal var lastWork: MutableCollectionAnalysis.Work? = null
+        private set
+
     // The whole file visit runs inside one analysis session, which the analysis holds until the visit ends.
     @Suppress("AvoidVarsExceptWithDelegate")
     private var fileAnalysis: MutableCollectionAnalysis? = null
@@ -84,11 +89,14 @@ class AvoidMutableCollections(config: Config) :
         get() = checkNotNull(fileAnalysis) { "Collection analysis requires an active file visit" }
 
     override fun visit(root: KtFile) {
+        lastWork = null
         analyzeWithSession(root) {
             fileAnalysis = MutableCollectionAnalysis(this, allowPrivateAndLocal, suppressions)
             try {
                 super.visit(root)
-                analysis.findings().forEach(::report)
+                val result = analysis.result()
+                lastWork = result.work
+                result.findings.forEach(::report)
             } finally {
                 fileAnalysis = null
             }
