@@ -50,7 +50,7 @@ Omit a duplicate call only when its result is accounted for by a declaration or 
 
 - **Suppressed declaration or written declaration type.** Accept the binding and its subsequent uses. A new alias declaration is a separate decision.
 - **Suppressed initializer, getter body, callback or cast.** Hide that site only. A hidden alias still leads to its visible source. A hidden factory can leave an outer use reportable. Match active rule instance IDs and aliases. Let detekt handle file suppression.
-- **Recursive reads.** A cycle cannot cover itself. Treat an unproven recursive read as unknown. Keep the first visible forwarding call on that path, even when more identity calls follow.
+- **Recursive reads.** A cycle cannot cover itself. Treat an unproven recursive read as unknown. Keep the first visible forwarding call on each unproven read path, even when more identity calls follow. Mutually recursive getters can each have a first visible call. On malformed cycles with no read boundary, retain the calls in the loop and evaluate downstream uses against those sites.
 
 ### Acceptance examples
 
