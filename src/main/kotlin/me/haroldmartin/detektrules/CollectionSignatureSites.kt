@@ -72,7 +72,7 @@ internal class CollectionSignatureSites(
 
         else -> buildSet {
             if (value in sites) add(emptyList())
-            flow.valueParts(value).flatMapTo(this, ::coveredPaths)
+            flow.result(value).signatureSources().flatMapTo(this, ::coveredPaths)
             if (value is KtCallExpression) addAll(callPaths(value))
             if (value is KtBinaryExpression) addAll(pairPaths(value))
         }
@@ -142,10 +142,6 @@ internal class CollectionSignatureSites(
             val receiver = call.getQualifiedExpressionForSelector()?.receiverExpression
             val input = resolved.symbol.receiverParameter?.returnType
             if (receiver != null && input != null) addAll(projectedPaths(receiver, input, template))
-            if (flow.returnedLambdaResults(call).isNotEmpty()) {
-                val skipped = flow.nonLambdaResultOrigin(call) as? CollectionValueFlow.ValueOrigin.Expression
-                if (skipped != null) addAll(coveredPaths(skipped.expression))
-            }
         }
     }
 
