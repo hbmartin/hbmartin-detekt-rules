@@ -72,12 +72,12 @@ internal class CollectionSignatureSites(
         val positions = types.mutableArguments(result)
         if (positions.isEmpty() || value == null) return positions
         val raw = coveredPaths(value).toList()
-        val covered = if (value.parent is KtPropertyDelegate) {
+        val covered = if (value.isDelegateValue) {
             raw.toSet()
         } else {
             types.alignPositions(source = effectiveType(value), target = result, paths = raw).toSet()
         }
-        return positions.filterNot { it.indices in covered }
+        return uncovered(result, positions, covered)
     }
 
     fun remainingForEntry(entry: KtDestructuringDeclarationEntry, result: KaType): List<CollectionTypes.TypePosition> {
@@ -92,7 +92,19 @@ internal class CollectionSignatureSites(
             path.takeIf { it.firstOrNull() == index }?.drop(1)
         }
         val covered = types.alignPositions(source = initType?.argumentType(index), target = result, paths = raw).toSet()
-        return positions.filterNot { it.indices in covered }
+        return uncovered(result, positions, covered)
+    }
+
+    // The first collection stops at the cap. When it reaches the cap, a later position can still be uncovered, so
+    // collect again with the covered positions left out of the cap.
+    private fun uncovered(
+        result: KaType,
+        positions: List<CollectionTypes.TypePosition>,
+        covered: Set<Position>,
+    ): List<CollectionTypes.TypePosition> = if (positions.size < MAX_MUTABLE_POSITIONS) {
+        positions.filterNot { it.indices in covered }
+    } else {
+        types.mutableArguments(result, covered = covered)
     }
 
     private fun expressionClassType(expression: KtExpression): KaClassType? =
@@ -163,7 +175,7 @@ internal class CollectionSignatureSites(
             if (value in sites) add(emptyList())
             val result = flow.result(value)
             val valueType = effectiveType(value)
-            val isAligning = value.parent !is KtPropertyDelegate && result.kind in ALIGNING_RESULT_KINDS
+            val isAligning = !value.isDelegateValue && result.kind in ALIGNING_RESULT_KINDS
             result.signatureSources().forEach { source ->
                 val raw = coveredPaths(source).toList()
                 val aligned = if (isAligning) {
@@ -471,13 +483,41 @@ internal class CollectionSignatureSites(
         }
     }
 
-    private fun callableReferencePaths(reference: KtCallableReferenceExpression): List<Position> {
-        val typeCall = reference.receiverExpression?.let { receiver ->
-            (receiver as? KtQualifiedExpression)?.selectorExpression as? KtCallExpression
-                ?: receiver as? KtCallExpression
+    private fun callableReferencePaths(reference: KtCallableReferenceExpression): List<Position> =
+        with(flow.session) { resolveCallableReferencePaths(reference) }
+
+    // A reference's type lists its receiver (only when unbound), value parameters, and result. The arity tells the
+    // two apart. Receiver positions reach the other slots through the declared receiver, as for `receiver.member`.
+    private fun KaSession.resolveCallableReferencePaths(reference: KtCallableReferenceExpression): List<Position> {
+        val receiver = reference.receiverExpression
+        val symbol = resolvedCallable(reference)
+        val input = symbol?.let { declaredReceiverType(it) }
+        val outputs = symbol?.let { callable ->
+            (callable as? KaFunctionSymbol)?.valueParameters.orEmpty().map { it.returnType } + callable.returnType
+        }.orEmpty()
+        val refType = reference.expressionType?.unwrap() as? KaClassType
+        val offset = refType?.run { (typeArguments.size - outputs.size).takeIf { it in 0..1 } }
+        return if (receiver == null || input == null || offset == null) {
+            emptyList()
+        } else {
+            val isUnbound = offset == 1
+            val receiverPaths = if (isUnbound) writtenReceiverPaths(receiver) else coveredPaths(receiver).toList()
+            buildList {
+                if (isUnbound) receiverPaths.mapTo(this) { listOf(0) + it }
+                outputs.forEachIndexed { index, template ->
+                    val slot = offset + index
+                    receiverPaths.flatMap { project(input, it, template) }.mapTo(this) { listOf(slot) + it }
+                }
+            }
         }
+    }
+
+    // The written arguments of the type on the left of an unbound reference, in that type's coordinates.
+    private fun writtenReceiverPaths(receiver: KtExpression): List<Position> {
+        val typeCall = (receiver as? KtQualifiedExpression)?.selectorExpression as? KtCallExpression
+            ?: receiver as? KtCallExpression
         return typeCall?.typeArguments.orEmpty().flatMapIndexed { index, projection ->
-            writtenPaths(projection.typeReference).map { listOf(0, index) + it }
+            writtenPaths(projection.typeReference).map { listOf(index) + it }
         }
     }
 }
@@ -489,6 +529,11 @@ private val ALIGNING_RESULT_KINDS = setOf(
 )
 
 private val TUPLE_FQ_NAMES = setOf("kotlin.Pair", "kotlin.Triple")
+
+// A delegate's value, even when the `lazy` call is parenthesized or package-qualified. Its paths stay in the
+// coordinates of the delegated value rather than of `Lazy<T>`.
+private val KtExpression.isDelegateValue: Boolean
+    get() = generateSequence(this) { it.outerValueWrapper() }.lastOrNull()?.parent is KtPropertyDelegate
 
 private val KtExpression.isFunctionValueExpression: Boolean
     get() = when (val expression = KtPsiUtil.deparenthesize(this)) {

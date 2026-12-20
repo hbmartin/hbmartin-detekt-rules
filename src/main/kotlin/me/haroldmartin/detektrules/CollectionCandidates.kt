@@ -47,6 +47,9 @@ internal class CollectionCandidates(private val suppressions: MutableCollectionS
         }
     }
 
+    // A hidden site, such as a suppressed function-value header type, cannot establish coverage for later uses.
+    fun isHidden(element: KtElement): Boolean = visibility(element) == Visibility.HIDDEN
+
     private fun visibility(element: KtElement): Visibility = when {
         !suppressions.appliesTo(element) -> Visibility.VISIBLE
 

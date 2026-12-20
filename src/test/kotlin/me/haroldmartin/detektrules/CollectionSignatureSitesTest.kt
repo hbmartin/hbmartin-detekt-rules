@@ -327,4 +327,98 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
             12 to "Mutable collection type MutableSet<Long> used in MutableSet<Long>",
         )
     }
+
+    private fun exposures(code: String, allowLocal: Boolean): List<String> =
+        AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+            .lintWithContext(env, code.trimIndent())
+            .map { it.message.substringBefore(" (") }
+            .filter { " exposes " in it }
+
+    @Test
+    fun `callable references credit receiver positions only in the slots they reach`() {
+        val code = """
+            class Two<A, B>(val first: A, val second: B)
+            object Factory { fun <A, B> two(a: A, b: B) = Two(a, b) }
+            class Holder<T>(val item: T) { fun get(): T = item; fun put(x: T): List<T> = listOf(x) }
+            val boundRef = Two<MutableList<Int>, List<$SUPPRESS MutableList<Int>>>(mutableListOf(1), listOf())::second
+            val factoryRef = Factory.two<MutableList<Int>, List<$SUPPRESS MutableList<Int>>>(mutableListOf(2), listOf())::second
+            val boundControl = Two<List<Int>, List<$SUPPRESS MutableList<Int>>>(listOf(), listOf())::second
+            val boundCovered = Two<List<Int>, MutableList<Int>>(listOf(), mutableListOf(3))::second
+            val boundPut = Holder<MutableList<Int>>(mutableListOf(4))::put
+            val unboundGet = Holder<MutableList<Int>>::get
+            val unbound = List<MutableList<Int>>::size
+        """
+        // The receiver's visible MutableList is argument A, which `second` does not reach. Covered slots need no name.
+        val expected = listOf(
+            "4:boundRef", "4:MutableList", "4:mutableListOf",
+            "5:factoryRef", "5:MutableList", "5:mutableListOf",
+            "6:boundControl",
+            "7:MutableList", "7:mutableListOf",
+            "8:MutableList", "8:mutableListOf",
+            "9:MutableList",
+            "10:MutableList",
+        )
+        sites(code, false) shouldBe expected
+        sites(code, true) shouldBe expected
+    }
+
+    @Test
+    fun `a hidden anonymous function return type cannot cover later uses`() {
+        val code = """
+            val expr = run(fun(): $SUPPRESS MutableList<Int> = mutableListOf(1)).also { it.clear() }.size
+            val block = run(fun(): $SUPPRESS MutableList<Int> { return mutableListOf(2) }).also { it.clear() }.size
+            fun accepted(): $SUPPRESS MutableList<Int> = run { mutableListOf(3) }.also { it.clear() }
+        """
+        sites(code, false) shouldBe listOf("1:run", "2:run")
+        sites(code, true) shouldBe listOf("1:run", "2:run")
+    }
+
+    @Test
+    fun `wrapped and qualified lazy delegates keep lambda results in value coordinates`() {
+        val code = """
+            val plain by lazy { listOf(mutableListOf(1)) }
+            val parenthesized by (lazy { listOf(mutableListOf(2)) })
+            val qualified by kotlin.lazy { listOf(mutableListOf(3)) }
+            val hiddenParen by (lazy { listOf($SUPPRESS mutableListOf(4)) })
+        """
+        sites(code, false) shouldBe listOf("1:mutableListOf", "2:mutableListOf", "3:mutableListOf", "4:hiddenParen")
+        sites(code, true) shouldBe listOf("1:plain", "2:parenthesized", "3:qualified", "4:hiddenParen")
+    }
+
+    @Test
+    fun `type checks and casts without type arguments infer them from the subject`() {
+        val code = """
+            fun isCheck(items: Collection<MutableList<Int>>) = if (items is List) items.size else 0
+            fun asCast(items: Collection<MutableList<Int>>) = (items as List).size
+            fun whenIs(items: Collection<MutableList<Int>>) = when (items) {
+                is Set -> 1
+                else -> 0
+            }
+            fun writtenCast(items: Collection<Any>) = (items as List<MutableList<Int>>).size
+        """
+        val parameters = listOf("1:MutableList", "2:MutableList", "3:MutableList")
+        sites(code, false) shouldBe parameters + "7:MutableList"
+        sites(code, true) shouldBe parameters
+    }
+
+    @Test
+    fun `positions beyond the message cap still decide whether a declaration is reported`() {
+        val wide = (1..64).joinToString(", ") { "a$it: MutableList<Int>" }
+        val visible = (1..70).joinToString(", ") { "v$it: MutableList<Int>" }
+        val code = """
+            val narrow = { b1: MutableList<Int>, b2: $SUPPRESS MutableList<Int> -> 0 }
+            val wide = { $wide, a65: $SUPPRESS MutableList<Int> -> 0 }
+            val allVisible = { $visible -> 0 }
+        """
+        val expected = listOf(
+            "narrow exposes mutable collections at parameter 2",
+            "wide exposes mutable collections at parameter 65",
+        )
+        exposures(code, false) shouldBe expected
+        exposures(code, true) shouldBe expected
+    }
+
+    private companion object {
+        const val SUPPRESS = "@Suppress(\"AvoidMutableCollections\")"
+    }
 }

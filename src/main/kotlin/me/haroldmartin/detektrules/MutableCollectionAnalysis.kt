@@ -45,6 +45,7 @@ import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtFunctionType
 import org.jetbrains.kotlin.psi.KtIntersectionType
+import org.jetbrains.kotlin.psi.KtIsExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
@@ -62,6 +63,7 @@ import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtTypeElement
 import org.jetbrains.kotlin.psi.KtTypeReference
 import org.jetbrains.kotlin.psi.KtUserType
+import org.jetbrains.kotlin.psi.KtWhenConditionIsPattern
 import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.isPrivate
@@ -387,7 +389,7 @@ internal class MutableCollectionAnalysis(
             false
         }
 
-        declaredResultType(result)?.let { covers(it, type) } == true -> {
+        declaredResultType(result)?.takeUnless(candidates::isHidden)?.let { covers(it, type) } == true -> {
             true
         }
 
@@ -718,10 +720,22 @@ private fun KtTypeReference.enclosingFunctionValueHeader(): KtFunction? = getStr
 private val KtTypeReference.isInFunctionValueHeader: Boolean
     get() = enclosingFunctionValueHeader() != null
 
+// Null when every argument counts as written. A type check or cast may omit all of its arguments, which Kotlin then
+// infers from the subject, so they add no mutability of their own.
 internal fun KtTypeReference.writtenUserArgCount(): Int? {
     val user = typeElement.unwrapNullable() as? KtUserType ?: return null
-    return if (user.referencedName == "_") null else argumentTypeReferences().size
+    val count = argumentTypeReferences().size
+    val isInferredFromSubject = count == 0 && isTypeCheckOrCastTarget
+    return if (user.referencedName == "_" || isInferredFromSubject) null else count
 }
+
+private val KtTypeReference.isTypeCheckOrCastTarget: Boolean
+    get() = when (val owner = parent) {
+        is KtBinaryExpressionWithTypeRHS -> owner.right == this
+        is KtIsExpression -> owner.typeReference == this
+        is KtWhenConditionIsPattern -> owner.typeReference == this
+        else -> false
+    }
 
 private fun KtPropertyAccessor.isInferredExpressionGetter(): Boolean =
     isGetter && !hasBlockBody() && typeReference == null &&
