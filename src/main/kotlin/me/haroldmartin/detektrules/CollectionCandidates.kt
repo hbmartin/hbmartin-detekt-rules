@@ -38,14 +38,27 @@ internal class CollectionCandidates(private val suppressions: MutableCollectionS
 
     private fun visibility(element: KtElement): Visibility = when {
         !suppressions.appliesTo(element) -> Visibility.VISIBLE
+
         element is KtCallableDeclaration -> Visibility.ACCEPTED
-        element is KtTypeReference && element.parent !is KtBinaryExpressionWithTypeRHS -> Visibility.ACCEPTED
+
+        element is KtTypeReference && element.parent !is KtBinaryExpressionWithTypeRHS &&
+            !suppressions.enclosesBinding(element) -> Visibility.ACCEPTED
+
         else -> Visibility.HIDDEN
     }
 
     fun calls(): Map<KtCallExpression, Visibility> = sites.mapNotNull { site ->
         site.call?.let { it to site.visibility }
     }.toMap()
+
+    // Only evidence remaining after call selection can replace a signature finding.
+    fun recordSelected(calls: Set<KtCallExpression>, signatures: CollectionSignatureSites) {
+        for (site in sites) {
+            if (site.visibility != Visibility.HIDDEN && (site.call == null || site.call in calls)) {
+                signatures.record(site.finding.entity.ktElement)
+            }
+        }
+    }
 
     fun selected(calls: Set<KtCallExpression>): List<Finding> = sites.asSequence()
         .filter { it.call == null || it.call in calls }
