@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaTypeParameterSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaCapturedType
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
+import org.jetbrains.kotlin.analysis.api.types.KaErrorType
 import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
 import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
 import org.jetbrains.kotlin.analysis.api.types.KaIntersectionType
@@ -40,6 +41,41 @@ internal class CollectionTypes(private val session: KaSession) {
 
     fun exposesMutableAt(written: KaType, exposed: KaType, path: List<Int>): Boolean =
         expandedPaths(written, path).any { exposesMutable(written, exposed, it) }
+
+    data class TypePosition(val path: String, val type: KaType)
+
+    // Each occurrence has its own path, even when two slots have the same type. Only inspect
+    // concrete arguments of the resolved signature, never members of the referenced classes.
+    fun mutableArguments(root: KaClassType): List<TypePosition> =
+        root.positions().flatMap { mutablePositions(it, setOf(root)) }
+
+    private fun mutablePositions(position: TypePosition, ancestors: Set<KaType>): List<TypePosition> {
+        val type = position.type
+        if (type is KaErrorType || type in ancestors) return emptyList()
+        return buildList {
+            if (isMutableCollection(type)) add(position)
+            if (type is KaClassType) {
+                val path = ancestors + type
+                type.positions().forEach { child ->
+                    val nested = TypePosition("${position.path} → ${child.path}", child.type)
+                    addAll(mutablePositions(nested, path))
+                }
+            }
+        }
+    }
+
+    private fun KaClassType.positions(): List<TypePosition> = if (this is KaFunctionType) {
+        buildList {
+            contextParameterTypes.forEachIndexed { index, type -> add(TypePosition("context ${index + 1}", type)) }
+            receiverType?.let { add(TypePosition("receiver", it)) }
+            parameterTypes.forEachIndexed { index, type -> add(TypePosition("parameter ${index + 1}", type)) }
+            add(TypePosition("return", returnType))
+        }
+    } else {
+        allTypeArguments.mapIndexedNotNull { index, projection ->
+            projection.type?.let { TypePosition("argument ${index + 1}", it) }
+        }
+    }
 
     private fun renderQualified(type: KaType): String = with(session) {
         type.render(KaTypeRendererForSource.WITH_QUALIFIED_NAMES, Variance.INVARIANT)
