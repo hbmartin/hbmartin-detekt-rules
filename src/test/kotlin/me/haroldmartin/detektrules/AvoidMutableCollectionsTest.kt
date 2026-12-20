@@ -620,22 +620,37 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
-    fun `reuses receiver chain coverage inside a recursive getter within the file visit budget`() {
-        val chain = ".also {}".repeat(28)
-        val code = """
-            class Node(private val next: Node?) {
-                val items: List<Int>
-                    get() = if (next == null) mutableListOf(1)
-                        else (@Suppress("AvoidMutableCollections") (next.items as MutableList<Int>))$chain
-            }
+    fun `recursive getter keeps the first visible receiver call at every depth and in either order`() {
+        val rule = AvoidMutableCollections(Config.empty)
+        val use = """
             fun use(node: Node) =
                 (@Suppress("AvoidMutableCollections") (node.items as MutableList<Int>)).subList(1, 1).size
         """.trimIndent()
-
-        val findings = assertTimeoutPreemptively(Duration.ofSeconds(30)) {
-            AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        for (depth in listOf(1, 2, 28)) {
+            val chain = ".also {}".repeat(depth)
+            val node = """
+                class Node(private val next: Node?) {
+                    val items: List<Int>
+                        get() = if (next == null) mutableListOf(1)
+                            else (@Suppress("AvoidMutableCollections") (next.items as MutableList<Int>))$chain
+                }
+            """.trimIndent()
+            val acyclic = node.replace("next.items", "base").replace(
+                "val items:", "val base: List<Int> = mutableListOf(1)\n    val items:",
+            ).replace("if (next == null) mutableListOf(1)", "if (next == null) base")
+            val recursive = "$node\n$use"
+            for (code in listOf(recursive, "$use\n$node", "$acyclic\n$use", recursive)) {
+                val findings = assertTimeoutPreemptively(Duration.ofSeconds(30)) { rule.lintWithContext(env, code) }
+                val sites = findings.map { it.entity.ktElement.text }
+                if (code.contains("val base:")) {
+                    sites shouldBe listOf("mutableListOf(1)")
+                } else {
+                    sites shouldBe listOf("mutableListOf(1)", "also {}")
+                    val first = code.lines().first { "also {}" in it }.indexOf("also {}") + 1
+                    findings.last().entity.location.source.column shouldBe first
+                }
+            }
         }
-        findings.map { it.entity.ktElement.text } shouldBe listOf("mutableListOf(1)")
     }
 
     @Test

@@ -5,6 +5,9 @@ package me.haroldmartin.detektrules
 
 import com.intellij.psi.PsiElement
 import dev.detekt.api.Finding
+import me.haroldmartin.detektrules.CollectionCoverage.Kind
+import me.haroldmartin.detektrules.CollectionCoverage.Node
+import me.haroldmartin.detektrules.CollectionValueFlow.ValueOrigin
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.renderer.types.impl.KaTypeRendererForSource
@@ -15,7 +18,6 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
-import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
 import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
@@ -64,9 +66,8 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.types.Variance
 import java.util.IdentityHashMap
 
-// The rule's reporting decisions for a single file. Each value is reported where it is made, declared, or cast,
-// and an expression whose value can only be one of those is not reported again. Each entry point returns the
-// rendered mutable type to report, or null.
+// All semantic facts live inside one file visit. Eligibility comes from the signature or the
+// surrounding expression. Only the final graph pass decides which eligible calls are duplicates.
 internal class MutableCollectionAnalysis(
     private val session: KaSession,
     private val isPrivateAndLocalAllowed: Boolean,
@@ -90,12 +91,6 @@ internal class MutableCollectionAnalysis(
     private val declarations = mutableListOf<KtCallableDeclaration>()
 
     private val calls by lazy { candidates.calls() }
-
-    private val coverage = CoverageQueries()
-    private val reportedCalls = coverage.query<KtCallExpression, Boolean>(onCycle = false)
-    private val callSources = coverage.query<KtCallExpression, Boolean>(onCycle = false)
-    private val propertySources = coverage.query<KtProperty, Boolean>(onCycle = false)
-    private val expressions = coverage.query<KtExpression, Boolean>(onCycle = false, cacheCompleted = false)
 
     fun collectSignature(declaration: KtCallableDeclaration) {
         declarations.add(declaration)
@@ -125,8 +120,43 @@ internal class MutableCollectionAnalysis(
         return candidates.selected(selected)
     }
 
-    // This adapter is the only point where selection enters recursive coverage.
-    private fun selectedCalls(): Set<KtCallExpression> = calls.keys.filter(::selectCall).toSet()
+    // Only reachable origins enter the graph. In particular, a hidden factory never seeds
+    // coverage, even if this particular detekt instance eventually emits the site.
+    private fun selectedCalls(): Set<KtCallExpression> {
+        val graph = sourceGraph()
+        val solution = CollectionCoverage(graph).solve()
+        return calls.keys.filter { call ->
+            val key = ValueOrigin.Expression(call)
+            key in solution.selected || key !in solution.covered
+        }.toSet()
+    }
+
+    @Suppress("AvoidMutableCollections")
+    private fun sourceGraph(): Map<ValueOrigin, Node<ValueOrigin>> = buildMap {
+        val queue = ArrayDeque<ValueOrigin>()
+        calls.keys.mapTo(queue, ValueOrigin::Expression)
+        while (queue.isNotEmpty()) {
+            val key = queue.removeFirst()
+            if (key !in this) {
+                val node = describe(key)
+                put(key, node)
+                queue.addAll(node.sources)
+            }
+        }
+    }
+
+    private fun describe(origin: ValueOrigin): Node<ValueOrigin> = when (origin) {
+        is ValueOrigin.Expression -> expressionNode(origin.expression)
+        is ValueOrigin.ImplicitReceiver -> receiverNode(origin.owner)
+        is ValueOrigin.Read -> propertyNode(origin.property)
+        ValueOrigin.Unknown -> Node(Kind.UNKNOWN)
+    }
+
+    private fun propertyNode(property: KtProperty): Node<ValueOrigin> {
+        val sources = flow.propertyReadSources(property).filterNot(flow::isNothingExpression)
+        val kind = if (property.isLocal) Kind.ALL else Kind.READ
+        return Node(kind, sources.map(ValueOrigin::Expression))
+    }
 
     fun reportableInferredType(value: KtExpression): String? = inferredMutableType(value)?.let(::render)
 
@@ -252,10 +282,6 @@ internal class MutableCollectionAnalysis(
         return isInsideCollectionBuilder(element) || isAllowedScope
     }
 
-    private fun selectCall(expression: KtCallExpression): Boolean = reportedCalls.resolve(expression) {
-        this in calls && !isCoveredBySource(this)
-    }
-
     private fun reportableCollectionType(expression: KtCallExpression): KaType? {
         val type = with(session) { expression.expressionType }
             ?.takeIf { types.isMutableCollection(it) && !isCollectionUseAllowed(expression) }
@@ -267,59 +293,40 @@ internal class MutableCollectionAnalysis(
         return type.takeUnless { isCoveredByResult }
     }
 
-    // A call that shares its receiver or returns a lambda's result is covered only when every possible source
-    // value is already reported.
-    private fun isCoveredBySource(expression: KtCallExpression): Boolean =
-        callSources.resolve(expression, ::computeCoveredBySource)
+    private fun expressionNode(expression: KtExpression): Node<ValueOrigin> = when {
+        expression is KtNameReferenceExpression -> {
+            variableNode(expression)
+        }
 
-    private fun computeCoveredBySource(expression: KtCallExpression): Boolean = sourcesCovered(expression)
+        expression is KtThisExpression -> {
+            val receiver = with(session) { thisReceiverOwner(expression) }
+            receiver?.let { receiverNode(it, isCollectionUseAllowed(expression)) } ?: Node(Kind.UNKNOWN)
+        }
 
-    private fun sourcesCovered(expression: KtExpression): Boolean {
-        val sources = flow.result(expression).sources
-        return sources.isNotEmpty() && sources.all(::isCoveredOrigin)
-    }
+        expression is KtSuperExpression -> {
+            binding(!isCollectionUseAllowed(expression))
+        }
 
-    private fun isCoveredCall(expression: KtCallExpression): Boolean {
-        val hasVisibleFinding = selectCall(expression) && calls[expression] == CollectionCandidates.Visibility.VISIBLE
-        return hasVisibleFinding || isCoveredBySource(expression)
-    }
+        expression is KtBinaryExpressionWithTypeRHS && isReportedCast(expression) -> {
+            Node(Kind.COVERED)
+        }
 
-    // Every non-Nothing value that this expression can produce is already reported at its creation, declaration,
-    // or cast site. Suppression affects coverage at that source, while wrappers and uses still follow their origins.
-    private fun isCoveredExpression(expression: KtExpression): Boolean = expressions.resolve(expression) {
-        when (expression) {
-            is KtBinaryExpressionWithTypeRHS -> isReportedCast(expression) || sourcesCovered(expression)
-
-            is KtCallExpression -> isCoveredCall(expression)
-
-            is KtThisExpression -> with(session) { thisReceiverOwner(expression) }
-                ?.let { isReportedReceiver(it, isUseAllowed = isCollectionUseAllowed(expression)) } == true
-
-            is KtSuperExpression -> !isCollectionUseAllowed(expression)
-
-            is KtNameReferenceExpression -> isCoveredValue(expression)
-
-            else -> sourcesCovered(expression)
+        else -> {
+            val isVisible = expression is KtCallExpression &&
+                calls[expression] == CollectionCandidates.Visibility.VISIBLE
+            Node(if (isVisible) Kind.CALL else Kind.ALL, flow.result(expression).sources)
         }
     }
+
+    private fun binding(isCovered: Boolean, origin: ValueOrigin? = null): Node<ValueOrigin> =
+        if (isCovered) Node(Kind.COVERED) else Node(Kind.ALL, listOfNotNull(origin))
 
     private fun isReportedCast(expression: KtBinaryExpressionWithTypeRHS): Boolean =
         !isCollectionUseAllowed(expression) &&
             expression.right?.takeUnless { suppressions.appliesTo(it) }?.let(::typeOf) != null
 
-    private fun allBranchesCovered(branches: List<KtExpression>): Boolean {
-        val active = branches.filterNot(flow::isNothingExpression)
-        return active.isNotEmpty() && active.all(::isCoveredExpression)
-    }
-
-    private fun isCoveredOrigin(origin: CollectionValueFlow.ValueOrigin): Boolean = when (origin) {
-        is CollectionValueFlow.ValueOrigin.Expression -> isCoveredExpression(origin.expression)
-        is CollectionValueFlow.ValueOrigin.ImplicitReceiver -> isReportedReceiver(origin.owner)
-        CollectionValueFlow.ValueOrigin.Unknown -> false
-    }
-
     // A receiver is covered by its origin or by a mutable type reported on its declaration.
-    private fun isReportedReceiver(owner: KaSymbol, isUseAllowed: Boolean = false): Boolean {
+    private fun receiverNode(owner: KaSymbol, isUseAllowed: Boolean = false): Node<ValueOrigin> {
         val origin = flow.receiverOrigin(owner)
         val isDeclarationCovered = when (val psi = owner.psi?.takeUnless(suppressions::enclosesBinding)) {
             is KtFunctionLiteral -> {
@@ -339,16 +346,16 @@ internal class MutableCollectionAnalysis(
                 false
             }
         }
-        return isDeclarationCovered || origin?.let(::isCoveredOrigin) == true
+        return binding(isDeclarationCovered, origin)
     }
 
     // A written or inferred type counts at its declaration, even when the reference is in a local scope.
     // Implicit bindings have no such reporting site and only count when they have no known forwarding origin.
-    private fun isCoveredValue(reference: KtNameReferenceExpression): Boolean {
+    private fun variableNode(reference: KtNameReferenceExpression): Node<ValueOrigin> {
         val variable = with(session) { reference.resolveToCall()?.successfulVariableAccessCall()?.symbol }
-            ?: return false
+            ?: return Node(Kind.UNKNOWN)
         return if (variable is KaBackingFieldSymbol) {
-            isCoveredBackingField(variable)
+            binding(isCoveredBackingField(variable))
         } else {
             val parameter = variable as? KaValueParameterSymbol
             val origin = parameter?.let(flow::parameterOrigin)
@@ -359,14 +366,10 @@ internal class MutableCollectionAnalysis(
             val isDeclarationCovered = types.isMutableCollection(variable.returnType) &&
                 binding?.let(suppressions::enclosesBinding) != true &&
                 hasReportableDeclaration(declaration, isImplicitBindingCovered)
-            isDeclarationCovered || isCoveredPropertyValue(variable) || origin?.let(::isCoveredOrigin) == true
+            val property = flow.propertyForSourceTracing(variable)
+                ?.takeIf { it.containingFile == reference.containingFile }
+            binding(isDeclarationCovered, property?.let(ValueOrigin::Read) ?: origin)
         }
-    }
-
-    // The declaration finding can be hidden while a stable read still yields a covered value.
-    private fun isCoveredPropertyValue(variable: KaVariableSymbol): Boolean {
-        val property = flow.propertyForSourceTracing(variable) ?: return false
-        return propertySources.resolve(property) { allBranchesCovered(flow.propertyReadSources(this)) }
     }
 
     private fun isCoveredBackingField(field: KaBackingFieldSymbol): Boolean {

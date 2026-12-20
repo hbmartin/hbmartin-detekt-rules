@@ -69,6 +69,8 @@ internal class CollectionValueFlow(val session: KaSession) {
 
         data class ImplicitReceiver(val owner: KaSymbol) : ValueOrigin
 
+        data class Read(val property: KtProperty) : ValueOrigin
+
         data object Unknown : ValueOrigin
     }
 
