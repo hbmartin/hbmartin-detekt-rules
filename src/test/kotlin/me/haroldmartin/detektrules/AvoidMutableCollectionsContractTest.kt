@@ -134,6 +134,43 @@ internal class AvoidMutableCollectionsContractTest(private val env: KotlinEnviro
         } shouldBe listOf(Triple(2, 18, "Mutable collection type MutableList<Int> used in also { it.clear() }"))
     }
 
+    @Test
+    fun `only declarations can establish coverage across files`() {
+        val declarations = """
+            val shared: List<Int> = mutableListOf(1)
+            val explicit: MutableList<Int> = mutableListOf(2)
+            val inferred = mutableListOf(3)
+        """.trimIndent()
+        val uses = """
+            val here: List<Int> = mutableListOf(4)
+            fun use() {
+                (shared as @Suppress("AvoidMutableCollections") MutableList<Int>).also { it.clear() }
+                (here as @Suppress("AvoidMutableCollections") MutableList<Int>).also { it.clear() }
+                explicit.also { it.clear() }
+                inferred.also { it.clear() }
+            }
+        """.trimIndent()
+        val rule = AvoidMutableCollections(Config.empty)
+        rule.lintWithContext(env, uses, declarations).map {
+            it.entity.location.source.line to it.entity.ktElement.text
+        } shouldBe listOf(1 to "mutableListOf(4)", 3 to "also { it.clear() }")
+        sites("$declarations\n$uses") shouldBe listOf(
+            "mutableListOf(1)", "MutableList<Int>", "mutableListOf(3)", "mutableListOf(4)",
+        )
+    }
+
+    @Test
+    fun `a discarded forwarding call cannot displace an inferred result`() {
+        val code = """
+            val shared = mutableListOf(1)
+            fun forwarded() = listOf(shared.also {})
+            fun fresh() = listOf(mutableListOf(2).also {})
+        """.trimIndent()
+        val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line to it.entity.location.source.column } shouldBe
+            listOf(1 to 14, 2 to 5, 3 to 22)
+    }
+
     private fun sites(code: String, config: Config = Config.empty): List<String> =
         AvoidMutableCollections(config).lintWithContext(env, code).map { it.entity.ktElement.text }
 }

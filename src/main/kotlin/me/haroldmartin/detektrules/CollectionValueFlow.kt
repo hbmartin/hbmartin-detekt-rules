@@ -155,7 +155,11 @@ internal class CollectionValueFlow(val session: KaSession) {
             expression.receiverExpression.takeIf { expression.selectorExpression?.let(::sharesReceiver) == true },
         )
 
-        is KtCallExpression -> returnedLambdaResults(expression)
+        is KtCallExpression -> returnedLambdaResults(expression) + listOfNotNull(
+            expression.valueArguments.firstOrNull { session.isWithReceiverArgument(expression, it) }
+                ?.getArgumentExpression()
+                ?.takeIf { sharesReceiver(expression) },
+        )
 
         else -> emptyList()
     }
