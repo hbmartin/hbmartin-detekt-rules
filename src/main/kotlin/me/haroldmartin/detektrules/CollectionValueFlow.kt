@@ -91,11 +91,19 @@ internal class CollectionValueFlow(val session: KaSession) {
 
     // Children give result ownership in the PSI. Sources give the possible values for coverage.
     // For example, an empty fold can yield its seed even though the seed is an independent argument.
-    data class Result(
+    class Result(
         val kind: Kind,
         val children: List<KtExpression> = emptyList(),
         val sources: List<ValueOrigin> = children.map(ValueOrigin::Expression),
-    )
+    ) {
+        // A seed or singleton can supply a signature position when the callback is skipped.
+        // It remains an independent argument when selecting the producer of the call result.
+        fun signatureSources(): List<KtExpression> = if (kind == Kind.CALLBACK) {
+            (children + sources.mapNotNull { (it as? ValueOrigin.Expression)?.expression }).distinct()
+        } else {
+            children
+        }
+    }
 
     @Suppress("AvoidMutableCollections")
     private val relationships = IdentityHashMap<KtExpression, Result>()

@@ -82,7 +82,12 @@ internal class CollectionCoverage<K : Any>(private val nodes: Map<K, Node<K>>) {
 
         private fun dependencyCount(key: K, group: Set<K>, isPlanning: Boolean): Int {
             val node = nodes.getValue(key)
-            val isSeed = if (isPlanning) node.kind == Kind.READ else key in selected
+            // Fixed facts never wait for a proof, even if malformed input attaches edges.
+            val isSeed = when (node.kind) {
+                Kind.COVERED, Kind.UNKNOWN -> true
+                Kind.READ -> isPlanning
+                Kind.ALL, Kind.CALL -> !isPlanning && key in selected
+            }
             return if (isSeed) 0 else node.sources.count(group::contains)
         }
 
@@ -103,8 +108,24 @@ internal class CollectionCoverage<K : Any>(private val nodes: Map<K, Node<K>>) {
                     pending[consumer] = count - 1
                 }
             }
-            // A malformed cycle with no read boundary cannot prove its own candidates.
-            if (isPlanning) pending.keys.filterTo(selected) { pending[it] != 0 && nodes[it]?.kind == Kind.CALL }
+            if (isPlanning && pending.values.any { it > 0 }) planUnresolved(pending)
+        }
+
+        // Cutting reads can leave a malformed loop and ordinary consumers waiting on it.
+        // Retain the calls inside that loop in either insertion order. Once they are
+        // selected, evaluate downstream components normally to avoid extra findings.
+        private fun planUnresolved(pending: Map<K, Int>) {
+            val stuck = pending.filterValues { it > 0 }.keys
+            val residual = stuck.associateWith { key ->
+                val node = nodes.getValue(key)
+                node.copy(sources = node.sources.filter(stuck::contains))
+            }
+            for (component in CollectionCoverage(residual).components()) {
+                for (key in component) {
+                    val isCycle = component.size > 1 || key in nodes.getValue(key).sources
+                    decide(key, isPlanning = true, isCut = isCycle)
+                }
+            }
         }
 
         private fun decide(key: K, isPlanning: Boolean, isCut: Boolean) {

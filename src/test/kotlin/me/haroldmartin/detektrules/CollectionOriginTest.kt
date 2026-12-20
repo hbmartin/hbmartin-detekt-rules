@@ -88,4 +88,22 @@ internal class CollectionOriginTest(private val env: KotlinEnvironmentContainer)
             )
         }
     }
+
+    @Test
+    fun `each recursive getter keeps its first visible call in either declaration order`() {
+        val a = """
+            val a: List<Int> get() =
+                (@Suppress("AvoidMutableCollections") (b as MutableList<Int>)).also { it.size }.also {}
+        """
+        val b = """
+            val b: List<Int> get() = if (next == null) mutableListOf(1)
+                else (@Suppress("AvoidMutableCollections") (next.a as MutableList<Int>)).also { it.clear() }.also {}
+        """
+        for (members in listOf(a + b, b + a)) {
+            val code = "class Node(private val next: Node?) { $members }"
+            val findings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+            findings.map { it.entity.ktElement.text }.sorted() shouldBe
+                listOf("also { it.clear() }", "also { it.size }", "mutableListOf(1)")
+        }
+    }
 }
