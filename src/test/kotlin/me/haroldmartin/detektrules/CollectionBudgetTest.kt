@@ -302,6 +302,25 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
         mutableFindings.last().entity.ktElement.text shouldBe "M20<*, *>?"
         mutableFindings.size shouldBe 43
         checkNotNull(mutableRule.lastWork).classifications shouldBeLessThanOrEqual 500
+
+        val inferredCode = """
+            @Suppress("AvoidMutableCollections")
+            interface M0<X : MutableList<Int>, Y : MutableList<Int>>
+            $mutableLevels
+            val inferredDense = listOf<M20<*, *>>()
+        """.trimIndent()
+        val inferredRule = AvoidMutableCollections(Config.empty)
+        val inferredFindings = KotlinAnalysisApiEngine().use { engine ->
+            val settings = LanguageVersionSettingsImpl.DEFAULT
+            val file = engine.compile(
+                inferredCode, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, false, settings,
+            )
+            assertTimeout(Duration.ofSeconds(5)) { inferredRule.visitFile(file, settings) }
+        }
+        inferredFindings.last().entity.ktElement.text shouldBe "M20<*, *>"
+        inferredFindings.none { " exposes " in it.message } shouldBe true
+        inferredFindings.size shouldBe 43
+        checkNotNull(inferredRule.lastWork).classifications shouldBeLessThanOrEqual 800
     }
 
     @Test

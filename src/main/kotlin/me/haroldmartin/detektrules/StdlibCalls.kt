@@ -7,7 +7,12 @@ import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.session.analyze
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaJavaFieldSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaNamedClassSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
 import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
@@ -39,6 +44,29 @@ internal fun KaSession.resolvedCallable(reference: KtCallableReferenceExpression
 // reference receivers alike.
 internal fun KaSession.declaredReceiverType(callable: KaCallableSymbol): KaType? =
     callable.receiverParameter?.returnType ?: (callable.containingDeclaration as? KaClassSymbol)?.defaultType
+
+// The receiver template for a callable reference: inner-class constructors take their enclosing class, while
+// non-inner constructors and static Java members take no receiver at all.
+internal fun KaSession.callableReceiverTemplate(callable: KaCallableSymbol): KaType? = when {
+    callable is KaConstructorSymbol -> {
+        (callable.containingDeclaration as? KaNamedClassSymbol)
+            ?.takeIf { it.isInner }
+            ?.let { (it.containingDeclaration as? KaClassSymbol)?.defaultType }
+    }
+
+    callable.isStaticMember -> {
+        null
+    }
+
+    else -> {
+        declaredReceiverType(callable)
+    }
+}
+
+private val KaCallableSymbol.isStaticMember: Boolean
+    get() = (this as? KaNamedFunctionSymbol)?.isStatic == true ||
+        (this as? KaPropertySymbol)?.isStatic == true ||
+        (this as? KaJavaFieldSymbol)?.isStatic == true
 
 // Uses the containing package rather than the FqName parent so members, e.g. `ArrayDeque.first()`, match too.
 internal fun KaCallableSymbol.isInPackage(packages: Set<String>): Boolean =

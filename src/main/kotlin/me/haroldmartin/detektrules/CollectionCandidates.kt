@@ -17,6 +17,7 @@ import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPropertyAccessor
 import org.jetbrains.kotlin.psi.KtTypeAlias
 import org.jetbrains.kotlin.psi.KtTypeReference
+import org.jetbrains.kotlin.psi.KtWhenConditionIsPattern
 import org.jetbrains.kotlin.psi.psiUtil.parents
 
 // Only in-scope sites enter the file's candidate list. A suppressed binding still accounts
@@ -53,7 +54,7 @@ internal class CollectionCandidates(private val suppressions: MutableCollectionS
     private fun visibility(element: KtElement): Visibility = when {
         !suppressions.appliesTo(element) -> Visibility.VISIBLE
 
-        element is KtCallableDeclaration -> Visibility.ACCEPTED
+        element is KtCallableDeclaration && !element.isFunctionValue -> Visibility.ACCEPTED
 
         element is KtTypeReference && isDeclarationSignatureType(element) &&
             !suppressions.enclosesBinding(element) -> Visibility.ACCEPTED
@@ -66,9 +67,11 @@ internal class CollectionCandidates(private val suppressions: MutableCollectionS
     private fun isDeclarationSignatureType(reference: KtTypeReference): Boolean {
         val owner = reference.parents.firstOrNull { parent ->
             parent is KtFunction ||
+                parent is KtClassOrObject ||
                 parent is KtCallExpression ||
                 parent is KtBinaryExpressionWithTypeRHS ||
                 parent is KtIsExpression ||
+                parent is KtWhenConditionIsPattern ||
                 parent is KtCallableReferenceExpression ||
                 isSignatureOwner(parent)
         }
