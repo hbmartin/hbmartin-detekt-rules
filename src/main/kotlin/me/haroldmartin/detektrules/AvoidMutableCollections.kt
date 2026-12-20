@@ -8,6 +8,7 @@ import dev.detekt.api.RequiresAnalysisApi
 import dev.detekt.api.Rule
 import dev.detekt.api.config
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
@@ -44,11 +45,11 @@ import org.jetbrains.kotlin.psi.KtTypeReference
  * The rule decides from types and the shape of each expression, without flow analysis. It doesn't follow
  * values through smart casts, generic reads such as `box.value`, iteration, or delegates other than `lazy`,
  * so a later use of an already reported collection through one of those is reported again.
- * With `allowPrivateAndLocal`, the rule checks concrete type arguments in an exposed function's inferred
- * container result, including callback inputs and outputs. For example,
- * `fun handlers() = listOf({ items: MutableList<Int> -> items.size })` reports once on `handlers`.
- * Returning only the list's size or widening its element to `Any` removes that exposure. Indirectly returned
- * callbacks outside containers, inferred nested property types and non-`lazy` delegates can still be missed.
+ * In both modes the rule checks the resolved signature, including nested arguments, callback inputs and
+ * results, aliases, bounded stars and delegated properties. It reports remaining positions together on the
+ * declaration name. For example, with local use allowed, `fun handlers() = listOf({ xs: MutableList<Int> ->
+ * xs.size })` reports on `handlers`. Returning only the size or widening the element to `Any` removes the
+ * exposure. A delegate can expose a mutable type without proving where the value came from.
  *
  * <noncompliant>
  * val things = mutableListOf("hi")
@@ -103,18 +104,23 @@ class AvoidMutableCollections(config: Config) :
     override fun visitProperty(property: KtProperty) {
         super.visitProperty(property)
         analysis.valueExpression(property)?.reportInferredMutableType()
+        reportSignature(property)
     }
 
     override fun visitNamedFunction(function: KtNamedFunction) {
         super.visitNamedFunction(function)
         function.bodyExpression?.reportInferredMutableType()
         analysis.reportableExposedReturn(function)?.let { reportMutableCollection(function, it) }
-        val name = function.name ?: return
-        val positions = analysis.reportableResultArguments(function)
+        reportSignature(function)
+    }
+
+    private fun reportSignature(declaration: KtCallableDeclaration) {
+        val name = declaration.name ?: return
+        val positions = analysis.reportableResultArguments(declaration)
         if (positions.isNotEmpty()) {
             report(
                 Finding(
-                    entity = Entity.atName(function),
+                    entity = Entity.atName(declaration),
                     message = "$name exposes mutable collections at ${positions.joinToString()}",
                 ),
             )
@@ -130,6 +136,7 @@ class AvoidMutableCollections(config: Config) :
     override fun visitDestructuringDeclarationEntry(entry: KtDestructuringDeclarationEntry) {
         super.visitDestructuringDeclarationEntry(entry)
         analysis.reportableComponentType(entry)?.let { reportMutableCollection(entry, it) }
+        reportSignature(entry)
     }
 
     override fun visitTypeReference(typeReference: KtTypeReference) {
@@ -138,6 +145,7 @@ class AvoidMutableCollections(config: Config) :
     }
 
     private fun reportMutableCollection(element: KtElement, type: String) {
+        analysis.recordSite(element)
         report(
             Finding(
                 entity = Entity.from(element),
