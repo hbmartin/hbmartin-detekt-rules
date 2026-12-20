@@ -222,16 +222,23 @@ internal class CollectionTypes(private val session: KaSession) {
 
     // Each occurrence has its own path, even when two slots have the same type. Only inspect
     // concrete arguments of the resolved signature, never members of the referenced classes.
+    // A covered position is left out of the result and does not count toward the limit.
     fun mutableArguments(
         root: KaType,
         limit: Int = MAX_MUTABLE_POSITIONS,
         skipPrefixes: List<List<Int>> = emptyList(),
         unsubstitutedRootArgs: Set<Int> = emptySet(),
-    ): List<TypePosition> = PositionCollector(limit, skipPrefixes).collect(root, unsubstitutedRootArgs)
+        covered: Set<List<Int>> = emptySet(),
+    ): List<TypePosition> = PositionCollector(limit, skipPrefixes, covered).collect(root, unsubstitutedRootArgs)
 
-    @Suppress("AvoidMutableCollections")
-    private inner class PositionCollector(private val limit: Int, private val skipPrefixes: List<List<Int>>) {
+    @Suppress("AvoidMutableCollections", "AvoidVarsExceptWithDelegate")
+    private inner class PositionCollector(
+        private val limit: Int,
+        private val skipPrefixes: List<List<Int>>,
+        private val covered: Set<List<Int>>,
+    ) {
         private val output = mutableListOf<TypePosition>()
+        private var excluded = 0
 
         fun collect(root: KaType, unsubstitutedRootArgs: Set<Int>): List<TypePosition> {
             root.containerTypes().forEach { container ->
@@ -270,15 +277,22 @@ internal class CollectionTypes(private val session: KaSession) {
             val type = position.type
             val star = position.star
             val before = output.size
-            if (isMutableCollection(type)) output.add(position)
+            val excludedBefore = excluded
+            if (isMutableCollection(type)) record(position)
             val path = ancestors + type
             val stars = star?.let { expandedStars + it } ?: expandedStars
             val cutoffs = expandNested(position = position, type = type, ancestors = path, expandedStars = stars)
             val external = if (star != null) cutoffs - type - star else cutoffs - type
-            val isClean = output.size == before && external.isEmpty() && output.size < limit
+            // A covered position is still mutable, so its type is not clean for other paths or calls.
+            val isClean = output.size == before && excluded == excludedBefore && external.isEmpty() &&
+                output.size < limit
             val hasActiveSkip = skipPrefixes.any { prefix -> prefix.take(position.indices.size) == position.indices }
             if (isClean && !hasActiveSkip) cleanTypes.add(type)
             return external
+        }
+
+        private fun record(position: TypePosition) {
+            if (position.indices in covered) excluded++ else output.add(position)
         }
 
         private fun expandNested(
@@ -631,11 +645,10 @@ internal class CollectionTypes(private val session: KaSession) {
         val arguments: Map<KaTypeParameterSymbol, KaTypeProjection>,
         val visited: Set<ExposureState>,
     )
-
-    private companion object {
-        const val MAX_MUTABLE_POSITIONS = 64
-    }
 }
+
+// The most positions one collection reports, which bounds the work on exponentially expanding types.
+internal const val MAX_MUTABLE_POSITIONS = 64
 
 internal tailrec fun KaType.unwrap(): KaType = when (this) {
     is KaFlexibleType -> lowerBound.unwrap()
