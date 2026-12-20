@@ -183,12 +183,14 @@ internal class MutableCollectionAnalysis(
     private fun checksSignature(declaration: KtCallableDeclaration): Boolean =
         !isPrivateAndLocalAllowed || isExposed(declaration)
 
+    private fun resultValue(declaration: KtCallableDeclaration): KtExpression? = when (declaration) {
+        is KtProperty -> valueExpression(declaration)
+        is KtNamedFunction -> declaration.bodyExpression
+        else -> null
+    }
+
     private fun reportableResultArguments(declaration: KtCallableDeclaration): List<String> {
-        val value = when (declaration) {
-            is KtProperty -> valueExpression(declaration)
-            is KtNamedFunction -> declaration.bodyExpression
-            else -> null
-        }
+        val value = resultValue(declaration)
         val isDelegated = declaration is KtProperty && isIndirectDelegate(declaration)
         val isComponent = declaration is KtDestructuringDeclarationEntry && declaration.isImplicitEntry
         val isInferred = isComponent || isDelegated || value?.let(::inferredDeclaration) == declaration
@@ -200,7 +202,7 @@ internal class MutableCollectionAnalysis(
                 sites.remaining(value, result).forEach { add("${it.path} (${render(it.type)})") }
             }
         }
-        return positions.takeUnless { it.isNotEmpty() && isInsideCollectionBuilder(declaration) }.orEmpty()
+        return positions.takeIf { it.isEmpty() || !isInsideCollectionBuilder(declaration) }.orEmpty()
     }
 
     private fun isIndirectDelegate(property: KtProperty): Boolean =
