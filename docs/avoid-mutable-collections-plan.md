@@ -81,7 +81,7 @@ Use the graph result in the rule. Remove the adapter, `CoverageQueries`, its cac
 
 Port the remaining eight budget fixtures. Keep the original limits for 4,800 aliases, 2,000 declarations, the shared helper tree, three wide receiver cases and two reordered zip cases. Pair timeouts with work counts. Exercise the packaged rule in TestKit with an exposed callback, erased control, suppressed binding and recursive use. Update migration guidance and reconcile the inventory with replacement test names.
 
-The workload tests compile each complete snippet with error checking before starting the file-visit timer. The 5, 10 and 45 second limits measure the rule's work. Compare classification and expression counts against input size, and require equal counts at small and maximum sequence bounds. The solver tests separately count propagation over shared dependencies.
+The workload tests compile each complete snippet with error checking before starting the file-visit timer. The 5, 10 and 45 second limits measure the rule's work. Compare classification and expression counts against input size, and require equal counts at small and maximum sequence bounds. The solver tests separately count propagation over shared dependencies. Two default-mode checks also measure builder resolution. Adding non-collection calls inside five nested lambdas must require zero builder lookups. Repeated mutable calls in one builder must share the lookup, and each file visit starts fresh.
 
 **Accept when** all 23 Support rows map to enabled checks. The 12 deferred cases have no new identity guarantees. No runtime simulation from the 226 dropped cases is required. Large numeric bounds including `Int.MAX_VALUE` add no analysis work. The full CI command passes.
 

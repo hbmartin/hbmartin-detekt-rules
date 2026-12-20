@@ -1,7 +1,9 @@
 package me.haroldmartin.detektrules
 
+import dev.detekt.api.Config
 import dev.detekt.test.TestConfig
 import dev.detekt.test.junit.KotlinCoreEnvironmentTest
+import dev.detekt.test.lintWithContext
 import dev.detekt.test.utils.KotlinAnalysisApiEngine
 import dev.detekt.test.utils.KotlinEnvironmentContainer
 import io.kotest.matchers.ints.shouldBeLessThanOrEqual
@@ -195,6 +197,39 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
         val names = listOf("stationaryCase", "mixedCase")
         val large = checkWork(code, 45, names)
         checkWork(code.replace("Int.MAX_VALUE", "3"), 45, names) shouldBe large
+    }
+
+    @Test
+    fun `non collection calls in nested lambdas do not trigger builder resolution`() {
+        fun lookups(count: Int): Int {
+            val code = """
+                fun block(body: () -> Unit) = body()
+                fun ping() = 0
+                fun demo() {
+                    block { block { block { block { block {
+                        ${"ping()\n".repeat(count)}
+                    } } } } }
+                    mutableListOf(1)
+                }
+            """.trimIndent()
+            val rule = AvoidMutableCollections(Config.empty)
+            rule.lintWithContext(env, code).map { it.entity.ktElement.text } shouldBe listOf("mutableListOf(1)")
+            return checkNotNull(rule.lastWork).builderLookups
+        }
+
+        for (size in listOf(0, 100, 200)) lookups(size) shouldBe 0
+    }
+
+    @Test
+    fun `builder decisions are shared within a visit and reset on the next file`() {
+        val rule = AvoidMutableCollections(Config.empty)
+        val body = "mutableListOf(1)\n".repeat(50)
+        val code = "fun f() { buildList<Int> { $body } }"
+        rule.lintWithContext(env, code).size shouldBe 0
+        checkNotNull(rule.lastWork).builderLookups shouldBe 1
+        val custom = "fun <T> buildList(body: () -> Unit) = body()\n$code"
+        rule.lintWithContext(env, custom).size shouldBe 50
+        checkNotNull(rule.lastWork).builderLookups shouldBe 1
     }
 
     private fun constructionCode(body: String, members: String, topLevel: String = ""): String = """

@@ -77,4 +77,39 @@ internal class CollectionCoverageTest {
             proof.edgeVisits shouldBeLessThanOrEqual (4 * graph.values.sumOf { it.sources.size })
         }
     }
+
+    @Test
+    fun `fixed facts remain seeds even in a malformed recursive component`() {
+        val nodes = mapOf(
+            "a" to Node(Kind.COVERED, listOf("b")),
+            "b" to Node(Kind.READ, listOf("c")),
+            "c" to Node(Kind.CALL, listOf("a")),
+            "out" to Node(Kind.CALL, listOf("a")),
+            "unknown" to Node(Kind.UNKNOWN, listOf("unknown")),
+            "visible" to Node(Kind.CALL, listOf("unknown")),
+        )
+        for (order in listOf(nodes, nodes.toList().reversed().toMap())) {
+            val result = CollectionCoverage(order).solve()
+            result.selected shouldBe setOf("visible")
+            result.covered shouldBe nodes.keys - "unknown"
+        }
+    }
+
+    @Test
+    fun `a malformed cycle keeps its calls without selecting downstream duplicates`() {
+        val nodes = mapOf(
+            "factory" to Node<String>(Kind.CALL),
+            "x" to Node(Kind.CALL, listOf("factory", "y")),
+            "y" to Node(Kind.CALL, listOf("x")),
+            "read" to Node(Kind.READ, listOf("factory", "later")),
+            "first" to Node(Kind.CALL, listOf("read", "hidden")),
+            "hidden" to Node(Kind.ALL, listOf("first")),
+            "later" to Node(Kind.CALL, listOf("first")),
+        )
+        for (order in listOf(nodes, nodes.toList().reversed().toMap())) {
+            val result = CollectionCoverage(order).solve()
+            result.selected shouldBe setOf("factory", "x", "y", "first")
+            result.covered shouldBe nodes.keys
+        }
+    }
 }

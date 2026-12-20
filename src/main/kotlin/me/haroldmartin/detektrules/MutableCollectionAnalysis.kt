@@ -75,21 +75,61 @@ internal class MutableCollectionAnalysis(
 ) {
     private val flow = CollectionValueFlow(session)
     private val types = CollectionTypes(session)
-    private val sites = CollectionSignatureSites(flow, types, isPrivateAndLocalAllowed)
+    private val sites = CollectionSignatureSites(
+        flow = flow,
+        types = types,
+        writtenType = ::writtenType,
+        exposedType = ::exposedFunctionType,
+    )
 
     @Suppress("AvoidMutableCollections")
     private val annotationTypes = IdentityHashMap<KtTypeReference, KaType?>()
 
     val candidates = CollectionCandidates(suppressions)
+
+    @Suppress("AvoidMutableCollections")
+    private val declarations = mutableListOf<KtCallableDeclaration>()
+
+    @Suppress("AvoidMutableCollections")
+    private val builderArguments = IdentityHashMap<KtFunction, Boolean>()
+
     private val calls by lazy { candidates.calls() }
+
+    fun collectSignature(declaration: KtCallableDeclaration) {
+        declarations.add(declaration)
+    }
 
     fun collectCall(expression: KtCallExpression) {
         reportableCollectionType(expression)?.let { candidates.record(expression, render(it), expression) }
     }
 
-    data class Work(val classifications: Int, val relationships: Int, val nodes: Int, val edges: Int)
+    data class Work(
+        val classifications: Int,
+        val relationships: Int,
+        val nodes: Int,
+        val edges: Int,
+        val builderLookups: Int,
+    )
 
     data class Result(val findings: List<Finding>, val work: Work)
+
+    // Declarations were collected after their children. Credit visible callback returns
+    // before checking enclosing declarations, with the final set of call sites fixed.
+    private fun selectedFindings(selected: Set<KtCallExpression>): List<Finding> {
+        candidates.recordSelected(selected, sites)
+        for (declaration in declarations) {
+            if (declaration is KtFunction && declaration.isFunctionValue) {
+                val value = declaration.valueExpression
+                reportableExposedReturn(declaration)?.let { type ->
+                    candidates.record(value, type)
+                    if (!suppressions.appliesTo(value)) sites.record(value)
+                }
+            } else {
+                candidates.signature(declaration, reportableResultArguments(declaration))
+            }
+        }
+        return candidates.selected(selected)
+    }
 
     // Only reachable origins enter the graph. In particular, a hidden factory never seeds
     // coverage, even if this particular detekt instance eventually emits the site.
@@ -100,13 +140,15 @@ internal class MutableCollectionAnalysis(
             val key = ValueOrigin.Expression(call)
             key in solution.selected || key !in solution.covered
         }.toSet()
+        val findings = selectedFindings(selected)
         val work = Work(
             classifications = types.classifications,
             relationships = flow.relationshipCount,
             nodes = solution.visits,
             edges = solution.edgeVisits,
+            builderLookups = builderArguments.size,
         )
-        return Result(candidates.selected(selected), work)
+        return Result(findings, work)
     }
 
     @Suppress("AvoidMutableCollections")
@@ -138,39 +180,44 @@ internal class MutableCollectionAnalysis(
 
     fun reportableInferredType(value: KtExpression): String? = inferredMutableType(value)?.let(::render)
 
-    fun reportableResultArguments(declaration: KtCallableDeclaration): List<String> {
+    private fun checksSignature(declaration: KtCallableDeclaration): Boolean =
+        !isPrivateAndLocalAllowed || isExposed(declaration)
+
+    private fun reportableResultArguments(declaration: KtCallableDeclaration): List<String> {
         val value = when (declaration) {
             is KtProperty -> valueExpression(declaration)
             is KtNamedFunction -> declaration.bodyExpression
             else -> null
         }
         val isDelegated = declaration is KtProperty && isIndirectDelegate(declaration)
-        val isInferred = isDelegated || value?.let(::inferredDeclaration) == declaration
-        val isPrivateScope = isPrivateAndLocalAllowed && !isExposed(declaration)
-        val isAllowed = isPrivateScope || isInsideCollectionBuilder(declaration)
-        if (!isInferred || isAllowed) return emptyList()
+        val isComponent = declaration is KtDestructuringDeclarationEntry && declaration.isImplicitEntry
+        val isInferred = isComponent || isDelegated || value?.let(::inferredDeclaration) == declaration
+        if (!isInferred || !checksSignature(declaration)) return emptyList()
         val result = returnTypeOf(declaration)
-        return buildList {
+        val positions = buildList {
             if (isDelegated && types.isMutableCollection(result)) add("property type (${render(result)})")
             if (result is KaClassType) {
                 sites.remaining(value, result).forEach { add("${it.path} (${render(it.type)})") }
             }
         }
+        return positions.takeUnless { it.isNotEmpty() && isInsideCollectionBuilder(declaration) }.orEmpty()
     }
 
     private fun isIndirectDelegate(property: KtProperty): Boolean =
         property.declaredTypeReference == null && property.delegateExpression != null &&
             valueExpression(property) == null
 
-    fun reportableExposedReturn(function: KtFunction): String? {
-        val isUntypedValue = isPrivateAndLocalAllowed && function.isFunctionValue && function.typeReference == null
+    private fun reportableExposedReturn(function: KtFunction): String? {
+        val isUntypedValue = function.isFunctionValue && function.typeReference == null
         val returnType = function.takeIf { isUntypedValue }?.let { exposedFunctionType(it.valueExpression)?.returnType }
-        return returnType?.takeIf(types::isMutableCollection)?.let(::render)
+        return returnType?.takeIf(types::isMutableCollection)
+            ?.takeUnless { sites.hasReturnSite(function) }
+            ?.let(::render)
     }
 
     fun reportableType(reference: KtTypeReference): String? {
         val type = writtenType(reference) ?: return null
-        val hasImplicitType = type is KaClassType && types.hasImplicitMutableArgument(type)
+        val hasImplicitType = type is KaClassType && types.implicitMutablePaths(type).isNotEmpty()
         val isMutable = types.isMutableCollection(type) || hasImplicitType
         return type.takeIf { isMutable && !isInsideCollectionBuilder(reference) }
             ?.takeUnless { isPrivateAndLocalAllowed && isTypeUseAllowed(reference) }
@@ -240,19 +287,17 @@ internal class MutableCollectionAnalysis(
         with(session) { entry.returnType }.takeIf { types.isMutableCollection(it) }
 
     private fun reportableComponent(entry: KtDestructuringDeclarationEntry): KaType? {
-        val isImplicitEntry = entry.typeReference == null && entry.nameIdentifier?.text != "_" && !entry.isInParameter
-        if (!isImplicitEntry || isCollectionUseAllowed(entry)) return null
+        if (!entry.isImplicitEntry || isCollectionUseAllowed(entry)) return null
         return componentType(entry)
     }
 
     private fun inferredMutableType(value: KtExpression): KaType? {
         val declaration = inferredDeclaration(value) ?: return null
         val isAllowedScope = isPrivateAndLocalAllowed && !isExposed(declaration) && isInPrivateOrLocalScope(value)
-        return if (isAllowedScope || isInsideCollectionBuilder(value)) {
-            null
-        } else {
-            returnTypeOf(declaration).takeIf(types::isMutableCollection)
-        }
+        return declaration.takeUnless { isAllowedScope }
+            ?.let(::returnTypeOf)
+            ?.takeIf(types::isMutableCollection)
+            ?.takeUnless { isInsideCollectionBuilder(value) }
     }
 
     private fun isCollectionUseAllowed(element: KtElement): Boolean {
@@ -263,9 +308,10 @@ internal class MutableCollectionAnalysis(
     private fun callType(expression: KtCallExpression): KaType? = with(session) { expression.expressionType }
 
     private fun reportableCollectionType(expression: KtCallExpression): KaType? {
-        val type = expression.takeUnless(::isCollectionUseAllowed)
+        val type = expression.takeUnless { isPrivateAndLocalAllowed && isInPrivateOrLocalScope(it) }
             ?.let(::callType)
             ?.takeIf(types::isMutableCollection)
+            ?.takeUnless { isInsideCollectionBuilder(expression) }
             ?: return null
         val isCoveredByResult = generateSequence<KtExpression>(expression, flow::enclosingResult).any { result ->
             inferredMutableType(result) != null ||
@@ -370,7 +416,7 @@ internal class MutableCollectionAnalysis(
                 if (explicitType != null) {
                     typeOf(explicitType) != null
                 } else if (isIndirectDelegate(declaration)) {
-                    !isCollectionUseAllowed(declaration)
+                    checksSignature(declaration) && !isInsideCollectionBuilder(declaration)
                 } else {
                     valueExpression(declaration)
                         ?.takeUnless { suppressions.suppressesPropertyValue(value = it, property = declaration) }
@@ -439,8 +485,10 @@ internal class MutableCollectionAnalysis(
         .filter { it.isFunctionValue && it.bodyExpression?.isAncestor(element, strict = false) == true }
         .any { function ->
             function.valueExpression.argumentCall()?.let { (call, argument) ->
-                session.resolvedFunction(call)?.fqNameString in BUILDER_FUNCTION_FQ_NAMES &&
-                    session.isFunctionArgument(call, argument)
+                builderArguments.getOrPut(function) {
+                    session.resolvedFunction(call)?.fqNameString in BUILDER_FUNCTION_FQ_NAMES &&
+                        session.isFunctionArgument(call, argument)
+                }
             } == true
         }
 
@@ -458,7 +506,14 @@ internal class MutableCollectionAnalysis(
     private fun exposesTypeReference(root: KtTypeReference, exposed: KaType, reference: KtTypeReference): Boolean {
         val path = reference.pathFrom(root) ?: return false
         // A function value's vararg input has the written element type in its callable signature.
-        return writtenType(root)?.let { types.exposesMutableAt(it, exposed, path) } == true
+        val written = writtenType(root)
+        val implicit = (writtenType(reference) as? KaClassType)?.let(types::implicitMutablePaths).orEmpty()
+        return written != null && types.exposesMutableAt(
+            written = written,
+            exposed = exposed,
+            path = path,
+            implicit = implicit,
+        )
     }
 
     private fun exposedFunctionType(value: KtExpression): KaFunctionType? {
@@ -525,6 +580,9 @@ private fun isExposed(declaration: KtNamedDeclaration): Boolean =
         declaration.parents.filterIsInstance<KtClassOrObject>().none { it.isLocal }
 
 // Destructured lambda and loop parameters only read elements, like plain lambda and loop parameters.
+private val KtDestructuringDeclarationEntry.isImplicitEntry: Boolean
+    get() = typeReference == null && nameIdentifier?.text != "_" && !isInParameter
+
 private val KtDestructuringDeclarationEntry.isInParameter: Boolean
     get() = (parent as? KtDestructuringDeclaration)?.parent is KtParameter
 
@@ -555,7 +613,7 @@ private fun KtTypeReference.argumentIndex(argument: KtTypeReference): Int = argu
 
 // Match `KaClassType.typeArguments` (inner-to-outer qualifiers) and `KaFunctionType.typeArguments` (context
 // parameters before receiver, value parameters, and return type).
-private fun KtTypeReference.argumentTypeReferences(): List<KtTypeReference?> =
+internal fun KtTypeReference.argumentTypeReferences(): List<KtTypeReference?> =
     when (val inner = typeElement.unwrapNullable()) {
         is KtUserType -> generateSequence(inner) { it.qualifier }.flatMap { it.typeArgumentsAsTypes }.toList()
         is KtFunctionType -> contextParameterList().contextTypeReferences() + inner.typeArgumentsAsTypes

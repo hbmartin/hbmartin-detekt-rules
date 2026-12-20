@@ -6,7 +6,6 @@ import dev.detekt.api.RequiresAnalysisApi
 import dev.detekt.api.Rule
 import dev.detekt.api.config
 import org.jetbrains.kotlin.psi.KtCallExpression
-import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
@@ -112,29 +111,24 @@ class AvoidMutableCollections(config: Config) :
     override fun visitProperty(property: KtProperty) {
         super.visitProperty(property)
         analysis.valueExpression(property)?.reportInferredMutableType()
-        reportSignature(property)
+        analysis.collectSignature(property)
     }
 
     override fun visitNamedFunction(function: KtNamedFunction) {
         super.visitNamedFunction(function)
         function.bodyExpression?.reportInferredMutableType()
-        analysis.reportableExposedReturn(function)?.let { analysis.candidates.record(function, it) }
-        reportSignature(function)
-    }
-
-    private fun reportSignature(declaration: KtCallableDeclaration) {
-        analysis.candidates.signature(declaration, analysis.reportableResultArguments(declaration))
+        analysis.collectSignature(function)
     }
 
     override fun visitLambdaExpression(lambdaExpression: KtLambdaExpression) {
         super.visitLambdaExpression(lambdaExpression)
-        analysis.reportableExposedReturn(lambdaExpression.functionLiteral)
-            ?.let { analysis.candidates.record(lambdaExpression, it) }
+        analysis.collectSignature(lambdaExpression.functionLiteral)
     }
 
     override fun visitDestructuringDeclarationEntry(entry: KtDestructuringDeclarationEntry) {
         super.visitDestructuringDeclarationEntry(entry)
         analysis.reportableComponentType(entry)?.let { analysis.candidates.record(entry, it) }
+        analysis.collectSignature(entry)
     }
 
     override fun visitTypeReference(typeReference: KtTypeReference) {

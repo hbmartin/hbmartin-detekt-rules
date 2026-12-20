@@ -154,7 +154,9 @@ Reports definitely mutable collection types, expressions that produce mutable co
 * **Repeated uses.** A reported or explicitly accepted binding covers later uses. The rule follows stable reads of local or final `val` declarations in the same file and requires all possible sources to be covered. A view such as `keys` or `subList` shares a source. A copy such as `toMutableList()` creates another. Known forwarding calls include `also`, `let`, `run`, `with`, `use`, `fold` and `withContext`. For an opaque helper, even an inline one, the callback body and the returned collection are checked independently.
 * **Suppression.** Suppressing a declaration or its written type accepts the binding. Suppressing only a factory, getter body, callback or cast can move the finding to the first visible use. Suppressing one active rule instance can cause another instance to report an outer use.
 
-The rule does not infer value identity from assignments, overrides, smart casts, generic reads such as `box.value`, iteration or indirect delegates. Recursive getters cannot establish their own coverage. See the [behavioral contract](docs/avoid-mutable-collections.md) and [executable examples](src/test/kotlin/me/haroldmartin/detektrules/AvoidMutableCollectionsContractTest.kt).
+The rule does not infer value identity from assignments, overrides, smart casts, generic reads such as `box.value`, iteration or indirect delegates. Each recursive getter can report its own first visible forwarding call. See the [behavioral contract](docs/avoid-mutable-collections.md) and [executable examples](src/test/kotlin/me/haroldmartin/detektrules/AvoidMutableCollectionsContractTest.kt).
+
+**Migration.** Moving `val shared: List<Int> = mutableListOf(1)` to another file can add a finding where code casts `shared` back to a mutable list and calls `also` with the cast suppressed. The declaration exposes only a read-only list to the other file. A declaration typed as `MutableList<Int>` still covers the use across files. Suppressing an inner factory alone can also leave a finding on the name of an exposed container.
 
 ### AvoidToIntOrThrowingConversions
 
