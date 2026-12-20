@@ -16,7 +16,7 @@ Match Kotlin's mutable collection, map, entry, iterable and iterator interfaces 
 
 ### API inspection
 
-In both modes inspect written and inferred signatures, including constructor properties, receivers, context and value parameters, and results. Follow nested type arguments and function inputs and outputs. For a delegated property, inspect its resolved property type. Use substituted bounds for star projections only where they establish mutability. Stop at an unknown type, an unbounded star or a repeated type on the same path.
+In both modes inspect written and inferred signatures, including constructor properties, receivers, context and value parameters, and results. Follow nested type arguments and function inputs and outputs. For a delegated property, inspect its resolved property type. Use substituted bounds for star projections only where they establish mutability. Stop at an unknown type, an unbounded star, a repeated type or a repeated expansion of the same star parameter along one path. Check sibling positions independently.
 
 Use the final signature after substitution and widening. Match occurrences by position. A callback widened to `Any` loses its signature. A read-only `List<MutableSet<Int>>` still exposes its element. Inspect only types in the signature, without searching the fields or method bodies of referenced classes.
 
@@ -30,7 +30,7 @@ Use the final signature after substitution and widening. Match occurrences by po
 | Other inferred API exposure | One finding on the declaration name listing the remaining mutable type positions |
 | Independent mutable producer | The call that produces the collection |
 
-Prefer the most specific site. A mutable declaration covers its own result producer. A read-only declaration leaves a mutable producer reportable. Count independent arguments and copies separately. Report on the name only for positions without a reported or accepted site on that declaration.
+Prefer the most specific site. A mutable declaration covers its own result producer. A read-only declaration leaves a mutable producer reportable. Count independent arguments and copies separately. Report on the name only for positions without a reported or accepted site on that declaration. Apply this to inferred destructuring entries as well as ordinary properties. A parameter and an inferred result are separate positions. For example, accepting the parameter of `fun f(xs: MutableList<Int>) = listOf(xs)` still leaves the result on `f` visible. Suppressing only a nested factory also leaves its exposed result visible.
 
 ---
 

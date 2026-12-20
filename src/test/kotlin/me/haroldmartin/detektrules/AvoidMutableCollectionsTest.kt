@@ -2765,10 +2765,13 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         """.trimIndent()
         val config = TestConfig("allowPrivateAndLocal" to true)
         AvoidMutableCollections(config).lintWithContext(env, code).map {
-            it.entity.location.source.line to it.entity.ktElement.text
+            val site = if (it.entity.ktElement is KtNamedFunction) it.message else it.entity.ktElement.text
+            it.entity.location.source.line to site
         } shouldBe listOf(
             2 to "MutableList<Int>",
             3 to "MutableSet<Int>",
+            // Left's unused argument disappears. The common Out result independently exposes a mutable type.
+            5 to "erased exposes mutable collections at return → argument 1 (MutableCollection<Int>)",
             11 to "MutableList<Long>",
             13 to "MutableSet<Long>",
             16 to "MutableSet<Short>",
@@ -2937,7 +2940,14 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         val config = TestConfig("allowPrivateAndLocal" to true)
         AvoidMutableCollections(config).lintWithContext(env, code).map {
             it.entity.location.source.line to ((it.entity.ktElement as? KtNamedFunction)?.name ?: it.entity.ktElement.text)
-        } shouldBe listOf(3 to "MutableList<Short>", 5 to "MutableSet<Byte>", 4 to "contextLambda", 8 to "MutableList<Char>")
+        } shouldBe listOf(
+            // No input position maps from Pair to Triple. The inferred Triple result still exposes MutableSet.
+            2 to "unrelated",
+            3 to "MutableList<Short>",
+            5 to "MutableSet<Byte>",
+            4 to "contextLambda",
+            8 to "MutableList<Char>",
+        )
     }
 
     @Test

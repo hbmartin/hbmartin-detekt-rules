@@ -136,6 +136,7 @@ class AvoidMutableCollections(config: Config) :
     override fun visitDestructuringDeclarationEntry(entry: KtDestructuringDeclarationEntry) {
         super.visitDestructuringDeclarationEntry(entry)
         analysis.reportableComponentType(entry)?.let { reportMutableCollection(entry, it) }
+        reportSignature(entry)
     }
 
     override fun visitTypeReference(typeReference: KtTypeReference) {
@@ -144,6 +145,7 @@ class AvoidMutableCollections(config: Config) :
     }
 
     private fun reportMutableCollection(element: KtElement, type: String) {
+        analysis.recordSite(element)
         report(
             Finding(
                 entity = Entity.from(element),

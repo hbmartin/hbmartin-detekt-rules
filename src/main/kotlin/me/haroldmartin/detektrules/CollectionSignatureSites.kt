@@ -5,118 +5,168 @@ package me.haroldmartin.detektrules
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtTypeReference
+import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
+import java.util.IdentityHashMap
+import java.util.TreeSet
 
-// A position can be accounted for by a more precise site on this declaration. Match positions
-// through the callable's generic signature before substitution, so equal sibling types stay distinct.
+private typealias Position = List<Int>
+
+// Evidence belongs to this file visit. An empty path denotes the value itself.
+// Only selected sites and accepted written bindings can displace a name finding.
+@Suppress("AvoidMutableCollections")
 internal class CollectionSignatureSites(
     private val flow: CollectionValueFlow,
     private val types: CollectionTypes,
-    private val isLocalAllowed: Boolean,
+    private val writtenType: (KtTypeReference) -> KaType?,
+    private val exposedType: (KtExpression) -> KaFunctionType?,
 ) {
+    private val sites = mutableSetOf<KtElement>()
+    private val offsets = TreeSet<Int>()
+    private val paths = IdentityHashMap<KtExpression, Set<Position>>()
+
+    fun record(element: KtElement) {
+        sites.add(element)
+        offsets.add(element.textRange.startOffset)
+    }
+
     fun remaining(value: KtExpression?, result: KaClassType): List<CollectionTypes.TypePosition> {
         val positions = types.mutableArguments(result)
         if (positions.isEmpty() || value == null) return positions
-        val covered = coveredPaths(value, result).toSet()
+        val covered = coveredPaths(value)
         return positions.filterNot { it.indices in covered }
     }
 
-    private fun coveredPaths(value: KtExpression, type: KaClassType): List<List<Int>> =
-        flow.valueSources(value).flatMap { source ->
-            when {
-                type is KaFunctionType -> callbackPaths(source, type)
-                isLocalAllowed -> emptyList()
-                source is KtCallExpression -> argumentPaths(source, type)
-                source is KtBinaryExpression -> pairPaths(source, type)
-                else -> emptyList()
+    fun hasReturnSite(function: KtFunction): Boolean =
+        flow.resultExpressions(function).any { emptyList<Int>() in coveredPaths(it) }
+
+    // A large local body may have no findings at all. Avoid resolving its calls again.
+    private fun containsSite(element: KtElement): Boolean {
+        val range = element.textRange
+        val first = offsets.ceiling(range.startOffset)
+        return first != null && first < range.endOffset
+    }
+
+    private fun coveredPaths(value: KtExpression): Set<Position> = paths.getOrPut(value) {
+        // The receiver of an extension call sits outside the selector's text range.
+        val outer = (value as? KtCallExpression)?.getQualifiedExpressionForSelector() ?: value
+        if (containsSite(outer)) collectPaths(value) else emptySet()
+    }
+
+    private fun collectPaths(value: KtExpression): Set<Position> = when {
+        value is KtLambdaExpression -> callbackPaths(value.functionLiteral)
+
+        value is KtNamedFunction && value.isFunctionValue -> callbackPaths(value)
+
+        else -> buildSet {
+            if (value in sites) add(emptyList())
+            flow.valueParts(value).flatMapTo(this, ::coveredPaths)
+            if (value is KtCallExpression) addAll(callPaths(value))
+            if (value is KtBinaryExpression) addAll(pairPaths(value))
+        }
+    }
+
+    private fun writtenPaths(reference: KtTypeReference?): List<Position> {
+        if (reference == null || !containsSite(reference)) return emptyList()
+        val type = writtenType(reference)
+        val classifier = type as? KaClassType
+        return buildList {
+            if (reference in sites) {
+                if (type != null && types.isMutableCollection(type)) add(emptyList())
+                if (classifier != null) addAll(types.implicitMutablePaths(classifier))
             }
-        }.toList()
-
-    private fun callbackPaths(source: KtExpression, type: KaFunctionType): List<List<Int>> {
-        val function = when (source) {
-            is KtLambdaExpression -> source.functionLiteral
-            is KtNamedFunction -> source.takeIf { it.isFunctionValue }
-            else -> null
-        } ?: return emptyList()
-        val output = type.typeArguments.lastIndex
-        val slots = writtenSlots(function, type)
-        val written = types.mutableArguments(type).mapNotNull { position ->
-            position.indices.takeIf { it.firstOrNull() in slots }
+            val written = classifier?.abbreviation ?: classifier
+            if (written != null) {
+                reference.argumentTypeReferences().forEachIndexed { index, argument ->
+                    val nested = writtenPaths(argument)
+                    types.argumentPrefixes(written, index).forEach { prefix -> nested.mapTo(this) { prefix + it } }
+                }
+            }
         }
-        val result = type.returnType
-        val nested = (result as? KaClassType)?.let { returned ->
-            flow.resultExpressions(function).flatMap { coveredPaths(it, returned) }
-        }.orEmpty()
-        val direct = if (types.isMutableCollection(result)) listOf(listOf(output)) else emptyList()
-        return written + direct + nested.map { listOf(output) + it }
     }
 
-    private fun writtenSlots(function: KtFunction, type: KaFunctionType): Set<Int> = buildSet {
-        val offset = type.typeArguments.lastIndex - function.valueParameters.size
-        function.contextParameters.indices.forEach { add(it) }
-        if (function.receiverTypeReference != null) add(function.contextParameters.size)
-        function.valueParameters.forEachIndexed { index, parameter ->
-            if (parameter.typeReference != null) add(offset + index)
+    private fun callbackPaths(function: KtFunction): Set<Position> {
+        val symbol = with(flow.session) { function.symbol } as? KaFunctionSymbol ?: return emptySet()
+        val contexts = symbol.contextParameters.size
+        val offset = contexts + if (symbol.receiverParameter == null) 0 else 1
+        val exposed = exposedType(function.valueExpression)
+        val output = exposed?.run { typeArguments.lastIndex } ?: offset + symbol.valueParameters.size
+        return buildSet {
+            fun slot(index: Int, reference: KtTypeReference?) {
+                val written = writtenPaths(reference)
+                val target = exposed?.argumentType(index)
+                val source = reference?.let(writtenType)
+                val positions = types.alignPositions(source, target, written)
+                positions.mapTo(this) { listOf(index) + it }
+            }
+
+            function.contextParameters.forEachIndexed { index, parameter -> slot(index, parameter.typeReference) }
+            slot(contexts, function.receiverTypeReference)
+            function.valueParameters.forEachIndexed { index, parameter ->
+                slot(offset + index, parameter.typeReference)
+            }
+            slot(output, function.typeReference)
+            if (function.valueExpression in sites) add(listOf(output))
+            flow.resultExpressions(function).forEach { expression ->
+                coveredPaths(expression).mapTo(this) { listOf(output) + it }
+            }
         }
-        if (function.typeReference != null) add(type.typeArguments.lastIndex)
     }
 
-    private fun argumentPaths(call: KtCallExpression, type: KaClassType): List<List<Int>> = with(flow.session) {
+    private fun callPaths(call: KtCallExpression): List<Position> = with(flow.session) {
         val resolved = call.resolveToCall()?.successfulFunctionCallOrNull() ?: return emptyList()
-        val template = (resolved.symbol.returnType as? KaClassType)?.takeIf { it.classId == type.classId }
-            ?: return emptyList()
-        val explicit = call.typeArguments.flatMapIndexed { index, projection ->
-            val variable = resolved.symbol.typeParameters.getOrNull(index)
-            if (variable == null || projection.typeReference == null) emptyList() else template.pathsTo(variable)
-        }
-        val written = types.mutableArguments(type).mapNotNull { position ->
-            position.indices.takeIf { path -> explicit.any { path.take(it.size) == it } }
-        }
-        written + resolved.valueArgumentMapping.flatMap { (argument, parameter) ->
-            val input = parameter.symbol.returnType
-            when (input) {
-                is KaTypeParameterType -> template.pathsTo(input.symbol).flatMap { argumentSites(argument, type, it) }
-                is KaClassType -> projectedPaths(argument, input, template)
-                else -> emptyList()
+        val template = resolved.symbol.returnType
+        buildList {
+            call.typeArguments.forEachIndexed { index, projection ->
+                val variable = resolved.symbol.typeParameters.getOrNull(index)
+                if (variable != null) {
+                    val written = writtenPaths(projection.typeReference)
+                    template.pathsTo(variable).forEach { prefix -> written.mapTo(this) { prefix + it } }
+                }
+            }
+            resolved.valueArgumentMapping.forEach { (argument, parameter) ->
+                addAll(projectedPaths(argument, parameter.symbol.returnType, template))
+            }
+            val receiver = call.getQualifiedExpressionForSelector()?.receiverExpression
+            val input = resolved.symbol.receiverParameter?.returnType
+            if (receiver != null && input != null) addAll(projectedPaths(receiver, input, template))
+            if (flow.returnedLambdaResults(call).isNotEmpty()) {
+                val skipped = flow.nonLambdaResultOrigin(call) as? CollectionValueFlow.ValueOrigin.Expression
+                if (skipped != null) addAll(coveredPaths(skipped.expression))
             }
         }
     }
 
-    // For mapOf(key to value) and lazy { value }, project each reported input position through
-    // the type parameter at that position in the formal argument.
-    private fun projectedPaths(argument: KtExpression, input: KaClassType, template: KaClassType): List<List<Int>> {
-        val actual = with(flow.session) { argument.expressionType } as? KaClassType ?: return emptyList()
-        return coveredPaths(argument, actual).flatMap { path ->
-            val parameter = path.fold<Int, KaType?>(input) { current, index ->
-                (current as? KaClassType)?.argumentType(index)
-            } as? KaTypeParameterType
-            if (parameter == null) emptyList() else template.pathsTo(parameter.symbol)
+    // Stop at the first type parameter, then preserve the remaining path inside its
+    // substitution. For Pair<K,V> -> Map<K,V>, V can itself contain several positions.
+    private fun projectedPaths(argument: KtExpression, input: KaType, template: KaType): List<Position> =
+        coveredPaths(argument).flatMap { path ->
+            project(input, path, template)
         }
-    }
 
-    private fun pairPaths(pair: KtBinaryExpression, type: KaClassType): List<List<Int>> {
+    private fun pairPaths(pair: KtBinaryExpression): List<Position> {
         val name = with(flow.session) { resolvedCallableOf(pair)?.fqNameString }
-        if (name != "kotlin.to" || type.classId.asSingleFqName().asString() != "kotlin.Pair") return emptyList()
+        if (name != "kotlin.to") return emptyList()
         return listOfNotNull(pair.left, pair.right).flatMapIndexed { index, argument ->
-            argumentSites(argument, type, listOf(index))
+            coveredPaths(argument).map { listOf(index) + it }
         }
     }
+}
 
-    private fun argumentSites(argument: KtExpression, type: KaClassType, path: List<Int>): List<List<Int>> {
-        val slot = path.fold<Int, KaClassType?>(type) { current, index ->
-            current?.argumentType(index) as? KaClassType
-        } ?: return emptyList()
-        val isProducer = types.isMutableCollection(slot) && argument.valueCall() != null
-        val producer = if (isProducer) listOf(path) else emptyList()
-        return producer + coveredPaths(argument, slot).map { path + it }
-    }
+private tailrec fun project(input: KaType, path: Position, template: KaType): List<Position> {
+    if (input is KaTypeParameterType) return template.pathsTo(input.symbol).map { it + path }
+    val next = path.firstOrNull()?.let { (input as? KaClassType)?.argumentType(it) }
+    return if (next == null) emptyList() else project(next, path.drop(1), template)
 }
