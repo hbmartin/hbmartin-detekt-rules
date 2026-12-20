@@ -21,7 +21,7 @@ internal class MutableCollectionSuppressions(config: Config, ruleName: String) {
         ruleSetConfig.subConfigKeys()
             .filter { it == ruleName || it.startsWith("$ruleName/") }
             .filter { ruleSetConfig.subConfig(it).valueOrDefault(Config.ACTIVE_KEY, false) }
-    } ?: listOf(ruleName)
+    }.orEmpty().ifEmpty { listOf(ruleName) }
 
     private val suppressionNames = instanceIds.flatMap { id ->
         listOf(id, "$HBMARTIN_RULE_SET_ID.$id", "$HBMARTIN_RULE_SET_ID:$id")
@@ -44,6 +44,7 @@ internal class MutableCollectionSuppressions(config: Config, ruleName: String) {
     fun suppressesPropertyValue(value: KtExpression, property: KtProperty): Boolean =
         appliesTo(KtPsiUtil.safeDeparenthesize(value), stopBefore = property) && !appliesTo(property)
 
+    // Matches detekt's own suppression annotation syntax so hidden-source tracking stays in sync with detekt.
     private fun matches(element: KtAnnotated): Boolean = element.annotationEntries.asSequence()
         .filter { it.typeReference?.text in SUPPRESSION_ANNOTATIONS }
         .flatMap { it.valueArguments.asSequence() }

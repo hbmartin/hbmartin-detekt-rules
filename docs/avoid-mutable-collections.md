@@ -1,6 +1,6 @@
 # AvoidMutableCollections
 
-**Refactor target for detekt 2.** See the [beta documentation](../README.md#avoidmutablecollections) for current behavior and the [test inventory](avoid-mutable-collections-tests.md) for 1.x compatibility decisions.
+**Behavioral specification for detekt 2.** See the [rule overview](../README.md#avoidmutablecollections) for usage and migration notes and the [test inventory](avoid-mutable-collections-tests.md) for 1.x compatibility decisions.
 
 ## 1. What earns a finding
 
@@ -11,7 +11,7 @@ Flag definitely mutable collections where code declares, produces or exposes the
 Match Kotlin's mutable collection, map, entry, iterable and iterator interfaces and their subtypes by resolved type. Include aliases, nullable forms and intersections with a mutable bound. A flexible Java type qualifies only if both bounds are mutable. Skip unresolved types and continue checking the file.
 
 - **Default** (`allowPrivateAndLocal = false`). Check all scopes, including private declarations, local variables and lambda bodies.
-- **With the option enabled**, allow private declarations and local work in function, accessor, lambda and initializer bodies. Still check exposed signatures. Public, protected and internal declarations qualify unless an enclosing declaration is private or local. A public property in a private constructor still qualifies.
+- **With the option enabled**, allow private declarations and local work in function, accessor, lambda and `init` bodies. Still check exposed signatures. Public, protected and internal declarations qualify unless an enclosing declaration is private or local. A public property in a private constructor still qualifies.
 - **In both modes**, exempt the lambda bodies of resolved `buildList`, `buildSet`, `buildMap` and immutable collections' `mutate`. Check other arguments and the enclosing API normally.
 
 ### API inspection

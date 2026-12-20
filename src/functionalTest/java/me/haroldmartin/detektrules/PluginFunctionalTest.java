@@ -24,8 +24,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 /**
  * Runs {@code detektMain} in a throwaway consumer project that applies the built rules jar exactly as users do,
  * with {@code detektPlugins(files(...))}. The default-config test runs without a custom configuration.
- * The custom-config tests supply a YAML configuration enabling {@code allowPrivateAndLocal} (the hash-set callback
- * test is currently disabled until K2 flow analysis is restored).
+ * The custom-config tests supply a YAML configuration enabling {@code allowPrivateAndLocal} (the historical 1.x
+ * hash-set callback fixture is retired; see {@code docs/avoid-mutable-collections-tests.md}).
  * These tests catch what unit tests can't: a
  * broken META-INF/services registration or packaging, a shipped config/config.yml that doesn't activate the rules
  * (third-party rules are inactive unless a config enables them), and typed rules not running end-to-end.
@@ -85,6 +85,14 @@ class PluginFunctionalTest {
         for (String rule : EXPECTED_RULES) {
             assertTrue(report.contains("source=\"detekt." + rule + "\""), rule + " not reported in:\n" + report);
         }
+        assertTrue(reportsAfter(report, fixture, "fun makeMutable(): "), report);
+        assertTrue(
+            report.lines().anyMatch(
+                line -> line.contains("line=\"7\" column=\"5\"") &&
+                    line.contains("source=\"detekt.AvoidMutableCollections\"")
+            ),
+            report
+        );
         assertTrue(reportsAfter(report, fixture, "val viaLet = boxes.single().value."), report);
         assertTrue(reportsAfter(report, fixture, "val viaRun = boxes.single().value."), report);
         assertFalse(reportsParameter(report, fixture, "suppressedItem"), report);
@@ -96,6 +104,7 @@ class PluginFunctionalTest {
         assertTrue(reportsAfter(report, fixture, "get() = if (next == null) "), report);
         assertTrue(reportsAfter(report, fixture, "next.items as MutableList<Int>))."), report);
         assertFalse(reportsAfter(report, fixture, "next.items as MutableList<Int>)).also {}."), report);
+        assertEquals(7L, findingCount(report, "AvoidMutableCollections"), report);
     }
 
     @Test
@@ -120,24 +129,24 @@ class PluginFunctionalTest {
             val viaUnsuppressedCast = (hidden as MutableList<Int>).let { it }.size
             internal fun handlers() = listOf({ nested: MutableList<Int> -> nested.size })
             public fun erased() = listOf<Any>({ discarded: MutableList<Int> -> discarded.size })
+            public fun counted() = listOf({ countedItem: MutableList<Int> -> countedItem.size }).size
             """;
         write("src/main/kotlin/Fixture.kt", fixture);
         String report = runDetekt();
         assertFalse(report.contains("line=\"2\""), "Local mutable list should be allowed:\n" + report);
-        assertTrue(
-            report.lines().anyMatch(
-                line -> line.contains("line=\"5\"") && line.contains("source=\"detekt.AvoidMutableCollections\"")
-            ),
-            "Public inferred mutable return should be reported:\n" + report
-        );
+        assertFalse(report.contains("line=\"7\""), "Private read-only val should be allowed:\n" + report);
+        assertTrue(reportsAfter(report, fixture, "fun exposedMutable() = "), report);
         assertTrue(reportsParameter(report, fixture, "items"), report);
         assertTrue(reportsAfter(report, fixture, "MutableList<Int>))."), report);
         assertFalse(reportsAfter(report, fixture, "val viaUnsuppressedCast = (hidden as MutableList<Int>)."), report);
         assertTrue(reportsAfter(report, fixture, "val viaUnsuppressedCast = (hidden as "), report);
         assertTrue(reportsAfter(report, fixture, "internal fun "), report);
-        assertFalse(reportsAfter(report, fixture, "public fun "), report);
+        assertFalse(report.contains("line=\"11\""), "Erased callback should be allowed:\n" + report);
+        assertFalse(report.contains("line=\"12\""), "Size-only callback should be allowed:\n" + report);
         assertFalse(reportsParameter(report, fixture, "nested"), report);
         assertFalse(reportsParameter(report, fixture, "discarded"), report);
+        assertFalse(reportsParameter(report, fixture, "countedItem"), report);
+        assertEquals(5L, findingCount(report, "AvoidMutableCollections"), report);
     }
 
     @Test
@@ -219,7 +228,42 @@ class PluginFunctionalTest {
     }
 
     @Test
-    @Disabled("Needs flow analysis, which AvoidMutableCollections 2.0 doesn't have yet")
+    void detektMainAnalyzesMultipleFilesInParallelWithCrossFileCoverage() throws IOException {
+        preparePlugin();
+        String declarations = """
+            val sharedReadOnly: List<Int> = mutableListOf(1)
+            val sharedMutable: MutableList<Int> = mutableListOf(2)
+            """;
+        String consumer = """
+            fun useShared() {
+                (sharedReadOnly as @Suppress("AvoidMutableCollections") MutableList<Int>).also { it.clear() }
+                sharedMutable.also { it.clear() }
+            }
+            """;
+        write("src/main/kotlin/Declarations.kt", declarations);
+        write("src/main/kotlin/Consumer.kt", consumer);
+        String buildFile = Files.readString(projectDir.resolve("build.gradle.kts"));
+        write(
+            "build.gradle.kts",
+            buildFile.replace("ignoreFailures = true", "ignoreFailures = true\n    parallel = true")
+        );
+        String report = runDetekt();
+        assertTrue(reportsAfter(report, declarations, "val sharedReadOnly: List<Int> = "), report);
+        assertTrue(reportsAfter(report, declarations, "val sharedMutable: "), report);
+        assertTrue(
+            reportsAfter(
+                report,
+                consumer,
+                "(sharedReadOnly as @Suppress(\"AvoidMutableCollections\") MutableList<Int>)."
+            ),
+            report
+        );
+        assertFalse(reportsAfter(report, consumer, "sharedMutable."), report);
+        assertEquals(3L, findingCount(report, "AvoidMutableCollections"), report);
+    }
+
+    @Test
+    @Disabled("Historical 1.x fixture. See docs/avoid-mutable-collections-tests.md")
     void detektMainTracksCallbacksThroughJvmHashSets() throws IOException {
         preparePlugin();
         write("callback-fixture.yml", """

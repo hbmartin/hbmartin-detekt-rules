@@ -13,41 +13,44 @@ import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
+import org.jetbrains.kotlin.psi.KtTreeVisitorVoid
 import org.jetbrains.kotlin.psi.KtTypeReference
 
 /**
- * Reports declarations of mutable collection types, e.g. `MutableList`, since shared mutable state
- * can lead to unexpected behavior. Prefer read-only collections and functional transformations.
- * Findings cover explicit types (of properties, parameters, receivers, and return values), expressions that
- * create or return a mutable collection, and individual untyped declarations that alias an existing mutable
- * value, e.g. `val alias = source`. A call that returns the same value or a view of it, e.g. `also`,
- * `let { it }`, `run { ... }`, or `keys`, shares the original collection. A lambda's result counts as the
- * call's result only for standard library and kotlinx.coroutines calls known to return it, e.g. `run`, `with`,
- * `use`, `getOrElse`, `fold`, or `withContext`; with any other call, such as your own inline helper, the
- * collection is reported both inside the lambda and where the call's result is declared. A `by lazy { ... }`
- * delegate using Kotlin's standard `Lazy.getValue` is reported at the delegate expression. Later uses of a
- * variable whose declaration was reported or suppressed, e.g. `source.apply { clear() }`, are covered by the
- * declaration. Suppressing only an initializer, getter body, callback, or cast can move the finding to an
- * unsuppressed use if the collection has no other covered source. The rule follows a local or final `val` to
- * its source when it can determine the value read. Assignments and overrides can supply a different collection.
- * Expressions inside the standard library collection builders (`buildList`, `buildSet`, and `buildMap`) and
- * kotlinx.collections.immutable's `mutate` are not reported, since their whole purpose is localized mutation
- * that produces a read-only collection. Set `allowPrivateAndLocal` to allow mutable collections in private
- * declarations and local scopes (function, lambda, accessor, and `init` bodies); a non-private function or
- * property whose inferred type exposes a mutable collection, or that returns a lambda with a mutable collection
- * in its signature, is still reported. Platform types from Java interop, e.g. `(MutableList..List)`, are not
- * reported since they are only possibly mutable.
+ * Reports definitely mutable collection types, expressions that produce mutable collections, and
+ * declarations that alias them, since shared mutable state can lead to unexpected behavior. Prefer
+ * read-only collections and functional transformations. Run this rule with type resolution, for
+ * example with `detektMain`.
  *
- * The rule collects possible sources in the current file and omits a duplicate only when all producing
- * paths are covered. A recursive getter cannot prove its own coverage. The first eligible forwarding
- * call on that path remains visible. The rule does not infer identity through smart casts, generic
- * reads such as `box.value`, iteration, or delegates other than `lazy`,
- * so a later use of an already reported collection through one of those is reported again.
- * In both modes the rule checks the resolved signature, including nested arguments, callback inputs and
- * results, aliases, bounded stars and delegated properties. It reports remaining positions together on the
- * declaration name. For example, with local use allowed, `fun handlers() = listOf({ xs: MutableList<Int> ->
- * xs.size })` reports on `handlers`. Returning only the size or widening the element to `Any` removes the
- * exposure. A delegate can expose a mutable type without proving where the value came from.
+ * By default the rule checks all scopes. Set `allowPrivateAndLocal` to allow mutable collections in
+ * private declarations and local scopes (function, lambda, accessor, and `init` bodies) while still
+ * checking exposed signatures. Both modes exempt the lambda bodies of resolved standard-library
+ * builders (`buildList`, `buildSet`, and `buildMap`) and kotlinx.collections.immutable's `mutate`,
+ * while checking other arguments and the enclosing API normally. Java platform types qualify only
+ * when both bounds are definitely mutable.
+ *
+ * Both modes inspect written and inferred signatures, including constructor properties, receivers,
+ * context and value parameters, nested type arguments, callback inputs and results, aliases,
+ * bounded stars, and delegated properties. Written types, initializers, standard `by lazy`
+ * expressions, and directly returned callbacks take precedence; remaining uncovered positions are
+ * reported together on the declaration name (`"$name exposes mutable collections at ..."`). For
+ * example, with local use allowed, `fun handlers() = listOf({ xs: MutableList<Int> -> xs.size })`
+ * reports on `handlers`, whereas widening the element to `Any` or returning only the size removes
+ * that exposure.
+ *
+ * A reported or explicitly accepted binding covers later uses in the same file (and across files
+ * when the declaration itself has a mutable type). The rule follows stable reads of local or final
+ * `val` declarations in the same file and omits a duplicate call only when every possible producing
+ * source is covered. Views such as `keys` and `subList` share their source; copies such as
+ * `toMutableList()` create another. Known forwarding calls include `also`, `apply`, `let`, `run`,
+ * `with`, `use`, `fold`, `reduce`, and `withContext`; opaque helpers (even inline ones) check their
+ * callback body and returned collection independently. Suppressing a declaration or its written
+ * declaration type accepts the binding; suppressing only a factory, getter body, callback, or cast
+ * hides that site only and can move the finding to the first visible use. Suppressing one active
+ * rule instance can leave an outer use reportable by another instance. The rule does not infer
+ * value identity from assignments, overrides, smart casts, generic reads such as `box.value`,
+ * arbitrary iteration, or indirect delegates. A recursive getter cannot cover itself, so each
+ * unproven recursive path retains its first visible forwarding call.
  *
  * <noncompliant>
  * val things = mutableListOf("hi")
@@ -70,7 +73,7 @@ class AvoidMutableCollections(config: Config) :
     @Suppress("BooleanPropertyNaming")
     @Configuration(
         "allow mutable collections in private declarations and local scopes (function, lambda, accessor, " +
-            "and init bodies), except where a non-private declaration's inferred type is mutable",
+            "and init bodies), while still checking exposed written and inferred declaration signatures",
     )
     private val allowPrivateAndLocal: Boolean by config(false)
 
@@ -81,63 +84,56 @@ class AvoidMutableCollections(config: Config) :
     internal var lastWork: MutableCollectionAnalysis.Work? = null
         private set
 
-    // The whole file visit runs inside one analysis session, which the analysis holds until the visit ends.
-    @Suppress("AvoidVarsExceptWithDelegate")
-    private var fileAnalysis: MutableCollectionAnalysis? = null
-
-    private val analysis: MutableCollectionAnalysis
-        get() = checkNotNull(fileAnalysis) { "Collection analysis requires an active file visit" }
-
+    // The file visit runs inside one analysis session, aside from narrow code-fragment resolution
+    // for type annotations nested in anonymous function context parameters.
     override fun visit(root: KtFile) {
         lastWork = null
         analyzeWithSession(root) {
-            fileAnalysis = MutableCollectionAnalysis(this, allowPrivateAndLocal, suppressions)
-            try {
-                super.visit(root)
-                val result = analysis.result()
-                lastWork = result.work
-                result.findings.forEach(::report)
-            } finally {
-                fileAnalysis = null
-            }
+            val analysis = MutableCollectionAnalysis(this, allowPrivateAndLocal, suppressions)
+            root.accept(Collector(analysis))
+            val result = analysis.result()
+            lastWork = result.work
+            result.findings.forEach(::report)
         }
     }
 
-    override fun visitCallExpression(expression: KtCallExpression) {
-        super.visitCallExpression(expression)
-        analysis.collectCall(expression)
-    }
+    private class Collector(private val analysis: MutableCollectionAnalysis) : KtTreeVisitorVoid() {
+        override fun visitCallExpression(expression: KtCallExpression) {
+            super.visitCallExpression(expression)
+            analysis.collectCall(expression)
+        }
 
-    override fun visitProperty(property: KtProperty) {
-        super.visitProperty(property)
-        analysis.valueExpression(property)?.reportInferredMutableType()
-        analysis.collectSignature(property)
-    }
+        override fun visitProperty(property: KtProperty) {
+            super.visitProperty(property)
+            analysis.valueExpression(property)?.reportInferredMutableType()
+            analysis.collectSignature(property)
+        }
 
-    override fun visitNamedFunction(function: KtNamedFunction) {
-        super.visitNamedFunction(function)
-        function.bodyExpression?.reportInferredMutableType()
-        analysis.collectSignature(function)
-    }
+        override fun visitNamedFunction(function: KtNamedFunction) {
+            super.visitNamedFunction(function)
+            function.bodyExpression?.reportInferredMutableType()
+            analysis.collectSignature(function)
+        }
 
-    override fun visitLambdaExpression(lambdaExpression: KtLambdaExpression) {
-        super.visitLambdaExpression(lambdaExpression)
-        analysis.collectSignature(lambdaExpression.functionLiteral)
-    }
+        override fun visitLambdaExpression(lambdaExpression: KtLambdaExpression) {
+            super.visitLambdaExpression(lambdaExpression)
+            analysis.collectSignature(lambdaExpression.functionLiteral)
+        }
 
-    override fun visitDestructuringDeclarationEntry(entry: KtDestructuringDeclarationEntry) {
-        super.visitDestructuringDeclarationEntry(entry)
-        analysis.reportableComponentType(entry)?.let { analysis.candidates.record(entry, it) }
-        analysis.collectSignature(entry)
-    }
+        override fun visitDestructuringDeclarationEntry(entry: KtDestructuringDeclarationEntry) {
+            super.visitDestructuringDeclarationEntry(entry)
+            analysis.reportableComponentType(entry)?.let { analysis.candidates.record(entry, it) }
+            analysis.collectSignature(entry)
+        }
 
-    override fun visitTypeReference(typeReference: KtTypeReference) {
-        super.visitTypeReference(typeReference)
-        analysis.reportableType(typeReference)?.let { analysis.candidates.record(typeReference, it) }
-    }
+        override fun visitTypeReference(typeReference: KtTypeReference) {
+            super.visitTypeReference(typeReference)
+            analysis.reportableType(typeReference)?.let { analysis.candidates.record(typeReference, it) }
+        }
 
-    private fun KtExpression.reportInferredMutableType() {
-        val type = analysis.reportableInferredType(this) ?: return
-        analysis.candidates.record(KtPsiUtil.safeDeparenthesize(this), type)
+        private fun KtExpression.reportInferredMutableType() {
+            val type = analysis.reportableInferredType(this) ?: return
+            analysis.candidates.record(KtPsiUtil.safeDeparenthesize(this), type)
+        }
     }
 }

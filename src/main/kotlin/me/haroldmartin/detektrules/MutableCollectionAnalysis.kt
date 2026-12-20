@@ -27,6 +27,7 @@ import org.jetbrains.kotlin.analysis.api.types.KaTypePointer
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtAnnotationEntry
 import org.jetbrains.kotlin.psi.KtAnonymousInitializer
+import org.jetbrains.kotlin.psi.KtBackingField
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
@@ -43,6 +44,7 @@ import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtFunctionType
+import org.jetbrains.kotlin.psi.KtIntersectionType
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
@@ -53,6 +55,7 @@ import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPropertyAccessor
 import org.jetbrains.kotlin.psi.KtPropertyDelegate
 import org.jetbrains.kotlin.psi.KtPsiFactory
+import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtSuperExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
@@ -93,7 +96,14 @@ internal class MutableCollectionAnalysis(
     @Suppress("AvoidMutableCollections")
     private val builderArguments = IdentityHashMap<KtFunction, Boolean>()
 
-    private val calls by lazy { candidates.calls() }
+    @Suppress("AvoidMutableCollections")
+    private val coveredCalls = IdentityHashMap<KtCallExpression, Boolean>()
+
+    @Suppress("AvoidMutableCollections")
+    private val resultOwners = IdentityHashMap<KtExpression, KtExpression?>()
+
+    @Suppress("AvoidMutableCollections")
+    private val exposedFunctionTypes = IdentityHashMap<KtExpression, KaFunctionType?>()
 
     fun collectSignature(declaration: KtCallableDeclaration) {
         declarations.add(declaration)
@@ -134,7 +144,8 @@ internal class MutableCollectionAnalysis(
     // Only reachable origins enter the graph. In particular, a hidden factory never seeds
     // coverage, even if this particular detekt instance eventually emits the site.
     fun result(): Result {
-        val graph = sourceGraph()
+        val calls = candidates.calls()
+        val graph = sourceGraph(calls)
         val solution = CollectionCoverage(graph).solve()
         val selected = calls.keys.filter { call ->
             val key = ValueOrigin.Expression(call)
@@ -152,30 +163,40 @@ internal class MutableCollectionAnalysis(
     }
 
     @Suppress("AvoidMutableCollections")
-    private fun sourceGraph(): Map<ValueOrigin, Node<ValueOrigin>> = buildMap {
+    private fun sourceGraph(
+        calls: Map<KtCallExpression, CollectionCandidates.Visibility>,
+    ): Map<ValueOrigin, Node<ValueOrigin>> = buildMap {
         val queue = ArrayDeque<ValueOrigin>()
         calls.keys.mapTo(queue, ValueOrigin::Expression)
         while (queue.isNotEmpty()) {
             val key = queue.removeFirst()
             if (key !in this) {
-                val node = describe(key)
+                val node = describe(key, calls)
                 put(key, node)
                 queue.addAll(node.sources)
             }
         }
     }
 
-    private fun describe(origin: ValueOrigin): Node<ValueOrigin> = when (origin) {
-        is ValueOrigin.Expression -> expressionNode(origin.expression)
+    private fun describe(
+        origin: ValueOrigin,
+        calls: Map<KtCallExpression, CollectionCandidates.Visibility>,
+    ): Node<ValueOrigin> = when (origin) {
+        is ValueOrigin.Expression -> expressionNode(origin.expression, calls)
         is ValueOrigin.ImplicitReceiver -> receiverNode(origin.owner)
         is ValueOrigin.Read -> propertyNode(origin.property)
         ValueOrigin.Unknown -> Node(Kind.UNKNOWN)
     }
 
     private fun propertyNode(property: KtProperty): Node<ValueOrigin> {
-        val sources = flow.propertyReadSources(property).filterNot(flow::isNothingExpression)
+        val rawSources = flow.propertyReadSources(property)
+        val sources = rawSources.filterNot(flow::isNothingExpression)
         val kind = if (property.isLocal) Kind.ALL else Kind.READ
-        return Node(kind, sources.map(ValueOrigin::Expression))
+        return if (rawSources.isNotEmpty() && sources.isEmpty()) {
+            Node(Kind.COVERED)
+        } else {
+            Node(kind, sources.map(ValueOrigin::Expression))
+        }
     }
 
     fun reportableInferredType(value: KtExpression): String? = inferredMutableType(value)?.let(::render)
@@ -198,9 +219,12 @@ internal class MutableCollectionAnalysis(
         val result = returnTypeOf(declaration)
         val positions = buildList {
             if (isDelegated && types.isMutableCollection(result)) add("property type (${render(result)})")
-            if (result is KaClassType) {
-                sites.remaining(value, result).forEach { add("${it.path} (${render(it.type)})") }
+            val remaining = if (declaration is KtDestructuringDeclarationEntry) {
+                sites.remainingForEntry(declaration, result)
+            } else {
+                sites.remaining(value, result)
             }
+            remaining.forEach { add("${it.path} (${render(it.type)})") }
         }
         return positions.takeIf { it.isEmpty() || !isInsideCollectionBuilder(declaration) }.orEmpty()
     }
@@ -214,15 +238,22 @@ internal class MutableCollectionAnalysis(
         val returnType = function.takeIf { isUntypedValue }?.let { exposedFunctionType(it.valueExpression)?.returnType }
         return returnType?.takeIf(types::isMutableCollection)
             ?.takeUnless { sites.hasReturnSite(function) }
+            ?.takeUnless { isInsideCollectionBuilder(function) }
             ?.let(::render)
     }
 
     fun reportableType(reference: KtTypeReference): String? {
-        val type = writtenType(reference) ?: return null
-        val hasImplicitType = type is KaClassType && types.implicitMutablePaths(type).isNotEmpty()
-        val isMutable = types.isMutableCollection(type) || hasImplicitType
-        return type.takeIf { isMutable && !isInsideCollectionBuilder(reference) }
+        val isLocalAllowed = isPrivateAndLocalAllowed && !reference.isInFunctionValueHeader &&
+            isInPrivateOrLocalScope(reference)
+        val type = if (reference.parent is KtIntersectionType || isLocalAllowed) null else writtenType(reference)
+        val classifier = type as? KaClassType
+        val argCount = reference.writtenUserArgCount()
+        val hasImplicit = classifier != null &&
+            types.implicitMutablePaths(classifier, argCount, limit = 1).isNotEmpty()
+        val isMutable = type != null && (types.isMutableCollection(type) || hasImplicit)
+        return type?.takeIf { isMutable }
             ?.takeUnless { isPrivateAndLocalAllowed && isTypeUseAllowed(reference) }
+            ?.takeUnless { isInsideCollectionBuilder(reference) }
             ?.let(::render)
     }
 
@@ -253,7 +284,7 @@ internal class MutableCollectionAnalysis(
             ?: return reference.type
         val annotation = reference.getStrictParentOfType<KtAnnotationEntry>()
         if (annotation?.typeReference == reference) {
-            annotationType(annotation, reference)
+            annotationType(reference)
         } else {
             val type = resolvedType(enclosing)?.lowerBoundIfFlexible()
             val written = type?.abbreviation ?: type as? KaClassType
@@ -263,8 +294,8 @@ internal class MutableCollectionAnalysis(
 
     // Resolve the annotation in the original lexical context, where imports and enclosing type parameters apply.
     // Its type arguments are metadata and have no exposed position in allowPrivateAndLocal mode.
-    private fun annotationType(annotation: KtAnnotationEntry, reference: KtTypeReference): KaType? = when {
-        isPrivateAndLocalAllowed || annotation.typeArguments.isEmpty() -> {
+    private fun annotationType(reference: KtTypeReference): KaType? = when {
+        isPrivateAndLocalAllowed -> {
             null
         }
 
@@ -289,8 +320,9 @@ internal class MutableCollectionAnalysis(
         with(session) { entry.returnType }.takeIf { types.isMutableCollection(it) }
 
     private fun reportableComponent(entry: KtDestructuringDeclarationEntry): KaType? {
-        if (!entry.isImplicitEntry || isCollectionUseAllowed(entry)) return null
-        return componentType(entry)
+        val isAllowedScope = isPrivateAndLocalAllowed && isInPrivateOrLocalScope(entry)
+        if (!entry.isImplicitEntry || isAllowedScope) return null
+        return componentType(entry)?.takeUnless { isInsideCollectionBuilder(entry) }
     }
 
     private fun inferredMutableType(value: KtExpression): KaType? {
@@ -315,40 +347,99 @@ internal class MutableCollectionAnalysis(
             ?.takeIf(types::isMutableCollection)
             ?.takeUnless { isInsideCollectionBuilder(expression) }
             ?: return null
-        val isCoveredByResult = generateSequence<KtExpression>(expression, flow::enclosingResult).any { result ->
-            inferredMutableType(result) != null ||
-                declaredResultType(result)?.let { covers(it, type) } == true
-        }
-        return type.takeUnless { isCoveredByResult }
+        val covering = coveringResult(expression, type)
+        if (covering != null && isResultCoverageActive(covering, type)) coveredCalls[expression] = true
+        return type.takeIf { covering == null }
     }
 
-    private fun expressionNode(expression: KtExpression): Node<ValueOrigin> = when {
-        expression is KtNameReferenceExpression -> {
+    private fun coveringResult(expression: KtExpression, type: KaType): KtExpression? {
+        val owner = nearestResultOwner(expression) ?: return null
+        return generateSequence(owner) { current ->
+            flow.enclosingResult(current)?.let(::nearestResultOwner)
+        }.firstOrNull { result ->
+            inferredMutableType(result) != null || declaredResultType(result)?.let { covers(it, type) } == true
+        }
+    }
+
+    // Memoize the nearest enclosing expression that owns an inferred or declared result type,
+    // avoiding quadratic enclosingResult walks across long receiver chains.
+    private fun nearestResultOwner(start: KtExpression): KtExpression? {
+        if (resultOwners.containsKey(start)) return resultOwners[start]
+        val chain = generateSequence(start) { current ->
+            if (isResultOwner(current) || resultOwners.containsKey(current)) null else flow.enclosingResult(current)
+        }.toList()
+        val last = chain.lastOrNull()
+        val owner = when {
+            last == null -> null
+            resultOwners.containsKey(last) -> resultOwners[last]
+            isResultOwner(last) -> last
+            else -> null
+        }
+        chain.forEach { resultOwners[it] = owner }
+        return owner
+    }
+
+    private fun isResultOwner(expression: KtExpression): Boolean =
+        inferredDeclaration(expression) != null || declaredResultType(expression) != null
+
+    private fun isResultCoverageActive(result: KtExpression, type: KaType): Boolean = when {
+        suppressions.enclosesBinding(result) -> {
+            false
+        }
+
+        declaredResultType(result)?.let { covers(it, type) } == true -> {
+            true
+        }
+
+        else -> {
+            val declaration = inferredDeclaration(result)
+            val value = KtPsiUtil.safeDeparenthesize(result)
+            declaration != null &&
+                (suppressions.appliesTo(declaration) || !suppressions.appliesTo(value, stopBefore = declaration))
+        }
+    }
+
+    private fun expressionNode(
+        expression: KtExpression,
+        calls: Map<KtCallExpression, CollectionCandidates.Visibility>,
+    ): Node<ValueOrigin> = when (expression) {
+        is KtNameReferenceExpression -> {
             variableNode(expression)
         }
 
-        expression is KtThisExpression -> {
+        is KtThisExpression -> {
             val receiver = with(session) { thisReceiverOwner(expression) }
             receiver?.let { receiverNode(it, isCollectionUseAllowed(expression)) } ?: Node(Kind.UNKNOWN)
         }
 
-        expression is KtSuperExpression -> {
+        is KtSuperExpression -> {
             binding(!isCollectionUseAllowed(expression))
         }
 
-        expression is KtBinaryExpressionWithTypeRHS && isReportedCast(expression) -> {
-            Node(Kind.COVERED)
-        }
-
         else -> {
-            val isVisible = expression is KtCallExpression &&
-                calls[expression] == CollectionCandidates.Visibility.VISIBLE
-            Node(if (isVisible) Kind.CALL else Kind.ALL, flow.result(expression).sources)
+            nonReferenceExpressionNode(expression, calls)
         }
     }
 
-    private fun binding(isCovered: Boolean, origin: ValueOrigin? = null): Node<ValueOrigin> =
-        if (isCovered) Node(Kind.COVERED) else Node(Kind.ALL, listOfNotNull(origin))
+    private fun nonReferenceExpressionNode(
+        expression: KtExpression,
+        calls: Map<KtCallExpression, CollectionCandidates.Visibility>,
+    ): Node<ValueOrigin> {
+        val isCastCovered = expression is KtBinaryExpressionWithTypeRHS && isReportedCast(expression)
+        val isCallCovered = expression is KtCallExpression && expression in coveredCalls
+        val isCovered = isCastCovered || isCallCovered
+        val res = if (isCovered) null else flow.result(expression)
+        return if (isCovered || res?.kind == CollectionValueFlow.Kind.NO_VALUE) {
+            Node(Kind.COVERED)
+        } else {
+            val isVisible = expression is KtCallExpression &&
+                calls[expression] == CollectionCandidates.Visibility.VISIBLE
+            Node(if (isVisible) Kind.CALL else Kind.ALL, res?.sources.orEmpty())
+        }
+    }
+
+    private fun binding(isCovered: Boolean, origins: List<ValueOrigin> = emptyList()): Node<ValueOrigin> =
+        if (isCovered) Node(Kind.COVERED) else Node(Kind.ALL, origins)
 
     private fun isReportedCast(expression: KtBinaryExpressionWithTypeRHS): Boolean =
         !isCollectionUseAllowed(expression) &&
@@ -359,8 +450,10 @@ internal class MutableCollectionAnalysis(
         val origin = flow.receiverOrigin(owner)
         val isDeclarationCovered = when (val psi = owner.psi?.takeUnless(suppressions::enclosesBinding)) {
             is KtFunctionLiteral -> {
+                val receiverType = (owner as? KaFunctionSymbol)?.receiverParameter?.returnType
+                val isMutableReceiver = receiverType != null && types.isMutableCollection(receiverType)
                 psi.receiverTypeReference?.let { typeOf(it) != null }
-                    ?: (origin == null && !isUseAllowed)
+                    ?: (isMutableReceiver && origin == null && !isUseAllowed)
             }
 
             is KtCallableDeclaration -> {
@@ -375,29 +468,36 @@ internal class MutableCollectionAnalysis(
                 false
             }
         }
-        return binding(isDeclarationCovered, origin)
+        return binding(isDeclarationCovered, listOfNotNull(origin))
     }
 
     // A written or inferred type counts at its declaration, even when the reference is in a local scope.
     // Implicit bindings have no such reporting site and only count when they have no known forwarding origin.
     private fun variableNode(reference: KtNameReferenceExpression): Node<ValueOrigin> {
+        val sharedReceiver = flow.sharedImplicitReceiver(reference)
+        if (sharedReceiver != null) return Node(Kind.ALL, listOf(ValueOrigin.ImplicitReceiver(sharedReceiver)))
         val variable = with(session) { reference.resolveToCall()?.successfulVariableAccessCall()?.symbol }
-            ?: return Node(Kind.UNKNOWN)
-        return if (variable is KaBackingFieldSymbol) {
-            binding(isCoveredBackingField(variable))
+        return if (variable == null) {
+            Node(Kind.UNKNOWN)
+        } else if (variable is KaBackingFieldSymbol) {
+            val property = flow.propertyForSourceTracing(variable.owningProperty)
+                ?.takeIf { it.containingFile == reference.containingFile }
+            val initializer = property?.run { fieldDeclaration?.initializer ?: initializer }
+            binding(isCoveredBackingField(variable), listOfNotNull(initializer?.let(ValueOrigin::Expression)))
         } else {
             val parameter = variable as? KaValueParameterSymbol
-            val origin = parameter?.let(flow::parameterOrigin)
+            val origins = parameter?.let(flow::parameterOrigins).orEmpty()
             val declaration = variable.psi
             val binding = declaration ?: with(session) { parameter?.containingDeclaration?.psi }
-            val isImplicitBindingCovered = origin == null && variable !is KaPropertySymbol &&
+            val isImplicitBindingCovered = origins.isEmpty() && variable !is KaPropertySymbol &&
                 !isCollectionUseAllowed(reference)
             val isDeclarationCovered = types.isMutableCollection(variable.returnType) &&
                 binding?.let(suppressions::enclosesBinding) != true &&
                 hasReportableDeclaration(declaration, isImplicitBindingCovered)
             val property = flow.propertyForSourceTracing(variable)
                 ?.takeIf { it.containingFile == reference.containingFile }
-            binding(isDeclarationCovered, property?.let(ValueOrigin::Read) ?: origin)
+            val allOrigins = listOfNotNull(property?.let(ValueOrigin::Read)) + origins
+            binding(isDeclarationCovered, allOrigins)
         }
     }
 
@@ -406,8 +506,9 @@ internal class MutableCollectionAnalysis(
         val property = (field.owningProperty.psi as? KtProperty)
             ?.takeIf { types.isMutableCollection(type) && !suppressions.enclosesBinding(it) }
             ?: return false
+        val initializer = property.fieldDeclaration?.initializer ?: property.initializer
         return flow.backingFieldTypeReference(property)?.let { covers(it, type) } == true ||
-            property.initializer?.takeUnless { suppressions.suppressesPropertyValue(it, property) }
+            initializer?.takeUnless { suppressions.suppressesPropertyValue(it, property) }
                 ?.let(::inferredMutableType) != null
     }
 
@@ -453,12 +554,14 @@ internal class MutableCollectionAnalysis(
 
     private fun lazyProperty(value: KtExpression): KtProperty? =
         ((value.parent as? KtPropertyDelegate)?.parent as? KtProperty)
-            ?.takeIf { session.standardLazyDelegate(it) == value }
+            ?.takeIf { flow.standardLazyDelegate(it) == value }
 
     // The type written where this expression becomes a declaration's value: a property, a parameter default, or the
     // result of a function or getter. A getter's type covers the backing initializer only if it can return `field`.
     private fun declaredResultType(value: KtExpression): KtTypeReference? = when (val declaration = value.parent) {
         is KtProperty -> declaration.takeIf { it.initializer == value }?.let(flow::backingFieldTypeReference)
+
+        is KtBackingField -> declaration.takeIf { it.initializer == value }?.typeReference
 
         is KtParameter -> declaration.takeIf { it.defaultValue == value }?.typeReference
 
@@ -482,11 +585,11 @@ internal class MutableCollectionAnalysis(
         declared != null && type.isSubtypeOf(declared)
     }
 
-    private fun isInsideCollectionBuilder(element: KtElement): Boolean = element.parents
-        .filterIsInstance<KtFunction>()
-        .filter { it.isFunctionValue && it.bodyExpression?.isAncestor(element, strict = false) == true }
-        .any { function ->
-            function.valueExpression.argumentCall()?.let { (call, argument) ->
+    private fun isInsideCollectionBuilder(element: KtElement): Boolean =
+        generateSequence<PsiElement>(element) { it.parent }.zipWithNext().any { (child, parent) ->
+            val function = (parent as? KtFunction)
+                ?.takeIf { it.isFunctionValue && it.bodyExpression === child }
+            function?.valueExpression?.argumentCall()?.let { (call, argument) ->
                 builderArguments.getOrPut(function) {
                     session.resolvedFunction(call)?.fqNameString in BUILDER_FUNCTION_FQ_NAMES &&
                         session.isFunctionArgument(call, argument)
@@ -497,9 +600,7 @@ internal class MutableCollectionAnalysis(
     // A local function value exposes only the parts of its signature that stay mutable in the public result. A type
     // outside every slot, such as a destructured lambda parameter's entry, is a local binding.
     private fun isTypeUseAllowed(reference: KtTypeReference): Boolean {
-        val function = reference.getStrictParentOfType<KtFunction>()
-            ?.takeIf { it.isFunctionValue && it.bodyExpression?.isAncestor(reference, strict = false) != true }
-            ?: return isInPrivateOrLocalScope(reference)
+        val function = reference.enclosingFunctionValueHeader() ?: return isInPrivateOrLocalScope(reference)
         val slots = exposedFunctionType(function.valueExpression)?.let { signatureSlots(function, it) }
         val slot = slots?.firstOrNull { (root, _) -> root.isAncestor(reference, strict = false) }
         return slot == null || !exposesTypeReference(slot.first, slot.second, reference)
@@ -509,7 +610,8 @@ internal class MutableCollectionAnalysis(
         val path = reference.pathFrom(root) ?: return false
         // A function value's vararg input has the written element type in its callable signature.
         val written = writtenType(root)
-        val implicit = (writtenType(reference) as? KaClassType)?.let(types::implicitMutablePaths).orEmpty()
+        val refType = writtenType(reference) as? KaClassType
+        val implicit = refType?.let { types.implicitMutablePaths(it, reference.writtenUserArgCount()) }.orEmpty()
         return written != null && types.exposesMutableAt(
             written = written,
             exposed = exposed,
@@ -519,22 +621,39 @@ internal class MutableCollectionAnalysis(
     }
 
     private fun exposedFunctionType(value: KtExpression): KaFunctionType? {
-        val result = generateSequence(value, flow::enclosingResult).lastOrNull() ?: value
-        val outerFunction = returningFunctionValue(result)
-        if (outerFunction != null) {
-            return exposedFunctionType(outerFunction.valueExpression)?.returnType.asFunctionType()
+        if (exposedFunctionTypes.containsKey(value)) return exposedFunctionTypes[value]
+        val chain = generateSequence(value) { current ->
+            if (exposedFunctionTypes.containsKey(current)) {
+                null
+            } else {
+                val result = generateSequence(current, flow::enclosingResult).lastOrNull() ?: current
+                returningFunctionValue(result)?.valueExpression
+            }
+        }.toList()
+        val last = chain.lastOrNull()
+        val seed = last?.let(::rootExposedFunctionType)
+        return chain.dropLast(1).asReversed().fold(seed) { acc, expression ->
+            acc?.returnType.asFunctionType().also { exposedFunctionTypes[expression] = it }
         }
-        val declaration = when (val parent = result.parent) {
-            is KtPropertyAccessor -> parent.takeIf { it.isInferredExpressionGetter() }?.property
-            is KtPropertyDelegate -> lazyProperty(result)
-            is KtNamedDeclaration -> parent
-            else -> null
-        }
-        return declaration?.takeIf(::isExposed)
-            ?.let { inferredDeclaration(result) }
-            ?.let(::returnTypeOf)
-            .asFunctionType()
     }
+
+    private fun rootExposedFunctionType(expression: KtExpression): KaFunctionType? =
+        if (exposedFunctionTypes.containsKey(expression)) {
+            exposedFunctionTypes[expression]
+        } else {
+            val result = generateSequence(expression, flow::enclosingResult).lastOrNull() ?: expression
+            val declaration = when (val parent = result.parent) {
+                is KtPropertyAccessor -> parent.takeIf { it.isInferredExpressionGetter() }?.property
+                is KtPropertyDelegate -> lazyProperty(result)
+                is KtCallableDeclaration -> parent
+                else -> null
+            }
+            declaration?.takeIf(::checksSignature)
+                ?.let { inferredDeclaration(result) }
+                ?.let(::returnTypeOf)
+                .asFunctionType()
+                .also { exposedFunctionTypes[expression] = it }
+        }
 
     // Reaching the body of a function value moves through its return type. Forwarding calls have already
     // been traversed by enclosingResult and leave the expected type at the current level.
@@ -564,29 +683,45 @@ internal class MutableCollectionAnalysis(
 }
 
 private fun isInPrivateOrLocalScope(element: PsiElement): Boolean {
-    val isInScopeBody = element.parents.filterIsInstance<KtDeclaration>()
-        .any { it.scopeBody()?.isAncestor(element, strict = false) == true }
+    val isInScopeBody = element.parents.any { parent -> isLocalScopeContainer(parent, element) }
+    if (isInScopeBody) return true
     val exposedConstructorProperty = element.parents.filterIsInstance<KtParameter>()
         .firstOrNull {
             it.hasValOrVar() && !it.isPrivate() && it.typeReference?.isAncestor(element, strict = false) == true
         }
         ?.ownerFunction as? KtPrimaryConstructor
-    val isInPrivateDeclaration = element.parents.filterIsInstance<KtNamedDeclaration>()
+    return element.parents.filterIsInstance<KtNamedDeclaration>()
         .any { it.isPrivate() && it != exposedConstructorProperty }
-    return isInScopeBody || isInPrivateDeclaration
+}
+
+private fun isLocalScopeContainer(parent: PsiElement, element: PsiElement): Boolean = when (parent) {
+    is KtBackingField -> true
+    is KtClassOrObject -> parent.isLocal
+    is KtDeclaration -> parent.scopeBody()?.isAncestor(element, strict = false) == true
+    else -> false
 }
 
 // A named declaration outside every private declaration, local scope, and local class exposes its inferred type.
 private fun isExposed(declaration: KtNamedDeclaration): Boolean =
-    declaration.name != null && !declaration.isPrivate() && !isInPrivateOrLocalScope(declaration) &&
-        declaration.parents.filterIsInstance<KtClassOrObject>().none { it.isLocal }
+    declaration.name != null && !declaration.isPrivate() && !isInPrivateOrLocalScope(declaration)
 
 // Destructured lambda and loop parameters only read elements, like plain lambda and loop parameters.
 private val KtDestructuringDeclarationEntry.isImplicitEntry: Boolean
     get() = typeReference == null && nameIdentifier?.text != "_" && !isInParameter
 
-private val KtDestructuringDeclarationEntry.isInParameter: Boolean
+internal val KtDestructuringDeclarationEntry.isInParameter: Boolean
     get() = (parent as? KtDestructuringDeclaration)?.parent is KtParameter
+
+private fun KtTypeReference.enclosingFunctionValueHeader(): KtFunction? = getStrictParentOfType<KtFunction>()
+    ?.takeIf { it.isFunctionValue && it.bodyExpression?.isAncestor(this, strict = false) != true }
+
+private val KtTypeReference.isInFunctionValueHeader: Boolean
+    get() = enclosingFunctionValueHeader() != null
+
+internal fun KtTypeReference.writtenUserArgCount(): Int? {
+    val user = typeElement.unwrapNullable() as? KtUserType ?: return null
+    return if (user.referencedName == "_") null else argumentTypeReferences().size
+}
 
 private fun KtPropertyAccessor.isInferredExpressionGetter(): Boolean =
     isGetter && !hasBlockBody() && typeReference == null &&
@@ -626,7 +761,9 @@ private tailrec fun KtTypeElement?.unwrapNullable(): KtTypeElement? =
     if (this is KtNullableType) innerType.unwrapNullable() else this
 
 private fun KtTypeReference.contextParameterList(): KtContextParameterList? =
-    modifierList?.contextParameterList ?: (typeElement as? KtNullableType)?.modifierList?.contextParameterList
+    modifierList?.contextParameterList ?: generateSequence(typeElement) { (it as? KtNullableType)?.innerType }
+        .filterIsInstance<KtNullableType>()
+        .firstNotNullOfOrNull { it.modifierList?.contextParameterList }
 
 private fun KtContextParameterList?.contextTypeReferences(): List<KtTypeReference?> =
     this?.children.orEmpty().mapNotNull { child ->

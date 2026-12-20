@@ -26,6 +26,7 @@ dependencies {
     testImplementation(libs.kotlinx.collections.immutable)
     testImplementation(libs.kotlinx.coroutines.core)
     testImplementation(libs.snakeyaml.engine)
+    testImplementation(kotlin("reflect"))
 
     detektPlugins(libs.detekt.rules.ktlint.wrapper)
     detektPlugins(libs.detekt.rules.ruleauthors)

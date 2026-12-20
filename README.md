@@ -156,7 +156,7 @@ Reports definitely mutable collection types, expressions that produce mutable co
 
 The rule does not infer value identity from assignments, overrides, smart casts, generic reads such as `box.value`, iteration or indirect delegates. Each recursive getter can report its own first visible forwarding call. See the [behavioral contract](docs/avoid-mutable-collections.md) and [executable examples](src/test/kotlin/me/haroldmartin/detektrules/AvoidMutableCollectionsContractTest.kt).
 
-**Migration.** Moving `val shared: List<Int> = mutableListOf(1)` to another file can add a finding where code casts `shared` back to a mutable list and calls `also` with the cast suppressed. The declaration exposes only a read-only list to the other file. A declaration typed as `MutableList<Int>` still covers the use across files. Suppressing an inner factory alone can also leave a finding on the name of an exposed container.
+**Migration.** Moving `val shared: List<Int> = mutableListOf(1)` to another file can add a finding where code casts `shared` back to a mutable list and calls `also` with the cast suppressed. The declaration exposes only a read-only list to the other file. A declaration typed as `MutableList<Int>` still covers the use across files. Suppressing an inner factory alone can also leave a finding on the name of an exposed container (`"<name> exposes mutable collections at ..."`), and `buildList`/`buildSet`/`buildMap` results that expose nested mutable collections (for example, `val boxes = buildList { add(Box(mutableListOf(2))) }`) now report on the declaration name even though mutation inside the builder lambda remains allowed.
 
 ### AvoidToIntOrThrowingConversions
 

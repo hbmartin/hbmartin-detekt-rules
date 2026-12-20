@@ -1,6 +1,8 @@
 # AvoidMutableCollections implementation plan
 
-The [spec](avoid-mutable-collections.md) defines the target. The [inventory](avoid-mutable-collections-tests.md) records the 261 disabled tests at `4311a35`. Keep that snapshot stable as new tests replace the supported cases.
+> **Status:** Stages 1–10 ([#215](https://github.com/hbmartin/hbmartin-detekt-rules/pull/215)–[#224](https://github.com/hbmartin/hbmartin-detekt-rules/pull/224)) have landed on `main`. This document is retained as the historical refactor record.
+
+The [spec](avoid-mutable-collections.md) defines the contract. The [inventory](avoid-mutable-collections-tests.md) records the 261 disabled tests at `4311a35`. Keep that snapshot stable as new tests replace the supported cases.
 
 Before the refactor a call could be considered covered because it would be reported, while the decision to report it depends on coverage. An extra `also` could change the answer for a recursive getter. Separately, the rule missed mutable types in public results when it could not follow a callback to its destination. These need two independent decisions.
 

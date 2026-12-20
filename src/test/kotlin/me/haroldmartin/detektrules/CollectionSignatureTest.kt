@@ -44,9 +44,22 @@ internal class CollectionSignatureTest(private val env: KotlinEnvironmentContain
             private val values = listOf(mutableListOf(1))
             val counted = values.map { discardedTop: MutableList<Int> -> discardedTop.size }
         """.trimIndent()
-        owners(code) shouldBe listOf(
-            "conditional", "widened", "widened", "pair", "map", "qualifiedPair", "receiverPair", "mutable",
-            "mutable", "boxed",
+        val findings = AvoidMutableCollections(allowLocal).lintWithContext(env, code)
+        findings.map {
+            it.entity.location.source.line to ((it.entity.ktElement as? KtNamedFunction)?.name
+                ?: (it.entity.ktElement as? KtProperty)?.name
+                ?: it.entity.ktElement.text)
+        } shouldBe listOf(
+            3 to "MutableList<Int>",
+            6 to "MutableList<Int>",
+            8 to "MutableList<Int>",
+            10 to "pair",
+            11 to "map",
+            12 to "qualifiedPair",
+            13 to "receiverPair",
+            14 to "mutable",
+            14 to "mutableListOf({ element: MutableList<Int> -> element.size })",
+            16 to "boxed",
         )
     }
 
@@ -240,8 +253,17 @@ internal class CollectionSignatureTest(private val env: KotlinEnvironmentContain
                 callback.forward()
             }
         """.trimIndent()
-        owners(code) shouldBe listOf(
-            "onlyCondition", "onlyCondition", "onlyFinally", "sharedRead", "storeInFinally", "forward",
+        val findings = AvoidMutableCollections(allowLocal).lintWithContext(env, code)
+        findings.map {
+            it.entity.location.source.line to ((it.entity.ktElement as? KtNamedFunction)?.name
+                ?: it.entity.ktElement.text)
+        } shouldBe listOf(
+            4 to "MutableList<Int>",
+            6 to "MutableList<Int>",
+            11 to "MutableList<Int>",
+            18 to "MutableList<Int>",
+            20 to "storeInFinally",
+            29 to "forward",
         )
     }
 
@@ -335,8 +357,23 @@ internal class CollectionSignatureTest(private val env: KotlinEnvironmentContain
             val explicit: MutableList<Int> by provider
             val standard by lazy { mutableSetOf(1) }
         """.trimIndent()
-        owners(code) shouldBe listOf("items", "explicit", "standard")
-        owners(code, Config.empty) shouldBe listOf("provider", "items", "explicit", "standard")
+        val localFindings = AvoidMutableCollections(allowLocal).lintWithContext(env, code)
+        localFindings.map {
+            it.entity.location.source.line to ((it.entity.ktElement as? KtProperty)?.name ?: it.entity.ktElement.text)
+        } shouldBe listOf(
+            5 to "items",
+            7 to "MutableList<Int>",
+            8 to "lazy { mutableSetOf(1) }",
+        )
+        val defaultFindings = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
+        defaultFindings.map {
+            it.entity.location.source.line to ((it.entity.ktElement as? KtProperty)?.name ?: it.entity.ktElement.text)
+        } shouldBe listOf(
+            4 to "MutableList<Int>",
+            5 to "items",
+            7 to "MutableList<Int>",
+            8 to "lazy { mutableSetOf(1) }",
+        )
     }
 
     @Test
@@ -352,8 +389,12 @@ internal class CollectionSignatureTest(private val env: KotlinEnvironmentContain
             fun erased(items: List<*>) = items.size
         """.trimIndent()
         val findings = AvoidMutableCollections(allowLocal).lintWithContext(env, code)
-        findings.map { it.entity.ktElement.text } shouldBe listOf(
-            "Handler", "Handler", "Handler", "Bound<Int, *>", "Handler",
+        findings.map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe listOf(
+            5 to "Handler",
+            6 to "Handler",
+            7 to "Handler",
+            7 to "Bound<Int, *>",
+            7 to "Handler",
         )
     }
 }

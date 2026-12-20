@@ -112,8 +112,8 @@ internal class CollectionCoverage<K : Any>(private val nodes: Map<K, Node<K>>) {
         }
 
         // Cutting reads can leave a malformed loop and ordinary consumers waiting on it.
-        // Retain the calls inside that loop in either insertion order. Once they are
-        // selected, evaluate downstream components normally to avoid extra findings.
+        // Retain the calls inside that loop in either insertion order, then propagate coverage
+        // through its non-call wrappers before evaluating downstream components.
         private fun planUnresolved(pending: Map<K, Int>) {
             val stuck = pending.filterValues { it > 0 }.keys
             val residual = stuck.associateWith { key ->
@@ -121,9 +121,13 @@ internal class CollectionCoverage<K : Any>(private val nodes: Map<K, Node<K>>) {
                 node.copy(sources = node.sources.filter(stuck::contains))
             }
             for (component in CollectionCoverage(residual).components()) {
-                for (key in component) {
-                    val isCycle = component.size > 1 || key in nodes.getValue(key).sources
-                    decide(key, isPlanning = true, isCut = isCycle)
+                val single = component.singleOrNull()
+                if (single != null && single !in nodes.getValue(single).sources) {
+                    decide(single, isPlanning = true, isCut = false)
+                } else {
+                    for (key in component) decide(key, isPlanning = true, isCut = true)
+                    component.forEach { covered.remove(it) }
+                    propagate(component, isPlanning = false)
                 }
             }
         }
