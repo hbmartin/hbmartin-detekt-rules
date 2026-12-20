@@ -1,0 +1,66 @@
+# AvoidMutableCollections
+
+**Refactor target for detekt 2.** See the [beta documentation](../README.md#avoidmutablecollections) for current behavior and the [test inventory](avoid-mutable-collections-tests.md) for 1.x compatibility decisions.
+
+## 1. What earns a finding
+
+Flag definitely mutable collections where code declares, produces or exposes them. Two declarations can deserve two findings even when they name the same object.
+
+### Scope and type evidence
+
+Match Kotlin's mutable collection, map, entry, iterable and iterator interfaces and their subtypes by resolved type. Include aliases, nullable forms and intersections with a mutable bound. A flexible Java type qualifies only if both bounds are mutable. Skip unresolved types and continue checking the file.
+
+- **Default** (`allowPrivateAndLocal = false`). Check all scopes, including private declarations, local variables and lambda bodies.
+- **With the option enabled**, allow private declarations and local work in function, accessor, lambda and initializer bodies. Still check exposed signatures. Public, protected and internal declarations qualify unless an enclosing declaration is private or local. A public property in a private constructor still qualifies.
+- **In both modes**, exempt the lambda bodies of resolved `buildList`, `buildSet`, `buildMap` and immutable collections' `mutate`. Check other arguments and the enclosing API normally.
+
+### API inspection
+
+In both modes inspect written and inferred signatures, including constructor properties, receivers, context and value parameters, and results. Follow nested type arguments and function inputs and outputs. For a delegated property, inspect its resolved property type. Use substituted bounds for star projections only where they establish mutability. Stop at an unknown type, an unbounded star or a repeated type on the same path.
+
+Use the final signature after substitution and widening. Match occurrences by position. A callback widened to `Any` loses its signature. A read-only `List<MutableSet<Int>>` still exposes its element. Inspect only types in the signature, without searching the fields or method bodies of referenced classes.
+
+### Where to report
+
+| Evidence | Finding location |
+| --- | --- |
+| Written mutable type, including a cast or nested argument | Each offending type reference |
+| Inferred mutable declaration or alias | Initializer, expression body, standard `lazy` delegate or destructured entry |
+| Directly returned callback | Retained written type, or the function value for an inferred mutable return |
+| Other inferred API exposure | One finding on the declaration name listing the remaining mutable type positions |
+| Independent mutable producer | The call that produces the collection |
+
+Prefer the most specific site. A mutable declaration covers its own result producer. A read-only declaration leaves a mutable producer reportable. Count independent arguments and copies separately. Report on the name only for positions without a reported or accepted site on that declaration.
+
+---
+
+## 2. When a use deserves another finding
+
+### Follow values within one file
+
+Follow parentheses, labels, casts, block results, branches and Elvis alternatives. For local or final `val` reads, use the getter's actual returns when present. Otherwise use the initializer or standard `by lazy` result. A `var`, an overridable getter or an unrecognized delegate cannot establish the value read. Its own declaration can still cover a use.
+
+Recognize calls by resolved symbol and argument role. `also` and `apply` return their receiver. Views such as `keys` and `subList` share its source. `toMutableList` creates a copy. Follow known callback results such as `let`, `run`, `with`, `use` and `withContext`. Include paths that skip a callback, such as an empty `fold` returning its seed. With opaque helpers, even inline ones, check the callback body and the call result independently.
+
+### Decide coverage independently of visit order
+
+Omit a duplicate call only when its result is accounted for by a declaration or **every possible collection source** is covered. Ignore paths that only throw, exit or return null. A previously reported source or an explicitly accepted binding counts. An unknown origin cannot hide a definitely mutable call. Report the first eligible use along that chain. Ordinary reads and calls returning `Unit` add no finding.
+
+- **Suppressed declaration or written declaration type.** Accept the binding and its subsequent uses. A new alias declaration is a separate decision.
+- **Suppressed initializer, getter body, callback or cast.** Hide that site only. A hidden alias still leads to its visible source. A hidden factory can leave an outer use reportable. Match active rule instance IDs and aliases. Let detekt handle file suppression.
+- **Recursive reads.** A cycle cannot cover itself. Treat an unproven recursive read as unknown. Keep the first visible forwarding call on that path, even when more identity calls follow.
+
+### Acceptance examples
+
+| Kotlin example | Required outcome |
+| --- | --- |
+| `val xs: List<Int> = mutableListOf(1)` | Report the factory in default mode. |
+| `val ys = xs` where `xs` is declared mutable | Report the alias on `xs` in default mode. |
+| `xs.subList(0, 1).also {}` on a covered binding | No new finding. A copy would report. |
+| `xs.also {}` after suppressing only a fresh initializer | Report `also` in default mode. Suppressing the declaration instead covers the use. |
+| `fun handlers() = listOf({ x: MutableList<Int> -> x.size })` | With local use allowed, report on `handlers`. |
+| The same result widened to `Any`, or only its `.size` returned | With local use allowed, no finding. |
+
+### Limits and guarantees
+
+Do not infer value identity from earlier smart casts, generic reads or iteration. Do not simulate assignments, callback scheduling, receiver dispatch, reflection or sequence execution. API inspection still applies. Terminate on cycles and incomplete code. Bound work by distinct source and type relationships, regardless of path count or runtime collection size. Reordering independent declarations, cache warm-up and redundant identity wrappers must preserve findings.
