@@ -359,7 +359,8 @@ internal class MutableCollectionAnalysis(
         return generateSequence(owner) { current ->
             flow.enclosingResult(current)?.let(::nearestResultOwner)
         }.firstOrNull { result ->
-            inferredMutableType(result) != null || declaredResultType(result)?.let { covers(it, type) } == true
+            inferredMutableType(result) != null ||
+                declaredResultType(result)?.takeUnless(candidates::isHidden)?.let { covers(it, type) } == true
         }
     }
 
@@ -454,16 +455,18 @@ internal class MutableCollectionAnalysis(
             is KtFunctionLiteral -> {
                 val receiverType = (owner as? KaFunctionSymbol)?.receiverParameter?.returnType
                 val isMutableReceiver = receiverType != null && types.isMutableCollection(receiverType)
-                psi.receiverTypeReference?.let { typeOf(it) != null }
+                psi.receiverTypeReference?.takeUnless(candidates::isHidden)?.let { typeOf(it) != null }
                     ?: (isMutableReceiver && origin == null && !isUseAllowed)
             }
 
             is KtCallableDeclaration -> {
-                psi.receiverTypeReference?.let(::typeOf) != null
+                psi.receiverTypeReference?.takeUnless(candidates::isHidden)?.let(::typeOf) != null
             }
 
             is KtClassOrObject -> {
-                psi.superTypeListEntries.any { it.typeReference?.let(::typeOf) != null }
+                psi.superTypeListEntries.any {
+                    it.typeReference?.takeUnless(candidates::isHidden)?.let(::typeOf) != null
+                }
             }
 
             else -> {
@@ -530,19 +533,32 @@ internal class MutableCollectionAnalysis(
             }
 
             is KtParameter -> {
-                declaration.typeReference?.let { typeOf(it) != null } ?: isImplicitBindingCovered
+                parameterTypeCoverage(declaration, declaration.typeReference, isImplicitBindingCovered)
             }
 
             is KtDestructuringDeclarationEntry -> {
                 val isInferredParameter = declaration.isInParameter && isImplicitBindingCovered
-                declaration.typeReference?.let { typeOf(it) != null }
-                    ?: (isInferredParameter || reportableComponent(declaration) != null)
+                parameterTypeCoverage(
+                    declaration = declaration,
+                    reference = declaration.typeReference,
+                    fallback = isInferredParameter || reportableComponent(declaration) != null,
+                )
             }
 
             else -> {
                 isImplicitBindingCovered
             }
         }
+
+    private fun parameterTypeCoverage(
+        declaration: KtElement,
+        reference: KtTypeReference?,
+        fallback: Boolean,
+    ): Boolean {
+        val isHiddenType = reference != null && !suppressions.appliesTo(declaration) &&
+            candidates.isHidden(reference)
+        return reference?.takeUnless { isHiddenType }?.let { typeOf(it) != null } ?: fallback
+    }
 
     private fun inferredDeclaration(value: KtExpression): KtCallableDeclaration? = when (val parent = value.parent) {
         is KtProperty -> parent.takeIf { it.declaredTypeReference == null }

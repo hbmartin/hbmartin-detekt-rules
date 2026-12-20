@@ -96,10 +96,7 @@ internal class CollectionTypes(private val session: KaSession) {
         limit: Int = MAX_MUTABLE_POSITIONS,
     ): List<List<Int>> {
         val written = type.abbreviation ?: type
-        val explicit = written.allTypeArguments.flatMapIndexed { index, argument ->
-            val isWritten = writtenArgCount == null || index < writtenArgCount
-            if (!isWritten || argument.type == null) emptyList() else argumentPrefixes(written, index)
-        }
+        val explicit = explicitWrittenPrefixes(type, writtenArgCount)
         if (written == type && explicit.size == type.allTypeArguments.size) return emptyList()
         val explicitRootArgs = explicit.mapNotNull { it.singleOrNull() }.toSet()
         return mutableArguments(
@@ -108,6 +105,14 @@ internal class CollectionTypes(private val session: KaSession) {
             skipPrefixes = explicit,
             unsubstitutedRootArgs = explicitRootArgs,
         ).map { it.indices }
+    }
+
+    fun explicitWrittenPrefixes(type: KaClassType, writtenArgCount: Int?): List<List<Int>> {
+        val written = type.abbreviation ?: type
+        return written.allTypeArguments.flatMapIndexed { index, argument ->
+            val isWritten = writtenArgCount == null || index < writtenArgCount
+            if (!isWritten || argument.type == null) emptyList() else argumentPrefixes(written, index)
+        }
     }
 
     // Star arguments whose upper bounds reference an explicitly written sibling argument at `index`.
@@ -134,8 +139,8 @@ internal class CollectionTypes(private val session: KaSession) {
     // supertype in the appropriate direction before comparing nested positions.
     fun alignPositions(source: KaType?, target: KaType?, paths: List<List<Int>>): List<List<Int>> {
         if (paths.isEmpty() || source == null || target == null) return paths
-        val sources = source.containerTypes()
-        val targets = target.containerTypes()
+        val sources = source.alignedContainers()
+        val targets = target.alignedContainers()
         return if (sources.isEmpty() || targets.isEmpty()) {
             if (source == target) paths else paths.filter { it.isEmpty() }
         } else {
@@ -144,6 +149,88 @@ internal class CollectionTypes(private val session: KaSession) {
                     alignClassPositions(source = sourceClass, target = targetClass, paths = paths)
                 }
             }.distinct()
+        }
+    }
+
+    fun alignCovered(source: KaType?, target: KaType?, covered: CoveredPositions): CoveredPositions {
+        if (covered.isEmpty || source == null || target == null) return covered
+        val exact = alignPositions(source = source, target = target, paths = covered.exact.toList()).toSet()
+        val prefixes = covered.prefixes
+            .flatMap { alignPrefix(source = source, target = target, prefix = it) }
+            .distinct()
+        return CoveredPositions(exact = exact, prefixes = prefixes)
+    }
+
+    fun alignToClassifier(source: KaType?, target: ClassId, covered: CoveredPositions): CoveredPositions {
+        if (covered.isEmpty || source == null) return covered
+        val exact = alignPathsToClassifier(source = source, target = target, paths = covered.exact.toList()).toSet()
+        val prefixes = covered.prefixes.flatMap { prefix ->
+            alignPrefixToClassifier(source = source, target = target, prefix = prefix)
+        }.distinct()
+        return CoveredPositions(exact = exact, prefixes = prefixes)
+    }
+
+    private fun alignPrefix(
+        source: KaType,
+        target: KaType,
+        prefix: CoveredPositions.Prefix,
+    ): List<CoveredPositions.Prefix> {
+        val aligned = alignPositions(source = source, target = target, paths = listOf(prefix.path))
+        return aligned.mapNotNull { alignedPath ->
+            if (prefix.excluded.isEmpty()) {
+                CoveredPositions.Prefix(alignedPath)
+            } else {
+                val sourceAt = source.argumentAtPath(prefix.path)
+                val targetAt = target.argumentAtPath(alignedPath)
+                if (sourceAt == null || targetAt == null) {
+                    null
+                } else {
+                    val excluded = alignPositions(source = sourceAt, target = targetAt, paths = prefix.excluded)
+                    CoveredPositions.Prefix(alignedPath, excluded)
+                }
+            }
+        }
+    }
+
+    private fun alignPrefixToClassifier(
+        source: KaType,
+        target: ClassId,
+        prefix: CoveredPositions.Prefix,
+    ): List<CoveredPositions.Prefix> {
+        val aligned = alignPathsToClassifier(source = source, target = target, paths = listOf(prefix.path))
+        return aligned.mapNotNull { alignedPath ->
+            if (prefix.excluded.isEmpty()) {
+                CoveredPositions.Prefix(alignedPath)
+            } else {
+                val targetRoot = source.alignedContainers().firstNotNullOfOrNull { it.viewedAs(target) }
+                val sourceAt = source.argumentAtPath(prefix.path)
+                val targetAt = targetRoot?.argumentAtPath(alignedPath)
+                if (sourceAt == null || targetAt == null) {
+                    null
+                } else {
+                    val excluded = alignPositions(source = sourceAt, target = targetAt, paths = prefix.excluded)
+                    CoveredPositions.Prefix(alignedPath, excluded)
+                }
+            }
+        }
+    }
+
+    private fun alignPathsToClassifier(source: KaType, target: ClassId, paths: List<List<Int>>): List<List<Int>> =
+        source.alignedContainers().flatMap { sourceClass ->
+            when {
+                sourceClass.classId == target -> paths
+                sourceClass.supertypeWithClassifier(target) != null -> widenClassPaths(sourceClass, target, paths)
+                else -> emptyList()
+            }
+        }.distinct()
+
+    private fun KaType.alignedContainers(): List<KaClassType> {
+        val base = if (this is KaFlexibleType) upperBound else this
+        val expanded = with(session) { base.unwrap().fullyExpandedType }
+        return if (expanded is KaCapturedType) {
+            with(session) { expanded.directSupertypes.toList() }.flatMap { it.alignedContainers() }
+        } else {
+            expanded.containerTypes()
         }
     }
 
@@ -156,7 +243,7 @@ internal class CollectionTypes(private val session: KaSession) {
         // A narrowed input may also reorder arguments inside a contravariant parent.
         // Reuse the semantic exposure check when only one nested position can match.
         val nested = paths.filter { it.isNotEmpty() }
-        val single = target.takeIf { nested.isNotEmpty() }?.let { mutableArguments(it).singleOrNull() }
+        val single = target.takeIf { nested.isNotEmpty() }?.let { mutableArguments(it, limit = 2).singleOrNull() }
         return if (single != null && nested.any { exposesMutable(written = source, exposed = target, path = it) }) {
             paths.filter { it.isEmpty() } + listOf(single.indices)
         } else {
@@ -184,18 +271,20 @@ internal class CollectionTypes(private val session: KaSession) {
     private fun projectPositions(source: KaClassType, target: KaClassType, paths: List<List<Int>>): List<List<Int>> {
         val wider = source.supertypeWithClassifier(target.classId)
         return if (wider != null) {
-            val mapped = buildList {
-                if (emptyList<Int>() in paths) add(emptyList())
-                paths.forEach { path ->
-                    val prefixes = path.firstOrNull()?.let { source.widenedArgumentPaths(target.classId, it) }
-                    prefixes.orEmpty().mapTo(this) { prefix -> prefix + path.drop(1) }
-                }
-            }
-            alignSameClassifier(wider, target, mapped)
+            alignSameClassifier(wider, target, widenClassPaths(source, target.classId, paths))
         } else {
             projectNarrowedPositions(source, target, paths)
         }
     }
+
+    private fun widenClassPaths(source: KaClassType, target: ClassId, paths: List<List<Int>>): List<List<Int>> =
+        buildList {
+            if (emptyList<Int>() in paths) add(emptyList())
+            paths.forEach { path ->
+                val prefixes = path.firstOrNull()?.let { source.widenedArgumentPaths(target, it) }
+                prefixes.orEmpty().mapTo(this) { prefix -> prefix + path.drop(1) }
+            }
+        }
 
     private fun projectNarrowedPositions(
         source: KaClassType,
@@ -228,14 +317,14 @@ internal class CollectionTypes(private val session: KaSession) {
         limit: Int = MAX_MUTABLE_POSITIONS,
         skipPrefixes: List<List<Int>> = emptyList(),
         unsubstitutedRootArgs: Set<Int> = emptySet(),
-        covered: Set<List<Int>> = emptySet(),
+        covered: CoveredPositions = CoveredPositions.EMPTY,
     ): List<TypePosition> = PositionCollector(limit, skipPrefixes, covered).collect(root, unsubstitutedRootArgs)
 
     @Suppress("AvoidMutableCollections", "AvoidVarsExceptWithDelegate")
     private inner class PositionCollector(
         private val limit: Int,
         private val skipPrefixes: List<List<Int>>,
-        private val covered: Set<List<Int>>,
+        private val covered: CoveredPositions,
     ) {
         private val output = mutableListOf<TypePosition>()
         private var excluded = 0
@@ -257,10 +346,26 @@ internal class CollectionTypes(private val session: KaSession) {
             val type = position.type
             val star = position.star
             return when {
-                isTerminated(position) -> emptySet()
-                type in ancestors -> setOf(type)
-                star != null && star in expandedStars -> setOf(star)
-                else -> expand(position, ancestors, expandedStars)
+                isTerminated(position) -> {
+                    emptySet()
+                }
+
+                covered.coversSubtree(position.indices) -> {
+                    excluded++
+                    emptySet()
+                }
+
+                type in ancestors -> {
+                    setOf(type)
+                }
+
+                star != null && star in expandedStars -> {
+                    setOf(star)
+                }
+
+                else -> {
+                    expand(position, ancestors, expandedStars)
+                }
             }
         }
 
@@ -283,8 +388,8 @@ internal class CollectionTypes(private val session: KaSession) {
             val stars = star?.let { expandedStars + it } ?: expandedStars
             val cutoffs = expandNested(position = position, type = type, ancestors = path, expandedStars = stars)
             val external = if (star != null) cutoffs - type - star else cutoffs - type
-            // A covered position is still mutable, so its type is not clean for other paths or calls.
-            val isClean = output.size == before && excluded == excludedBefore && external.isEmpty() &&
+            // A covered position is still mutable, and a star cutoff may skip sibling upper bounds of that star.
+            val isClean = output.size == before && excluded == excludedBefore && (cutoffs - type).isEmpty() &&
                 output.size < limit
             val hasActiveSkip = skipPrefixes.any { prefix -> prefix.take(position.indices.size) == position.indices }
             if (isClean && !hasActiveSkip) cleanTypes.add(type)
@@ -292,7 +397,7 @@ internal class CollectionTypes(private val session: KaSession) {
         }
 
         private fun record(position: TypePosition) {
-            if (position.indices in covered) excluded++ else output.add(position)
+            if (covered.contains(position.indices)) excluded++ else output.add(position)
         }
 
         private fun expandNested(
@@ -692,7 +797,7 @@ internal fun KaType.pathsTo(parameter: KaTypeParameterSymbol): List<List<Int>> {
     }
 }
 
-private val KaClassType.allTypeArguments: List<KaTypeProjection>
+internal val KaClassType.allTypeArguments: List<KaTypeProjection>
     get() = if (this is KaFunctionType) typeArguments else qualifiers.asReversed().flatMap { it.typeArguments }
 
 internal fun KaClassType.argumentType(index: Int): KaType? = allTypeArguments.getOrNull(index)?.type

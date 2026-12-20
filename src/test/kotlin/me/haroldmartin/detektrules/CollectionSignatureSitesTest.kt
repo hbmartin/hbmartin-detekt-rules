@@ -367,10 +367,34 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         val code = """
             val expr = run(fun(): $SUPPRESS MutableList<Int> = mutableListOf(1)).also { it.clear() }.size
             val block = run(fun(): $SUPPRESS MutableList<Int> { return mutableListOf(2) }).also { it.clear() }.size
-            fun accepted(): $SUPPRESS MutableList<Int> = run { mutableListOf(3) }.also { it.clear() }
+            val whole = run($SUPPRESS fun(): MutableList<Int> = mutableListOf(3)).also { it.clear() }.size
+            val widened: () -> Any = fun(): $SUPPRESS MutableList<Int> = mutableListOf(4)
+            fun accepted(): $SUPPRESS MutableList<Int> = run { mutableListOf(5) }.also { it.subList(0, 1).clear() }
+            val visible = run(fun(): MutableList<Int> = mutableListOf(6)).also { it.clear() }.size
         """
-        sites(code, false) shouldBe listOf("1:run", "2:run")
-        sites(code, true) shouldBe listOf("1:run", "2:run")
+        sites(code, false) shouldBe listOf(
+            "1:mutableListOf",
+            "2:mutableListOf",
+            "3:run",
+            "4:mutableListOf",
+            "6:MutableList",
+        )
+        sites(code, true) shouldBe listOf("1:run", "2:run", "3:run", "6:run")
+    }
+
+    @Test
+    fun `hidden function value receivers, parameters, and local object supertypes cannot cover uses`() {
+        val code = """
+            val recv = ($SUPPRESS mutableListOf(1)).run(fun $SUPPRESS MutableList<Int>.() = this).also { it.clear() }.size
+            val lambdaParam = ($SUPPRESS mutableListOf(2)).let { xs: $SUPPRESS MutableList<Int> -> xs }.also { it.clear() }.size
+            val anonParam = ($SUPPRESS mutableListOf(3)).let(fun(xs: $SUPPRESS MutableList<Int>) = xs).also { it.clear() }.size
+            val acceptedParam = ($SUPPRESS mutableListOf(4)).let(fun($SUPPRESS item: MutableList<Int>) = item).also { it.clear() }.size
+            val obj: Any = object : $SUPPRESS MutableList<Int> by ($SUPPRESS mutableListOf(5)) {
+                val n = also { it.clear() }.size
+            }
+        """
+        sites(code, false) shouldBe listOf("1:run", "2:let", "3:let", "6:also")
+        sites(code, true) shouldBe listOf("1:run", "2:let", "3:let", "4:let")
     }
 
     @Test
@@ -380,25 +404,200 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
             val parenthesized by (lazy { listOf(mutableListOf(2)) })
             val qualified by kotlin.lazy { listOf(mutableListOf(3)) }
             val hiddenParen by (lazy { listOf($SUPPRESS mutableListOf(4)) })
+            val wrappedQualified by (kotlin.lazy { listOf(mutableListOf(5)) })
+            val modeQualified by kotlin.lazy(LazyThreadSafetyMode.NONE) { listOf(mutableListOf(6)) }
         """
-        sites(code, false) shouldBe listOf("1:mutableListOf", "2:mutableListOf", "3:mutableListOf", "4:hiddenParen")
-        sites(code, true) shouldBe listOf("1:plain", "2:parenthesized", "3:qualified", "4:hiddenParen")
+        sites(code, false) shouldBe listOf(
+            "1:mutableListOf",
+            "2:mutableListOf",
+            "3:mutableListOf",
+            "4:hiddenParen",
+            "5:mutableListOf",
+            "6:mutableListOf",
+        )
+        sites(code, true) shouldBe listOf(
+            "1:plain",
+            "2:parenthesized",
+            "3:qualified",
+            "4:hiddenParen",
+            "5:wrappedQualified",
+            "6:modeQualified",
+        )
+    }
+
+    @Test
+    fun `lazy delegates separate Lazy and value coordinates and align widened returns`() {
+        val code = """
+            interface Super<out T>
+            class Sub<out A, out B>(val a: A, val b: B) : Super<B>
+            class Box<T>(val value: T)
+            private val box = Box(mutableListOf(0))
+            fun <T> emptySuper(): Super<T> = error("unused")
+            val nestedHidden by lazy { listOf(mutableListOf($SUPPRESS mutableListOf(1))) }
+            val explicitArg by lazy<List<MutableList<Int>>> { emptyList() }
+            val wrappedArg by (kotlin.lazy<List<MutableList<Int>>> { emptyList() })
+            val leakReturn by lazy {
+                if (true) return@lazy Sub(mutableListOf(2), box.value)
+                emptySuper()
+            }
+            val coveredReturn by lazy {
+                if (true) return@lazy Sub("ok", mutableListOf(3))
+                emptySuper()
+            }
+        """
+        sites(code, false) shouldBe listOf(
+            "4:mutableListOf",
+            "6:nestedHidden", "6:mutableListOf",
+            "7:MutableList",
+            "8:MutableList",
+            "9:leakReturn", "10:mutableListOf",
+            "14:mutableListOf",
+        )
+        sites(code, true) shouldBe listOf(
+            "6:nestedHidden",
+            "7:MutableList",
+            "8:MutableList",
+            "9:leakReturn",
+            "13:coveredReturn",
+        )
     }
 
     @Test
     fun `type checks and casts without type arguments infer them from the subject`() {
         val code = """
-            fun isCheck(items: Collection<MutableList<Int>>) = if (items is List) items.size else 0
-            fun asCast(items: Collection<MutableList<Int>>) = (items as List).size
+            val topItems: Collection<MutableList<Int>> = emptyList()
+            val topCheck = if (topItems is List) topItems.size else 0
+            fun isCheck(items: Collection<MutableList<Int>>) = if (items !is List) 0 else items.size
+            fun asCast(items: Collection<MutableList<Int>>) = (items as? List?)?.size ?: 0
             fun whenIs(items: Collection<MutableList<Int>>) = when (items) {
                 is Set -> 1
+                !is List -> 2
                 else -> 0
             }
+            fun bareMutable(items: Collection<Int>) = if (items is MutableList) items.size else 0
             fun writtenCast(items: Collection<Any>) = (items as List<MutableList<Int>>).size
         """
-        val parameters = listOf("1:MutableList", "2:MutableList", "3:MutableList")
-        sites(code, false) shouldBe parameters + "7:MutableList"
+        val parameters = listOf("1:MutableList", "3:MutableList", "4:MutableList", "5:MutableList")
+        sites(code, false) shouldBe parameters + listOf("10:MutableList", "11:MutableList")
         sites(code, true) shouldBe parameters
+    }
+
+    @Test
+    fun `bare inner class type checks infer from subject while signature inner types still report`() {
+        val code = """
+            open class Outer<A> {
+                open inner class InnerBase
+                inner class Inner : InnerBase()
+                inner class InnerList : List<A> by emptyList()
+            }
+            class Sub : Outer<$SUPPRESS MutableList<Int>>() {
+                fun create(): Inner = Inner()
+                fun checkInnerBase(x: InnerBase) = if (x is Inner) 1 else 0
+                fun checkInnerList(x: Collection<MutableList<Int>>) = if (x is InnerList) 1 else 0
+            }
+        """
+        sites(code, false) shouldBe listOf("7:Inner", "8:InnerBase", "9:MutableList")
+        sites(code, true) shouldBe listOf("7:Inner", "8:InnerBase", "9:MutableList")
+    }
+
+    @Test
+    fun `callable references handle adaptation and varargs`() {
+        val code = """
+            class Two<A, B>(val first: A, val second: B) {
+                fun f(x: B, vararg ys: Int) {}
+            }
+            class Holder<T>(val item: T) {
+                fun get(flag: Boolean = true): T = item
+                fun take(vararg xs: T) {}
+            }
+            fun <P1> keep3(f: (P1, Int, Int) -> Unit): List<(P1, Int, Int) -> Unit> = listOf(f)
+            fun <T, R> keep1(f: (T) -> R): List<(T) -> R> = listOf(f)
+            fun <R> keep0(f: () -> R): List<() -> R> = listOf(f)
+            val varargAdaptLeak = keep3(Two<MutableList<Int>, List<$SUPPRESS MutableList<Int>>>(mutableListOf(1), listOf())::f)
+            val defaultUnbound = keep1(Holder<MutableList<Int>>::get)
+            val defaultBound = keep0(Holder<MutableList<Int>>(mutableListOf(2))::get)
+            val varargBound = Holder<MutableList<Int>>(mutableListOf(3))::take
+            val varargUnbound = Holder<MutableList<Int>>::take
+        """
+        val expected = listOf(
+            "11:varargAdaptLeak", "11:MutableList", "11:mutableListOf",
+            "12:MutableList",
+            "13:MutableList", "13:mutableListOf",
+            "14:MutableList", "14:mutableListOf",
+            "15:MutableList",
+        )
+        sites(code, false) shouldBe expected
+        sites(code, true) shouldBe expected
+    }
+
+    @Test
+    fun `callable references align supertypes, inner classes, and outer qualifiers`() {
+        val code = """
+            open class Super<T>(val item: T) { fun get(): T = item }
+            class Sub<A, B>(val a: A, b: B) : Super<B>(b)
+            fun <T> Super<T>.pick(): T = item
+            abstract class StringMap<V> : Map<String, V>
+            class Outer<A>(val a: A) {
+                inner class Inner<B>(val b: B) { val outerVal: A get() = a }
+            }
+            fun <T, R> keep1(f: (T) -> R): List<(T) -> R> = listOf(f)
+            fun <T, R> ret(f: (T) -> R): () -> R = error("unused")
+            fun <B, R> paramOnly(f: (B) -> R): (B) -> Unit = { f(it) }
+            val subBoundLeak = Sub(mutableListOf(1), $SUPPRESS mutableListOf(2))::get
+            val subExtLeak = Sub<List<MutableList<Int>>, List<$SUPPRESS MutableList<Int>>>(listOf(mutableListOf(3)), listOf())::pick
+            val subUnboundLeak = ret(Sub<MutableList<Int>, $SUPPRESS MutableList<Int>>::get)
+            val subBoundOk = Sub<String, MutableList<Int>>("ok", mutableListOf(4))::get
+            val subUnboundOk = Sub<String, MutableList<Int>>::get
+            val mapVals = StringMap<MutableList<Int>>::values
+            val innerCtorLeak = paramOnly<$SUPPRESS MutableList<Int>, _>(Outer<MutableList<Int>>(mutableListOf(5))::Inner)
+            val innerCtorOk = keep1<String, _>(Outer<MutableList<Int>>(mutableListOf(6))::Inner)
+            val outerQual = Outer<MutableList<Int>>.Inner<String>::outerVal
+        """
+        val expected = listOf(
+            "11:subBoundLeak", "11:mutableListOf",
+            "12:subExtLeak", "12:MutableList", "12:mutableListOf",
+            "13:subUnboundLeak", "13:MutableList",
+            "14:MutableList", "14:mutableListOf",
+            "15:MutableList",
+            "16:MutableList",
+            "17:innerCtorLeak", "17:MutableList", "17:mutableListOf",
+            "18:MutableList", "18:mutableListOf",
+            "19:MutableList",
+        )
+        sites(code, false) shouldBe expected
+        sites(code, true) shouldBe expected
+    }
+
+    @Test
+    fun `callable references expand aliases, sibling stars, and SAM conversions`() {
+        val code = """
+            class Two<A, B>(val first: A, val second: B)
+            typealias Swap<X, Y> = Two<Y, X>
+            typealias Same<T> = Two<T, T>
+            class Holder<T>(val item: T) { fun get(): T = item }
+            class VarianceBox<A, B : List<A>>(val b: B)
+            fun interface Supplier<R> { fun get(): R }
+            fun interface Mapper<T, R> { fun map(t: T): R }
+            fun <T, R> ret(f: (T) -> R): () -> R = error("unused")
+            fun <R> keepSupplier(s: Supplier<R>): List<Supplier<R>> = listOf(s)
+            fun <T, R> keepMapper(m: Mapper<T, R>): List<Mapper<T, R>> = listOf(m)
+            val swapLeak = ret(Swap<List<MutableList<Int>>, List<$SUPPRESS MutableList<Int>>>::first)
+            val sameOk = Same<MutableList<Int>>::second
+            val starOk = VarianceBox<MutableList<Int>, *>::b
+            val samBound = keepSupplier(Holder<MutableList<Int>>(mutableListOf(1))::get)
+            val samUnbound = keepMapper(Holder<MutableList<Int>>::get)
+            val propList = listOf(Holder<MutableList<Int>>::item)
+        """
+        val expected = listOf(
+            "11:swapLeak", "11:MutableList",
+            "12:MutableList",
+            "13:MutableList",
+            "14:MutableList", "14:mutableListOf",
+            "15:MutableList",
+            "16:MutableList",
+        )
+        sites(code, false) shouldBe expected
+        sites(code, true) shouldBe expected
     }
 
     @Test
@@ -407,15 +606,84 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         val visible = (1..70).joinToString(", ") { "v$it: MutableList<Int>" }
         val code = """
             val narrow = { b1: MutableList<Int>, b2: $SUPPRESS MutableList<Int> -> 0 }
-            val wide = { $wide, a65: $SUPPRESS MutableList<Int> -> 0 }
+            val wide = { $wide, a65: $SUPPRESS MutableList<Int>, a66: $SUPPRESS MutableList<Int> -> 0 }
             val allVisible = { $visible -> 0 }
+            fun destructured() {
+                val (fn, _) = Pair({ $wide, d65: $SUPPRESS MutableList<Int> -> 0 }, 1)
+                fn.hashCode()
+            }
         """
-        val expected = listOf(
+        val topExpected = listOf(
             "narrow exposes mutable collections at parameter 2",
-            "wide exposes mutable collections at parameter 65",
+            "wide exposes mutable collections at parameter 65, parameter 66",
         )
-        exposures(code, false) shouldBe expected
-        exposures(code, true) shouldBe expected
+        val allFindings = { allowLocal: Boolean ->
+            AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+                .lintWithContext(env, code.trimIndent())
+                .map { it.message.replace(Regex(" \\(.*?\\)(?=,|$)"), "") }
+                .filter { " exposes " in it }
+        }
+        allFindings(false) shouldBe topExpected + "fn exposes mutable collections at parameter 65"
+        allFindings(true) shouldBe topExpected
+    }
+
+    @Test
+    fun `reported implicit types past 64 positions do not emit duplicate exposure findings`() {
+        val code = """
+            $SUPPRESS typealias D0 = MutableList<Int>
+            typealias D1 = Pair<D0, D0>
+            typealias D2 = Pair<D1, D1>
+            typealias D3 = Pair<D2, D2>
+            typealias D4 = Pair<D3, D3>
+            typealias D5 = Pair<D4, D4>
+            typealias D6 = Pair<D5, D5>
+            typealias D65 = Pair<D6, D0>
+            typealias WithArg<T> = Pair<T, D65>
+            $SUPPRESS interface M0<X : MutableList<Int>, Y : MutableList<Int>>
+            interface M1<X : M0<*, *>, Y : M0<*, *>>
+            interface M2<X : M1<*, *>, Y : M1<*, *>>
+            interface M3<X : M2<*, *>, Y : M2<*, *>>
+            interface M4<X : M3<*, *>, Y : M3<*, *>>
+            interface M5<X : M4<*, *>, Y : M4<*, *>>
+            interface M6<X : M5<*, *>, Y : M5<*, *>>
+            val listD65 = listOf<D65>()
+            val fnD65 = { x: D65 -> x.hashCode() }
+            val denseStar = listOf<M6<*, *>>()
+            val withHidden = listOf<WithArg<$SUPPRESS MutableList<Int>>>()
+            fun destructured() {
+                val (a, _) = Pair<D65, Int>(error("unused"), 1)
+                a.hashCode()
+            }
+        """
+        exposures(code, false) shouldBe listOf("withHidden exposes mutable collections at argument 1 → argument 1")
+        exposures(code, true) shouldBe listOf("withHidden exposes mutable collections at argument 1 → argument 1")
+    }
+
+    @Test
+    fun `multi-bound star projections do not poison clean type caching across declarations`() {
+        val body = """
+            interface Wrapper<T>
+            $SUPPRESS interface K<A, B> where B : Wrapper<K<String, *>>, B : MutableList<Int>
+            $SUPPRESS typealias Hidden = List<Wrapper<K<String, *>>>
+        """.trimIndent()
+        val firstThenSecond = """
+            $body
+            val first: K<Int, *>? = null
+            val second: Hidden? = null
+        """.trimIndent()
+        val secondThenFirst = """
+            $body
+            val second: Hidden? = null
+            val first: K<Int, *>? = null
+        """.trimIndent()
+        fun reported(code: String, allowLocal: Boolean): List<String> =
+            AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+                .lintWithContext(env, code, allowCompilationErrors = true)
+                .map { it.entity.ktElement.text }
+        reported(firstThenSecond, false) shouldBe listOf("K<Int, *>?", "Hidden?")
+        reported(secondThenFirst, false) shouldBe listOf("Hidden?", "K<Int, *>?")
+        reported(firstThenSecond, true) shouldBe listOf("K<Int, *>?", "Hidden?")
+        reported(secondThenFirst, true) shouldBe listOf("Hidden?", "K<Int, *>?")
     }
 
     private companion object {
