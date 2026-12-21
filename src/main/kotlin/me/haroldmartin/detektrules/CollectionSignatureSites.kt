@@ -292,10 +292,10 @@ internal class CollectionSignatureSites(
             CoveredPositions(exact = implicit.toSet())
         } else {
             val explicit = types.explicitWrittenPrefixes(classifier, argCount)
-            val starExcluded = explicit.mapNotNull { it.singleOrNull() }
-                .flatMap { rootArg -> types.siblingStarPrefixes(classifier, rootArg) }
-            val excluded = (explicit + starExcluded).distinct()
-            CoveredPositions(prefixes = listOf(CoveredPositions.Prefix(emptyList(), excluded)))
+            val stars = types.siblingStarCoverage(classifier, explicit.mapNotNull { it.singleOrNull() }.toSet())
+            val excluded = (explicit + stars.excluded).distinct()
+            val prefix = CoveredPositions(prefixes = listOf(CoveredPositions.Prefix(emptyList(), excluded)))
+            CoveredPositions.merge(listOf(prefix, stars.recovered))
         }
     }
 
@@ -434,7 +434,10 @@ internal class CollectionSignatureSites(
             } else {
                 argument.expressionType
             }
-            types.alignCovered(source = argType, target = expectedInput, covered = paths)
+            // A receiver value can be a subtype of the declared receiver. View it as the declared classifier, as
+            // a substituted parameter type already is, so its paths reach the coordinates `input` projects from.
+            val expected = (input.unwrap() as? KaClassType)?.let { types.supertypeView(expectedInput, it.classId) }
+            types.alignCovered(source = argType, target = expected ?: expectedInput, covered = paths)
         }
         return projectCovered(input, aligned, template)
     }

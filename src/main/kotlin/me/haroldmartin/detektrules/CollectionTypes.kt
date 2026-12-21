@@ -132,6 +132,70 @@ internal class CollectionTypes(private val session: KaSession) {
         }
     }
 
+    data class SiblingStarCoverage(val excluded: List<List<Int>>, val recovered: CoveredPositions)
+
+    // What a capped implicit prefix must leave out for explicit root arguments reached through star bounds, as
+    // siblingStarPrefixes finds them. Every bound of a star shares its index, so leaving out one bound's path to
+    // an explicit sibling also uncovers any other bound's structure at that path. Cover that structure again.
+    fun siblingStarCoverage(type: KaClassType, explicitRootArgs: Set<Int>): SiblingStarCoverage {
+        val params = explicitRootArgs.mapNotNull { type.templateParameter(it) }
+        val parts = type.allTypeArguments.flatMapIndexed { starIndex, projection ->
+            if (projection is KaStarTypeProjection && params.isNotEmpty()) {
+                siblingStarParts(
+                    type = type,
+                    starIndex = starIndex,
+                    explicitRootArgs = explicitRootArgs,
+                    params = params,
+                )
+            } else {
+                emptyList()
+            }
+        }
+        return SiblingStarCoverage(
+            excluded = parts.map { it.first },
+            recovered = CoveredPositions.merge(parts.map { it.second }),
+        )
+    }
+
+    // Each path from one bound of the star to an explicit parameter, with the other bounds' structure at that path.
+    // Those bounds keep the explicit parameters unsubstituted, as implicitMutablePaths reads them.
+    private fun siblingStarParts(
+        type: KaClassType,
+        starIndex: Int,
+        explicitRootArgs: Set<Int>,
+        params: List<KaTypeParameterSymbol>,
+    ): List<Pair<List<Int>, CoveredPositions>> {
+        val declared = type.templateParameter(starIndex)?.upperBounds.orEmpty()
+        val bounds = starArgumentBounds(type, starIndex, explicitRootArgs)
+        return declared.flatMapIndexed { boundIndex, bound ->
+            params.flatMap { bound.pathsTo(it) }.map { path ->
+                val excluded = listOf(starIndex) + path
+                val others = bounds.filterIndexed { index, _ -> index != boundIndex }
+                    .mapNotNull { it.typeAtPath(path) }
+                excluded to CoveredPositions.merge(others.map { implicitSubtree(it, params) }).prepend(excluded)
+            }
+        }
+    }
+
+    // A bound's implicit positions at an excluded path, relative to that path: exact below the cap, otherwise one
+    // prefix per argument. Above the cap, an explicit position that collides with the bound's own structure below
+    // one of those arguments stays covered.
+    private fun implicitSubtree(type: KaType, params: List<KaTypeParameterSymbol>): CoveredPositions {
+        val own = if (isMutableCollection(type)) setOf(emptyList<Int>()) else emptySet()
+        val positions = mutableArguments(type)
+        return if (positions.size < MAX_MUTABLE_POSITIONS) {
+            CoveredPositions(exact = own + positions.map { it.indices })
+        } else {
+            val prefixes = type.containerTypes().flatMap { container ->
+                container.allTypeArguments.mapIndexed { index, argument ->
+                    val excluded = params.flatMap { argument.type?.pathsTo(it).orEmpty() }
+                    CoveredPositions.Prefix(listOf(index), excluded)
+                }
+            }
+            CoveredPositions(exact = own, prefixes = prefixes.distinct())
+        }
+    }
+
     fun argumentPrefixes(written: KaClassType, index: Int): List<List<Int>> =
         (written.symbol as? KaTypeAliasSymbol)?.let { aliasExpandedPaths(it, index) } ?: listOf(listOf(index))
 
@@ -155,64 +219,151 @@ internal class CollectionTypes(private val session: KaSession) {
     fun alignCovered(source: KaType?, target: KaType?, covered: CoveredPositions): CoveredPositions {
         if (covered.isEmpty || source == null || target == null) return covered
         val exact = alignPositions(source = source, target = target, paths = covered.exact.toList()).toSet()
-        val prefixes = covered.prefixes
-            .flatMap { alignPrefix(source = source, target = target, prefix = it) }
-            .distinct()
-        return CoveredPositions(exact = exact, prefixes = prefixes)
+        val prefixes = covered.prefixes.map { alignPrefix(source = source, target = target, prefix = it) }
+        return CoveredPositions.merge(listOf(CoveredPositions(exact = exact)) + prefixes)
     }
 
     fun alignToClassifier(source: KaType?, target: ClassId, covered: CoveredPositions): CoveredPositions {
         if (covered.isEmpty || source == null) return covered
         val exact = alignPathsToClassifier(source = source, target = target, paths = covered.exact.toList()).toSet()
-        val prefixes = covered.prefixes.flatMap { prefix ->
-            alignPrefixToClassifier(source = source, target = target, prefix = prefix)
-        }.distinct()
-        return CoveredPositions(exact = exact, prefixes = prefixes)
+        val targetRoot = supertypeView(source, target)
+        val prefixes = covered.prefixes.map { prefix ->
+            targetRoot?.let { alignPrefix(source = source, target = it, prefix = prefix) } ?: CoveredPositions.EMPTY
+        }
+        return CoveredPositions.merge(listOf(CoveredPositions(exact = exact)) + prefixes)
     }
 
-    private fun alignPrefix(
-        source: KaType,
-        target: KaType,
-        prefix: CoveredPositions.Prefix,
-    ): List<CoveredPositions.Prefix> {
-        val aligned = alignPositions(source = source, target = target, paths = listOf(prefix.path))
-        return aligned.mapNotNull { alignedPath ->
-            if (prefix.excluded.isEmpty()) {
-                CoveredPositions.Prefix(alignedPath)
-            } else {
-                val sourceAt = source.argumentAtPath(prefix.path)
-                val targetAt = target.argumentAtPath(alignedPath)
-                if (sourceAt == null || targetAt == null) {
-                    null
-                } else {
-                    val excluded = alignPositions(source = sourceAt, target = targetAt, paths = prefix.excluded)
-                    CoveredPositions.Prefix(alignedPath, excluded)
+    // The type viewed as its supertype with the given classifier, or the type itself when it has that classifier.
+    fun supertypeView(type: KaType?, classifier: ClassId): KaClassType? =
+        type?.run { alignedContainers().firstNotNullOfOrNull { it.viewedAs(classifier) } }
+
+    // A prefix covers the whole subtree at its root, while an exact path covers only its own position.
+    private fun alignPrefix(source: KaType, target: KaType, prefix: CoveredPositions.Prefix): CoveredPositions =
+        SubtreeAligner().alignPath(source = source, target = target, path = prefix.path, excluded = prefix.excluded)
+
+    // Equal types share coordinates, so a prefix carries over unchanged. Otherwise follow its root one argument at a
+    // time, then split the subtree per source argument and align each one as an enumerated implicit path would be,
+    // covering a mutable argument's own position exactly. The root and any target argument with no source
+    // counterpart, such as a subclass's extra argument or a supertype's fixed structure, stay uncovered. Past the
+    // budget the rest of the subtree also stays uncovered, which can duplicate a finding but never drop one.
+    @Suppress("AvoidMutableCollections", "AvoidVarsExceptWithDelegate")
+    private inner class SubtreeAligner {
+        private var budget = MAX_MUTABLE_POSITIONS
+        private val memo = mutableMapOf<SubtreeKey, CoveredPositions>()
+
+        fun alignPath(source: KaType, target: KaType, path: List<Int>, excluded: List<List<Int>>): CoveredPositions {
+            val index = path.firstOrNull()
+            val rest = path.drop(1)
+            return when {
+                source == target -> {
+                    prefixAt(path, excluded)
+                }
+
+                index == null -> {
+                    align(source = source, target = target, excluded = excluded)
+                }
+
+                else -> {
+                    CoveredPositions.merge(
+                        source.alignedContainers().flatMap { steps(it, target, index) }.map { step ->
+                            val nested = step.types?.let { (sourceArg, targetArg) ->
+                                alignPath(source = sourceArg, target = targetArg, path = rest, excluded = excluded)
+                            }
+                            step.place(nested, star = prefixAt(rest, excluded))
+                        },
+                    )
                 }
             }
         }
-    }
 
-    private fun alignPrefixToClassifier(
-        source: KaType,
-        target: ClassId,
-        prefix: CoveredPositions.Prefix,
-    ): List<CoveredPositions.Prefix> {
-        val aligned = alignPathsToClassifier(source = source, target = target, paths = listOf(prefix.path))
-        return aligned.mapNotNull { alignedPath ->
-            if (prefix.excluded.isEmpty()) {
-                CoveredPositions.Prefix(alignedPath)
-            } else {
-                val targetRoot = source.alignedContainers().firstNotNullOfOrNull { it.viewedAs(target) }
-                val sourceAt = source.argumentAtPath(prefix.path)
-                val targetAt = targetRoot?.argumentAtPath(alignedPath)
-                if (sourceAt == null || targetAt == null) {
-                    null
-                } else {
-                    val excluded = alignPositions(source = sourceAt, target = targetAt, paths = prefix.excluded)
-                    CoveredPositions.Prefix(alignedPath, excluded)
-                }
+        private fun align(source: KaType, target: KaType, excluded: List<List<Int>>): CoveredPositions = when {
+            emptyList<Int>() in excluded -> {
+                CoveredPositions.EMPTY
+            }
+
+            source == target -> {
+                prefixAt(emptyList(), excluded)
+            }
+
+            else -> {
+                memo.getOrPut(SubtreeKey(source, target, excluded)) { split(source, target, excluded) }
             }
         }
+
+        private fun split(source: KaType, target: KaType, excluded: List<List<Int>>): CoveredPositions {
+            budget--
+            return if (budget < 0) {
+                CoveredPositions.EMPTY
+            } else {
+                CoveredPositions.merge(
+                    source.alignedContainers().flatMap { container ->
+                        container.allTypeArguments.indices.map { index ->
+                            child(container = container, target = target, index = index, excluded = excluded)
+                        }
+                    },
+                )
+            }
+        }
+
+        private fun child(
+            container: KaClassType,
+            target: KaType,
+            index: Int,
+            excluded: List<List<Int>>,
+        ): CoveredPositions {
+            if (listOf(index) in excluded) return CoveredPositions.EMPTY
+            val childExcluded = excluded.mapNotNull { rule -> rule.takeIf { it.firstOrNull() == index }?.drop(1) }
+            return CoveredPositions.merge(
+                steps(container, target, index).map { step ->
+                    val nested = step.types?.let { (sourceArg, targetArg) ->
+                        val own = if (isMutableCollection(sourceArg)) CoveredPositions.ROOT else CoveredPositions.EMPTY
+                        val below = align(source = sourceArg, target = targetArg, excluded = childExcluded)
+                        CoveredPositions.merge(listOf(own, below))
+                    }
+                    step.place(nested, star = prefixAt(emptyList(), childExcluded))
+                },
+            )
+        }
+
+        // Where one source argument lands in the target. A star's coordinates come from its bounds, so a star
+        // carries over only where the target has a star with the same bounds.
+        private fun steps(container: KaClassType, target: KaType, index: Int): List<Step> {
+            val sourceArg = container.argumentType(index)
+            val paths = alignPositions(source = container, target = target, paths = listOf(listOf(index)))
+            return paths.map { path ->
+                val targetArg = target.typeAtPath(path)
+                val types = if (sourceArg != null && targetArg != null) sourceArg to targetArg else null
+                val isStar = sourceArg == null && targetArg == null &&
+                    hasSameStar(container = container, index = index, target = target, path = path)
+                Step(path = path, types = types, isStar = isStar)
+            }
+        }
+
+        private fun Step.place(nested: CoveredPositions?, star: CoveredPositions): CoveredPositions =
+            (nested ?: star.takeIf { isStar } ?: CoveredPositions.EMPTY).prepend(path)
+
+        private fun hasSameStar(container: KaClassType, index: Int, target: KaType, path: List<Int>): Boolean {
+            val bounds = starArgumentBounds(container, index)
+            val targetIndex = path.lastOrNull()
+            val parents = target.typeAtPath(path.dropLast(1))?.alignedContainers().orEmpty()
+            return targetIndex != null && bounds.isNotEmpty() && parents.any { parent ->
+                parent.allTypeArguments.getOrNull(targetIndex) is KaStarTypeProjection &&
+                    starArgumentBounds(parent, targetIndex) == bounds
+            }
+        }
+
+        private fun prefixAt(path: List<Int>, excluded: List<List<Int>>): CoveredPositions =
+            CoveredPositions(prefixes = listOf(CoveredPositions.Prefix(path, excluded)))
+    }
+
+    private data class Step(val path: List<Int>, val types: Pair<KaType, KaType>?, val isStar: Boolean)
+
+    private data class SubtreeKey(val source: KaType, val target: KaType, val excluded: List<List<Int>>)
+
+    private tailrec fun KaType.typeAtPath(path: List<Int>): KaType? {
+        val index = path.firstOrNull() ?: return this
+        val next = alignedContainers().firstNotNullOfOrNull { it.argumentType(index) }
+        return next?.typeAtPath(path.drop(1))
     }
 
     private fun alignPathsToClassifier(source: KaType, target: ClassId, paths: List<List<Int>>): List<List<Int>> =
@@ -435,7 +586,7 @@ internal class CollectionTypes(private val session: KaSession) {
             }
         } else {
             allTypeArguments.flatMapIndexed { index, projection ->
-                val star = if (projection is KaStarTypeProjection) starParameter(index) else null
+                val star = if (projection is KaStarTypeProjection) templateParameter(index) else null
                 val bounds = projection.type?.let(::listOf) ?: starArgumentBounds(this, index, unsubstitutedArgs)
                 bounds.map {
                     TypePosition(path = "argument ${index + 1}", type = it, indices = listOf(index), star = star)
@@ -559,7 +710,7 @@ internal class CollectionTypes(private val session: KaSession) {
             null -> emptyList()
         }
 
-    private fun KaClassType.starParameter(index: Int): KaTypeParameterSymbol? = with(session) {
+    private fun KaClassType.templateParameter(index: Int): KaTypeParameterSymbol? = with(session) {
         val template = symbol.defaultType as? KaClassType
         (template?.argumentType(index)?.unwrap() as? KaTypeParameterType)?.symbol
     }
