@@ -94,6 +94,8 @@ tasks.named<Test>("test") {
     environment("JAVA_HOME", javaLauncher.get().metadata.installationPath.asFile.absolutePath)
     // One JVM analyzes every test snippet. Gradle's 512 MB default ran out before the suite ended under detekt 1.23.
     maxHeapSize = "2g"
+    // Compiling deeply nested snippets can overflow the 1 MB default stack on Linux x64. Use macOS arm64's 2 MB everywhere.
+    jvmArgs("-Xss2m")
 }
 
 jacoco {
