@@ -1944,6 +1944,62 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         }
     }
 
+    // `mutableArguments` lists a type parameter with a mutable bound as a position of its own, so that bound alone
+    // does not make the other conjuncts give up their coverage. Positions inside its bound still do, since they are
+    // not listed and the argument of `firstOfList` reaches them.
+    @Test
+    fun `a type parameter with a mutable bound keeps the other conjuncts covered`() {
+        val code = """
+            interface A<out T>
+            interface B2<out T, out U>
+            interface X2<out T, out U> : A<T>, B2<Int, U>
+            interface Y2<out T, out U> : A<T>, B2<Int, U>
+            interface X<out T, out U> : A<T>, B2<U, Int>
+            interface Y<out T, out U> : A<T>, B2<U, Int>
+            fun <T> make(): T = error("unused")
+            fun <E> firstOfList(x: A<List<E>>): List<E> = error("unused")
+            fun <T : MutableList<Int>> direct(flag: Boolean) {
+                val directBound = if (flag) make<X2<T, MutableSet<Int>>>() else make<Y2<T, MutableSet<Int>>>()
+            }
+            fun <U : MutableList<Int>, T : U> chained(flag: Boolean) {
+                val chainedBound = if (flag) make<X2<T, MutableSet<Int>>>() else make<Y2<T, MutableSet<Int>>>()
+            }
+            fun <T : $SUPPRESS List<MutableSet<Int>>> nestedLeak(flag: Boolean) = firstOfList(
+                if (flag) make<X<T, List<MutableSet<Int>>>>() else make<Y<T, List<MutableSet<Int>>>>(),
+            )
+            fun <T : $SUPPRESS MutableList<MutableSet<Int>>> mutableNestedLeak(flag: Boolean) = firstOfList(
+                if (flag) make<X<$SUPPRESS T, List<MutableSet<Int>>>>() else make<Y<$SUPPRESS T, List<MutableSet<Int>>>>(),
+            )
+        """
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal).map { it.substringBefore(EXPOSES) } shouldBe
+                listOf("nestedLeak", "mutableNestedLeak")
+        }
+    }
+
+    // A narrowed input that reorders a type parameter with a mutable bound inside a contravariant parent. A written `T`
+    // covers the result just as a written `MutableList<Long>` does, and a suppressed one leaves it reported.
+    @Test
+    fun `a narrowed input reordering a type parameter with a mutable bound covers only what is written`() {
+        val code = """
+            interface In<in T>
+            open class Parent<A, B>
+            class Reordered<A, B> : Parent<B, A>()
+            class ReorderedChild<U> : In<Parent<Long, U>>
+            class Holder<T : $SUPPRESS MutableList<Long>> {
+                private val handler = { items: ReorderedChild<T> -> items.hashCode() }
+                fun written(flag: Boolean) = if (flag) {
+                    { items: In<Reordered<T, Long>> -> items.hashCode() }
+                } else handler
+                fun suppressedLeak(flag: Boolean) = if (flag) {
+                    { items: In<Reordered<$SUPPRESS T, Long>> -> items.hashCode() }
+                } else handler
+            }
+        """
+        writtenFindings(code, allowLocal = true) shouldBe listOf("Holder: T")
+        exposedSummary(code, allowLocal = true).map { it.substringBefore(EXPOSES) } shouldBe listOf("suppressedLeak")
+    }
+
     private companion object {
         const val SUPPRESS = "@Suppress(\"AvoidMutableCollections\")"
         const val EXPOSES = " exposes "
