@@ -691,13 +691,13 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
 
     // Exposure findings without their rendered types, which differ between a type below the cap and one past it,
     // and the properties whose function value reports its result as exposed.
-    private fun exposedSummary(code: String): List<String> =
-        AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to false))
+    private fun exposedSummary(code: String, allowLocal: Boolean = false): List<String> =
+        AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
             .lintWithContext(env, code.trimIndent())
             .mapNotNull { finding ->
                 val element = finding.entity.ktElement
                 when {
-                    " exposes " in finding.message -> finding.message.withoutRenderedTypes()
+                    EXPOSES in finding.message -> finding.message.withoutRenderedTypes()
                     element is KtLambdaExpression -> "${element.getStrictParentOfType<KtProperty>()?.name} returns mutable"
                     else -> null
                 }
@@ -714,10 +714,13 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
             open class Super<out T>(val t: T)
             class Sub<out A, out B>(val a: A, b: B) : Super<B>(b)
             open class Wrap<A>(val inner: A) : Super<$SUPPRESS MutableList<A>>(error("unused"))
+            open class IndexedSuper<out T>(val t: T)
+            class IndexedWrap<A>(val inner: A) : IndexedSuper<$SUPPRESS MutableList<A>>(error("unused"))
             $SUPPRESS typealias Big = $big
             $SUPPRESS typealias BigSuper = Super<$big>
             $SUPPRESS typealias BigList = List<$big>
             $SUPPRESS typealias BigWrap = Wrap<$big>
+            $SUPPRESS typealias BigIndexedWrap = IndexedWrap<$big>
             $SUPPRESS interface M0<X : MutableList<Int>, Y : MutableList<Int>>
             interface M1<X : M0<*, *>, Y : M0<*, *>>
             interface M2<X : M1<*, *>, Y : M1<*, *>>
@@ -729,22 +732,44 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
             fun <T> make(): T = error("unused")
             fun <T> id(x: T): T = x
             fun <T> Super<T>.get(): T = t
-            val leak = make<BigSuper>() as Sub<$SUPPRESS MutableList<Int>, Big>
-            val castControl = make<BigSuper>() as Sub<List<Int>, Big>
+            fun <T> Super<T>.box(): List<T> = listOf(t)
+            operator fun <T> Super<T>.plus(n: Int): T = t
+            operator fun <T> IndexedSuper<T>.get(index: Int): T = t
+            val <T> Super<T>.ext: T get() = t
+            val leak = make<BigSuper>() as Sub<$SUPPRESS MutableList<Int>, $SUPPRESS Big>
+            val castControl = make<BigSuper>() as Sub<List<Int>, $SUPPRESS Big>
             val returned = { make<BigList>() as $SUPPRESS MutableList<Big> }
             val widened = make<BigWrap>().get()
+            val widenedBox = make<BigWrap>().box()
+            val widenedOp = make<BigWrap>() + 1
+            val widenedIdx = make<BigIndexedWrap>()[0]
+            val widenedProp = make<BigWrap>().t
+            val widenedExt = make<BigWrap>().ext
             val widenedRef = make<BigWrap>()::get
-            val callback = id<(Sub<$SUPPRESS MutableList<Int>, Big>) -> Int> { x: BigSuper -> x.hashCode() }
+            val callback = id<(Sub<$SUPPRESS MutableList<Int>, $SUPPRESS Big>) -> Int> { x: BigSuper -> x.hashCode() }
             val narrowedStar = make<M6<*, *>>() as $SUPPRESS Narrow<*, *>
         """
         val expected = listOf(
             "leak exposes mutable collections at argument 1",
             "returned returns mutable",
+            "widenedBox exposes mutable collections at argument 1",
             "widenedRef exposes mutable collections at return",
             "callback exposes mutable collections at parameter 1 → argument 1",
         )
         exposedSummary(code(BELOW_CAP)) shouldBe expected
         exposedSummary(code(PAST_CAP)) shouldBe expected
+        val pastFindings = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to false))
+            .lintWithContext(env, code(PAST_CAP).trimIndent())
+            .map { it.entity.ktElement.text }
+        listOf(
+            "make<BigWrap>().get()",
+            "make<BigWrap>() + 1",
+            "make<BigIndexedWrap>()[0]",
+            "make<BigWrap>().t",
+            "make<BigWrap>().ext",
+        ).forEach { expectedInit ->
+            pastFindings.count { it == expectedInit } shouldBe 1
+        }
     }
 
     @Test
@@ -760,12 +785,228 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         val expected = listOf(
             "explicit exposes mutable collections at argument 1 → argument 1, argument 1 → argument 2 → argument 1",
         )
+        exposedSummary(code(BELOW_CAP), allowLocal = false) shouldBe expected
+        exposedSummary(code(PAST_CAP), allowLocal = false) shouldBe expected
+        exposedSummary(code(BELOW_CAP), allowLocal = true) shouldBe expected
+        exposedSummary(code(PAST_CAP), allowLocal = true) shouldBe expected
+    }
+
+    @Test
+    fun `capped alignment handles multi-level narrowing, star-concrete views, root preservation, and intersections`() {
+        fun code(big: String) = """
+            open class Super<out T>
+            class Nested<out T> : Super<Pair<T, Int>>()
+            class NestedLeak<out A, out B> : Super<Pair<B, Int>>()
+            interface Matrix<out T> : List<List<T>>
+            class MyMutableList<T>(delegate: MutableList<T>) : MutableList<T> by delegate
+            interface A<out T>
+            interface B<out T>
+            interface Box<out T>
+            interface Box2<out T>
+            $SUPPRESS typealias Big = $big
+            $SUPPRESS typealias BigPairSuper = Super<Pair<$big, Int>>
+            $SUPPRESS typealias BigMutPair = Pair<MutableList<$big>?, Int>
+            $SUPPRESS typealias BigMutPairNN = Pair<MutableList<$big>, Int>
+            $SUPPRESS interface BoxStar<out T : Big>
+            interface SubStar<out T : Big> : BoxStar<T>
+            $SUPPRESS class SubFixed<X : Big> : Super<Pair<X, $SUPPRESS MutableSet<Int>>>()
+            $SUPPRESS interface M0<X : MutableList<Int>, Y : MutableList<Int>>
+            interface M1<X : M0<*, *>, Y : M0<*, *>>
+            interface M2<X : M1<*, *>, Y : M1<*, *>>
+            interface M3<X : M2<*, *>, Y : M2<*, *>>
+            interface M4<X : M3<*, *>, Y : M3<*, *>>
+            interface M5<X : M4<*, *>, Y : M4<*, *>>
+            interface M6<X : M5<*, *>, Y : M5<*, *>>
+            interface Narrow<X : M5<*, *>, Y : M5<*, *>> : M6<X, Y>
+            interface IX<out T> : A<T>, B<$SUPPRESS MutableList<String>>
+            interface IY<out T> : A<T>, B<$SUPPRESS MutableList<String>>
+            $SUPPRESS class KInter<out T, out U>(val b: U) where U : Box<T>, U : Box2<Big>
+            interface SuperStar<out U : Box2<Big>>
+            $SUPPRESS interface KSuper<out T, out U> : SuperStar<U> where U : Box<T>, U : Box2<Big>
+            fun <T> make(): T = error("unused")
+            fun <T> pack(x: Super<T>): List<T> = error("unused")
+            fun <X : M5<*, *>, Y : M5<*, *>> M6<X, Y>.firstArg(): X = error("unused")
+            val narrowedNested = make<BigPairSuper>() as $SUPPRESS Nested<Big>
+            val narrowedMatrix = make<List<List<Big>>>() as $SUPPRESS Matrix<Big>
+            val narrowedLeak = make<BigPairSuper>() as NestedLeak<$SUPPRESS MutableList<Int>, $SUPPRESS Big>
+            val widenedStar = make<Narrow<*, *>>().firstArg()
+            val widenedStarRef = make<Narrow<*, *>>()::firstArg
+            fun subFixedLeak(value: Any) = pack(value as SubFixed<*>)
+            val starToConcrete = make<BoxStar<*>>() as $SUPPRESS BoxStar<Big>
+            val concreteToStar = if (true) make<SubStar<Big>>() else (error("unused") as $SUPPRESS BoxStar<*>)
+            val nonNull = listOf(make<BigMutPair>().first ?: error("null"))
+            val nonNullLambda = { make<BigMutPair>().first ?: error("null") }
+            val mutCast = listOf(make<BigMutPairNN>().first as $SUPPRESS MyMutableList<Big>)
+            fun interLeak(flag: Boolean) {
+                val res = if (flag) make<IX<Big>>() else make<IY<Big>>()
+                res.hashCode()
+            }
+            fun interClean(flag: Boolean) {
+                val ok = if (flag) make<KInter<String, *>>().b else make<KInter<Int, *>>().b
+                ok.hashCode()
+            }
+            val starWidened = if (true) make<KSuper<String, *>>() else make<KSuper<Int, *>>()
+            val starAsSuper = make<KSuper<String, *>>() as $SUPPRESS SuperStar<*>
+        """
+        val expected = listOf(
+            "narrowedLeak exposes mutable collections at argument 1",
+            "subFixedLeak exposes mutable collections at argument 1 → argument 2",
+            "res exposes mutable collections at argument 1",
+        )
         exposedSummary(code(BELOW_CAP)) shouldBe expected
         exposedSummary(code(PAST_CAP)) shouldBe expected
     }
 
+    @Test
+    fun `capped star recovery stays sound for clean siblings, non-mutable roots, multi-bound stars, and aliases`() {
+        fun code(big: String) = """
+            interface Box<T>
+            interface Box2<T>
+            interface Box3<T>
+            interface BoxStarIn<X, Y : Box<X>> { val y: Y }
+            $SUPPRESS typealias Big = $big
+            $SUPPRESS class KClean<A, B>(val b: B) where B : Box<A>, B : Box2<Pair<Big, Int>>
+            $SUPPRESS class KFn<A, B>(val b: B) where B : Box<A>, B : Box2<(Big) -> Int>
+            $SUPPRESS class KRoot<A, B>(val b: B) where B : Box<A>, B : Box2<Big>
+            $SUPPRESS class K3<A1, A2, B>(val b: B) where
+                B : Box<A1>,
+                B : Box2<Big>,
+                B : Box3<Pair<List<List<A2>>, Int>>
+            $SUPPRESS interface BigBox<T : Big>
+            $SUPPRESS interface KStarOther<A, B> where B : Box<A>, B : BigBox<*>
+            $SUPPRESS class KNestedStar<A, B>(val b: B) where B : BoxStarIn<A, *>, B : Box<Big>
+            $SUPPRESS interface Holder<A, C : Box<A>, D : Big>
+            $SUPPRESS interface KHolder<A, B> where B : Box<A>, B : Box2<Holder<A, *, *>>
+            typealias MyK<X> = KRoot<Pair<X, Int>, *>
+            typealias WrapK<X> = Pair<KRoot<X, *>, Int>
+            class PlainK<A, B : Box<A>>(val b: B)
+            typealias PlainMyK<X> = PlainK<Pair<X, Int>, *>
+            $SUPPRESS class KConstrained<A : MutableList<Int>, B>(val b: B) where B : Box<A>, B : Box2<Big>
+            fun <T> make(): T = error("unused")
+            fun <T> useBox(b: Box<T>): Box<T> = b
+            fun <T> useBox3(b: Box3<T>): Box3<T> = b
+            val leakClean = useBox(make<KClean<Pair<List<Int>, $SUPPRESS MutableList<Int>>, *>>().b)
+            val leakFn = useBox(make<KFn<(List<Int>) -> $SUPPRESS MutableList<Int>, *>>().b)
+            val leakRoot = useBox(make<KRoot<List<$SUPPRESS MutableList<Int>>, *>>().b)
+            val leak3Bound = useBox3(make<K3<String, $SUPPRESS MutableList<Int>, *>>().b)
+            val starOther = listOf<KStarOther<String, *>>()
+            val leakNestedStar = make<KNestedStar<$SUPPRESS MutableList<Int>, *>>().b.y
+            val explicitHolder = listOf<KHolder<$SUPPRESS MutableList<Int>, *>>()
+            val leakAliasDeep = useBox(make<MyK<$SUPPRESS MutableList<Int>>>().b)
+            val leakAliasWrap = useBox(make<WrapK<$SUPPRESS MutableList<Int>>>().first.b)
+            val plainAliasClean = listOf<PlainMyK<MutableList<Int>>>()
+            val constrainedLeak = useBox(make<KConstrained<$SUPPRESS MutableList<Int>, *>>().b)
+        """
+        val expected = listOf(
+            "leakClean exposes mutable collections at argument 1 → argument 2",
+            "leakFn exposes mutable collections at argument 1 → return",
+            "leakRoot exposes mutable collections at argument 1 → argument 1",
+            "leak3Bound exposes mutable collections at argument 1 → argument 1 → argument 1 → argument 1",
+            "leakNestedStar exposes mutable collections at argument 1",
+            "explicitHolder exposes mutable collections at argument 1 → argument 1, " +
+                "argument 1 → argument 2 → argument 1, " +
+                "argument 1 → argument 2 → argument 1 → argument 1, " +
+                "argument 1 → argument 2 → argument 1 → argument 2 → argument 1",
+            "leakAliasDeep exposes mutable collections at argument 1 → argument 1",
+            "leakAliasWrap exposes mutable collections at argument 1",
+            "constrainedLeak exposes mutable collections at argument 1",
+        )
+        exposedSummary(code(BELOW_CAP)) shouldBe expected
+        exposedSummary(code(PAST_CAP)) shouldBe expected
+    }
+
+    @Test
+    fun `aligns nested subtype receivers, SAM slots, selector views, star bounds, and type-parameter bounds`() {
+        fun code(big: String) = """
+            open class Super<out T>(val t: T)
+            class Sub<out A, out B>(val a: A, b: B) : Super<B>(b)
+            open class Wrap<A>(val inner: A) : Super<$SUPPRESS MutableList<A>>(error("unused"))
+            open class Super2<out X, out Y>
+            class Sub2<out A, out B> : Super2<A, B>()
+            class Swap<out A, out B> : Super2<B, A>()
+            interface Base<out A, out B>
+            class Swapped<out X, out Y> : Base<Y, X>
+            $SUPPRESS interface SuperBase<out T : Base<MutableList<Int>, List<Int>>>
+            class Box<T>(val value: T)
+            private val box = Box(mutableListOf(0))
+            fun interface Supplier<out R> { fun get(): R }
+            class Factory<A, B>(val a: A, val b: B) { fun make(): Sub<A, B> = Sub(a, b) }
+            $SUPPRESS typealias Big = $big
+            $SUPPRESS typealias BigWrap = Wrap<$big>
+            fun <T> make(): T = error("unused")
+            fun <T> List<Super<T>>.extract(): List<T> = map { it.t }
+            val <T> List<Super<T>>.firstItem: List<T> get() = map { it.t }
+            operator fun <T> List<Super<T>>.plus(i: Int): List<T> = map { it.t }
+            operator fun <T> List<Super<T>>.get(k: String): List<T> = map { it.t }
+            fun <R> keepSuper(s: Supplier<Super<R>>): List<R> = error("unused")
+            fun <T> superFn(): () -> Super<T> = error("unused")
+            fun <X, Y> super2Fn(): () -> Super2<X, Y> = error("unused")
+            val nestedCallLeak = listOf(Sub(mutableListOf(1), box.value)).extract()
+            val nestedPropLeak = listOf(Sub(mutableListOf(1), box.value)).firstItem
+            val nestedOpLeak = listOf(Sub(mutableListOf(1), box.value)) + 0
+            val nestedIdxLeak = listOf(Sub(mutableListOf(1), box.value))["k"]
+            val nestedRefLeak = listOf(Sub(mutableListOf(1), box.value))::extract
+            val nestedClean = listOf(Sub(1, mutableListOf(2))).extract()
+            val nestedWrapLeak = listOf(make<BigWrap>()).extract()
+            val nestedWrapRefLeak = listOf(make<BigWrap>())::extract
+            val nestedWrapUnboundLeak = List<Wrap<Big>>::extract
+            val samAnonLeak = keepSuper(
+                fun(): Sub<MutableList<Int>, $SUPPRESS MutableList<Int>> = Sub(mutableListOf(1), box.value),
+            )
+            val samRefLeak = keepSuper(Factory(mutableListOf(1), box.value)::make)
+            val samWrapLeak = keepSuper(fun(): BigWrap = make())
+            val samClean = keepSuper(fun(): Sub<Int, MutableList<Int>> = Sub(1, mutableListOf(2)))
+            fun <T : List<$SUPPRESS MutableList<Int>>> tpLeak() =
+                make<Super2<List<MutableList<Int>>, Any>>() as Sub2<T, $SUPPRESS MutableList<Int>>
+            val mapValuesLeak = mutableMapOf<MutableList<Int>, $SUPPRESS MutableList<Int>>().values
+            fun wrappedBranchClean(flag: Boolean) =
+                if (flag) superFn() else (fun(): Sub<String, MutableList<Int>> = error("unused")).also {}
+            fun wrappedSwapLeak(flag: Boolean) =
+                if (flag) super2Fn() else (fun(): Swap<$SUPPRESS MutableList<Int>, MutableList<Int>> = error("unused")).also {}
+            val swappedStarLeak =
+                make<SuperBase<*>>() as SuperBase<Swapped<$SUPPRESS MutableList<Int>, MutableList<Int>>>
+        """
+        val expected = listOf(
+            "nestedCallLeak exposes mutable collections at argument 1",
+            "nestedPropLeak exposes mutable collections at argument 1",
+            "nestedOpLeak exposes mutable collections at argument 1",
+            "nestedIdxLeak exposes mutable collections at argument 1",
+            "nestedRefLeak exposes mutable collections at return → argument 1",
+            "nestedWrapLeak exposes mutable collections at argument 1",
+            "nestedWrapRefLeak exposes mutable collections at return → argument 1",
+            "nestedWrapUnboundLeak exposes mutable collections at return → argument 1",
+            "samAnonLeak exposes mutable collections at argument 1",
+            "samRefLeak exposes mutable collections at argument 1",
+            "samWrapLeak exposes mutable collections at argument 1",
+            "tpLeak exposes mutable collections at argument 2",
+            "mapValuesLeak exposes mutable collections at argument 1",
+            "wrappedSwapLeak exposes mutable collections at return → argument 2",
+            "swappedStarLeak exposes mutable collections at argument 1 → argument 1",
+        )
+        exposedSummary(code(BELOW_CAP)) shouldBe expected
+        exposedSummary(code(PAST_CAP)) shouldBe expected
+    }
+
+    @Test
+    fun `nested typealiases inside another alias expansion are reported`() {
+        val code = """
+            $SUPPRESS typealias Inner = Pair<MutableList<Int>, Int>
+            $SUPPRESS typealias Outer = List<Inner>
+            val outer: Outer? = null
+            val direct: List<Inner>? = null
+            val clean: List<Pair<List<Int>, Int>>? = null
+        """.trimIndent()
+        fun reported(allowLocal: Boolean): List<String> =
+            AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+                .lintWithContext(env, code)
+                .map { it.entity.ktElement.text }
+        reported(false) shouldBe listOf("Outer?", "Inner")
+        reported(true) shouldBe listOf("Outer?", "Inner")
+    }
+
     private companion object {
         const val SUPPRESS = "@Suppress(\"AvoidMutableCollections\")"
+        const val EXPOSES = " exposes "
 
         fun pairs(depth: Int): String =
             if (depth == 0) "MutableList<Int>" else "Pair<${pairs(depth - 1)}, ${pairs(depth - 1)}>"

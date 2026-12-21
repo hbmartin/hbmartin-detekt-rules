@@ -342,9 +342,66 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
             val file = engine.compile(code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, false, settings)
             assertTimeout(Duration.ofSeconds(5)) { rule.visitFile(file, settings) }
         }
-        findings.map { it.entity.ktElement.text }.count { it == "M20<*, *>" } shouldBe 1
+        findings.count { it.entity.ktElement.text == "M20<*, *>" } shouldBe 1
         findings.none { " exposes " in it.message } shouldBe true
         checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 1_000
+    }
+
+    @Test
+    fun `concrete DAG alignment, duplicating alignPath, star-bound pathsTo, and projectPrefix stay bounded`() {
+        val starLevels = (1..6).joinToString("\n") { i ->
+            "interface M$i<X : M${i - 1}<*, *>, Y : M${i - 1}<*, *>>"
+        }
+        val concreteS = (1..14).joinToString("\n") { i -> "typealias S$i = InvBox2<S${i - 1}, S${i - 1}>" }
+        val concreteT = (1..14).joinToString("\n") { i -> "typealias T$i = InvBox2<T${i - 1}, T${i - 1}>" }
+        val dupTarget = (1..12).joinToString("\n") { i -> "typealias B$i = CoBox2<B${i - 1}, B${i - 1}>" }
+        val dupSource = "Dup<".repeat(12) + "B0" + ">".repeat(12)
+        val pathDag = (2..10).joinToString("\n") { i -> "typealias D$i<T> = Pair<D${i - 1}<T>, D${i - 1}<T>>" }
+        val dupCalls = "dup(".repeat(10) + "make<M6<*, *>>()" + ")".repeat(10)
+        val code = """
+            open class Super<T>
+            class Sub<T> : Super<T>()
+            class InvBox2<A, B>
+            open class CoBox2<out A, out B>
+            class Dup<out T> : CoBox2<T, T>()
+            interface Box<T>
+            interface BoxB<T>
+            @Suppress("AvoidMutableCollections") typealias M = MutableList<Int>
+            @Suppress("AvoidMutableCollections") interface M0<X : MutableList<Int>, Y : MutableList<Int>>
+            $starLevels
+            typealias S0 = Super<M>
+            $concreteS
+            typealias T0 = Sub<M>
+            $concreteT
+            typealias B0 = M6<*, *>
+            $dupTarget
+            typealias D1<T> = Pair<T, T>
+            $pathDag
+            @Suppress("AvoidMutableCollections") interface K<A, B> where B : Box<D8<A>>, B : BoxB<D8<M6<*, *>>>
+            interface Self<out T : Self<T, M>, out M>
+            interface SubSelf<out T : SubSelf<T, M>, out M> : Self<T, M>
+            fun <T> make(): T = error("unused")
+            fun <T> dup(x: T): Pair<T, T> = x to x
+            fun <T> mirror(x: D8<T>): D8<T> = x
+            fun check() {
+                val concreteDag = make<S14>() as @Suppress("AvoidMutableCollections") T14
+                val dupAlignPath = make<$dupSource>() as @Suppress("AvoidMutableCollections") B12
+                val starPathsDag = listOf<K<String, *>>()
+                val mirroredDag = mirror(make<D8<M6<*, *>>>())
+                val dupChain = $dupCalls
+                val cyclicSelf = make<Self<*, M6<*, *>>>() as @Suppress("AvoidMutableCollections") SubSelf<*, M6<*, *>>
+                listOf(concreteDag, dupAlignPath, starPathsDag, mirroredDag, dupChain, cyclicSelf).hashCode()
+            }
+        """.trimIndent()
+        val rule = AvoidMutableCollections(Config.empty)
+        val findings = KotlinAnalysisApiEngine().use { engine ->
+            val settings = LanguageVersionSettingsImpl.DEFAULT
+            val file = engine.compile(code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, false, settings)
+            assertTimeout(Duration.ofSeconds(5)) { rule.visitFile(file, settings) }
+        }
+        findings.count { it.entity.ktElement.text == "S14" } shouldBe 1
+        findings.none { it.entity.ktElement.text == "cyclicSelf" && " exposes " in it.message } shouldBe true
+        checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 10_000
     }
 
     @Test
