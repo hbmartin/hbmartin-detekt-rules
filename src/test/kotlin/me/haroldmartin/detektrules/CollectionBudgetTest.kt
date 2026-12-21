@@ -508,6 +508,61 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
     }
 
     @Test
+    fun `wide aliases in function values and many branches over shared conjuncts stay bounded`() {
+        val doubled = (2..11).joinToString("\n") { "typealias D$it<T> = P<D${it - 1}<T>, D${it - 1}<T>>" }
+        val dupBounds = (2..11).joinToString("\n") { i ->
+            "interface L$i<A, B> where B : Box1<L${i - 1}<A, *>>, B : Box2<L${i - 1}<A, *>>"
+        }
+        val wideFunctions = (1..10).joinToString("\n") { i ->
+            "fun wide$i(flag: Boolean) = if (flag) fun(): Rep<D11<M>> = error(\"\") else fun(): Super<D11<M>> = error(\"\")"
+        }
+        val branches = (1..100).joinToString("\n") { i ->
+            "$i -> make<List<${if (i % 2 == 0) "X" else "Y"}<Pair<Int, MutableList<Int>>, D7<MutableList<Int>>>>>()"
+        }
+        val code = """
+            interface P<out F, out S>
+            interface Box1<out T>
+            interface Box2<out T>
+            interface A<out T>
+            interface B<out T>
+            class X<out T, out U> : A<T>, B<U>
+            class Y<out T, out U> : A<T>, B<U>
+            interface Super<out T>
+            class Sub<out A, out B> : Super<B>
+            typealias Rep<T> = Sub<T, T>
+            $SUPPRESS class M(private val xs: MutableList<Int>) : MutableList<Int> by xs
+            interface L1<A, B> where B : Box1<A>, B : Box2<A>
+            $dupBounds
+            typealias D1<T> = P<T, T>
+            $doubled
+            fun <T> make(): T = error("unused")
+            fun <T> firstList(xs: List<A<T>>): List<T> = error("unused")
+            $wideFunctions
+            fun branched(k: Int) = firstList(
+                when (k) {
+                    $branches
+                    else -> error("unused")
+                },
+            )
+            fun diamond() = make<List<L11<MutableList<Int>, *>>>() as List<L11<out Any, *>>
+        """.trimIndent()
+        listOf(true, false).forEach { allowLocal ->
+            val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+            val findings = KotlinAnalysisApiEngine().use { engine ->
+                val settings = LanguageVersionSettingsImpl.DEFAULT
+                val file = engine.compile(
+                    code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, false, settings,
+                )
+                assertTimeout(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
+            }
+            findings.count { it.entity.ktElement.text == "M" } shouldBe 20
+            // The written types in the branches cover the result only when local uses are reported.
+            findings.any { it.message.startsWith("branched exposes ") } shouldBe allowLocal
+            checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 150_000
+        }
+    }
+
+    @Test
     fun `default mode chains, wide branches, nested lets, and alias graphs stay bounded`() {
         val alsoChain = "val chained = mutableListOf(1)" + ".also {}".repeat(250)
         val whenBranches = (1..300).joinToString("\n") { "$it -> mutableListOf($it)" }
