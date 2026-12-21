@@ -76,11 +76,10 @@ internal class CollectionSignatureSites(
     fun remaining(value: KtExpression?, result: KaType): List<CollectionTypes.TypePosition> {
         val positions = types.mutableArguments(result)
         if (positions.isEmpty() || value == null) return positions
-        val raw = coveredPaths(value)
         val covered = if (value.isStandardLazyDelegate()) {
-            raw
+            coveredPaths(value)
         } else {
-            types.alignCovered(source = effectiveType(value), target = result, covered = raw)
+            types.alignParts(branchParts(value), result)
         }
         return uncovered(result, positions, covered)
     }
@@ -194,24 +193,35 @@ internal class CollectionSignatureSites(
         val isAligning = result.kind in ALIGNING_RESULT_KINDS
         val parts = buildList {
             if (value in sites) add(CoveredPositions(exact = setOf(emptyList())))
-            result.signatureSources().forEach { source ->
-                val isReceiver = value is KtQualifiedExpression && source == value.receiverExpression
-                add(alignedSourcePaths(source = source, target = target, isAligning = isAligning || isReceiver))
-            }
+            val receiver = (value as? KtQualifiedExpression)?.receiverExpression
+            val (aligned, raw) = result.signatureSources().partition { isAligning || it == receiver }
+            add(types.alignParts(aligned.flatMap(::branchParts), target))
+            addAll(raw.map(::coveredPaths))
             val extra = extraPaths(value, valueType)
             add(if (isLazyDelegate && value is KtCallExpression) extra.forChild(0) else extra)
         }
         return CoveredPositions.merge(parts)
     }
 
-    private fun alignedSourcePaths(source: KtExpression, target: KaType?, isAligning: Boolean): CoveredPositions {
-        val raw = coveredPaths(source)
-        return if (isAligning) {
-            types.alignCovered(source = effectiveType(source), target = target, covered = raw)
-        } else {
-            raw
+    // The coverage of a value, split into its branches when their common type has several conjuncts. Conjuncts share
+    // coordinates, so aligning each branch straight to where the value goes keeps what the common type would mix up.
+    @Suppress("AvoidMutableCollections")
+    private fun branchParts(value: KtExpression): List<CollectionTypeAlignment.Part> = buildList {
+        val pending = ArrayDeque(listOf(value))
+        while (pending.isNotEmpty()) {
+            val current = pending.removeFirst()
+            val type = effectiveType(current)
+            if (type != null && isSplit(current, type)) {
+                if (current in sites) add(CollectionTypeAlignment.Part(type, CoveredPositions.ROOT))
+                pending.addAll(flow.result(current).children)
+            } else {
+                add(CollectionTypeAlignment.Part(type, coveredPaths(current)))
+            }
         }
     }
+
+    private fun isSplit(value: KtExpression, type: KaType): Boolean =
+        containsSite(value) && flow.result(value).kind in SPLIT_RESULT_KINDS && types.hasConjuncts(type)
 
     // Coordinate space for an expression's coveredPaths: directly returned callbacks already align
     // to exposedType, and wrapper/block expressions share their inner expression's coordinate space.
@@ -357,14 +367,8 @@ internal class CollectionSignatureSites(
             slot(output, function.typeReference)
             if (function.valueExpression in sites) add(CoveredPositions(exact = setOf(listOf(output))))
             val returnTarget = exposed?.argumentType(output) ?: symbol.returnType
-            flow.resultExpressions(function).forEach { expression ->
-                val aligned = types.alignCovered(
-                    source = effectiveType(expression),
-                    target = returnTarget,
-                    covered = coveredPaths(expression),
-                )
-                add(aligned.prepend(listOf(output)))
-            }
+            val results = flow.resultExpressions(function).flatMap(::branchParts)
+            add(types.alignParts(results, returnTarget).prepend(listOf(output)))
         }
         return CoveredPositions.merge(parts)
     }
@@ -435,36 +439,31 @@ internal class CollectionSignatureSites(
         template: KaType,
         isSpread: Boolean = false,
     ): CoveredPositions {
-        val raw = coveredPaths(argument)
-        if (raw.isEmpty) return CoveredPositions.EMPTY
+        val parts = branchParts(argument)
+        if (parts.all { it.covered.isEmpty }) return CoveredPositions.EMPTY
         val samExpected = (expectedInput?.unwrap() as? KaClassType)?.takeIf { it !is KaFunctionType }
         val isSam = !isSpread && samExpected != null && isSamConverted(argument, expectedInput)
         val aligned = if (isSam) {
-            samLambdaPaths(samExpected, argument, raw)
+            samLambdaPaths(samExpected, argument, coveredPaths(argument))
         } else {
-            alignArgumentCovered(
-                argument = argument,
-                input = input,
-                expectedInput = expectedInput,
-                raw = raw,
-                isSpread = isSpread,
-            )
+            alignArgumentCovered(parts = parts, input = input, expectedInput = expectedInput, isSpread = isSpread)
         }
         return types.projectCovered(input, aligned, template)
     }
 
     private fun alignArgumentCovered(
-        argument: KtExpression,
+        parts: List<CollectionTypeAlignment.Part>,
         input: KaType,
         expectedInput: KaType?,
-        raw: CoveredPositions,
         isSpread: Boolean,
     ): CoveredPositions {
-        val paths = if (isSpread) raw.forChild(0) else raw
-        val argType = if (isSpread) {
-            (effectiveType(argument)?.unwrap() as? KaClassType)?.argumentType(0)
+        val sources = if (isSpread) {
+            parts.map { part ->
+                val elementType = (part.source?.unwrap() as? KaClassType)?.argumentType(0)
+                CollectionTypeAlignment.Part(source = elementType, covered = part.covered.forChild(0))
+            }
         } else {
-            effectiveType(argument)
+            parts
         }
         // A dispatch receiver can be a subtype of the declared receiver. View it as the declared classifier, as
         // a substituted parameter type already is, so its paths reach the coordinates `input` projects from.
@@ -478,7 +477,7 @@ internal class CollectionSignatureSites(
         return if (inputClass != null && expected == null) {
             CoveredPositions.EMPTY
         } else {
-            types.alignCovered(source = argType, target = expected, covered = paths)
+            types.alignParts(sources, expected)
         }
     }
 
@@ -733,6 +732,9 @@ private val ALIGNING_RESULT_KINDS = setOf(
     CollectionValueFlow.Kind.BRANCHES,
     CollectionValueFlow.Kind.CALLBACK,
 )
+
+// These yield one of their children unchanged, and add no coverage of their own besides a site on the whole value.
+private val SPLIT_RESULT_KINDS = setOf(CollectionValueFlow.Kind.WRAPPER, CollectionValueFlow.Kind.BRANCHES)
 
 // For extension receivers, `signature.receiverType` supplies the substituted declared receiver type (including
 // nested subtype widenings like `List<Sub<A, B>>` -> `List<Super<B>>`), while dispatch receivers fall back to

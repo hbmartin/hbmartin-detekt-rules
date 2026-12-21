@@ -6,6 +6,7 @@ import dev.detekt.test.lintWithContext
 import dev.detekt.test.utils.KotlinEnvironmentContainer
 import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.psi.KtLambdaExpression
+import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 import org.junit.jupiter.api.Test
@@ -1488,6 +1489,180 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         localFindings.none { it.message.startsWith("fnRefPastCap exposes ") } shouldBe true
         val delegatedMessage = localFindings.single { it.message.startsWith("delegatedCap exposes ") }.message
         delegatedMessage.withoutRenderedTypes().substringAfter(" at ").split(", ").size shouldBe 64
+    }
+
+    // The findings on types written inside a declaration, named after that declaration.
+    private fun writtenFindings(code: String, allowLocal: Boolean): List<String> =
+        AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+            .lintWithContext(env, code.trimIndent())
+            .filterNot { EXPOSES in it.message }
+            .map { finding ->
+                val element = finding.entity.ktElement
+                val owner = generateSequence(element.parent) { it.parent }
+                    .filterIsInstance<KtNamedDeclaration>()
+                    .mapNotNull { it.name }
+                    .lastOrNull()
+                "$owner: ${element.text}"
+            }
+
+    // An alias past 1,024 paths is searched only in part, so an unseen path counts as exposed. `Deep` reaches the
+    // result only through its last path, after all those that `Any` hides. A result with no mutable position exposes
+    // nothing, however long the alias is. The short class name keeps the JVM signatures legal.
+    @Test
+    fun `types written through aliases past the path cap still report in function value headers`() {
+        val doubled = (2..12).joinToString("; ") { "typealias D$it<T> = P<D${it - 1}<T>, D${it - 1}<T>>" }
+        val fiveSlots = (1..5).joinToString { "out T$it" }
+        fun branches(name: String, written: String, widened: String) =
+            "fun $name(flag: Boolean) = if (flag) fun(): $written = error(\"\") else fun(): $widened = error(\"\")"
+        val code = """
+            interface P<out F, out S>
+            $SUPPRESS class M(private val xs: MutableList<Int>) : MutableList<Int> by xs
+            typealias D1<T> = P<T, T>
+            $doubled
+            interface Super<out T>
+            class Sub<out A, out B> : Super<B>
+            typealias Rep<T> = Sub<T, T>
+            class Sub5<$fiveSlots> : Super<T5>
+            typealias Rep5<T> = Sub5<T, T, T, T, T>
+            class Deep<out T> : Super<P<D11<T>, T>>
+            interface In<in T>
+            interface NarrowIn<in T> : In<Super<P<Any, T>>>
+            $SUPPRESS typealias Tiny = D1<M>
+            $SUPPRESS typealias Huge = D10<M>
+            fun ten() = fun(x: D10<M>) { println(x) }
+            fun eleven() = fun(x: D11<M>) { println(x) }
+            fun twelve() = fun(x: D12<M>) { println(x) }
+            fun nested() = fun(x: P<Int, List<D12<M>>>) { println(x) }
+            ${branches("below", "Rep<D9<M>>", "Super<D9<M>>")}
+            ${branches("past", "Rep<D10<M>>", "Super<D10<M>>")}
+            ${branches("fewProbes", "Rep5<Tiny>", "Super<Tiny>")}
+            ${branches("manyProbes", "Rep5<Huge>", "Super<Huge>")}
+            ${branches("deepSupertype", "Deep<M>", "Super<P<Any, M>>")}
+            fun narrowed(flag: Boolean) =
+                if (flag) fun(x: In<Deep<M>>) { println(x) } else fun(x: NarrowIn<M>) { println(x) }
+            ${branches("widened", "Rep5<Huge>", "Super<Any>")}
+            ${branches("widenedPast", "Rep<D11<M>>", "Any")}
+        """
+        writtenFindings(code, allowLocal = true) shouldBe listOf(
+            "ten: M",
+            "eleven: M",
+            "twelve: M",
+            "nested: M",
+            "below: M",
+            "below: M",
+            "past: M",
+            "past: M",
+            "fewProbes: Tiny",
+            "fewProbes: Tiny",
+            "manyProbes: Huge",
+            "manyProbes: Huge",
+            "deepSupertype: M",
+            "deepSupertype: M",
+            "narrowed: M",
+            "narrowed: M",
+        )
+    }
+
+    @Test
+    fun `coverage split between branches and conjuncts is combined before it is dropped`() {
+        fun code(big: String) = """
+            interface A<out T>
+            interface B<out T>
+            class X<out T, out U> : A<T>, B<U>
+            class Y<out T, out U> : A<T>, B<U>
+            interface StarBox<out T> where T : A<Pair<Int, MutableList<Int>>>, T : B<$big>
+            $SUPPRESS typealias Big = $big
+            fun <T> make(): T = error("unused")
+            fun <T> first(x: A<T>): List<T> = error("unused")
+            fun <T> firstList(xs: List<A<T>>): List<T> = error("unused")
+            fun split(flag: Boolean) = first(
+                if (flag) {
+                    make<X<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                } else {
+                    make<Y<$SUPPRESS MutableList<Int>, MutableSet<Int>>>()
+                },
+            )
+            fun nestedSplit(flag: Boolean) = firstList(
+                if (flag) {
+                    make<List<X<MutableList<Int>, $SUPPRESS MutableSet<Int>>>>()
+                } else {
+                    make<List<Y<$SUPPRESS MutableList<Int>, MutableSet<Int>>>>()
+                },
+            )
+            fun oneSide(flag: Boolean) = first(
+                if (flag) {
+                    make<X<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                } else {
+                    make<Y<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                },
+            )
+            fun nestedOneSide(flag: Boolean) = firstList(
+                when {
+                    flag -> (make<List<X<MutableList<Int>, $SUPPRESS MutableSet<Int>>>>())
+                    else -> make<List<Y<MutableList<Int>, $SUPPRESS MutableSet<Int>>>>()
+                },
+            )
+            fun exactAndCapped(flag: Boolean) = firstList(
+                if (flag) {
+                    make<List<X<Pair<Int, MutableList<Int>>, Big>>>()
+                } else {
+                    make<List<Y<Pair<Int, MutableList<Int>>, Big>>>()
+                },
+            )
+            fun starExactAndCapped() =
+                make<List<StarBox<X<Pair<Int, MutableList<Int>>, Big>>>>() as $SUPPRESS List<StarBox<*>>
+            fun splitLeak(flag: Boolean) = first(
+                if (flag) {
+                    make<X<$SUPPRESS MutableList<Int>, MutableSet<Int>>>()
+                } else {
+                    make<Y<$SUPPRESS MutableList<Int>, MutableSet<Int>>>()
+                },
+            )
+            fun cappedLeak(flag: Boolean) = firstList(
+                if (flag) {
+                    make<List<X<Pair<Int, $SUPPRESS MutableList<Int>>, Big>>>()
+                } else {
+                    make<List<Y<Pair<Int, $SUPPRESS MutableList<Int>>, Big>>>()
+                },
+            )
+            fun starLeak() =
+                make<List<StarBox<X<Pair<Int, $SUPPRESS MutableList<Int>>, Big>>>>() as $SUPPRESS List<StarBox<*>>
+        """
+        fun reported(big: String) = exposedSummary(code(big), allowLocal = false).map { it.substringBefore(EXPOSES) }
+        val leaks = listOf("splitLeak", "cappedLeak", "starLeak")
+        listOf(BELOW_CAP, PAST_CAP).map(::reported) shouldBe listOf(leaks, leaks)
+    }
+
+    @Test
+    fun `a recursion cutoff of one star bound keeps the other bounds covered`() {
+        fun code(big: String) = """
+            interface Box<T>
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S>
+            $SUPPRESS typealias Big = $big
+            $SUPPRESS class KCutOther<A, B>(val b: B) where
+                B : Pair2<KCutOther<A, *>, Box<A>>,
+                B : OtherPair<OtherPair<Int, Big>, Big>
+            $SUPPRESS class KCutShared<A, B>(val b: B) where
+                B : Pair2<KCutShared<A, *>, Box<A>>,
+                B : OtherPair<OtherPair<Int, OtherPair<Int, List<MutableSet<Int>>>>, Big>
+            fun <T> make(): T = error("unused")
+            fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
+            fun <F, S> secondOf(p: Pair2<F, S>): S = p.second
+            val cutOther = listOf<KCutOther<MutableList<Int>, *>>()
+            val cutShared = listOf<KCutShared<MutableList<Int>, *>>()
+            val cutOtherLeak = secondOf(firstOf(make<KCutOther<$SUPPRESS MutableList<Int>, *>>().b).b)
+            val cutSharedLeak = secondOf(firstOf(make<KCutShared<$SUPPRESS MutableList<Int>, *>>().b).b)
+        """
+        // In `cutShared`, the written argument and the other bound's set share one path below the cutoff. Past the cap
+        // that path stays uncovered, so the visible use repeats rather than hiding the suppressed one.
+        fun reported(big: String, allowLocal: Boolean) =
+            exposedSummary(code(big), allowLocal = allowLocal, allowCompilationErrors = true)
+                .map { it.substringBefore(EXPOSES) }
+        listOf(true, false).forEach { allowLocal ->
+            reported(BELOW_CAP, allowLocal).filter { it.startsWith("cutOther") } shouldBe listOf("cutOtherLeak")
+            reported(PAST_CAP, allowLocal) shouldBe listOf("cutShared", "cutOtherLeak", "cutSharedLeak")
+        }
     }
 
     private companion object {

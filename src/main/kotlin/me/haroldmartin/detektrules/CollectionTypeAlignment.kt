@@ -20,18 +20,66 @@ private typealias Slice = CoveredPositions.Prefix
 
 // Aligns covered exact paths and capped implicit prefixes across subtype, supertype, star, and intersection views.
 internal class CollectionTypeAlignment(private val types: CollectionTypes) {
-    fun alignCovered(source: KaType?, target: KaType?, covered: CoveredPositions): CoveredPositions {
-        if (covered.isEmpty || source == null || target == null) return covered
-        val exactAligner = ExactAligner()
-        val aligner = SubtreeAligner(exactAligner)
-        val targets = alignedContainers(target)
-        val views = if (source == target || targets.size <= 1) listOf(target) else targets
-        val aligned = views.map { view ->
-            val exact = exactAligner.align(source = source, target = view, paths = covered.exact.toList()).toSet()
-            val prefixes = covered.prefixes.map { aligner.alignPrefix(source = source, target = view, prefix = it) }
-            CoveredPositions.merge(listOf(CoveredPositions(exact = exact)) + prefixes)
+    @Suppress("AvoidMutableCollections")
+    private val nestedConjuncts = mutableMapOf<KaType, Boolean>()
+
+    // Coverage in the coordinates of `source`, such as one branch of an `if`.
+    data class Part(val source: KaType?, val covered: CoveredPositions)
+
+    fun alignCovered(source: KaType?, target: KaType?, covered: CoveredPositions): CoveredPositions =
+        alignParts(listOf(Part(source, covered)), target)
+
+    // Aligns every source of one value together. A conjunct can be covered by one branch or path and missed by another,
+    // so its coverage is only complete after all of them have been combined.
+    fun alignParts(parts: List<Part>, target: KaType?): CoveredPositions {
+        val present = parts.filterNot { it.covered.isEmpty }
+        val (typed, untyped) = present.partition { it.source != null && target != null }
+        val raw = CoveredPositions.merge(untyped.map { it.covered })
+        if (target == null || typed.isEmpty()) return raw
+        val sources = typed.mapNotNull { part ->
+            part.source?.let { AlignedPart(source = it, covered = part.covered, aligners = Aligners()) }
         }
-        return mergeConjuncts(views, aligned)
+        return CoveredPositions.merge(listOf(raw, JointAligner().align(sources, target)))
+    }
+
+    // True when an intersection or a star with several bounds is at `type` or anywhere below it.
+    fun hasConjuncts(type: KaType): Boolean = alignedContainers(type).size > 1 || hasNestedConjuncts(type)
+
+    private fun hasNestedConjuncts(type: KaType): Boolean = nestedConjuncts[type] ?: NestedConjuncts().find(type)
+
+    // Bounded, since star bounds can keep growing. A missed conjunct only aligns its parts separately, which can
+    // repeat a finding but never hides one.
+    @Suppress("AvoidMutableCollections", "AvoidVarsExceptWithDelegate")
+    private inner class NestedConjuncts {
+        private val visited = mutableSetOf<KaType>()
+        private var isExhausted = false
+
+        // A complete search that finds nothing has cleared every type it visited.
+        fun find(root: KaType): Boolean {
+            val isFound = search(root)
+            if (isFound) {
+                nestedConjuncts[root] = true
+            } else if (!isExhausted) {
+                visited.associateWithTo(nestedConjuncts) { false }
+            }
+            return isFound
+        }
+
+        private fun search(type: KaType): Boolean {
+            val isKnown = type in nestedConjuncts
+            if (visited.size >= MAX_COVERAGE_PATHS) isExhausted = true
+            return if (isKnown || isExhausted || !visited.add(type)) {
+                nestedConjuncts[type] == true
+            } else {
+                alignedContainers(type).any(::hasConjunctArgument)
+            }
+        }
+
+        private fun hasConjunctArgument(container: KaClassType): Boolean =
+            container.allTypeArguments.indices.any { index ->
+                val bounds = types.projectionBounds(container, index)
+                bounds.size > 1 || bounds.any { alignedContainers(it).size > 1 || search(it) }
+            }
     }
 
     // The conjuncts of an intersection share coordinates, so coverage aligned to one of them would also cover the
@@ -273,6 +321,159 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
             }
         }
     }
+
+    // Each part keeps its own budgets, so many branches cannot use up each other's.
+    private inner class Aligners {
+        private val exact = ExactAligner()
+        private val subtree = SubtreeAligner(exact)
+
+        fun align(source: KaType, target: KaType, covered: CoveredPositions): CoveredPositions {
+            val exactPaths = exact.align(source = source, target = target, paths = covered.exact.toList()).toSet()
+            val prefixes = covered.prefixes.map { subtree.alignPrefix(source = source, target = target, prefix = it) }
+            return CoveredPositions.merge(listOf(CoveredPositions(exact = exactPaths)) + prefixes)
+        }
+    }
+
+    private inner class AlignedPart(
+        val source: KaType,
+        val covered: CoveredPositions,
+        private val aligners: Aligners,
+    ) {
+        fun alignTo(target: KaType): CoveredPositions = aligners.align(source, target, covered)
+
+        fun with(source: KaType, covered: CoveredPositions): AlignedPart =
+            AlignedPart(source = source, covered = covered, aligners = aligners)
+    }
+
+    // Walks the target down to its conjuncts with all parts, and all their exact and capped coverage, in step. That way
+    // no part is filtered against a conjunct that another one covers. Types without conjuncts align part by part.
+    @Suppress("AvoidVarsExceptWithDelegate")
+    private inner class JointAligner {
+        private var budget = MAX_COVERAGE_PATHS
+
+        fun align(
+            parts: List<AlignedPart>,
+            target: KaType,
+            expandedStars: Set<KaTypeParameterSymbol> = emptySet(),
+        ): CoveredPositions {
+            val (same, others) = parts.partition { it.source == target }
+            val shared = CoveredPositions.merge(same.map { it.alignTo(target) })
+            val views = alignedContainers(target)
+            val view = views.singleOrNull()
+            return when {
+                others.isEmpty() -> {
+                    shared
+                }
+
+                views.size > 1 -> {
+                    alignConjuncts(parts = others, conjuncts = views, shared = shared, expandedStars = expandedStars)
+                }
+
+                view != null && budget > 0 && hasNestedConjuncts(target) -> {
+                    budget--
+                    CoveredPositions.merge(listOf(shared, alignArguments(others, view, expandedStars)))
+                }
+
+                else -> {
+                    CoveredPositions.merge(listOf(shared) + others.map { it.alignTo(target) })
+                }
+            }
+        }
+
+        // `shared` already holds for every conjunct.
+        private fun alignConjuncts(
+            parts: List<AlignedPart>,
+            conjuncts: List<KaType>,
+            shared: CoveredPositions,
+            expandedStars: Set<KaTypeParameterSymbol>,
+        ): CoveredPositions {
+            val aligned = conjuncts.map { conjunct ->
+                CoveredPositions.merge(listOf(shared, align(parts, conjunct, expandedStars)))
+            }
+            return mergeConjuncts(conjuncts, aligned)
+        }
+
+        private fun alignArguments(
+            parts: List<AlignedPart>,
+            target: KaClassType,
+            expandedStars: Set<KaTypeParameterSymbol>,
+        ): CoveredPositions {
+            val views = parts.associateWith { viewAs(it, target) }
+            val separate = views.filterValues { it == null }.keys.map { it.alignTo(target) }
+            val viewed = views.values.filterNotNull()
+            val isRootCovered = types.isMutableCollection(target) &&
+                viewed.any { it.covered.contains(emptyList()) && types.isMutableCollection(it.source) }
+            val root = if (isRootCovered) CoveredPositions.ROOT else CoveredPositions.EMPTY
+            val nested = target.allTypeArguments.indices.map { index ->
+                alignArgument(parts = viewed, target = target, index = index, expandedStars = expandedStars)
+                    .prepend(listOf(index))
+            }
+            return CoveredPositions.merge(separate + root + nested)
+        }
+
+        // The part in the coordinates of the target's class, or null when its source only narrows to that class.
+        private fun viewAs(part: AlignedPart, target: KaClassType): AlignedPart? {
+            val container = alignedContainers(part.source).singleOrNull()
+            val wider = container?.let { types.supertypeWithClassifier(it, target.classId) }
+            return when {
+                container == null -> null
+                container.classId == target.classId -> part.with(source = container, covered = part.covered)
+                wider != null -> part.with(source = wider, covered = part.alignTo(wider))
+                else -> null
+            }
+        }
+
+        private fun alignArgument(
+            parts: List<AlignedPart>,
+            target: KaClassType,
+            index: Int,
+            expandedStars: Set<KaTypeParameterSymbol>,
+        ): CoveredPositions {
+            val isStar = target.allTypeArguments.getOrNull(index) is KaStarTypeProjection
+            val star = if (isStar) types.templateParameter(target, index) else null
+            val targetBounds = types.projectionBounds(target, index)
+            val children = parts.mapNotNull { part ->
+                val covered = part.covered.forChild(index)
+                val source = part.source as? KaClassType
+                val bounds = source?.let { types.projectionBounds(it, index) }
+                if (covered.isEmpty || bounds == null) null else ArgumentPart(part, bounds, covered)
+            }
+            val (same, others) = children.partition { it.bounds == targetBounds }
+            val shared = CoveredPositions.merge(same.map(::sameBounds))
+            val sources = others.flatMap { child ->
+                child.bounds.map { child.owner.with(source = it, covered = child.covered) }
+            }
+            // A star expands once per route. Below a repeated one, the parts align separately.
+            val stars = if (star == null) expandedStars else expandedStars + star
+            val isRepeated = star != null && star in expandedStars
+            return when {
+                sources.isEmpty() -> {
+                    shared
+                }
+
+                isRepeated -> {
+                    val aligned = targetBounds.map { bound ->
+                        CoveredPositions.merge(listOf(shared) + sources.map { it.alignTo(bound) })
+                    }
+                    mergeConjuncts(targetBounds, aligned)
+                }
+
+                else -> {
+                    alignConjuncts(parts = sources, conjuncts = targetBounds, shared = shared, expandedStars = stars)
+                }
+            }
+        }
+
+        private fun sameBounds(child: ArgumentPart): CoveredPositions =
+            if (child.bounds.any(types::isMutableCollection)) {
+                child.covered
+            } else {
+                child.covered.without(setOf(emptyList()))
+            }
+    }
+
+    // One type argument of a part, with every bound it can have.
+    private data class ArgumentPart(val owner: AlignedPart, val bounds: List<KaType>, val covered: CoveredPositions)
 
     // Callback inputs can narrow and outputs can widen. Match through the declared supertype in the appropriate
     // direction before comparing nested positions, with cycle detection, budget, and conjunct filtering.
