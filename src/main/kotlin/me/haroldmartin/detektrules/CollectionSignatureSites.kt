@@ -66,12 +66,18 @@ internal class CollectionSignatureSites(
     private val sites = mutableSetOf<KtElement>()
     private val offsets = TreeSet<Int>()
     private val paths = IdentityHashMap<KtExpression, CoveredPositions>()
+
+    // Coverage an expression adds to what flows into it. `branchParts` splits a callback result without going
+    // through `paths`, so without this each link of a callback chain would compute the links below it again.
+    private val extras = IdentityHashMap<KtExpression, CoveredPositions>()
+
     private val effectiveTypes = IdentityHashMap<KtExpression, KaType?>()
 
     fun record(element: KtElement) {
         sites.add(element)
         offsets.add(element.textRange.startOffset)
         paths.clear()
+        extras.clear()
     }
 
     fun remaining(value: KtExpression?, result: KaType): List<CollectionTypes.TypePosition> {
@@ -172,7 +178,7 @@ internal class CollectionSignatureSites(
             val (aligned, raw) = result.signatureSources().partition { isAligning || it == receiver }
             add(types.alignParts(aligned.flatMap(::branchParts), target))
             addAll(raw.map(::coveredPaths))
-            val extra = extraPaths(value, valueType)
+            val extra = extraPaths(value)
             add(if (isLazyDelegate && value is KtCallExpression) extra.forChild(0) else extra)
         }
         return CoveredPositions.merge(parts)
@@ -180,7 +186,7 @@ internal class CollectionSignatureSites(
 
     // The coverage of a value, split into its branches and identity wrappers when their common type has several
     // conjuncts. Conjuncts share coordinates, so aligning each branch straight to where the value goes keeps what the
-    // common type would mix up.
+    // common type would mix up. Links of a callback chain often repeat the same part, and aligning it once is enough.
     @Suppress("AvoidMutableCollections")
     private fun branchParts(value: KtExpression): List<CollectionTypeAlignment.Part> = buildList {
         val pending = ArrayDeque(listOf(value))
@@ -195,7 +201,7 @@ internal class CollectionSignatureSites(
                 splitBranchPart(current = current, type = type, pending = pending, parts = this)
             }
         }
-    }
+    }.distinctBy { part -> Triple(part.source, part.covered.exact, part.covered.prefixes) }
 
     private fun splitBranchPart(
         current: KtExpression,
@@ -212,7 +218,7 @@ internal class CollectionSignatureSites(
 
             result.kind == CollectionValueFlow.Kind.CALLBACK && !current.isStandardLazyDelegate() -> {
                 if (current in sites) parts.add(CollectionTypeAlignment.Part(type, CoveredPositions.ROOT))
-                val extra = extraPaths(current, type)
+                val extra = extraPaths(current)
                 if (!extra.isEmpty) parts.add(CollectionTypeAlignment.Part(type, extra))
                 pending.addAll(result.signatureSources())
             }
@@ -281,7 +287,9 @@ internal class CollectionSignatureSites(
         }
     }
 
-    private fun extraPaths(value: KtExpression, valueType: KaType?): CoveredPositions = when (value) {
+    private fun extraPaths(value: KtExpression): CoveredPositions = extras.getOrPut(value) { computeExtraPaths(value) }
+
+    private fun computeExtraPaths(value: KtExpression): CoveredPositions = when (value) {
         is KtCallExpression -> {
             callPaths(value)
         }
@@ -293,7 +301,7 @@ internal class CollectionSignatureSites(
         is KtBinaryExpressionWithTypeRHS -> {
             val castPaths = writtenPaths(value.right)
             val castType = value.right?.let(writtenType)
-            types.alignCovered(source = castType, target = valueType, covered = castPaths)
+            types.alignCovered(source = castType, target = effectiveType(value), covered = castPaths)
         }
 
         is KtArrayAccessExpression -> {
