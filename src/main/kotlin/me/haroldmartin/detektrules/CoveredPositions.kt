@@ -35,6 +35,8 @@ internal class CoveredPositions(val exact: Set<List<Int>> = emptySet(), val pref
     companion object {
         val EMPTY = CoveredPositions()
 
+        val ROOT = CoveredPositions(exact = setOf(emptyList()))
+
         fun merge(parts: Iterable<CoveredPositions>): CoveredPositions {
             val nonEmpty = parts.filterNot { it.isEmpty }
             return if (nonEmpty.isEmpty()) {

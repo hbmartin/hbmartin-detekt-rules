@@ -5,6 +5,9 @@ import dev.detekt.test.junit.KotlinCoreEnvironmentTest
 import dev.detekt.test.lintWithContext
 import dev.detekt.test.utils.KotlinEnvironmentContainer
 import io.kotest.matchers.shouldBe
+import org.jetbrains.kotlin.psi.KtLambdaExpression
+import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 import org.junit.jupiter.api.Test
 
 @KotlinCoreEnvironmentTest
@@ -686,7 +689,89 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         reported(secondThenFirst, true) shouldBe listOf("Hidden?", "K<Int, *>?")
     }
 
+    // Exposure findings without their rendered types, which differ between a type below the cap and one past it,
+    // and the properties whose function value reports its result as exposed.
+    private fun exposedSummary(code: String): List<String> =
+        AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to false))
+            .lintWithContext(env, code.trimIndent())
+            .mapNotNull { finding ->
+                val element = finding.entity.ktElement
+                when {
+                    " exposes " in finding.message -> finding.message.withoutRenderedTypes()
+                    element is KtLambdaExpression -> "${element.getStrictParentOfType<KtProperty>()?.name} returns mutable"
+                    else -> null
+                }
+            }
+
+    private fun String.withoutRenderedTypes(): String {
+        val rendered = Regex("""\s?\([^()]*\)""")
+        return generateSequence(this) { text -> text.replace(rendered, "").takeIf { it != text } }.last()
+    }
+
+    @Test
+    fun `capped implicit prefixes align across classes like enumerated paths`() {
+        fun code(big: String) = """
+            open class Super<out T>(val t: T)
+            class Sub<out A, out B>(val a: A, b: B) : Super<B>(b)
+            open class Wrap<A>(val inner: A) : Super<$SUPPRESS MutableList<A>>(error("unused"))
+            $SUPPRESS typealias Big = $big
+            $SUPPRESS typealias BigSuper = Super<$big>
+            $SUPPRESS typealias BigList = List<$big>
+            $SUPPRESS typealias BigWrap = Wrap<$big>
+            $SUPPRESS interface M0<X : MutableList<Int>, Y : MutableList<Int>>
+            interface M1<X : M0<*, *>, Y : M0<*, *>>
+            interface M2<X : M1<*, *>, Y : M1<*, *>>
+            interface M3<X : M2<*, *>, Y : M2<*, *>>
+            interface M4<X : M3<*, *>, Y : M3<*, *>>
+            interface M5<X : M4<*, *>, Y : M4<*, *>>
+            interface M6<X : M5<*, *>, Y : M5<*, *>>
+            interface Narrow<X : M5<*, *>, Y : M5<*, *>> : M6<X, Y>
+            fun <T> make(): T = error("unused")
+            fun <T> id(x: T): T = x
+            fun <T> Super<T>.get(): T = t
+            val leak = make<BigSuper>() as Sub<$SUPPRESS MutableList<Int>, Big>
+            val castControl = make<BigSuper>() as Sub<List<Int>, Big>
+            val returned = { make<BigList>() as $SUPPRESS MutableList<Big> }
+            val widened = make<BigWrap>().get()
+            val widenedRef = make<BigWrap>()::get
+            val callback = id<(Sub<$SUPPRESS MutableList<Int>, Big>) -> Int> { x: BigSuper -> x.hashCode() }
+            val narrowedStar = make<M6<*, *>>() as $SUPPRESS Narrow<*, *>
+        """
+        val expected = listOf(
+            "leak exposes mutable collections at argument 1",
+            "returned returns mutable",
+            "widenedRef exposes mutable collections at return",
+            "callback exposes mutable collections at parameter 1 → argument 1",
+        )
+        exposedSummary(code(BELOW_CAP)) shouldBe expected
+        exposedSummary(code(PAST_CAP)) shouldBe expected
+    }
+
+    @Test
+    fun `capped star exclusions keep the other bounds of that star covered`() {
+        fun code(big: String) = """
+            interface Box<T>
+            interface Box2<T>
+            $SUPPRESS typealias Big = $big
+            $SUPPRESS interface K<A, B> where B : Box<A>, B : Box2<Big>
+            val star = listOf<K<String, *>>()
+            val explicit = listOf<K<$SUPPRESS MutableList<Int>, *>>()
+        """
+        val expected = listOf(
+            "explicit exposes mutable collections at argument 1 → argument 1, argument 1 → argument 2 → argument 1",
+        )
+        exposedSummary(code(BELOW_CAP)) shouldBe expected
+        exposedSummary(code(PAST_CAP)) shouldBe expected
+    }
+
     private companion object {
         const val SUPPRESS = "@Suppress(\"AvoidMutableCollections\")"
+
+        fun pairs(depth: Int): String =
+            if (depth == 0) "MutableList<Int>" else "Pair<${pairs(depth - 1)}, ${pairs(depth - 1)}>"
+
+        // 3 and 65 mutable positions, below and past MAX_MUTABLE_POSITIONS.
+        val BELOW_CAP = "Pair<${pairs(1)}, MutableList<Int>>"
+        val PAST_CAP = "Pair<${pairs(6)}, MutableList<Int>>"
     }
 }

@@ -324,6 +324,30 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
     }
 
     @Test
+    fun `capped prefixes align through a narrowing cast of a star projection DAG in bounded work`() {
+        val levels = (1..20).joinToString("\n") { i ->
+            "interface M$i<X : M${i - 1}<*, *>, Y : M${i - 1}<*, *>>"
+        }
+        val code = """
+            @Suppress("AvoidMutableCollections")
+            interface M0<X : MutableList<Int>, Y : MutableList<Int>>
+            $levels
+            interface Narrow<X : M19<*, *>, Y : M19<*, *>> : M20<X, Y>
+            fun <T> make(): T = error("unused")
+            val narrowed = make<M20<*, *>>() as @Suppress("AvoidMutableCollections") Narrow<*, *>
+        """.trimIndent()
+        val rule = AvoidMutableCollections(Config.empty)
+        val findings = KotlinAnalysisApiEngine().use { engine ->
+            val settings = LanguageVersionSettingsImpl.DEFAULT
+            val file = engine.compile(code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, false, settings)
+            assertTimeout(Duration.ofSeconds(5)) { rule.visitFile(file, settings) }
+        }
+        findings.map { it.entity.ktElement.text }.count { it == "M20<*, *>" } shouldBe 1
+        findings.none { " exposes " in it.message } shouldBe true
+        checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 1_000
+    }
+
+    @Test
     fun `default mode chains, wide branches, nested lets, and alias graphs stay bounded`() {
         val alsoChain = "val chained = mutableListOf(1)" + ".also {}".repeat(250)
         val whenBranches = (1..300).joinToString("\n") { "$it -> mutableListOf($it)" }
