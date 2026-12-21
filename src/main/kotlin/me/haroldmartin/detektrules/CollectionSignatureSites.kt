@@ -468,7 +468,7 @@ internal class CollectionSignatureSites(
         }
         // A dispatch receiver can be a subtype of the declared receiver. View it as the declared classifier, as
         // a substituted parameter type already is, so its paths reach the coordinates `input` projects from.
-        val inputClass = input.unwrap() as? KaClassType
+        val inputClass = types.expand(input.unwrap()) as? KaClassType
         val expected = if (inputClass != null) {
             types.supertypeView(expectedInput, inputClass.classId)
                 ?: expectedInput.takeIf { it is KaFlexibleType }
@@ -672,7 +672,7 @@ internal class CollectionSignatureSites(
         receiverCovered: CoveredPositions,
     ): CoveredPositions {
         val targetReceiver = call.signature.receiverType
-        val inputClass = input.unwrap() as? KaClassType
+        val inputClass = types.expand(input.unwrap()) as? KaClassType
         return when {
             targetReceiver != null -> {
                 types.alignCovered(source = actualReceiverType, target = targetReceiver, covered = receiverCovered)

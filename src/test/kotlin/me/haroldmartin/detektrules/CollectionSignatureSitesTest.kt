@@ -691,17 +691,20 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
 
     // Exposure findings without their rendered types, which differ between a type below the cap and one past it,
     // and the properties whose function value reports its result as exposed.
-    private fun exposedSummary(code: String, allowLocal: Boolean = false): List<String> =
-        AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
-            .lintWithContext(env, code.trimIndent())
-            .mapNotNull { finding ->
-                val element = finding.entity.ktElement
-                when {
-                    EXPOSES in finding.message -> finding.message.withoutRenderedTypes()
-                    element is KtLambdaExpression -> "${element.getStrictParentOfType<KtProperty>()?.name} returns mutable"
-                    else -> null
-                }
+    private fun exposedSummary(
+        code: String,
+        allowLocal: Boolean = false,
+        allowCompilationErrors: Boolean = false,
+    ): List<String> = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+        .lintWithContext(env, code.trimIndent(), allowCompilationErrors = allowCompilationErrors)
+        .mapNotNull { finding ->
+            val element = finding.entity.ktElement
+            when {
+                EXPOSES in finding.message -> finding.message.withoutRenderedTypes()
+                element is KtLambdaExpression -> "${element.getStrictParentOfType<KtProperty>()?.name} returns mutable"
+                else -> null
             }
+        }
 
     private fun String.withoutRenderedTypes(): String {
         val rendered = Regex("""\s?\([^()]*\)""")
@@ -1158,10 +1161,333 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
             fun large(flag: Boolean) = first(if (flag) make<X<$SUPPRESS Big, Big>>() else make<Y<$SUPPRESS Big, Big>>())
             fun visible(flag: Boolean) = first(if (flag) make<X<Big, Big2>>() else make<Y<Big, Big2>>())
         """
-        exposedSummary(code, allowLocal = false).map { it.substringBefore(EXPOSES) } shouldBe listOf("small", "large")
+        val smallSummary = exposedSummary(code, allowLocal = false)
+        smallSummary.firstOrNull() shouldBe "small exposes mutable collections at argument 1 → argument 2"
+        smallSummary.map { it.substringBefore(EXPOSES) } shouldBe listOf("small", "large")
         // The type arguments are local uses here, so only the declarations report them.
         exposedSummary(code, allowLocal = true).map { it.substringBefore(EXPOSES) } shouldBe
             listOf("small", "large", "visible")
+    }
+
+    @Test
+    fun `exact paths, mutable roots, and clean conjuncts do not hide uncovered intersection or multi-bound star positions`() {
+        val code = """
+            interface A<out T>
+            interface B<out T>
+            interface C<in T>
+            interface I<out T>
+            class X<out T, out U> : A<T>, B<U>
+            class Y<out T, out U> : A<T>, B<U>
+            class CX<in T, out U> : C<T>, B<U>
+            class CY<in T, out U> : C<T>, B<U>
+            interface StarBox<out T> where T : A<MutableList<Int>>, T : B<MutableSet<Int>>
+            $SUPPRESS typealias Big = $PAST_CAP
+            $SUPPRESS typealias IBig = I<$PAST_CAP>
+            $SUPPRESS typealias WrapIBig = Pair<IBig, IBig>
+            interface MutX : MutableList<Int>, IBig
+            interface MutY : MutableList<Int>, IBig
+            class Holder<T>(val value: T) { fun consume(x: T) {} }
+            fun interface Consumer<in T> { fun accept(x: T) }
+            fun <T> make(): T = error("unused")
+            fun <T> first(x: A<T>): List<T> = error("unused")
+            fun <T> firstList(xs: List<A<T>>): List<T> = error("unused")
+            fun widenBox(b: StarBox<*>): StarBox<*> = b
+            fun <T> takeBoth(witness: List<T>, consumer: C<T>): C<T> = consumer
+            fun <T> acceptSam(witness: T, c: Consumer<T>): Consumer<T> = c
+            fun asMutX(c: Consumer<MutX>): Consumer<MutX> = c
+            fun exactIntersectionLeak(flag: Boolean) = first(
+                if (flag) {
+                    make<X<$SUPPRESS MutableList<Int>, MutableSet<Int>>>()
+                } else {
+                    make<Y<$SUPPRESS MutableList<Int>, MutableSet<Int>>>()
+                },
+            )
+            fun exactIntersectionCovered(flag: Boolean) = first(
+                if (flag) {
+                    make<X<MutableList<Int>, MutableSet<Int>>>()
+                } else {
+                    make<Y<MutableList<Int>, MutableSet<Int>>>()
+                },
+            )
+            fun nestedIntersectionLeak(flag: Boolean) = firstList(
+                if (flag) {
+                    make<List<X<$SUPPRESS MutableList<Int>, MutableSet<Int>>>>()
+                } else {
+                    make<List<Y<$SUPPRESS MutableList<Int>, MutableSet<Int>>>>()
+                },
+            )
+            fun nestedIntersectionCovered(flag: Boolean) = firstList(
+                if (flag) {
+                    make<List<X<MutableList<Int>, MutableSet<Int>>>>()
+                } else {
+                    make<List<Y<MutableList<Int>, MutableSet<Int>>>>()
+                },
+            )
+            fun starMultiBoundExactLeak() =
+                make<StarBox<X<$SUPPRESS MutableList<Int>, MutableSet<Int>>>>() as $SUPPRESS StarBox<*>
+            fun starMultiBoundExactCovered() =
+                make<StarBox<X<MutableList<Int>, MutableSet<Int>>>>() as $SUPPRESS StarBox<*>
+            fun contravariantExactLeak(flag: Boolean) = takeBoth(
+                listOf<$SUPPRESS MutableList<Int>>(),
+                if (flag) make<CX<Any, MutableSet<Int>>>() else make<CY<Any, MutableSet<Int>>>(),
+            )
+            fun rootIntersectionLeak(flag: Boolean) = asMutX(
+                acceptSam(
+                    $SUPPRESS (if (flag) make<MutX>() else make<MutY>()),
+                    Holder(make<WrapIBig>().first)::consume,
+                ),
+            )
+        """
+        val expected = listOf(
+            "exactIntersectionLeak exposes mutable collections at argument 1",
+            "nestedIntersectionLeak exposes mutable collections at argument 1",
+            "starMultiBoundExactLeak exposes mutable collections at argument 1 → argument 1, " +
+                "argument 1 → argument 1",
+            "contravariantExactLeak exposes mutable collections at argument 1",
+            "rootIntersectionLeak exposes mutable collections at argument 1",
+        )
+        exposedSummary(code, allowLocal = false) shouldBe expected
+    }
+
+    @Test
+    fun `intersection merge detects overflow before deduplicating duplicate star-bound indices`() {
+        val dupLeaf = "interface DupLeaf<T> where T : Box1<MutableList<Int>>, T : Box2<MutableSet<Int>>"
+        val doubled = (2..10).joinToString("\n") { "typealias D$it<T> = Pair<D${it - 1}<T>, D${it - 1}<T>>" }
+        val code = """
+            interface Box1<out T>
+            interface Box2<out T>
+            $dupLeaf
+            typealias D1<T> = Pair<T, T>
+            $doubled
+            interface A<out T>
+            interface B<out T>
+            class X<out T, out U> : A<T>, B<U>
+            class Y<out T, out U> : A<T>, B<U>
+            $SUPPRESS typealias Huge = Pair<Pair<DupLeaf<*>, D10<MutableList<Int>>>, MutableSet<Int>>
+            $SUPPRESS typealias Big = $PAST_CAP
+            fun <T> make(): T = error("unused")
+            fun <T> second(x: B<T>): List<T> = error("unused")
+            // Huge has 1024+ duplicate-index TypePositions before its trailing MutableSet<Int> at [1];
+            // A's capped prefix must be discarded on overflow rather than hiding B's [1].
+            fun overflowDupIndices(flag: Boolean) = second(
+                if (flag) make<X<Big, $SUPPRESS Huge>>() else make<Y<Big, $SUPPRESS Huge>>(),
+            )
+        """
+        val summary = exposedSummary(code, allowLocal = false)
+        summary.size shouldBe 1
+        summary.firstOrNull().orEmpty().startsWith("overflowDupIndices exposes ") shouldBe true
+    }
+
+    @Test
+    fun `widening prefixes and narrowing positions align through intermediate classifiers`() {
+        fun code(big: String) = """
+            interface Swap<out A, out B>
+            interface Flip<out A, out B> : Swap<B, A>
+            interface Super<out P>
+            class SubWiden<out T, out U> : Super<Flip<T, U>>
+            class OtherWiden<out A, out B> : Super<Swap<A, B>>
+            interface Base<out T>
+            interface Reorder<out T, out U> : Base<U>
+            class SubNarrow<out T, out U> : Super<Reorder<T, U>>
+            $SUPPRESS typealias Big = $big
+            fun <T> make(): T = error("unused")
+            fun <A, B> firstSwap(s: Super<Swap<A, B>>): List<A> = error("unused")
+            fun <A, B> secondSwap(s: Super<Swap<A, B>>): List<B> = error("unused")
+            fun widenLeak(flag: Boolean) = firstSwap(
+                if (flag) {
+                    make<SubWiden<Big, $SUPPRESS Big>>()
+                } else {
+                    make<OtherWiden<$SUPPRESS Big, $SUPPRESS Big>>()
+                },
+            )
+            fun widenCovered(flag: Boolean) = secondSwap(
+                if (flag) {
+                    make<SubWiden<Big, $SUPPRESS Big>>()
+                } else {
+                    make<OtherWiden<$SUPPRESS Big, Big>>()
+                },
+            )
+            fun narrowExactLeak(flag: Boolean) = if (flag) {
+                { _: Super<Base<MutableSet<Int>>> -> }
+            } else {
+                { _: SubNarrow<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>> -> }
+            }
+            fun narrowPrefixLeak(flag: Boolean) = if (flag) {
+                { _: Super<Base<Big>> -> }
+            } else {
+                { _: SubNarrow<$SUPPRESS Big, $SUPPRESS Big> -> }
+            }
+        """
+        fun names(big: String): List<String> =
+            exposedSummary(code(big), allowLocal = false).map { it.substringBefore(EXPOSES) }
+        names(BELOW_CAP) shouldBe listOf("widenLeak", "narrowExactLeak", "narrowPrefixLeak")
+        names(PAST_CAP) shouldBe listOf("widenLeak", "narrowExactLeak", "narrowPrefixLeak")
+        exposedSummary(code(PAST_CAP), allowLocal = false)
+            .firstOrNull { it.startsWith("narrowExactLeak ") } shouldBe
+            "narrowExactLeak exposes mutable collections at parameter 1 → argument 1"
+    }
+
+    @Test
+    fun `star recovery preserves cross-bound exclusions, recursive routes, cutoffs, and sibling star bounds`() {
+        fun validCode(big: String) = """
+            interface Box<T>
+            interface Box2<T>
+            interface Box3<T>
+            $SUPPRESS typealias Big = $big
+            $SUPPRESS class KDeep<A, B>(val b: B) where B : Box<A>, B : Box2<Big>
+            $SUPPRESS class KRootMut<A, B>(val b: B) where B : Box<A>, B : Box2<MutableList<Big>>
+            $SUPPRESS class K3Cap<A1, A2, B>(val b: B) where
+                B : Box<A1>,
+                B : Box2<Pair<Big, Int>>,
+                B : Box3<Pair<A2, Int>>
+            $SUPPRESS class K3Exact<A1, A2, B>(val b: B) where
+                B : Box<A1>,
+                B : Box2<Pair<List<MutableSet<Int>>, Big>>,
+                B : Box3<Pair<List<A2>, Int>>
+            $SUPPRESS class K3Ancestor<A1, A2, B>(val b: B) where
+                B : Box<A1>,
+                B : Box2<Pair<A2, Int>>,
+                B : Box3<Pair<MutableList<Big>, Int>>
+            $SUPPRESS typealias WrapMutList = Pair<MutableList<Big>, Int>
+            fun <T> make(): T = error("unused")
+            fun <T> useBox(b: Box<T>): Box<T> = b
+            fun <T> useBox3(b: Box3<T>): Box3<T> = b
+            val deepDescendantLeak = useBox(
+                make<KDeep<List<List<List<$SUPPRESS MutableList<Int>>>>, *>>().b,
+            )
+            val rootCollisionLeak = useBox(make<KRootMut<$SUPPRESS MutableList<Int>, *>>().b)
+            val k3CapLeak = useBox3(make<K3Cap<String, List<$SUPPRESS MutableList<Int>>, *>>().b)
+            val k3ExactLeak = useBox3(make<K3Exact<String, $SUPPRESS MutableList<Int>, *>>().b)
+            val k3AncestorLeak = useBox(
+                make<K3Ancestor<Pair<$SUPPRESS MutableList<Int>, Int>, String, *>>().b,
+            )
+            val unrelatedCastRootLeak = listOf(make<WrapMutList>().first as $SUPPRESS MutableSet<Int>)
+        """
+        fun cyclicCode(big: String) = """
+            interface Box<T>
+            interface Box2<T>
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S>
+            $SUPPRESS typealias Big = $big
+            $SUPPRESS class KRec<A, B> where B : Pair2<String, Box<A>>, B : KRec<MutableSet<Int>, *>, B : Box2<Big>
+            $SUPPRESS class KCut<A, B : Pair2<KCut<A, *, *>, Box<A>>, C : Big>(val b: B)
+            $SUPPRESS class KCutOther<A, B>(val b: B) where
+                B : Pair2<KCutOther<A, *>, Box<A>>,
+                B : OtherPair<OtherPair<Int, Big>, Big>
+            class LoopCycle<A, X : Pair2<LoopCycle<A, *>, Box<A>>>(val x: X)
+            $SUPPRESS class OuterCycle<A, B : LoopCycle<A, *>, C : Big>(val b: B)
+            interface KRef<A, B> where B : Pair2<String, Box<MutableSet<Int>>>, B : KRef<A, *> { val b: B }
+            fun <T> make(): T = error("unused")
+            fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
+            fun <F, S> secondOf(p: Pair2<F, S>): S = p.second
+            val recursiveOtherBoundLeak = listOf<KRec<$SUPPRESS MutableList<Int>, *>>()
+            val cutoffLeak = secondOf(firstOf(make<KCut<$SUPPRESS MutableList<Int>, *, *>>().b).b)
+            val cutoffOtherBoundLeak = secondOf(firstOf(make<KCutOther<$SUPPRESS MutableList<Int>, *>>().b).b)
+            val cycleInProgressLeak = secondOf(firstOf(make<OuterCycle<$SUPPRESS MutableList<Int>, *, *>>().b.x).x)
+            val refLeak = KRef<MutableList<Int>, *>::b
+        """
+        exposedSummary(validCode(PAST_CAP), allowLocal = false) shouldBe listOf(
+            "deepDescendantLeak exposes mutable collections at argument 1 → argument 1 → argument 1 → argument 1",
+            "rootCollisionLeak exposes mutable collections at argument 1",
+            "k3CapLeak exposes mutable collections at argument 1 → argument 1 → argument 1",
+            "k3ExactLeak exposes mutable collections at argument 1 → argument 1 → argument 1",
+            "k3AncestorLeak exposes mutable collections at argument 1 → argument 1",
+            "unrelatedCastRootLeak exposes mutable collections at argument 1",
+        )
+        exposedSummary(validCode(BELOW_CAP), allowLocal = false)
+            .map { it.substringBefore(EXPOSES) }
+            .containsAll(listOf("deepDescendantLeak", "k3CapLeak", "unrelatedCastRootLeak")) shouldBe true
+        exposedSummary(cyclicCode(PAST_CAP), allowLocal = false, allowCompilationErrors = true) shouldBe listOf(
+            "recursiveOtherBoundLeak exposes mutable collections at argument 1 → argument 1, " +
+                "argument 1 → argument 2 → argument 2 → argument 1",
+            "cutoffLeak exposes mutable collections at argument 1",
+            "cutoffOtherBoundLeak exposes mutable collections at argument 1",
+            "cycleInProgressLeak exposes mutable collections at argument 1",
+            "refLeak exposes mutable collections at argument 1 → argument 2 → argument 2 → argument 1",
+        )
+        exposedSummary(cyclicCode(BELOW_CAP), allowLocal = false, allowCompilationErrors = true)
+            .map { it.substringBefore(EXPOSES) }
+            .containsAll(listOf("cutoffLeak", "cutoffOtherBoundLeak", "cycleInProgressLeak", "refLeak")) shouldBe true
+    }
+
+    @Test
+    fun `star-projected generic aliases past 1024 occurrences and with nested stars keep explicit exclusions sound`() {
+        val doubled = (2..11).joinToString("\n") { "typealias D$it<T> = P<D${it - 1}<T>, D${it - 1}<T>>" }
+        val code = """
+            |interface P<out F, out S> { val first: F; val second: S }
+            |$SUPPRESS class M(private val xs: MutableList<Int>) : MutableList<Int> by xs
+            |$SUPPRESS typealias Big = $PAST_CAP
+            |interface Box<T>
+            |interface Box2<T>
+            |$SUPPRESS class KRoot<A, B>(val b: B) where B : Box<A>, B : Box2<Big>
+            |class KPlain<A, B : Box<A>>(val b: B)
+            |typealias D1<T> = P<T, T>
+            |${doubled.replace("\n", "\n|")}
+            |typealias WithStar<T, U> = P<D11<T>, List<U>>
+            |typealias WithStarAndBig<T, U> = P<P<D11<T>, Big>, List<U>>
+            |$SUPPRESS typealias AliasNestedStar<T, U> = Pair<KRoot<T, *>, List<U>>
+            |typealias WrapPlainStar<T, U> = Pair<KPlain<T, U>, Int>
+            |fun <T> make(): T = error("unused")
+            |fun <T> useBox(b: Box<T>): Box<T> = b
+            |val starredClean: WithStar<$SUPPRESS M, *>? = null
+            |val overflowLeak = make<WithStarAndBig<$SUPPRESS M, *>>().first.first.second
+            |val nestedStarAliasLeak = useBox(make<AliasNestedStar<$SUPPRESS M, *>>().first.b)
+            |val wrapPlainVisible = listOf<WrapPlainStar<M, *>>()
+            |val wrapPlainLeak = listOf<WrapPlainStar<$SUPPRESS M, *>>()
+        """.trimMargin()
+        fun reported(allowLocal: Boolean): List<String> =
+            AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+                .lintWithContext(env, code)
+                .map { if (EXPOSES in it.message) it.message.substringBefore(EXPOSES) else it.entity.ktElement.text }
+        val expected = listOf(
+            "overflowLeak",
+            "WithStarAndBig<@Suppress(\"AvoidMutableCollections\") M, *>",
+            "nestedStarAliasLeak",
+            "AliasNestedStar<@Suppress(\"AvoidMutableCollections\") M, *>",
+            "M",
+            "wrapPlainLeak",
+        )
+        reported(false) shouldBe expected
+        reported(true) shouldBe expected
+    }
+
+    @Test
+    fun `star-free arguments past 1024 nodes, function-value references past 64, and delegated property cap stay consistent`() {
+        val cleanDoubled = (2..10).joinToString("\n") { "typealias C$it = P<C${it - 1}, C${it - 1}>" }
+        val code = """
+            |interface P<out F, out S> { val first: F; val second: S }
+            |interface Box<T>
+            |interface Box2<T>
+            |interface Super<out T>
+            |class Sub<out A, out B> : Super<B>
+            |typealias C1 = P<Int, Int>
+            |${cleanDoubled.replace("\n", "\n|")}
+            |$SUPPRESS typealias Big = $PAST_CAP
+            |$SUPPRESS typealias BigSub = Sub<Big, MutableList<Int>>
+            |$SUPPRESS class KRoot<A, B>(val b: B) where B : Box<A>, B : Box2<Big>
+            |typealias HugeCleanFirst<X> = Pair<Pair<C10, Big>, KRoot<X, *>>
+            |$SUPPRESS class MutBigDelegate {
+            |    operator fun getValue(thisRef: Any?, prop: Any?): MutableList<Big> = error("unused")
+            |}
+            |fun <T> make(): T = error("unused")
+            |fun <T> useBox(b: Box<T>): Box<T> = b
+            |val hugeCleanStarFree = useBox(make<HugeCleanFirst<$SUPPRESS MutableList<Int>>>().second.b)
+            |fun fnRefPastCap(flag: Boolean) = if (flag) {
+            |    fun(): BigSub = error("unused")
+            |} else {
+            |    fun(): Super<MutableList<Int>> = error("unused")
+            |}
+            |val delegatedCap by MutBigDelegate()
+        """.trimMargin()
+        val localFindings = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true))
+            .lintWithContext(env, code)
+        localFindings.any {
+            it.message.withoutRenderedTypes() == "hugeCleanStarFree exposes mutable collections at argument 1"
+        } shouldBe true
+        localFindings.any { it.entity.ktElement.text == "BigSub" } shouldBe true
+        localFindings.none { it.message.startsWith("fnRefPastCap exposes ") } shouldBe true
+        val delegatedMessage = localFindings.single { it.message.startsWith("delegatedCap exposes ") }.message
+        delegatedMessage.withoutRenderedTypes().substringAfter(" at ").split(", ").size shouldBe 64
     }
 
     private companion object {

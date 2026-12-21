@@ -450,6 +450,64 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
     }
 
     @Test
+    fun `cycle-cutoff DAGs, recursive exact alignment, duplicate star bounds, and deep path chains stay bounded`() {
+        val loopDag = (2..24).joinToString("\n") { i ->
+            "interface M$i<X : M${i - 1}<*, *>, Y : M${i - 1}<*, *>>"
+        }
+        val dupBounds = (2..11).joinToString("\n") { i ->
+            "interface L$i<A, B> where B : Box1<L${i - 1}<A, *>>, B : Box2<L${i - 1}<A, *>>"
+        }
+        val doubled = (2..10).joinToString("\n") { "typealias D$it<T> = P<D${it - 1}<T>, D${it - 1}<T>>" }
+        val deepStars = (2..120).joinToString("\n") { i -> "interface S$i<A, X : S${i - 1}<A, *>>" }
+        val validCode = """
+            interface P<out F, out S>
+            interface Box1<T>
+            interface Box2<T>
+            $SUPPRESS class M(private val xs: MutableList<Int>) : MutableList<Int> by xs
+            interface L1<A, B> where B : Box1<A>, B : Box2<A>
+            $dupBounds
+            typealias D1<T> = P<T, T>
+            $doubled
+            interface S1<A, X : D10<A>>
+            $deepStars
+            val multiBoundDiamond = listOf<L11<MutableList<Int>, *>>()
+            val deepStarChain = listOf<S120<$SUPPRESS M, *>>()
+        """.trimIndent()
+        val cycleDagCode = """
+            interface Loop<L : M24<*, *>>
+            interface M1<X : Loop<*>, Y : Loop<*>>
+            $loopDag
+            interface LoopMut<L : M24<*, *>, Mut : MutableList<Int>>
+            interface RecB<out T : RecB<*>>
+            interface RecA<out T : RecB<*>> : RecB<RecA<T>>
+            interface RecM<out X> : RecB<RecM<X>>
+            fun <T> make(): T = error("unused")
+            fun widenRec(x: RecB<*>): RecB<*> = x
+            val cleanCycleDag: List<Loop<*>>? = null
+            val mutableCycleDag: List<LoopMut<*, *>>? = null
+            fun recursiveExactAlign() = widenRec(make<RecA<RecM<MutableList<Int>>>>())
+        """.trimIndent()
+        fun messages(source: String, isAllowingErrors: Boolean, maxClassifications: Int): List<String> {
+            val rule = AvoidMutableCollections(Config.empty)
+            val found = KotlinAnalysisApiEngine().use { engine ->
+                val settings = LanguageVersionSettingsImpl.DEFAULT
+                val file = engine.compile(
+                    source, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, isAllowingErrors, settings,
+                )
+                assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
+            }
+            checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual maxClassifications
+            return found.map { it.message }
+        }
+        val validMessages = messages(validCode, isAllowingErrors = false, maxClassifications = 20_000)
+        validMessages.none { it.startsWith("multiBoundDiamond exposes ") } shouldBe true
+        validMessages.any { it.startsWith("deepStarChain exposes ") } shouldBe true
+        val cycleMessages = messages(cycleDagCode, isAllowingErrors = true, maxClassifications = 2_000)
+        cycleMessages.none { "cleanCycleDag" in it } shouldBe true
+        cycleMessages.any { "LoopMut" in it } shouldBe true
+    }
+
+    @Test
     fun `default mode chains, wide branches, nested lets, and alias graphs stay bounded`() {
         val alsoChain = "val chained = mutableListOf(1)" + ".also {}".repeat(250)
         val whenBranches = (1..300).joinToString("\n") { "$it -> mutableListOf($it)" }
