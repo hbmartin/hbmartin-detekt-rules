@@ -8,7 +8,6 @@ import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassLikeSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaTypeAliasSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaTypeParameterSymbol
-import org.jetbrains.kotlin.analysis.api.types.KaCapturedType
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
 import org.jetbrains.kotlin.analysis.api.types.KaErrorType
@@ -284,7 +283,9 @@ internal class CollectionTypes(internal val session: KaSession) {
         private val otherBounds = linkedSetOf<OtherBound>()
         private val cutoffBounds = linkedSetOf<OtherBound>()
         private var cutoffBudget = MAX_PATH_VISITS
-        private val typesByPath = mutableMapOf<List<Int>, List<KaType>>()
+        private var explicitWalkBudget = MAX_PATH_VISITS
+        private val typesByPath = mutableMapOf<List<Int>, TypesAtPath>()
+        private val expandedStarBounds = mutableMapOf<KaTypeParameterSymbol, MutableSet<KaType>>()
         private val starTypes = mutableMapOf<KaType, Boolean>()
         private val finders = mutableMapOf<KaTypeParameterSymbol, PathFinder>()
         private val subtrees = mutableMapOf<SubtreeRecoveryKey, CoveredPositions>()
@@ -372,7 +373,7 @@ internal class CollectionTypes(internal val session: KaSession) {
                 recoverNestedStars(
                     type = bound,
                     prefix = starPath,
-                    paths = boundSearch.explicitPaths,
+                    paths = boundSearch.allExcluded,
                     route = nextRoute,
                 )
             }
@@ -459,66 +460,159 @@ internal class CollectionTypes(internal val session: KaSession) {
         // The explicit paths below a cutoff are not listed, so a prefix there could hide one. Recover the other bound's
         // own positions one by one instead, leaving out those that a written argument reaches.
         private fun recoverAtCutoff(other: OtherBound): CoveredPositions {
+            if (cutoffBudget <= 0) return CoveredPositions.EMPTY
+            cutoffBudget--
             val fullPath = other.starPath + other.path
-            val positions = alignment.typesAtPath(
+            val targets = alignment.typesAtPathWithStars(
                 type = other.bound,
                 path = other.path,
                 expandedStars = other.route,
                 starParams = template.starParams,
-            ).flatMap { type -> implicitPositions(type, other.route) }
-            cutoffBudget -= positions.size
-            return if (cutoffBudget < 0) {
-                CoveredPositions.EMPTY
-            } else {
-                CoveredPositions(exact = positions.map { fullPath + it }.filterNot(::isExplicit).toSet())
-            }
+            )
+            val positions = targets.flatMap { (type, route) -> implicitPositions(type, route) }
+            return CoveredPositions(exact = positions.map { fullPath + it }.filterNot(::isExplicit).toSet())
         }
 
-        // Empty past the cap, because then only some of the positions are known.
         private fun implicitPositions(type: KaType, route: Stars): List<List<Int>> {
             val params = template.skippedParams
-            if ((type.unwrap() as? KaTypeParameterType)?.symbol in params) return emptyList()
-            val nested = mutableArguments(
-                root = type,
-                limit = MAX_COVERAGE_PATHS,
-                skipped = Skipped(params = params, starParams = template.starParams, expandedStars = route),
-            ).map { it.indices }
+            val budget = minOf(a = MAX_COVERAGE_PATHS, b = cutoffBudget)
+            if (budget <= 0 || (type.unwrap() as? KaTypeParameterType)?.symbol in params) return emptyList()
             val own = if (isMutableCollection(type)) listOf(emptyList<Int>()) else emptyList()
-            return if (nested.size >= MAX_COVERAGE_PATHS) emptyList() else own + nested
+            val nestedLimit = (budget - own.size).coerceAtLeast(0)
+            val nested = if (nestedLimit > 0) {
+                mutableArguments(
+                    root = type,
+                    limit = nestedLimit,
+                    skipped = Skipped(params = params, starParams = template.starParams, expandedStars = route),
+                ).map { it.indices }
+            } else {
+                emptyList()
+            }
+            val result = own + nested
+            cutoffBudget -= maxOf(a = 1, b = result.size)
+            return result
         }
 
-        // True when a written argument at `position` or above it has a mutable type there.
+        // True when a written argument at `position` or above it has a mutable type there, or when checking overflows.
         private fun isExplicit(position: List<Int>): Boolean = (0..position.size).any { depth ->
-            typesAlong(position.take(depth)).any { type ->
+            val reached = typesAlong(position.take(depth))
+            reached.isOverflow || reached.types.any { type ->
                 val param = (type.unwrap() as? KaTypeParameterType)?.symbol
-                val explicit = param?.let(template.writtenArgs::get)?.let(::explicitPositions)
-                explicit != null && (explicit.isOverflow || position.drop(depth) in explicit.positions)
+                val arg = param?.let(template.writtenArgs::get)
+                arg != null && reachesMutableAt(arg, position.drop(depth))
             }
         }
 
-        // Every type at a path from the root. A recursive star expands as often as the path passes through it, which
-        // ends because the path does.
-        private fun typesAlong(path: List<Int>): List<KaType> = typesByPath.getOrPut(path) {
+        // Every type at a path from the root. Recursive stars expand as often as the path passes through them,
+        // bounded by a shared work budget that fails closed on overflow.
+        private fun typesAlong(path: List<Int>): TypesAtPath = typesByPath.getOrPut(path) {
             val index = path.lastOrNull()
             if (index == null) {
-                listOf(template.root)
+                TypesAtPath(listOf(template.root))
             } else {
-                val rootParams = if (path.size == 1) template.skippedParams else emptySet()
-                val owners = typesAlong(path.dropLast(1)).flatMap { alignment.alignedContainers(it) }
-                owners.flatMap { owner ->
-                    val projection = owner.allTypeArguments.getOrNull(index)
-                    if (projection?.isStar(template.starParams) == true) {
-                        starArgumentBounds(
-                            exposed = owner,
-                            index = index,
-                            unsubstituted = rootParams,
-                            starParams = template.starParams,
-                        )
-                    } else {
-                        listOfNotNull(projection?.type)
-                    }
-                }.distinct()
+                val parent = typesAlong(path.dropLast(1))
+                if (parent.isOverflow) {
+                    TypesAtPath.OVERFLOW
+                } else {
+                    stepTypesAlong(
+                        parents = parent.types,
+                        index = index,
+                        rootParams = if (path.size == 1) template.skippedParams else emptySet(),
+                        starParams = template.starParams,
+                    )
+                }
             }
+        }
+
+        private fun stepTypesAlong(
+            parents: List<KaType>,
+            index: Int,
+            rootParams: Stars,
+            starParams: Stars,
+        ): TypesAtPath {
+            val owners = expandWalkContainers(parents) ?: return TypesAtPath.OVERFLOW
+            val next = linkedSetOf<KaType>()
+            var isOverflow = false
+            for (owner in owners) {
+                if (explicitWalkBudget <= 0) {
+                    isOverflow = true
+                    break
+                }
+                explicitWalkBudget--
+                collectStepTargets(
+                    owner = owner,
+                    index = index,
+                    rootParams = rootParams,
+                    starParams = starParams,
+                    target = next,
+                )
+            }
+            explicitWalkBudget -= next.size
+            return if (isOverflow || explicitWalkBudget < 0) TypesAtPath.OVERFLOW else TypesAtPath(next.toList())
+        }
+
+        private fun collectStepTargets(
+            owner: KaClassType,
+            index: Int,
+            rootParams: Stars,
+            starParams: Stars,
+            target: MutableSet<KaType>,
+        ) {
+            val projection = owner.allTypeArguments.getOrNull(index)
+            if (projection?.isStar(starParams) == true) {
+                val bounds = starArgumentBounds(
+                    exposed = owner,
+                    index = index,
+                    unsubstituted = rootParams,
+                    starParams = starParams,
+                )
+                templateParameter(owner, index)?.let { star ->
+                    expandedStarBounds.getOrPut(star) { linkedSetOf() }.addAll(bounds)
+                }
+                target.addAll(bounds)
+            } else {
+                projection?.type?.let(target::add)
+            }
+        }
+
+        // Expands class containers, captured bounds, and non-written type parameter bounds (such as F-bounded stars).
+        private fun expandWalkContainers(types: List<KaType>): List<KaClassType>? {
+            val result = linkedSetOf<KaClassType>()
+            val seen = mutableSetOf<KaType>()
+            val queue = ArrayDeque(types)
+            while (queue.isNotEmpty()) {
+                if (explicitWalkBudget <= 0) return null
+                explicitWalkBudget--
+                val current = queue.removeFirst()
+                if (!seen.add(current)) continue
+                val unwrapped = current.unwrap()
+                if (unwrapped is KaTypeParameterType && unwrapped.symbol !in template.writtenArgs) {
+                    queue.addAll(expandedStarBounds[unwrapped.symbol].orEmpty())
+                    queue.addAll(with(session) { unwrapped.directSupertypes.toList() })
+                } else {
+                    result.addAll(alignment.alignedContainers(current))
+                }
+            }
+            return result.toList()
+        }
+
+        // Follows one written argument along `path`, unrolling any recursive stars inside it under the shared budget.
+        private fun reachesMutableAt(root: KaType, path: List<Int>): Boolean {
+            var current = listOf(root)
+            var isOverflow = false
+            var depth = 0
+            while (depth < path.size && !isOverflow && current.isNotEmpty()) {
+                val step = stepTypesAlong(
+                    parents = current,
+                    index = path[depth],
+                    rootParams = emptySet(),
+                    starParams = emptySet(),
+                )
+                isOverflow = step.isOverflow
+                current = step.types
+                depth++
+            }
+            return isOverflow || current.any(::isMutableCollection)
         }
 
         // Mutable positions of any explicit argument at `fullPath` or an ancestor, shifted relative to `fullPath`.
@@ -539,12 +633,20 @@ internal class CollectionTypes(internal val session: KaSession) {
         }
 
         private fun explicitPositions(type: KaType): ExplicitPositions = explicitUncovered.getOrPut(type) {
-            val args = mutableArguments(root = type, limit = MAX_COVERAGE_PATHS)
+            val collector = PositionCollector(
+                limit = MAX_COVERAGE_PATHS,
+                skipped = Skipped(),
+                covered = CoveredPositions.EMPTY,
+            )
+            val args = collector.collect(type)
             val positions = buildSet {
                 if (isMutableCollection(type)) add(emptyList())
                 args.mapTo(this) { it.indices }
             }
-            ExplicitPositions(positions = positions, isOverflow = args.size >= MAX_COVERAGE_PATHS)
+            ExplicitPositions(
+                positions = positions,
+                isOverflow = args.size >= MAX_COVERAGE_PATHS || collector.hasStarCutoff,
+            )
         }
 
         // Recover one other bound's implicit positions at an excluded path, checking each argument independently
@@ -857,18 +959,22 @@ internal class CollectionTypes(internal val session: KaSession) {
         }
 
         // A type with too many paths keeps the first ones and is marked as cut, so the types around it still see them.
-        // Its remaining arguments are searched anyway, because the memo needs every star they meet.
+        // Its remaining arguments are searched anyway, because the memo needs every star they meet; an aborted search
+        // never memoizes and stops immediately.
         private fun collectPaths(type: KaType, expandedStars: Stars): FoundPaths {
             val paths = linkedSetOf<List<Int>>()
             val cutoffs = linkedSetOf<List<Int>>()
             val met = mutableSetOf<KaTypeParameterSymbol>()
             var isCut = false
-            containerTypesOf(type).forEach { classifier ->
-                classifier.allTypeArguments.forEachIndexed { index, argument ->
+            for (classifier in containerTypesOf(type)) {
+                if (isAborted) break
+                val args = classifier.allTypeArguments
+                for (index in args.indices) {
+                    if (isAborted) break
                     val nested = argumentPaths(
                         classifier = classifier,
                         index = index,
-                        argument = argument,
+                        argument = args[index],
                         expandedStars = expandedStars,
                     )
                     nested.forEach { found ->
@@ -1003,21 +1109,9 @@ internal class CollectionTypes(internal val session: KaSession) {
     internal fun widenedArgumentPaths(type: KaClassType, superclass: ClassId, index: Int): List<List<Int>> =
         widenedArgumentSearch(type, superclass, index).paths
 
-    // True when `target` contains a type-parameter or captured argument whose bounds include a mutable position
-    // that `mutableArguments` does not inspect, which could cause `exposesMutable` to match the wrong slot.
-    internal fun hasUninspectedMutableBound(target: KaClassType, visited: Set<KaType> = emptySet()): Boolean {
-        if (target in visited) return false
-        val nextVisited = visited + target
-        return target.allTypeArguments.any { projection ->
-            val arg = projection.type?.unwrap()
-            if (arg is KaClassType) hasUninspectedMutableBound(arg, nextVisited) else hasMutableBound(arg)
-        }
-    }
-
-    internal fun hasMutableBound(type: KaType?): Boolean = (type is KaTypeParameterType || type is KaCapturedType) &&
-        with(session) { type.directSupertypes.toList() }.any { bound ->
-            isMutableCollection(bound) || mutableArguments(bound, limit = 1).isNotEmpty()
-        }
+    // True when `root` is or contains a type-parameter or captured type whose transitive bounds reach a mutable
+    // position that `mutableArguments` does not inspect.
+    internal fun hasUninspectedMutableBound(root: KaType): Boolean = exposure.hasUninspectedMutableBound(root)
 
     // Each occurrence has its own path, even when two slots have the same type. Only inspect
     // concrete arguments of the resolved signature, never members of the referenced classes.
@@ -1055,6 +1149,8 @@ internal class CollectionTypes(internal val session: KaSession) {
         private val localClean = mutableMapOf<KaType, MutableList<LocalClean>>()
         private var excluded = 0
         private var skips = 0
+        var hasStarCutoff = false
+            private set
 
         fun collect(root: KaType): List<TypePosition> {
             containerTypesOf(root).forEach { container ->
@@ -1089,6 +1185,7 @@ internal class CollectionTypes(internal val session: KaSession) {
                 }
 
                 star != null && star in expandedStars -> {
+                    hasStarCutoff = true
                     setOf(star)
                 }
 
@@ -1299,6 +1396,12 @@ internal class CollectionTypes(internal val session: KaSession) {
     }
 
     private data class WidenedKey(val subclass: KaClassLikeSymbol, val superclass: ClassId, val index: Int)
+
+    private data class TypesAtPath(val types: List<KaType>, val isOverflow: Boolean = false) {
+        companion object {
+            val OVERFLOW = TypesAtPath(emptyList(), isOverflow = true)
+        }
+    }
 }
 
 // The most positions one collection reports, which bounds the work on exponentially expanding types.

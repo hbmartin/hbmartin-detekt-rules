@@ -544,7 +544,8 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
                     else -> error("unused")
                 },
             )
-            fun diamond() = make<List<L11<MutableList<Int>, *>>>() as List<L11<out Any, *>>
+            fun diamond() =
+                make<List<L11<M, *>>>() as $SUPPRESS List<L11<MutableList<Int>, *>>
         """.trimIndent()
         listOf(true, false).forEach { allowLocal ->
             val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
@@ -553,11 +554,67 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
                 val file = engine.compile(
                     code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, false, settings,
                 )
-                assertTimeout(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
+                assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
             }
-            findings.count { it.entity.ktElement.text == "M" } shouldBe 20
+            findings.count { it.entity.ktElement.text == "M" } shouldBe if (allowLocal) 20 else 21
             // The written types in the branches cover the result only when local uses are reported.
             findings.any { it.message.startsWith("branched exposes ") } shouldBe allowLocal
+            findings.any { it.message.startsWith("diamond exposes ") } shouldBe allowLocal
+            checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 150_000
+        }
+    }
+
+    @Test
+    fun `capped exposure bounds, recursive star cutoffs, and deep widening stay bounded`() {
+        val doubled15 = (2..15).joinToString("\n") { "typealias D$it<T> = P<D${it - 1}<T>, D${it - 1}<T>>" }
+        val deep20 = (1..20).joinToString("\n") { "typealias C$it = OtherPair<OtherPair<Int, C${it - 1}>, Int>" }
+        val deepSub = "Deep1<".repeat(16) + "M" + ">".repeat(16)
+        val deepSup = "Super<P<".repeat(16) + "Any" + ", Any>>".repeat(16)
+        val code = """
+            interface P<out F, out S>
+            interface Box1<out T>
+            interface Box2<out T>
+            interface PairA<out F, out S>
+            interface PairB<out F, out S>
+            interface OtherPair<out F, out S>
+            interface Super<out T>
+            class Deep<out T> : Super<P<D10<T>, T>>
+            class Deep1<out T> : Super<P<T, T>>
+            $SUPPRESS class M(private val xs: MutableList<Int>) : MutableList<Int> by xs
+            typealias D1<T> = P<T, T>
+            $doubled15
+            typealias C0 = MutableSet<Int>
+            $deep20
+            $SUPPRESS typealias Big = D7<MutableList<Int>>
+            $SUPPRESS class KExp<A, B> where
+                B : PairA<KExp<Box1<A>, *>, Int>,
+                B : PairB<KExp<Box2<A>, *>, Int>,
+                B : OtherPair<OtherPair<Int, C20>, Big>
+            $SUPPRESS class KCutoffBypass<A, B> where
+                B : P<D9<KCutoffBypass<Int, *>>, Box1<A>>,
+                B : P<D9<P<Int, D10<MutableList<Int>>>>, Int>
+            fun hangCleanDag(flag: Boolean) =
+                if (flag) fun(): D15<M> = error("") else fun(): D15<Any> = error("")
+            fun nestedWidening(flag: Boolean) =
+                if (flag) fun(): P<Deep<Deep<Deep<M>>>, M> = error("")
+                else fun(): P<Super<P<Any, Super<P<Any, Super<P<Any, Any>>>>>>, M> = error("")
+            fun deepChainWidening(flag: Boolean) =
+                if (flag) fun(): P<$deepSub, M> = error("") else fun(): P<$deepSup, M> = error("")
+            val polyRecCutoff = listOf<KExp<MutableList<Int>, *>>()
+            val cutoffBypass = listOf<KCutoffBypass<MutableList<Int>, *>>()
+        """.trimIndent()
+        listOf(true, false).forEach { allowLocal ->
+            val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+            val findings = KotlinAnalysisApiEngine().use { engine ->
+                val settings = LanguageVersionSettingsImpl.DEFAULT
+                val file = engine.compile(
+                    code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, true, settings,
+                )
+                assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
+            }
+            if (allowLocal) {
+                findings.count { it.entity.ktElement.text == "M" } shouldBe 4
+            }
             checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 150_000
         }
     }

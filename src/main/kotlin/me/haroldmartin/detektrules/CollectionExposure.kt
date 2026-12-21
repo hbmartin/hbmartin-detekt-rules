@@ -6,6 +6,9 @@ import me.haroldmartin.detektrules.CollectionTypes.PathSearch
 import org.jetbrains.kotlin.analysis.api.symbols.KaTypeParameterSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaCapturedType
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
+import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
+import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
+import org.jetbrains.kotlin.analysis.api.types.KaIntersectionType
 import org.jetbrains.kotlin.analysis.api.types.KaStarTypeProjection
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
@@ -19,11 +22,12 @@ internal class CollectionExposure(private val types: CollectionTypes) {
     // Past a cap some paths are never seen, and one of them could be exposed. Report the reference then, unless the
     // exposed type has no mutable position for it to reach.
     fun exposesMutableAt(written: KaType, exposed: KaType, path: List<Int>, implicit: List<List<Int>>): Boolean {
+        if (!hasMutablePosition(exposed)) return false
         val prefixes = expandedPaths(written, path)
         val probes = prefixes.paths.size * (implicit.size + 1)
         val isImplicitCut = probes > 0 && implicit.size >= MAX_COVERAGE_PATHS
         return if (prefixes.isOverflow || isImplicitCut || probes > MAX_EXPOSURE_PROBES) {
-            hasMutablePosition(exposed)
+            true
         } else {
             val walk = ExposureWalk(isCapExposed = true)
             prefixes.paths.asSequence()
@@ -32,10 +36,11 @@ internal class CollectionExposure(private val types: CollectionTypes) {
         }
     }
 
+    internal fun hasUninspectedMutableBound(root: KaType): Boolean = UninspectedBoundFinder().find(root)
+
     private fun hasMutablePosition(type: KaType): Boolean = types.isMutableCollection(type) ||
         types.mutableArguments(type, limit = 1).isNotEmpty() ||
-        types.hasMutableBound(type.unwrap()) ||
-        types.classTypesOf(type).any(types::hasUninspectedMutableBound)
+        hasUninspectedMutableBound(type)
 
     // Convert a path through written type arguments to paths through the expanded semantic type.
     private fun expandedPaths(type: KaType, path: List<Int>): PathSearch {
@@ -61,16 +66,23 @@ internal class CollectionExposure(private val types: CollectionTypes) {
         // An alias can drop its parameter, and then nothing below it exists.
         val isAbsent = listOf(prefixes, suffixes).any { it.paths.isEmpty() && !it.isOverflow }
         val count = prefixes.paths.size * suffixes.paths.size
-        return if (isAbsent) {
-            PathSearch(emptyList())
-        } else {
-            PathSearch(
-                paths = prefixes.paths.asSequence()
-                    .flatMap { prefix -> suffixes.paths.asSequence().map { prefix + it } }
-                    .take(MAX_COVERAGE_PATHS)
-                    .toList(),
-                isOverflow = prefixes.isOverflow || suffixes.isOverflow || count > MAX_COVERAGE_PATHS,
-            )
+        val isOverflow = prefixes.isOverflow || suffixes.isOverflow || count > MAX_COVERAGE_PATHS
+        return when {
+            isAbsent -> {
+                PathSearch(emptyList())
+            }
+
+            isOverflow -> {
+                PathSearch(emptyList(), isOverflow = true)
+            }
+
+            else -> {
+                PathSearch(
+                    paths = prefixes.paths.asSequence()
+                        .flatMap { prefix -> suffixes.paths.asSequence().map { prefix + it } }
+                        .toList(),
+                )
+            }
         }
     }
 
@@ -81,29 +93,58 @@ internal class CollectionExposure(private val types: CollectionTypes) {
         val index = path.firstOrNull() ?: return types.isMutableCollection(exposed)
         val state = ExposureState(written = written, target = exposed, path = path, isTemplate = false)
         val failure = state to walk.isCapExposed
-        return if (state in walk.visited || failure in failedExposures) {
-            false
-        } else {
-            val nextWalk = walk + state
-            val unwrapped = exposed.unwrap()
-            val hasMutableBound = (unwrapped is KaCapturedType || unwrapped is KaTypeParameterType) &&
-                with(types.session) { unwrapped.directSupertypes.toList() }.any { bound ->
-                    exposesMutable(written = written, exposed = bound, path = path, walk = nextWalk)
-                }
-            val suffix = path.drop(1)
-            val isExposed = hasMutableBound || types.classTypesOf(written).any { source ->
-                types.classTypesOf(exposed).any { target ->
-                    alignedPathExposesMutable(
-                        written = source,
-                        exposed = target,
-                        path = listOf(index) + suffix,
-                        walk = nextWalk,
-                    )
-                }
+        return when {
+            state in walk.visited -> {
+                walk.cycleCuts++
+                false
             }
-            if (!isExposed && walk.visited.isEmpty()) failedExposures.add(failure)
-            isExposed
+
+            failure in failedExposures -> {
+                false
+            }
+
+            walk.budget <= 0 -> {
+                walk.isExhausted = true
+                walk.isCapExposed && hasMutablePosition(exposed)
+            }
+
+            else -> {
+                searchExposedState(
+                    written = written,
+                    exposed = exposed,
+                    path = listOf(index) + path.drop(1),
+                    state = state,
+                    walk = walk,
+                )
+            }
         }
+    }
+
+    private fun searchExposedState(
+        written: KaType,
+        exposed: KaType,
+        path: List<Int>,
+        state: ExposureState,
+        walk: ExposureWalk,
+    ): Boolean {
+        walk.budget--
+        walk.visited.add(state)
+        val cutsBefore = walk.cycleCuts
+        val isExhaustedBefore = walk.isExhausted
+        val unwrapped = exposed.unwrap()
+        val hasMutableBound = (unwrapped is KaCapturedType || unwrapped is KaTypeParameterType) &&
+            with(types.session) { unwrapped.directSupertypes.toList() }.any { bound ->
+                exposesMutable(written = written, exposed = bound, path = path, walk = walk)
+            }
+        val isExposed = hasMutableBound || types.classTypesOf(written).any { source ->
+            types.classTypesOf(exposed).any { target ->
+                alignedPathExposesMutable(written = source, exposed = target, path = path, walk = walk)
+            }
+        }
+        walk.visited.remove(state)
+        val isMemoizable = !isExposed && !walk.isCut(cutsBefore, isExhaustedBefore)
+        if (isMemoizable) failedExposures.add(state to walk.isCapExposed)
+        return isExposed
     }
 
     private fun alignedPathExposesMutable(
@@ -128,8 +169,12 @@ internal class CollectionExposure(private val types: CollectionTypes) {
                 narrowedPathExposesMutable(written = written, exposed = exposed, path = path, walk = walk)
             } else {
                 val widened = types.widenedArgumentSearch(written, exposed.classId, index)
-                walk.isCutExposed(widened, listOf(exposed)) || widened.paths.any { prefix ->
-                    exposesMutable(written = wider, exposed = exposed, path = prefix + suffix, walk = walk)
+                if (walk.isCapExposed && widened.isOverflow) {
+                    hasMutablePosition(exposed)
+                } else {
+                    widened.paths.any { prefix ->
+                        exposesMutable(written = wider, exposed = exposed, path = prefix + suffix, walk = walk)
+                    }
                 }
             }
         }
@@ -197,15 +242,49 @@ internal class CollectionExposure(private val types: CollectionTypes) {
             path = path,
             isTemplate = true,
         )
-        if (state in context.walk.visited) return false
-        val nextContext = context.copy(walk = context.walk + state)
+        val walk = context.walk
+        return when {
+            state in walk.visited -> {
+                walk.cycleCuts++
+                false
+            }
+
+            walk.budget <= 0 -> {
+                walk.isExhausted = true
+                val exposed = context.arguments.values.mapNotNull { it.type } + listOfNotNull(instantiated)
+                walk.isCapExposed && exposed.any(::hasMutablePosition)
+            }
+
+            else -> {
+                walk.budget--
+                walk.visited.add(state)
+                val isExposed = searchTemplateState(
+                    written = written,
+                    template = template,
+                    instantiated = instantiated,
+                    path = path,
+                    context = context,
+                )
+                walk.visited.remove(state)
+                isExposed
+            }
+        }
+    }
+
+    private fun searchTemplateState(
+        written: KaType,
+        template: KaType,
+        instantiated: KaType?,
+        path: List<Int>,
+        context: NarrowedContext,
+    ): Boolean {
         val parameter = (template.unwrap() as? KaTypeParameterType)?.symbol
         return when {
             parameter != null -> {
-                val projection = nextContext.arguments[parameter]
+                val projection = context.arguments[parameter]
                 val argument = if (projection is KaStarTypeProjection) instantiated else projection?.type
                 argument?.let(::starBounds).orEmpty().any { bound ->
-                    exposesMutable(written = written, exposed = bound, path = path, walk = nextContext.walk)
+                    exposesMutable(written = written, exposed = bound, path = path, walk = context.walk)
                 }
             }
 
@@ -221,7 +300,7 @@ internal class CollectionExposure(private val types: CollectionTypes) {
                             template = target,
                             instantiated = instantiated,
                             path = path,
-                            context = nextContext,
+                            context = context,
                         )
                     }
                 }
@@ -240,22 +319,14 @@ internal class CollectionExposure(private val types: CollectionTypes) {
         val suffix = path.drop(1)
         val aligned = types.viewedAs(template, written.classId)
         return if (aligned == null) {
-            // Contravariance can make the written classifier narrower at a nested level.
-            val wider = types.supertypeWithClassifier(written, template.classId)
-            val widened = types.widenedArgumentSearch(written, template.classId, index)
-            // The template's own parameters have no mutable positions, so judge what they stand for.
-            val exposed = context.arguments.values.mapNotNull { it.type } + listOfNotNull(instantiated)
-            val isCut = context.walk.isCutExposed(widened, exposed)
-            val isReached = wider != null && widened.paths.any { prefix ->
-                templatePathExposesMutable(
-                    written = wider,
-                    template = template,
-                    instantiated = instantiated,
-                    path = prefix + suffix,
-                    context = context,
-                )
-            }
-            isCut || isReached
+            widenedTemplateExposesMutable(
+                written = written,
+                template = template,
+                instantiated = instantiated,
+                index = index,
+                suffix = suffix,
+                context = context,
+            )
         } else {
             val argument = written.argumentType(index)
             val templateArgument = aligned.argumentType(index)
@@ -270,6 +341,35 @@ internal class CollectionExposure(private val types: CollectionTypes) {
                     path = suffix,
                     context = context,
                 )
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun widenedTemplateExposesMutable(
+        written: KaClassType,
+        template: KaClassType,
+        instantiated: KaType?,
+        index: Int,
+        suffix: List<Int>,
+        context: NarrowedContext,
+    ): Boolean {
+        // Contravariance can make the written classifier narrower at a nested level.
+        val wider = types.supertypeWithClassifier(written, template.classId) ?: return false
+        val widened = types.widenedArgumentSearch(written, template.classId, index)
+        // The template's own parameters have no mutable positions, so judge what they stand for.
+        val exposed = context.arguments.values.mapNotNull { it.type } + listOfNotNull(instantiated)
+        return if (context.walk.isCapExposed && widened.isOverflow) {
+            exposed.any(::hasMutablePosition)
+        } else {
+            widened.paths.any { prefix ->
+                templatePathExposesMutable(
+                    written = wider,
+                    template = template,
+                    instantiated = instantiated,
+                    path = prefix + suffix,
+                    context = context,
+                )
+            }
         }
     }
 
@@ -292,16 +392,120 @@ internal class CollectionExposure(private val types: CollectionTypes) {
         val walk: ExposureWalk,
     )
 
-    // The states on the way to the current one, and what a path list cut short by a cap means. A report has to assume
-    // that a missing path is exposed, while coverage must never be granted on that guess.
-    private class ExposureWalk(val isCapExposed: Boolean, val visited: Set<ExposureState> = emptySet()) {
-        operator fun plus(state: ExposureState): ExposureWalk =
-            ExposureWalk(isCapExposed = isCapExposed, visited = visited + state)
+    // The active stack, budget, and cap semantics for one exposure walk. A report assumes a cut path may be exposed,
+    // while coverage must never be granted on that guess.
+    @Suppress("AvoidMutableCollections", "AvoidVarsExceptWithDelegate")
+    private class ExposureWalk(val isCapExposed: Boolean) {
+        val visited = mutableSetOf<ExposureState>()
+        var budget = MAX_EXPOSURE_VISITS
+        var cycleCuts = 0
+        var isExhausted = false
+
+        fun isCut(cutsBefore: Int, isExhaustedBefore: Boolean): Boolean =
+            cycleCuts != cutsBefore || isExhausted != isExhaustedBefore
     }
 
-    private fun ExposureWalk.isCutExposed(search: PathSearch, exposed: List<KaType>): Boolean =
-        isCapExposed && search.isOverflow && exposed.any(::hasMutablePosition)
+    // Finds type-parameter or captured bounds that reach a mutable position `mutableArguments` does not inspect,
+    // traversing chained bounds, nested arguments, intersections, and stars with a shared memo so DAGs stay linear.
+    @Suppress("AvoidMutableCollections", "AvoidVarsExceptWithDelegate")
+    private inner class UninspectedBoundFinder {
+        private val clean = mutableSetOf<Pair<KaType, Boolean>>()
+        private val inProgress = mutableSetOf<Pair<KaType, Boolean>>()
+        private var budget = MAX_EXPOSURE_VISITS
+        private var cutoffs = 0
+
+        fun find(root: KaType): Boolean = search(type = root, inBound = false, expandedStars = emptySet())
+
+        private fun search(type: KaType, inBound: Boolean, expandedStars: Set<KaTypeParameterSymbol>): Boolean {
+            val isDirectMutable = inBound &&
+                (types.isMutableCollection(type) || types.mutableArguments(type, limit = 1).isNotEmpty())
+            if (isDirectMutable) return true
+            val normalized = normalize(type)
+            val key = normalized to inBound
+            return when {
+                key in clean -> {
+                    false
+                }
+
+                key in inProgress -> {
+                    cutoffs++
+                    false
+                }
+
+                budget <= 0 -> {
+                    true
+                }
+
+                else -> {
+                    expand(type = normalized, inBound = inBound, key = key, expandedStars = expandedStars)
+                }
+            }
+        }
+
+        private fun expand(
+            type: KaType,
+            inBound: Boolean,
+            key: Pair<KaType, Boolean>,
+            expandedStars: Set<KaTypeParameterSymbol>,
+        ): Boolean {
+            budget--
+            inProgress.add(key)
+            val cutoffsBefore = cutoffs
+            val isFound = when (type) {
+                is KaTypeParameterType, is KaCapturedType -> {
+                    with(types.session) { type.directSupertypes.toList() }.any { bound ->
+                        search(type = bound, inBound = true, expandedStars = expandedStars)
+                    }
+                }
+
+                is KaIntersectionType -> {
+                    type.conjuncts.any { search(type = it, inBound = inBound, expandedStars = expandedStars) }
+                }
+
+                is KaClassType -> {
+                    searchClass(type = type, inBound = inBound, expandedStars = expandedStars)
+                }
+
+                else -> {
+                    false
+                }
+            }
+            inProgress.remove(key)
+            if (!isFound && cutoffs == cutoffsBefore) clean.add(key)
+            return isFound
+        }
+
+        private fun searchClass(
+            type: KaClassType,
+            inBound: Boolean,
+            expandedStars: Set<KaTypeParameterSymbol>,
+        ): Boolean = type.allTypeArguments.withIndex().any { (index, projection) ->
+            if (projection is KaStarTypeProjection) {
+                val star = types.templateParameter(type, index)
+                if (star == null || star in expandedStars) {
+                    cutoffs++
+                    false
+                } else {
+                    val nextStars = expandedStars + star
+                    types.starArgumentBounds(type, index).any { bound ->
+                        search(type = bound, inBound = inBound, expandedStars = nextStars)
+                    }
+                }
+            } else {
+                projection.type?.let { search(type = it, inBound = inBound, expandedStars = expandedStars) } == true
+            }
+        }
+
+        private tailrec fun normalize(type: KaType): KaType = when (val expanded = types.expand(type)) {
+            is KaFlexibleType -> normalize(expanded.upperBound)
+            is KaDefinitelyNotNullType -> normalize(expanded.original)
+            else -> expanded
+        }
+    }
 }
 
 // The most semantic exposure probes attempted for one written type reference in a function-value header.
 private const val MAX_EXPOSURE_PROBES = MAX_COVERAGE_PATHS * 4
+
+// The most states visited in one exposure or uninspected-bound search.
+private const val MAX_EXPOSURE_VISITS = MAX_COVERAGE_PATHS * 4

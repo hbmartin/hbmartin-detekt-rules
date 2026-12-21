@@ -1665,6 +1665,285 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         }
     }
 
+    @Test
+    fun `capped function value exposure handles transitive bounds, independent caps, and never grants coverage`() {
+        val doubled = (2..11).joinToString("; ") { "typealias D$it<T> = P<D${it - 1}<T>, D${it - 1}<T>>" }
+        val nineSlots = (1..9).joinToString { "out T$it" }
+        val nineArgs = List(9) { "T" }.joinToString()
+        val code = """
+            interface P<out F, out S>
+            interface Tag
+            interface Super<out T>
+            interface InI<in T>
+            class C1<in T> : InI<T>, Tag
+            class Sub<out A, out B> : Super<B>
+            typealias Rep<T> = Sub<T, T>
+            class Sub9<$nineSlots> : Super<T9>
+            typealias Rep9<T> = Sub9<$nineArgs>
+            typealias Drop<T> = Int
+            class Deep<out T> : Super<P<D11<T>, T>>
+            class DeepClean<out T> : Super<P<D11<T>, Nothing>>
+            interface In<in T>
+            interface NarrowIn<in T> : In<Super<P<Any, T>>>
+            $SUPPRESS class M(private val xs: MutableList<Int>) : MutableList<Int> by xs
+            typealias D1<T> = P<T, T>
+            $doubled
+            $SUPPRESS typealias Half = D9<M>
+            $SUPPRESS typealias Huge = D10<M>
+            $SUPPRESS typealias SupD11 = D11<M>
+            interface StarHolder<A : $SUPPRESS SupD11, out B> where B : InI<A>, B : Tag
+            fun <A : $SUPPRESS SupD11, B : A> chainedBound(flag: Boolean) =
+                if (flag) fun(x: D11<M>) { println(x) } else fun(x: B) { println(x) }
+            fun <U : $SUPPRESS SupD11, T : List<U>> nestedBound(flag: Boolean) =
+                if (flag) fun(x: List<D11<M>>) { println(x) } else fun(x: T) { println(x) }
+            fun starArgBound(flag: Boolean) =
+                if (flag) {
+                    fun(): StarHolder<in Nothing, C1<D11<M>>> = error("")
+                } else {
+                    fun(): StarHolder<in Nothing, *> = error("")
+                }
+            fun implicitCutOnly(flag: Boolean) =
+                if (flag) fun(): Rep<Huge> = error("") else fun(): Super<Huge> = error("")
+            fun probesOnly(flag: Boolean) =
+                if (flag) fun(): Rep9<Half> = error("") else fun(): Super<Half> = error("")
+            fun droppedOuter(flag: Boolean) =
+                if (flag) fun(): Drop<D11<M>> = error("") else fun(): Super<M> = error("")
+            fun droppedInner(flag: Boolean) =
+                if (flag) fun(): D11<Drop<M>> = error("") else fun(): Super<M> = error("")
+            fun droppedImplicit(flag: Boolean) =
+                if (flag) fun(): Drop<Huge> = error("") else fun(): Super<M> = error("")
+            fun cleanWidened(flag: Boolean) =
+                if (flag) fun(): Deep<M> = error("") else fun(): Super<P<Any, Int>> = error("")
+            fun cleanNarrowed(flag: Boolean) =
+                if (flag) fun(x: In<Deep<M>>) { println(x) } else fun(x: NarrowIn<Int>) { println(x) }
+            fun directMutable(flag: Boolean) =
+                if (flag) fun(): D11<M> = error("") else fun(): Any = error("")
+            fun capDoesNotCover(flag: Boolean) =
+                if (flag) fun(x: In<DeepClean<M>>) { println(x) } else fun(x: NarrowIn<$SUPPRESS M>) { println(x) }
+        """
+        writtenFindings(code, allowLocal = true) shouldBe listOf(
+            "chainedBound: M",
+            "nestedBound: M",
+            "starArgBound: M",
+            "implicitCutOnly: Huge",
+            "implicitCutOnly: Huge",
+            "probesOnly: Half",
+            "probesOnly: Half",
+            "capDoesNotCover: M",
+        )
+        exposedSummary(code, allowLocal = true).map { it.substringBefore(EXPOSES) } shouldBe listOf("capDoesNotCover")
+    }
+
+    @Test
+    fun `conjunct alignment covers bound references, identity wrappers, multi-branch targets, and captured bounds`() {
+        val code = """
+            interface A<out T> { fun getA(): List<T> = error("unused") }
+            interface B<out T>
+            class X<out T, out U> : A<T>, B<U>
+            class Y<out T, out U> : A<T>, B<U>
+            interface InvB<T>
+            class InvX<out T, U> : A<T>, InvB<U>
+            class InvY<out T, U> : A<T>, InvB<U>
+            interface Marker
+            interface Base<out T>
+            class P1<out T> : Base<T>, Marker
+            class P2<out T> : Base<T>, Marker
+            interface StarBox<out T> where T : A<MutableList<Int>>, T : B<MutableSet<Int>>
+            interface StarOwner<T : List<MutableSet<Int>>> {
+                fun <Z> makeX(z: Z): InvX<Z, T> = error("unused")
+                fun <Z> makeY(z: Z): InvY<Z, T> = error("unused")
+            }
+            fun <T> make(): T = error("unused")
+            fun <T> first(x: A<T>): List<T> = error("unused")
+            fun <T> firstList(xs: List<A<T>>): List<T> = error("unused")
+            fun <T> firstBase(b: Base<A<T>>): List<T> = error("unused")
+            fun <T> firstVararg(vararg xs: A<T>): List<T> = error("unused")
+            fun <T> extractInvB(b: InvB<out T>): List<T> = error("unused")
+            fun <T> join(a: T, b: T): T = a
+            fun <T> hold(fn: () -> A<T>): () -> List<T> = error("unused")
+            fun <T> A<T>.firstExt(): List<T> = error("unused")
+            fun boundRefOneSide(flag: Boolean) = (
+                if (flag) {
+                    make<X<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                } else {
+                    make<Y<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                }
+            )::getA
+            fun boundExtRefOneSide(flag: Boolean) = (
+                if (flag) {
+                    make<X<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                } else {
+                    make<Y<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                }
+            )::firstExt
+            fun boundRefLeak(flag: Boolean) = (
+                if (flag) {
+                    make<X<$SUPPRESS MutableList<Int>, MutableSet<Int>>>()
+                } else {
+                    make<Y<$SUPPRESS MutableList<Int>, MutableSet<Int>>>()
+                }
+            )::getA
+            fun oneSideRun(flag: Boolean) = first(
+                run {
+                    if (flag) {
+                        make<X<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                    } else {
+                        make<Y<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                    }
+                },
+            )
+            fun oneSideAlso(flag: Boolean) = first(
+                (if (flag) {
+                    make<X<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                } else {
+                    make<Y<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                }).also {},
+            )
+            fun oneSideWith(flag: Boolean) = first(
+                with(
+                    if (flag) {
+                        make<X<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                    } else {
+                        make<Y<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                    },
+                ) { this },
+            )
+            fun oneSideLet(flag: Boolean) = first(
+                (if (flag) {
+                    make<X<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                } else {
+                    make<Y<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                }).let { it },
+            )
+            fun nestedOneSideRun(flag: Boolean) = firstList(
+                run {
+                    if (flag) {
+                        make<List<X<MutableList<Int>, $SUPPRESS MutableSet<Int>>>>()
+                    } else {
+                        make<List<Y<MutableList<Int>, $SUPPRESS MutableSet<Int>>>>()
+                    }
+                },
+            )
+            fun intersectionBranch(flag: Boolean) = firstBase(
+                if (flag) {
+                    join(
+                        make<P1<X<MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                        make<P2<X<MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                    )
+                } else {
+                    make<Base<Y<$SUPPRESS MutableList<Int>, MutableSet<Int>>>>()
+                },
+            )
+            fun multiBranchConjunctTarget(flag: Boolean) = (
+                if (flag) {
+                    make<X<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                } else {
+                    make<Y<$SUPPRESS MutableList<Int>, MutableSet<Int>>>()
+                }
+            ).also {}
+            fun multiBranchStarTarget(flag: Boolean) = (
+                if (flag) {
+                    make<List<StarBox<X<MutableList<Int>, $SUPPRESS MutableSet<Int>>>>>()
+                } else {
+                    make<List<StarBox<Y<$SUPPRESS MutableList<Int>, MutableSet<Int>>>>>()
+                }
+            ) as $SUPPRESS List<StarBox<*>>
+            fun spreadBranches(flag: Boolean) = firstVararg(
+                *(if (flag) {
+                    make<Array<X<MutableList<Int>, $SUPPRESS MutableSet<Int>>>>()
+                } else {
+                    make<Array<Y<MutableList<Int>, $SUPPRESS MutableSet<Int>>>>()
+                }),
+            )
+            fun elvisBranches(opt: X<MutableList<Int>, $SUPPRESS MutableSet<Int>>?) = first(
+                opt ?: make<Y<MutableList<Int>, $SUPPRESS MutableSet<Int>>>(),
+            )
+            fun tryBranches() = first(
+                try {
+                    make<X<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                } catch (_: RuntimeException) {
+                    make<Y<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                },
+            )
+            fun callbackBranches(flag: Boolean) = hold {
+                if (flag) {
+                    make<X<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                } else {
+                    make<Y<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                }
+            }
+            fun oneSideRunLeak(flag: Boolean) = first(
+                run {
+                    if (flag) {
+                        make<X<$SUPPRESS MutableList<Int>, MutableSet<Int>>>()
+                    } else {
+                        make<Y<$SUPPRESS MutableList<Int>, MutableSet<Int>>>()
+                    }
+                },
+            )
+            fun capturedBoundLeak(flag: Boolean, $SUPPRESS owner: StarOwner<*>) = extractInvB(
+                run {
+                    if (flag) {
+                        owner.makeX(make<List<MutableList<Int>>>())
+                    } else {
+                        owner.makeY(make<List<MutableList<Int>>>())
+                    }
+                },
+            )
+        """
+        exposedSummary(code, allowLocal = false).map { it.substringBefore(EXPOSES) } shouldBe listOf(
+            "boundRefLeak",
+            "oneSideRunLeak",
+            "capturedBoundLeak",
+        )
+    }
+
+    @Test
+    fun `star cutoff recovery stays sound on recursive written args, F-bounded stars, and nested cutoff stars`() {
+        val code = """
+            interface Box<out T>
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface Pair3<out F, out S> { val first3: F; val second3: S }
+            interface OtherPair<out F, out S>
+            $SUPPRESS typealias Big = $PAST_CAP
+            $SUPPRESS class RecArg<R>(val r: R) where R : Pair2<RecArg<*>, MutableList<Int>>
+            $SUPPRESS class KCutRecArg<A, B>(val b: B) where
+                B : Pair2<KCutRecArg<A, *>, A>,
+                B : OtherPair<
+                    OtherPair<Int, OtherPair<Int, OtherPair<OtherPair<OtherPair<OtherPair<Int, MutableSet<Int>>, Int>, Int>, Int>>>,
+                    Big,
+                >
+            $SUPPRESS class KBoth<A, B>(val b: B) where
+                B : Pair2<KBoth<A, *>, Box<A>>,
+                B : Pair3<B, Int>,
+                B : OtherPair<OtherPair<Int, List<MutableSet<Int>>>, Big>
+            $SUPPRESS class M2<D>(val d: D) where
+                D : Pair2<M1<Int, *>, Int>,
+                D : OtherPair<OtherPair<Int, MutableSet<Int>>, Big>
+            $SUPPRESS class M1<A, B>(val b: B) where
+                B : Pair2<M2<*>, Box<A>>,
+                B : OtherPair<Int, Big>
+            fun <T> make(): T = error("unused")
+            fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
+            fun <F, S> secondOf(p: Pair2<F, S>): S = p.second
+            fun <F, S> firstOf3(p: Pair3<F, S>): F = p.first3
+            fun <F, S> secondBox(p: Pair2<F, S>): Box<S> = error("unused")
+            val recArgLeak = secondBox(
+                firstOf(
+                    secondOf(
+                        firstOf(make<KCutRecArg<$SUPPRESS RecArg<*>, *>>().b).b,
+                    ).r,
+                ).r,
+            )
+            val fBoundedLeak = secondOf(firstOf3(make<KBoth<$SUPPRESS MutableList<Int>, *>>().b))
+            val nestedCutoff = listOf<M1<MutableList<Int>, *>>()
+        """
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal, allowCompilationErrors = true)
+                .map { it.substringBefore(EXPOSES) } shouldBe listOf("recArgLeak", "fBoundedLeak")
+        }
+    }
+
     private companion object {
         const val SUPPRESS = "@Suppress(\"AvoidMutableCollections\")"
         const val EXPOSES = " exposes "
