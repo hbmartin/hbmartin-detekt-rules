@@ -136,6 +136,10 @@ internal class CollectionValueFlow(val session: KaSession) {
     fun sharesReceiver(expression: KtExpression): Boolean =
         receiverSharing.getOrPut(expression) { session.computeReceiverSharing(expression, this) }
 
+    // This selector returns its receiver itself (not a view such as `keys` or `subList`).
+    fun isIdentityReceiverSelector(expression: KtExpression): Boolean =
+        session.computeIdentitySelector(expression, this)
+
     // Look up the enclosing construct, then use its one description to decide if it owns this result.
     fun enclosingResult(expression: KtExpression): KtExpression? {
         val owner = when (val parent = expression.parent) {
@@ -527,6 +531,15 @@ internal class CollectionValueFlow(val session: KaSession) {
     }
 }
 
+private fun KaSession.computeIdentitySelector(expression: KtExpression, flow: CollectionValueFlow): Boolean {
+    val callable = resolvedCallableOf(expression)
+    val fqName = callable?.fqNameString
+    val isDirect = fqName in IDENTITY_RECEIVER_FQ_NAMES
+    val isScope = callable?.receiverParameter != null && fqName in SCOPE_FUNCTION_FQ_NAMES &&
+        (expression as? KtCallExpression)?.let { lambdaMayReturnReceiver(it, flow) } == true
+    return isDirect || isScope
+}
+
 private fun KaSession.computeReceiverSharing(expression: KtExpression, flow: CollectionValueFlow): Boolean {
     val callable = resolvedCallableOf(expression)
     val fqName = callable?.fqNameString
@@ -840,15 +853,18 @@ private val RESULT_FORWARDING_FQ_NAMES = SCOPE_FUNCTION_FQ_NAMES + RECEIVER_OR_L
         "kotlinx.coroutines.sync.withPermit",
     )
 
-private val RECEIVER_SHARING_FQ_NAMES = setOf(
-    // Calls that return their receiver.
+private val IDENTITY_RECEIVER_FQ_NAMES = setOf(
     "kotlin.apply",
     "kotlin.also",
     "kotlin.takeIf",
     "kotlin.takeUnless",
-    "kotlin.collections.ifEmpty",
     "kotlin.collections.onEach",
     "kotlin.collections.onEachIndexed",
+)
+
+private val RECEIVER_SHARING_FQ_NAMES = IDENTITY_RECEIVER_FQ_NAMES + setOf(
+    // Calls that return their receiver or a fallback.
+    "kotlin.collections.ifEmpty",
     // Views backed by their receiver.
     "kotlin.collections.MutableMap.keys",
     "kotlin.collections.MutableMap.values",
