@@ -6,6 +6,7 @@ import dev.detekt.test.junit.KotlinCoreEnvironmentTest
 import dev.detekt.test.lintWithContext
 import dev.detekt.test.utils.KotlinAnalysisApiEngine
 import dev.detekt.test.utils.KotlinEnvironmentContainer
+import io.kotest.assertions.withClue
 import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.shouldBe
@@ -655,6 +656,51 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
         work.edges shouldBeLessThanOrEqual 3_000
     }
 
+    // Each link of these chains has a lambda with reported sites and a result whose type has two conjuncts, so the
+    // coverage of every link is split again into its parts. Each link is computed once, so the work stays linear.
+    @Test
+    fun `callback chains over shared conjuncts stay linear`() {
+        val x = "make<X<MutableList<Int>, MutableSet<Int>>>()"
+        val y = "make<Y<MutableList<Int>, MutableSet<Int>>>()"
+        val links = mapOf<String, (String) -> String>(
+            "let" to { inner -> "$inner.let { if (flag) it else $x }" },
+            "ifEmpty" to { inner -> "$inner.ifEmpty { $x }" },
+            "with" to { inner -> "with($inner) { if (flag) this else $x }" },
+        )
+        fun classifications(link: (String) -> String, count: Int): Int {
+            val chain = (1..count).fold("(if (flag) $x else $y)") { inner, _ -> link(inner) }
+            val code = """
+                interface A<out T> : Collection<Int>
+                interface B<out T>
+                interface X<out T, out U> : A<T>, B<U>
+                interface Y<out T, out U> : A<T>, B<U>
+                fun <T> make(): T = error("unused")
+                fun <T> first(x: A<T>): List<T> = error("unused")
+                fun chain(flag: Boolean) = first($chain)
+            """.trimIndent()
+            val rule = AvoidMutableCollections(Config.empty)
+            val findings = KotlinAnalysisApiEngine().use { engine ->
+                val settings = LanguageVersionSettingsImpl.DEFAULT
+                val file = engine.compile(
+                    code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, false, settings,
+                )
+                assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
+            }
+            // Every written mutable argument is reported, and they cover the result of `chain`.
+            findings.size shouldBe (count + 2) * 2
+            return checkNotNull(rule.lastWork).classifications
+        }
+        links.forEach { (name, link) ->
+            val short = classifications(link, CHAIN_LINKS)
+            val long = classifications(link, CHAIN_LINKS * 2)
+            withClue("$name: $short classifications for $CHAIN_LINKS links, $long for ${CHAIN_LINKS * 2}") {
+                long shouldBeLessThanOrEqual short * 3
+            }
+        }
+        // Each link is resolved through the one before it, so a long chain must not overflow the stack either.
+        classifications(links.getValue("let"), DEEP_CHAIN_LINKS) shouldBeLessThanOrEqual DEEP_CHAIN_LINKS * 50
+    }
+
     private fun constructionCode(body: String, members: String, topLevel: String = ""): String = """
             |import kotlin.reflect.jvm.isAccessible
             |
@@ -685,5 +731,9 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
 private const val SUPPRESS = "@Suppress(\"AvoidMutableCollections\")"
 
 private const val WIDE_ALLOCATIONS = 400
+
+private const val CHAIN_LINKS = 16
+
+private const val DEEP_CHAIN_LINKS = 200
 
 private const val REFLECTIVE_CALL = "handle.isAccessible = true; handle.call(this@Registry.apply {})"
