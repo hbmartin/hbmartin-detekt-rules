@@ -27,16 +27,14 @@ internal class CoveredPositions(val exact: Set<List<Int>> = emptySet(), val pref
         )
     }
 
-    // The same coverage with its prefixes no longer covering the given positions. Exact paths are unaffected.
-    fun withHoles(positions: Set<List<Int>>): CoveredPositions = if (positions.isEmpty() || prefixes.isEmpty()) {
+    // The same coverage without the given positions. Matching exact paths are removed, and prefixes record holes
+    // for positions below them; a prefix whose holes would exceed the cap is dropped rather than leaving a gap.
+    fun without(positions: Set<List<Int>>): CoveredPositions = if (positions.isEmpty() || isEmpty) {
         this
     } else {
         CoveredPositions(
-            exact = exact,
-            prefixes = prefixes.map { prefix ->
-                val below = positions.filter { it.startsWithPrefix(prefix.path) }.map { it.drop(prefix.path.size) }
-                prefix.copy(holes = prefix.holes + below)
-            },
+            exact = exact - positions,
+            prefixes = prefixes.mapNotNull { it.without(positions) },
         )
     }
 
@@ -67,14 +65,14 @@ internal class CoveredPositions(val exact: Set<List<Int>> = emptySet(), val pref
         val ALL = CoveredPositions(prefixes = listOf(WHOLE))
 
         // Past the limit the remaining coverage is dropped, so the worst case is a duplicate finding, not a missed one.
-        fun merge(parts: Iterable<CoveredPositions>, limit: Int = MAX_COVERAGE_PATHS): CoveredPositions {
+        fun merge(parts: Iterable<CoveredPositions>): CoveredPositions {
             val nonEmpty = parts.filterNot { it.isEmpty }
             if (nonEmpty.isEmpty()) return EMPTY
-            val uniquePrefixes = collectPrefixes(nonEmpty, limit)
+            val uniquePrefixes = collectPrefixes(nonEmpty)
             return if (WHOLE in uniquePrefixes) {
                 ALL
             } else {
-                val exactPaths = collectExact(nonEmpty, uniquePrefixes, limit)
+                val exactPaths = collectExact(nonEmpty, uniquePrefixes)
                 if (exactPaths.isEmpty() && uniquePrefixes.isEmpty()) {
                     EMPTY
                 } else {
@@ -83,22 +81,21 @@ internal class CoveredPositions(val exact: Set<List<Int>> = emptySet(), val pref
             }
         }
 
-        private fun collectPrefixes(parts: List<CoveredPositions>, limit: Int): List<Prefix> = parts
+        private fun collectPrefixes(parts: List<CoveredPositions>): List<Prefix> = parts
             .asSequence()
             .flatMap { it.prefixes.asSequence() }
             .filterNot { it.isDead() }
             .distinct()
-            .take(limit)
+            .take(MAX_COVERAGE_PATHS)
             .toList()
 
-        private fun collectExact(parts: List<CoveredPositions>, prefixes: List<Prefix>, limit: Int): Set<List<Int>> =
-            parts
-                .asSequence()
-                .flatMap { it.exact.asSequence() }
-                .filter { path -> prefixes.none { it.matches(path) } }
-                .distinct()
-                .take(limit)
-                .toSet()
+        private fun collectExact(parts: List<CoveredPositions>, prefixes: List<Prefix>): Set<List<Int>> = parts
+            .asSequence()
+            .flatMap { it.exact.asSequence() }
+            .filter { path -> prefixes.none { it.matches(path) } }
+            .distinct()
+            .take(MAX_COVERAGE_PATHS)
+            .toSet()
     }
 }
 
@@ -121,7 +118,7 @@ private fun CoveredPositions.Prefix.matchesSubtree(position: List<Int>): Boolean
     excluded.none { position.overlapsFrom(path.size, it) } &&
     (holes.isEmpty() || position.drop(path.size).let { relative -> holes.none { it.startsWithPrefix(relative) } })
 
-private fun CoveredPositions.Prefix.child(index: Int): CoveredPositions.Prefix? = when {
+internal fun CoveredPositions.Prefix.child(index: Int): CoveredPositions.Prefix? = when {
     path.isNotEmpty() -> {
         takeIf { path.firstOrNull() == index }?.copy(path = path.drop(1))
     }
@@ -137,6 +134,19 @@ private fun CoveredPositions.Prefix.child(index: Int): CoveredPositions.Prefix? 
             holes = holes.below(index),
         )
     }
+}
+
+private fun CoveredPositions.Prefix.without(positions: Set<List<Int>>): CoveredPositions.Prefix? {
+    val below = positions.mapNotNull { position ->
+        if (!position.startsWithPrefix(path)) {
+            null
+        } else {
+            val rel = position.drop(path.size)
+            rel.takeUnless { excluded.any { rule -> rel.startsWithPrefix(rule) } }
+        }
+    }
+    val nextHoles = holes + below
+    return if (nextHoles.size > MAX_COVERAGE_PATHS) null else copy(holes = nextHoles)
 }
 
 // The paths that start with `index`, relative to that child.

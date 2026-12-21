@@ -228,7 +228,9 @@ internal class MutableCollectionAnalysis(
             }
             remaining.forEach { add("${it.path} (${render(it.type)})") }
         }
-        return positions.takeIf { it.isEmpty() || !isInsideCollectionBuilder(declaration) }.orEmpty()
+        return positions.takeIf { it.isEmpty() || !isInsideCollectionBuilder(declaration) }
+            .orEmpty()
+            .take(MAX_MUTABLE_POSITIONS)
     }
 
     private fun isIndirectDelegate(property: KtProperty): Boolean =
@@ -629,7 +631,9 @@ internal class MutableCollectionAnalysis(
         // A function value's vararg input has the written element type in its callable signature.
         val written = writtenType(root)
         val refType = writtenType(reference) as? KaClassType
-        val implicit = refType?.let { types.implicitMutablePaths(it, reference.writtenUserArgCount()) }.orEmpty()
+        val implicit = refType?.let {
+            types.implicitMutablePaths(it, reference.writtenUserArgCount(), limit = MAX_COVERAGE_PATHS)
+        }.orEmpty()
         return written != null && types.exposesMutableAt(
             written = written,
             exposed = exposed,
