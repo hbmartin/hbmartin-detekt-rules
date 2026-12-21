@@ -2000,6 +2000,36 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         exposedSummary(code, allowLocal = true).map { it.substringBefore(EXPOSES) } shouldBe listOf("suppressedLeak")
     }
 
+    // `Poly`'s star repeats on every path, but its bounds hold no mutable position, so cutting it hides nothing.
+    // Whether an earlier declaration already showed `Poly<Box<String>, *>` is clean must not change the findings.
+    @Test
+    fun `a clean recursive star argument is covered whatever was checked before it`() {
+        fun code(above: String, below: String) = """
+            interface Box<out T>
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S>
+            $SUPPRESS typealias Big = $PAST_CAP
+            class Poly<A, N> where N : Pair2<Poly<Box<A>, *>, Int>
+            $SUPPRESS class K3<A, B>(val b: B) where
+                B : Pair2<K3<A, *>, Box<A>>,
+                B : OtherPair<OtherPair<Int, Big>, Big>
+            fun <T> make(): T = error("unused")
+            fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
+            fun <F, S> secondOf(p: Pair2<F, S>): S = p.second
+            $above
+            val dup = listOf<K3<Poly<String, *>, *>>()
+            val leak = secondOf(firstOf(make<K3<$SUPPRESS MutableList<Int>, *>>().b).b)
+            $below
+        """
+        val warm = "val warm = listOf<Poly<Box<String>, *>>()"
+        listOf(true, false).forEach { allowLocal ->
+            listOf(code("", ""), code(warm, ""), code("", warm)).forEach { snippet ->
+                exposedSummary(snippet, allowLocal = allowLocal, allowCompilationErrors = true)
+                    .map { it.substringBefore(EXPOSES) } shouldBe listOf("leak")
+            }
+        }
+    }
+
     private companion object {
         const val SUPPRESS = "@Suppress(\"AvoidMutableCollections\")"
         const val EXPOSES = " exposes "

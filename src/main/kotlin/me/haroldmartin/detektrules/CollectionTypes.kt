@@ -637,6 +637,7 @@ internal class CollectionTypes(internal val session: KaSession) {
                 limit = MAX_COVERAGE_PATHS,
                 skipped = Skipped(),
                 covered = CoveredPositions.EMPTY,
+                isTrackingStarCutoffs = true,
             )
             val args = collector.collect(type)
             val positions = buildSet {
@@ -645,7 +646,7 @@ internal class CollectionTypes(internal val session: KaSession) {
             }
             ExplicitPositions(
                 positions = positions,
-                isOverflow = args.size >= MAX_COVERAGE_PATHS || collector.hasStarCutoff,
+                isOverflow = args.size >= MAX_COVERAGE_PATHS || collector.hasMutableStarCutoff,
             )
         }
 
@@ -1135,11 +1136,14 @@ internal class CollectionTypes(internal val session: KaSession) {
 
     private data class LocalClean(val cutoffs: Set<Any>, val hasSkips: Boolean)
 
+    // With `isTrackingStarCutoffs`, `hasMutableStarCutoff` tells whether a repeated star was cut off where its bound
+    // has a mutable position, which the list then leaves out.
     @Suppress("AvoidMutableCollections", "AvoidVarsExceptWithDelegate")
     private inner class PositionCollector(
         private val limit: Int,
         private val skipped: Skipped,
         private val covered: CoveredPositions,
+        private val isTrackingStarCutoffs: Boolean = false,
     ) {
         private val output = mutableListOf<TypePosition>()
         private val alwaysClean =
@@ -1149,7 +1153,7 @@ internal class CollectionTypes(internal val session: KaSession) {
         private val localClean = mutableMapOf<KaType, MutableList<LocalClean>>()
         private var excluded = 0
         private var skips = 0
-        var hasStarCutoff = false
+        var hasMutableStarCutoff = false
             private set
 
         fun collect(root: KaType): List<TypePosition> {
@@ -1185,7 +1189,7 @@ internal class CollectionTypes(internal val session: KaSession) {
                 }
 
                 star != null && star in expandedStars -> {
-                    hasStarCutoff = true
+                    if (isTrackingStarCutoffs && !hasMutableStarCutoff) hasMutableStarCutoff = hasMutablePosition(type)
                     setOf(star)
                 }
 
@@ -1211,6 +1215,11 @@ internal class CollectionTypes(internal val session: KaSession) {
                 if (star != null) entry.cutoffs - star else entry.cutoffs
             }
         }
+
+        // A fresh search, so the answer does not depend on which types this file has already found clean. Its own
+        // cutoffs hide nothing new, since a repeated star only substitutes arguments the search has already visited.
+        private fun hasMutablePosition(type: KaType): Boolean =
+            isMutableCollection(type) || mutableArguments(type, limit = 1).isNotEmpty()
 
         private fun isTerminated(position: TypePosition): Boolean {
             val isSkipped = skipped.prefixes.any { prefix -> position.indices.startsWithPrefix(prefix) }
