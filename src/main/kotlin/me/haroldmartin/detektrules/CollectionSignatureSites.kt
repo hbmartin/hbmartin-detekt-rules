@@ -295,18 +295,15 @@ internal class CollectionSignatureSites(
         } else {
             val coverage = types.cappedImplicitCoverage(classifier, argCount)
             if (coverage.isOverflow) {
-                CoveredPositions(exact = implicit.toSet())
+                val longer = types.implicitMutablePaths(classifier, argCount, limit = MAX_COVERAGE_PATHS)
+                CoveredPositions(exact = longer.toSet())
             } else {
-                val prefix = CoveredPositions(
-                    prefixes = listOf(
-                        CoveredPositions.Prefix(
-                            path = emptyList(),
-                            excluded = coverage.excluded,
-                            isRootIncluded = false,
-                        ),
-                    ),
+                val prefix = CoveredPositions.Prefix(
+                    path = emptyList(),
+                    excluded = coverage.excluded,
+                    holes = setOf(emptyList()),
                 )
-                CoveredPositions.merge(listOf(prefix, coverage.recovered))
+                CoveredPositions.merge(listOf(CoveredPositions(prefixes = listOf(prefix)), coverage.recovered))
             }
         }
     }

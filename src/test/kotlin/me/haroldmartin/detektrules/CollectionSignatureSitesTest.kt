@@ -1004,6 +1004,166 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         reported(true) shouldBe listOf("Outer?", "Inner")
     }
 
+    @Test
+    fun `call inputs written through nested generic aliases cover the arguments they reach`() {
+        val code = """
+            typealias Inner<T> = Pair<Int, T>
+            typealias Outer<T> = List<Inner<T>>
+            typealias Swap<A, B> = Pair<B, A>
+            typealias OuterSwap<A, B> = List<Swap<A, B>>
+            $SUPPRESS typealias Big = $PAST_CAP
+            $SUPPRESS typealias OuterBig = Outer<Big>
+            class Holder<T>(x: Outer<T>)
+            fun <T> make(): T = error("unused")
+            fun <T> unwrap(x: Outer<T>): List<T> = error("unused")
+            fun <T> Outer<T>.ext(): List<T> = error("unused")
+            fun <A, B> unswap(x: OuterSwap<A, B>): Map<A, B> = error("unused")
+            val argument = unwrap(make<Outer<MutableList<Int>>>())
+            val receiver = make<Outer<MutableList<Int>>>().ext()
+            val constructed = Holder(make<Outer<MutableList<Int>>>())
+            val capped = unwrap(make<OuterBig>())
+            val leak = unwrap(make<Outer<$SUPPRESS MutableList<Int>>>())
+            val firstLeak = unswap(make<OuterSwap<$SUPPRESS MutableList<Int>, MutableSet<Int>>>())
+            val secondLeak = unswap(make<OuterSwap<MutableList<Int>, $SUPPRESS MutableSet<Int>>>())
+        """
+        val expected = listOf(
+            "leak exposes mutable collections at argument 1",
+            "firstLeak exposes mutable collections at argument 1",
+            "secondLeak exposes mutable collections at argument 2",
+        )
+        exposedSummary(code, allowLocal = false) shouldBe expected
+        exposedSummary(code, allowLocal = true) shouldBe expected
+    }
+
+    @Test
+    fun `a nested occurrence of a class keeps its own arguments apart from the written ones`() {
+        val code = """
+            interface Box<T>
+            $SUPPRESS interface K<A, B : K<$SUPPRESS MutableSet<Int>, B, *>, C : Box<A>>
+            interface KStar<A, B : KStar<*, B, *>, C : Box<A>>
+            val nested = listOf<K<String, *, *>>()
+            val nestedStar = listOf<KStar<MutableList<Int>, *, *>>()
+            val nestedLeak = listOf<K<$SUPPRESS MutableList<Int>, *, *>>()
+        """
+        val expected = listOf(
+            "nestedLeak exposes mutable collections at argument 1 → argument 1, " +
+                "argument 1 → argument 3 → argument 1",
+        )
+        exposedSummary(code, allowLocal = false) shouldBe expected
+        exposedSummary(code, allowLocal = true) shouldBe expected
+    }
+
+    @Test
+    fun `large star-free arguments and nested star bounds do not change what a capped type covers`() {
+        fun code(big: String) = """
+            interface Box<T>
+            interface Box2<T>
+            $SUPPRESS typealias Big = $big
+            $SUPPRESS class KRoot<A, B>(val b: B) where B : Box<A>, B : Box2<Big>
+            typealias WrapRev<X> = Pair<Big, KRoot<X, *>>
+            $SUPPRESS interface Holder<A, C> where C : Box<A>, C : Box2<Big>
+            interface KHolder<A, B : Holder<A, *>>
+            fun <T> make(): T = error("unused")
+            fun <T> useBox(b: Box<T>): Box<T> = b
+            val bigFirst = useBox(make<WrapRev<$SUPPRESS MutableList<Int>>>().second.b)
+            val nestedStar = listOf<KHolder<String, *>>()
+            val nestedStarLeak = listOf<KHolder<$SUPPRESS MutableList<Int>, *>>()
+        """
+        val expected = listOf(
+            "bigFirst exposes mutable collections at argument 1",
+            "nestedStarLeak exposes mutable collections at argument 1 → argument 1, " +
+                "argument 1 → argument 2 → argument 1, " +
+                "argument 1 → argument 2 → argument 2 → argument 1",
+        )
+        exposedSummary(code(BELOW_CAP)) shouldBe expected
+        exposedSummary(code(PAST_CAP)) shouldBe expected
+    }
+
+    @Test
+    fun `coverage of parameters and calls that repeat past 64 positions stays complete`() {
+        val doubled = (2..7).joinToString("\n") { "typealias D$it<T> = Pair<D${it - 1}<T>, D${it - 1}<T>>" }
+        val dup = "dup(".repeat(9) + "mutableListOf(1)" + ")".repeat(9)
+        val code = """
+            |$SUPPRESS typealias Big = $PAST_CAP
+            |typealias D1<T> = Pair<T, T>
+            |${doubled.replace("\n", "\n|")}
+            |typealias WithStar<T, U> = Pair<D7<T>, List<U>>
+            |typealias WithBig<T> = Pair<D7<T>, Big>
+            |fun <T> dup(x: T): Pair<T, T> = x to x
+            |val repeated = listOf<D7<MutableList<Int>>>()
+            |val starred: WithStar<$SUPPRESS MutableList<Int>, *>? = null
+            |val implicit = listOf<WithBig<String>>()
+            |val duplicated = $dup
+            |val leak = listOf<D7<$SUPPRESS MutableList<Int>>>()
+        """.trimMargin()
+        fun reported(allowLocal: Boolean): List<String> =
+            AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+                .lintWithContext(env, code)
+                .map { if (EXPOSES in it.message) it.message.substringBefore(EXPOSES) else it.entity.ktElement.text }
+        val expected = listOf("MutableList<Int>", "WithBig<String>", "mutableListOf(1)", "leak")
+        reported(false) shouldBe expected
+        reported(true) shouldBe expected
+    }
+
+    @Test
+    fun `capped arguments align independently of each other and of other conjuncts`() {
+        fun nested(name: String, type: String) = "$name<".repeat(10) + type + ">".repeat(10)
+        fun code(big: String) = """
+            open class Super<out T>
+            class Sub<out T> : Super<T>()
+            interface Wide<${(1..8).joinToString { "out T$it" }}>
+            $SUPPRESS typealias Big = $big
+            $SUPPRESS typealias Subs = Wide<${(1..8).joinToString { nested("Sub", "Pair<Big, Array<C$it>>") }}>
+            ${(1..8).joinToString("; ") { "interface C$it" }}
+            interface A<out T>
+            interface B<out T>
+            class X<out T, out U> : A<T>, B<U>
+            class Y<out T, out U> : A<T>, B<U>
+            fun <T> make(): T = error("unused")
+            fun <T> first(x: A<T>): List<T> = error("unused")
+            fun <T> second(x: B<T>): List<T> = error("unused")
+            $SUPPRESS typealias XBig = X<Big, Set<MutableList<Int>>>
+            $SUPPRESS typealias YBig = Y<Big, Set<MutableList<Int>>>
+            val wide = make<Subs>() as Wide<${(1..8).joinToString { nested("Super", "Pair<$SUPPRESS Big, Array<C$it>>") }}>
+            fun covered(flag: Boolean) = first(if (flag) make<XBig>() else make<YBig>())
+            fun coveredSecond(flag: Boolean) = second(if (flag) make<XBig>() else make<YBig>())
+            fun leak(flag: Boolean) = second(
+                if (flag) make<X<Big, Set<$SUPPRESS MutableSet<Int>>>>() else make<Y<Big, Set<$SUPPRESS MutableSet<Int>>>>(),
+            )
+        """
+        val expected = listOf("leak exposes mutable collections at argument 1 → argument 1")
+        exposedSummary(code(BELOW_CAP)) shouldBe expected
+        exposedSummary(code(PAST_CAP)) shouldBe expected
+    }
+
+    // Positions of different conjuncts share paths, so these need a prefix past the cap to tell them apart.
+    @Test
+    fun `a large argument of one conjunct does not hide a position it shares with another`() {
+        val code = """
+            interface A<out T>
+            interface B<out T>
+            class X<out T, out U> : A<T>, B<U>
+            class Y<out T, out U> : A<T>, B<U>
+            $SUPPRESS typealias Big = $PAST_CAP
+            $SUPPRESS typealias Big2 = Pair<MutableSet<Int>, $PAST_CAP>
+            fun <T> make(): T = error("unused")
+            fun <T> first(x: A<T>): List<T> = error("unused")
+            fun small(flag: Boolean) = first(
+                if (flag) {
+                    make<X<Pair<MutableList<Int>, $SUPPRESS MutableSet<Int>>, Big>>()
+                } else {
+                    make<Y<Pair<MutableList<Int>, $SUPPRESS MutableSet<Int>>, Big>>()
+                },
+            )
+            fun large(flag: Boolean) = first(if (flag) make<X<$SUPPRESS Big, Big>>() else make<Y<$SUPPRESS Big, Big>>())
+            fun visible(flag: Boolean) = first(if (flag) make<X<Big, Big2>>() else make<Y<Big, Big2>>())
+        """
+        exposedSummary(code, allowLocal = false).map { it.substringBefore(EXPOSES) } shouldBe listOf("small", "large")
+        // The type arguments are local uses here, so only the declarations report them.
+        exposedSummary(code, allowLocal = true).map { it.substringBefore(EXPOSES) } shouldBe
+            listOf("small", "large", "visible")
+    }
+
     private companion object {
         const val SUPPRESS = "@Suppress(\"AvoidMutableCollections\")"
         const val EXPOSES = " exposes "

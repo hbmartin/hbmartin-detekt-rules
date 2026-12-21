@@ -13,6 +13,7 @@ import org.jetbrains.kotlin.config.LanguageVersionSettingsImpl
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertTimeout
+import org.junit.jupiter.api.assertTimeoutPreemptively
 import java.time.Duration
 
 @KotlinCoreEnvironmentTest
@@ -400,8 +401,52 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
             assertTimeout(Duration.ofSeconds(5)) { rule.visitFile(file, settings) }
         }
         findings.count { it.entity.ktElement.text == "S14" } shouldBe 1
-        findings.none { it.entity.ktElement.text == "cyclicSelf" && " exposes " in it.message } shouldBe true
+        findings.none { it.message.startsWith("cyclicSelf exposes ") } shouldBe true
         checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 10_000
+    }
+
+    @Test
+    fun `star DAGs beside a written argument and repeated skipped parameters stay bounded`() {
+        fun levels(name: String, params: String, args: String) = (2..24).joinToString("\n") { i ->
+            "interface $name$i<${params}X : $name${i - 1}<$args*, *>, Y : $name${i - 1}<$args*, *>>"
+        }
+        val code = """
+            interface M1<X, Y>
+            ${levels("M", "", "")}
+            interface N1<T, X, Y>
+            ${levels("N", "T, ", "T, ")}
+            interface WrittenSibling<A, B : M24<*, *>>
+            interface SkippedParam<A, B : N24<A, *, *>>
+            val written = listOf<WrittenSibling<MutableList<Int>, *>>()
+            val skipped: SkippedParam<String, *>? = null
+        """.trimIndent()
+        // Every star reaches every other, so few routes agree on the stars they expanded. Only the budget ends the
+        // search for A, and an incomplete search must not hide the suppressed argument.
+        val stars = List(14) { "*" }.joinToString()
+        val cyclic = (1..14).joinToString("\n") { i ->
+            "interface R$i<L : MutableList<Int>, ${(1..14).joinToString { "T$it : R$it<*, $stars>" }}>"
+        }
+        val cyclicCode = """
+            $cyclic
+            interface Cyclic<A, B : R1<*, $stars>>
+            val hidden = listOf<Cyclic<$SUPPRESS MutableList<Int>, *>>()
+        """.trimIndent()
+        fun messages(source: String, isAllowingErrors: Boolean): List<String> {
+            val rule = AvoidMutableCollections(Config.empty)
+            val found = KotlinAnalysisApiEngine().use { engine ->
+                val settings = LanguageVersionSettingsImpl.DEFAULT
+                val file = engine.compile(
+                    source, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, isAllowingErrors, settings,
+                )
+                assertTimeoutPreemptively(Duration.ofSeconds(5)) { rule.visitFile(file, settings) }
+            }
+            checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 20_000
+            return found.map { it.message }
+        }
+        messages(code, isAllowingErrors = false) shouldBe
+            listOf("Mutable collection type MutableList<Int> used in MutableList<Int>")
+        messages(cyclicCode, isAllowingErrors = true)
+            .count { it.startsWith("hidden exposes mutable collections at argument 1 → argument 1 ") } shouldBe 1
     }
 
     @Test
@@ -466,6 +511,8 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
             |}
         """.trimMargin()
 }
+
+private const val SUPPRESS = "@Suppress(\"AvoidMutableCollections\")"
 
 private const val WIDE_ALLOCATIONS = 400
 
