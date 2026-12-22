@@ -2487,6 +2487,120 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         }
     }
 
+    // Checking a hidden subtree walks it without tracking cutoffs. What that walk takes for clean can still hide a
+    // mutable position, here below `Box<S>` and below the inner `Nest`.
+    @Test
+    fun `a type a plain walk takes for clean still blocks coverage where a tracking walk cuts it off`() {
+        val code = """
+            class Box<out T>(val value: T)
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S>
+            class Shared<P, C, B>(val b: B) where B : Pair2<P, Int>, B : OtherPair<C, Int>
+            class Node<S : Pair2<Box<S>, $SUPPRESS MutableList<Int>>>(val s: S)
+            class Wrap<X, Y>(val x: X, val y: Y)
+            class Nest<A : $SUPPRESS MutableList<Int>, B, C>(val b: B) where
+                B : Pair2<Wrap<out Box<Nest<in Nothing, *, *>>, *>, A>,
+                B : OtherPair<C, Int>
+            fun <T> make(): T = error("unused")
+            fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
+            fun <F, S> secondBox(p: Pair2<F, S>): Box<S> = Box(p.second)
+            val boundLeak = secondBox(
+                firstOf(
+                    firstOf(
+                        make<Shared<
+                            $SUPPRESS Node<*>,
+                            Pair2<Pair2<Pair2<Pair2<Int, MutableSet<Int>>, Int>, Int>, Int>,
+                            *,
+                        >>().b,
+                    ).s,
+                ).value,
+            )
+            val skippedLeak = secondBox(
+                firstOf(
+                    make<Nest<
+                        MutableList<Int>,
+                        *,
+                        Pair2<Pair2<Pair2<Int, Pair2<Int, MutableSet<Int>>>, Int>, Int>,
+                    >>().b,
+                ).x.value.b,
+            )
+        """
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal, allowCompilationErrors = true) shouldBe listOf(
+                "boundLeak exposes mutable collections at argument 1",
+                "skippedLeak exposes mutable collections at argument 1",
+            )
+        }
+    }
+
+    // The inner `Nest` has a star of its own where the outer one has a covered argument, so its bound still counts.
+    // `Plain` has nothing to hide there and keeps its coverage.
+    @Test
+    fun `a nested star in the place of a covered argument blocks coverage its bound could hide`() {
+        val code = """
+            class Box<out T>(val value: T)
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S>
+            class Nest<A : $SUPPRESS MutableList<Int>, B, C, D>(val b: B) where
+                B : Pair2<Pair2<Nest<*, *, *, String>, D>, A>,
+                B : OtherPair<C, Int>
+            class Plain<A, B, C, D>(val b: B) where
+                B : Pair2<Pair2<Plain<*, *, *, String>, D>, A>,
+                B : OtherPair<C, Int>
+            fun <T> make(): T = error("unused")
+            fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
+            fun <F, S> secondBox(p: Pair2<F, S>): Box<S> = Box(p.second)
+            val nestedLeak = secondBox(
+                firstOf(
+                    firstOf(
+                        make<Nest<
+                            MutableList<Int>,
+                            *,
+                            Pair2<Pair2<Int, Pair2<Int, MutableSet<Int>>>, Int>,
+                            Int,
+                        >>().b,
+                    ),
+                ).b,
+            )
+            val covered = listOf(
+                make<Plain<
+                    MutableList<Int>,
+                    *,
+                    Pair2<Pair2<Int, Pair2<Int, MutableSet<Int>>>, Int>,
+                    Int,
+                >>(),
+            )
+        """
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal, allowCompilationErrors = true) shouldBe listOf(
+                "nestedLeak exposes mutable collections at argument 1",
+            )
+        }
+    }
+
+    // `S` stands for one type wherever it recurs. The common type of two branches no longer shows the inner occurrence,
+    // so the coverage of the star itself has to count for it.
+    @Test
+    fun `a recursive star's parameter is covered along with the star`() {
+        val code = """
+            interface Marker
+            $SUPPRESS open class Tree<S>(val kids: S) where S : MutableList<S>, S : Marker
+            $SUPPRESS class Leaf<S>(kids: S) : Tree<S>(kids) where S : MutableList<S>, S : Marker
+            $SUPPRESS class Branch<S>(kids: S) : Tree<S>(kids) where S : MutableList<S>, S : Marker
+            fun <T> make(): T = error("unused")
+            fun flag(): Boolean = error("unused")
+            val visible = listOf(make<Leaf<*>>(), make<Branch<*>>())
+            val visibleBranches = listOf(if (flag()) make<Leaf<*>>() else make<Branch<*>>())
+            val hidden = listOf(make<$SUPPRESS Leaf<*>>(), make<$SUPPRESS Branch<*>>())
+        """
+        val star = "argument 1 → argument 1"
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal) shouldBe listOf(
+                "hidden exposes mutable collections at $star, $star → argument 1",
+            )
+        }
+    }
+
     private companion object {
         const val SUPPRESS = "@Suppress(\"AvoidMutableCollections\")"
         const val EXPOSES = " exposes "
