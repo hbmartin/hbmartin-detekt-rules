@@ -759,6 +759,49 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
         branchingStarClassifications("$SUPPRESS MutableList<Int>") shouldBeLessThanOrEqual 25_000
     }
 
+    // Both bounds of each star lead to one path, so the number of routes to the leaf doubles with every class while the
+    // number of paths stays the same. The leaf hides a mutable position in one chain and is a covered one in the other.
+    @Test
+    fun `chains of stars with two bounds on one path stay bounded`() {
+        val depth = 24
+        fun chain(name: String, leaf: String): String = (1..depth).joinToString("\n") { i ->
+            val next = if (i < depth) "$name${i + 1}<*>" else leaf
+            "class $name$i<N>(val n: N) where N : Pair2<$next, Int>, N : OtherPair<$next, Int>"
+        }
+        fun nested(levels: Int): String = if (levels == 0) "MutableSet<Int>" else "Pair2<${nested(levels - 1)}, Int>"
+        val declarations = """
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S>
+            fun <T> make(): T = error("unused")
+        """.trimIndent()
+        val hiding = """
+            $declarations
+            ${chain("D", "Nest<in Nothing, Nothing, Nothing, Nothing, *>")}
+            class Nest<A : $SUPPRESS MutableList<Int>, B, C, D, E>(val b: B, val e: E) where
+                B : Pair2<D1<*>, D>, B : OtherPair<C, Int>, E : Pair2<A, Int>
+            val hiding = listOf(make<Nest<Nothing, *, $SUPPRESS MutableSet<Int>, MutableSet<Int>, Nothing>>())
+        """.trimIndent()
+        val covered = """
+            $declarations
+            ${chain("E", "MutableSet<Int>")}
+            class Shared<P, C, B>(val b: B) where B : Pair2<P, Int>, B : OtherPair<C, Int>
+            val covered = listOf(make<Shared<E1<*>, ${nested(depth * 2)}, *>>())
+        """.trimIndent()
+        listOf("hiding" to hiding, "covered" to covered).forEach { (name, code) ->
+            val rule = AvoidMutableCollections(config)
+            KotlinAnalysisApiEngine().use { engine ->
+                val settings = LanguageVersionSettingsImpl.DEFAULT
+                val file = engine.compile(
+                    code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, true, settings,
+                )
+                withClue(name) {
+                    assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
+                }
+            }
+            withClue(name) { checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 25_000 }
+        }
+    }
+
     private fun branchingStarClassifications(argument: String, extraDecls: String = ""): Int {
         val depth = 8
         val classes = (1..depth).joinToString("\n") { i ->

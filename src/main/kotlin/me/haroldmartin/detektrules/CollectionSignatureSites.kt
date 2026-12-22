@@ -115,7 +115,7 @@ internal class CollectionSignatureSites(
         positions: List<CollectionTypes.TypePosition>,
         covered: CoveredPositions,
     ): List<CollectionTypes.TypePosition> {
-        val remaining = positions.filterNot { covered.contains(it.indices) }
+        val remaining = positions.filterNot { it.isCoveredBy(covered) }
         return if (positions.size < MAX_MUTABLE_POSITIONS || remaining.size == positions.size) {
             remaining
         } else {
