@@ -27,15 +27,19 @@ internal class CoveredPositions(val exact: Set<List<Int>> = emptySet(), val pref
         )
     }
 
-    // The same coverage without the given positions. Matching exact paths are removed, and prefixes record holes
-    // for positions below them; a prefix whose holes would exceed the cap is dropped rather than leaving a gap.
-    fun without(positions: Set<List<Int>>): CoveredPositions = if (positions.isEmpty() || isEmpty) {
-        this
-    } else {
-        CoveredPositions(
-            exact = exact - positions,
-            prefixes = prefixes.mapNotNull { it.without(positions) },
-        )
+    // The same coverage without the given positions, and without anything at or below the given subtrees. Matching
+    // exact paths are removed, and prefixes record holes and exclusions for what lies below them; a prefix with more
+    // of either than the cap is dropped rather than leaving a gap.
+    fun without(positions: Set<List<Int>>, subtrees: Set<List<Int>> = emptySet()): CoveredPositions {
+        val hasExclusions = positions.isNotEmpty() || subtrees.isNotEmpty()
+        return if (isEmpty || !hasExclusions) {
+            this
+        } else {
+            CoveredPositions(
+                exact = (exact - positions).filterNot { it.isWithin(subtrees) }.toSet(),
+                prefixes = prefixes.mapNotNull { it.without(positions = positions, subtrees = subtrees) },
+            )
+        }
     }
 
     fun forChild(index: Int): CoveredPositions = if (isEmpty) {
@@ -102,6 +106,10 @@ internal class CoveredPositions(val exact: Set<List<Int>> = emptySet(), val pref
 internal fun List<Int>.startsWithPrefix(prefix: List<Int>, offset: Int = 0): Boolean =
     size - offset >= prefix.size && prefix.indices.all { index -> this[offset + index] == prefix[index] }
 
+// True when `this` is one of the subtrees or below one.
+private fun List<Int>.isWithin(subtrees: Set<List<Int>>): Boolean =
+    subtrees.isNotEmpty() && (0..size).any { length -> subList(fromIndex = 0, toIndex = length) in subtrees }
+
 // True when `this` starting at `offset` and `other` share a common prefix up to the shorter of the two.
 private fun List<Int>.overlapsFrom(offset: Int, other: List<Int>): Boolean {
     val length = minOf(a = size - offset, b = other.size)
@@ -136,17 +144,22 @@ internal fun CoveredPositions.Prefix.child(index: Int): CoveredPositions.Prefix?
     }
 }
 
-private fun CoveredPositions.Prefix.without(positions: Set<List<Int>>): CoveredPositions.Prefix? {
-    val below = positions.mapNotNull { position ->
-        if (!position.startsWithPrefix(path)) {
-            null
-        } else {
-            val rel = position.drop(path.size)
-            rel.takeUnless { excluded.any { rule -> rel.startsWithPrefix(rule) } }
-        }
-    }
-    val nextHoles = holes + below
-    return if (nextHoles.size > MAX_COVERAGE_PATHS) null else copy(holes = nextHoles)
+private fun CoveredPositions.Prefix.without(
+    positions: Set<List<Int>>,
+    subtrees: Set<List<Int>>,
+): CoveredPositions.Prefix? {
+    val nextHoles = holes + positions.mapNotNull(::relativeToPath)
+    val nextExcluded = excluded + subtrees.mapNotNull(::relativeToPath)
+    val isUnusable = path.isWithin(subtrees) ||
+        nextHoles.size > MAX_COVERAGE_PATHS ||
+        nextExcluded.size > MAX_COVERAGE_PATHS
+    return if (isUnusable) null else copy(excluded = nextExcluded, holes = nextHoles)
+}
+
+// The part of a position below this prefix, or null when the prefix does not cover it anyway.
+private fun CoveredPositions.Prefix.relativeToPath(position: List<Int>): List<Int>? {
+    val relative = if (position.startsWithPrefix(path)) position.drop(path.size) else null
+    return relative?.takeUnless { excluded.any { rule -> relative.startsWithPrefix(rule) } }
 }
 
 // The paths that start with `index`, relative to that child.

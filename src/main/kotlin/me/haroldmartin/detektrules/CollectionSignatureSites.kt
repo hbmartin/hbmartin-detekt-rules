@@ -420,17 +420,18 @@ internal class CollectionSignatureSites(
             reference.argumentTypeReferences().forEachIndexed { index, argument ->
                 val nested = writtenPaths(argument)
                 if (!nested.isEmpty) {
-                    types.argumentPrefixes(written, index, followStars = true).forEach { prefix ->
-                        add(nested.prepend(prefix))
-                        val rootArg = prefix.singleOrNull()
-                        if (rootArg != null && classifier != null) {
-                            add(types.siblingStarCovered(type = classifier, index = rootArg, nested = nested))
-                        }
-                    }
+                    types.argumentPrefixes(written, index, followStars = true).mapTo(this, nested::prepend)
                 }
             }
         }
-        return CoveredPositions.merge(parts)
+        return withSiblingStars(classifier, CoveredPositions.merge(parts))
+    }
+
+    // The coverage of a type's written arguments, extended to the stars beside them.
+    private fun withSiblingStars(type: KaClassType?, written: CoveredPositions): CoveredPositions = if (type == null) {
+        written
+    } else {
+        CoveredPositions.merge(listOf(written, types.siblingStarCovered(type = type, written = written)))
     }
 
     private fun callbackPaths(function: KtFunction): CoveredPositions {
@@ -841,17 +842,11 @@ internal class CollectionSignatureSites(
                     if (!nested.isEmpty) {
                         val prefixes = written?.let { types.argumentPrefixes(it, index, followStars = true) }
                             ?: listOf(listOf(index))
-                        prefixes.forEach { prefix ->
-                            add(nested.prepend(prefix))
-                            val rootArg = prefix.singleOrNull()
-                            if (rootArg != null && expanded != null) {
-                                add(types.siblingStarCovered(type = expanded, index = rootArg, nested = nested))
-                            }
-                        }
+                        prefixes.mapTo(this, nested::prepend)
                     }
                 }
             }
-            return CoveredPositions.merge(parts)
+            return withSiblingStars(expanded, CoveredPositions.merge(parts))
         }
     }
 }

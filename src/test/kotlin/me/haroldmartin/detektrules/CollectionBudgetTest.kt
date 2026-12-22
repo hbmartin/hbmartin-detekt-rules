@@ -741,12 +741,30 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
     // Branching clean polymorphic star cycles and non-projectable alias DAG parameters must stay bounded.
     @Test
     fun `branching clean polymorphic star cutoffs and non-projectable DAG parameters stay bounded`() {
+        val dagAliases = (1..24).joinToString("\n") { "typealias D$it = Pair<D${it - 1}, D${it - 1}>" }
+        val dagDecls = """
+            typealias D0 = String
+            $dagAliases
+            fun <T> make(): T = error("unused")
+            fun <T> keepSecond(unused: D24, value: T): List<T> = listOf(value)
+            val dagUnused = keepSecond(make<D24>(), mutableListOf(1))
+            val dagWithSite = keepSecond(run { mutableListOf(1).size; make<D24>() }, mutableListOf(1))
+        """
+        branchingStarClassifications(argument = "String", extraDecls = dagDecls) shouldBeLessThanOrEqual 25_000
+    }
+
+    // Every leaf of the same cycle now hides a mutable position, and each one is cut off on its own path.
+    @Test
+    fun `branching mutable polymorphic star cutoffs stay bounded`() {
+        branchingStarClassifications("$SUPPRESS MutableList<Int>") shouldBeLessThanOrEqual 25_000
+    }
+
+    private fun branchingStarClassifications(argument: String, extraDecls: String = ""): Int {
         val depth = 8
         val classes = (1..depth).joinToString("\n") { i ->
             val next = if (i < depth) i + 1 else 1
             "class P$i<A, N> where N : Pair2<P$next<Box<A>, *>, P$next<Wrap<A>, *>>"
         }
-        val dagAliases = (1..24).joinToString("\n") { "typealias D$it = Pair<D${it - 1}, D${it - 1}>" }
         fun pairs(d: Int): String = if (d == 0) "MutableList<Int>" else "Pair<${pairs(d - 1)}, ${pairs(d - 1)}>"
         val pastCap = "Pair<${pairs(6)}, MutableList<Int>>"
         val code = """
@@ -755,17 +773,12 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
             interface Pair2<out F, out S> { val first: F; val second: S }
             interface OtherPair<out F, out S>
             $SUPPRESS typealias Big = $pastCap
-            typealias D0 = String
-            $dagAliases
             $classes
             $SUPPRESS class K3<A, B>(val b: B) where
                 B : Pair2<K3<A, *>, Box<A>>,
                 B : OtherPair<OtherPair<Int, Big>, Big>
-            fun <T> make(): T = error("unused")
-            fun <T> keepSecond(unused: D24, value: T): List<T> = listOf(value)
-            val dup = listOf<K3<P1<String, *>, *>>()
-            val dagUnused = keepSecond(make<D24>(), mutableListOf(1))
-            val dagWithSite = keepSecond(run { mutableListOf(1).size; make<D24>() }, mutableListOf(1))
+            val dup = listOf<K3<P1<$argument, *>, *>>()
+            $extraDecls
         """.trimIndent()
         val rule = AvoidMutableCollections(Config.empty)
         KotlinAnalysisApiEngine().use { engine ->
@@ -775,7 +788,7 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
             )
             assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
         }
-        checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 25_000
+        return checkNotNull(rule.lastWork).classifications
     }
 
     private fun constructionCode(body: String, members: String, topLevel: String = ""): String = """

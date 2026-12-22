@@ -36,7 +36,11 @@ internal class CollectionExposure(private val types: CollectionTypes) {
         }
     }
 
-    internal fun hasUninspectedMutableBound(root: KaType): Boolean = UninspectedBoundFinder().find(root)
+    internal fun hasUninspectedMutableBound(
+        root: KaType,
+        skippedParams: Set<KaTypeParameterSymbol> = emptySet(),
+        isTrackingCutoffs: Boolean = false,
+    ): Boolean = UninspectedBoundFinder(skippedParams, isTrackingCutoffs).find(root)
 
     private fun hasMutablePosition(type: KaType): Boolean = types.isMutableCollection(type) ||
         types.mutableArguments(type, limit = 1).isNotEmpty() ||
@@ -416,8 +420,14 @@ internal class CollectionExposure(private val types: CollectionTypes) {
 
     // Finds type-parameter or captured bounds that reach a mutable position `mutableArguments` does not inspect,
     // traversing chained bounds, nested arguments, intersections, and stars with a shared memo so DAGs stay linear.
+    // A skipped parameter stands for an argument the caller accounts for, so its declared bounds say nothing. With
+    // `isTrackingCutoffs`, the caller also cuts off a star's parameter where it recurs inside its own bound.
     @Suppress("AvoidMutableCollections", "AvoidVarsExceptWithDelegate")
-    private inner class UninspectedBoundFinder {
+    private inner class UninspectedBoundFinder(
+        skippedParams: Set<KaTypeParameterSymbol>,
+        private val isTrackingCutoffs: Boolean,
+    ) {
+        private val skipped = CollectionTypes.Skipped(params = skippedParams)
         private val clean = mutableSetOf<Pair<KaType, BoundState>>()
         private val inProgress = mutableSetOf<Pair<KaType, BoundState>>()
         private var budget = MAX_EXPOSURE_VISITS
@@ -426,12 +436,23 @@ internal class CollectionExposure(private val types: CollectionTypes) {
         fun find(root: KaType): Boolean = search(type = root, state = BoundState.OUTSIDE, expandedStars = emptySet())
 
         private fun search(type: KaType, state: BoundState, expandedStars: Set<KaTypeParameterSymbol>): Boolean {
-            val isRootMutable = state == BoundState.UNLISTED_BOUND && types.isMutableCollection(type)
-            val hasMutableArg = state != BoundState.OUTSIDE && types.mutableArguments(type, limit = 1).isNotEmpty()
-            if (isRootMutable || hasMutableArg) return true
             val normalized = normalize(type)
             val key = normalized to state
+            val param = (normalized as? KaTypeParameterType)?.symbol
             return when {
+                param in skipped.params -> {
+                    false
+                }
+
+                isTrackingCutoffs && state == BoundState.OUTSIDE && param in expandedStars -> {
+                    cutoffs++
+                    false
+                }
+
+                isMutableInBound(type, state) -> {
+                    true
+                }
+
                 key in clean -> {
                     false
                 }
@@ -454,6 +475,15 @@ internal class CollectionExposure(private val types: CollectionTypes) {
                         expandedStars = expandedStars,
                     )
                 }
+            }
+        }
+
+        private fun isMutableInBound(type: KaType, state: BoundState): Boolean {
+            val isRootMutable = state == BoundState.UNLISTED_BOUND && types.isMutableCollection(type)
+            return when {
+                isRootMutable -> true
+                state == BoundState.OUTSIDE -> false
+                else -> types.mutableArguments(type, limit = 1, skipped = skipped).isNotEmpty()
             }
         }
 
