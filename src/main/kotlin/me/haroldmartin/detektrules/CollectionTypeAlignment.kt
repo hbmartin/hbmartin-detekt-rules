@@ -171,26 +171,20 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
         type?.let { alignedContainers(it).firstNotNullOfOrNull { container -> types.viewedAs(container, classifier) } }
 
     // True when `input` mentions a type parameter that `projectCovered` can map into `template`.
-    fun canProject(input: KaType, template: KaType): Boolean =
-        canProject(input = input, template = template, visited = emptySet())
-
-    private fun canProject(input: KaType, template: KaType, visited: Set<KaType>): Boolean =
-        when (val unwrapped = types.expand(input.unwrap())) {
-            is KaTypeParameterType -> {
-                types.pathsToBounded(template, unwrapped.symbol).paths.isNotEmpty()
-            }
-
-            is KaClassType -> {
-                unwrapped !in visited && unwrapped.allTypeArguments.any { argument ->
-                    argument.type?.let { canProject(input = it, template = template, visited = visited + unwrapped) } ==
-                        true
-                }
-            }
-
-            else -> {
-                false
+    @Suppress("AvoidMutableCollections")
+    fun canProject(input: KaType, template: KaType): Boolean {
+        val pending = ArrayDeque(listOf(input))
+        val visited = mutableSetOf<KaType>()
+        while (pending.isNotEmpty()) {
+            val unwrapped = types.expand(pending.removeLast().unwrap())
+            if (unwrapped is KaTypeParameterType) {
+                if (types.pathsToBounded(template, unwrapped.symbol).paths.isNotEmpty()) return true
+            } else if (unwrapped is KaClassType && visited.add(unwrapped)) {
+                unwrapped.allTypeArguments.forEach { argument -> argument.type?.let(pending::addLast) }
             }
         }
+        return false
+    }
 
     fun projectCovered(input: KaType, covered: CoveredPositions, template: KaType): CoveredPositions {
         if (covered.isEmpty) return CoveredPositions.EMPTY

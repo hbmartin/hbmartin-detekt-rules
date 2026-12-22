@@ -561,7 +561,7 @@ internal class CollectionSignatureSites(
         template: KaType,
         isSpread: Boolean = false,
     ): CoveredPositions {
-        if (!types.canProject(input, template)) return CoveredPositions.EMPTY
+        if (!containsSite(argument) || !types.canProject(input, template)) return CoveredPositions.EMPTY
         val parts = branchParts(argument)
         return if (parts.all { it.covered.isEmpty }) {
             CoveredPositions.EMPTY
