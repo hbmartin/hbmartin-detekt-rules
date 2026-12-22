@@ -112,12 +112,13 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
         if (types.hasUninspectedMutableBound(conjunct)) {
             return UncoveredConjunct(positions = emptySet(), isOverflow = true)
         }
-        val args = types.mutableArguments(conjunct, limit = MAX_COVERAGE_PATHS, covered = covered)
+        val tracked = types.trackedMutableArguments(root = conjunct, limit = MAX_COVERAGE_PATHS, covered = covered)
         val positions = buildSet {
             if (types.isMutableCollection(conjunct) && !covered.contains(emptyList())) add(emptyList())
-            args.mapTo(this) { it.indices }
+            tracked.positions.mapTo(this) { it.indices }
         }
-        return UncoveredConjunct(positions = positions, isOverflow = args.size >= MAX_COVERAGE_PATHS)
+        val isOverflow = tracked.positions.size >= MAX_COVERAGE_PATHS || tracked.hasMutableCutoff
+        return UncoveredConjunct(positions = positions, isOverflow = isOverflow)
     }
 
     fun alignToClassifier(source: KaType?, target: ClassId, covered: CoveredPositions): CoveredPositions {
@@ -168,6 +169,28 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
     // The type viewed as its supertype with the given classifier, or the type itself when it has that classifier.
     fun supertypeView(type: KaType?, classifier: ClassId): KaClassType? =
         type?.let { alignedContainers(it).firstNotNullOfOrNull { container -> types.viewedAs(container, classifier) } }
+
+    // True when `input` mentions a type parameter that `projectCovered` can map into `template`.
+    fun canProject(input: KaType, template: KaType): Boolean =
+        canProject(input = input, template = template, visited = emptySet())
+
+    private fun canProject(input: KaType, template: KaType, visited: Set<KaType>): Boolean =
+        when (val unwrapped = types.expand(input.unwrap())) {
+            is KaTypeParameterType -> {
+                types.pathsToBounded(template, unwrapped.symbol).paths.isNotEmpty()
+            }
+
+            is KaClassType -> {
+                unwrapped !in visited && unwrapped.allTypeArguments.any { argument ->
+                    argument.type?.let { canProject(input = it, template = template, visited = visited + unwrapped) } ==
+                        true
+                }
+            }
+
+            else -> {
+                false
+            }
+        }
 
     fun projectCovered(input: KaType, covered: CoveredPositions, template: KaType): CoveredPositions {
         if (covered.isEmpty) return CoveredPositions.EMPTY

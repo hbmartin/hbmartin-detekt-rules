@@ -70,6 +70,8 @@ internal class CollectionSignatureSites(
     // Coverage an expression adds to what flows into it. `branchParts` splits a callback result without going
     // through `paths`, so without this each link of a callback chain would compute the links below it again.
     private val extras = IdentityHashMap<KtExpression, CoveredPositions>()
+    private val splitExtras = IdentityHashMap<KtExpression, CoveredPositions>()
+    private val branches = IdentityHashMap<KtExpression, List<CollectionTypeAlignment.Part>>()
 
     private val effectiveTypes = IdentityHashMap<KtExpression, KaType?>()
 
@@ -78,6 +80,8 @@ internal class CollectionSignatureSites(
         offsets.add(element.textRange.startOffset)
         paths.clear()
         extras.clear()
+        splitExtras.clear()
+        branches.clear()
     }
 
     fun remaining(value: KtExpression?, result: KaType): List<CollectionTypes.TypePosition> {
@@ -184,24 +188,42 @@ internal class CollectionSignatureSites(
         return CoveredPositions.merge(parts)
     }
 
+    private fun branchParts(value: KtExpression): List<CollectionTypeAlignment.Part> =
+        branches.getOrPut(value) { computeBranchParts(value) }
+
     // The coverage of a value, split into its branches and identity wrappers when their common type has several
     // conjuncts. Conjuncts share coordinates, so aligning each branch straight to where the value goes keeps what the
     // common type would mix up. Links of a callback chain often repeat the same part, and aligning it once is enough.
     @Suppress("AvoidMutableCollections")
-    private fun branchParts(value: KtExpression): List<CollectionTypeAlignment.Part> = buildList {
+    private fun computeBranchParts(value: KtExpression): List<CollectionTypeAlignment.Part> = buildList {
         val pending = ArrayDeque(listOf(value))
         val seen = IdentityHashMap<KtExpression, Boolean>()
         while (pending.isNotEmpty()) {
             val current = pending.removeFirst()
             if (seen.put(current, true) != null) continue
-            val type = effectiveType(current)
-            if (type == null || !containsSite(current) || !types.hasConjuncts(type)) {
-                add(CollectionTypeAlignment.Part(type, coveredPaths(current)))
+            val cached = branches[current]
+            if (cached != null) {
+                addAll(cached)
             } else {
-                splitBranchPart(current = current, type = type, pending = pending, parts = this)
+                expandBranchNode(current = current, pending = pending, parts = this)
             }
         }
-    }.distinctBy { part -> Triple(part.source, part.covered.exact, part.covered.prefixes) }
+    }.distinct()
+
+    private fun expandBranchNode(
+        current: KtExpression,
+        pending: ArrayDeque<KtExpression>,
+        parts: MutableList<CollectionTypeAlignment.Part>,
+    ) {
+        val type = effectiveType(current)
+        // The receiver of an extension call sits outside the selector's text range.
+        val outer = (current as? KtCallExpression)?.getQualifiedExpressionForSelector() ?: current
+        if (type == null || !containsSite(outer) || !types.hasConjuncts(type)) {
+            parts.add(CollectionTypeAlignment.Part(type, coveredPaths(current)))
+        } else {
+            splitBranchPart(current = current, type = type, pending = pending, parts = parts)
+        }
+    }
 
     private fun splitBranchPart(
         current: KtExpression,
@@ -218,9 +240,10 @@ internal class CollectionSignatureSites(
 
             result.kind == CollectionValueFlow.Kind.CALLBACK && !current.isStandardLazyDelegate() -> {
                 if (current in sites) parts.add(CollectionTypeAlignment.Part(type, CoveredPositions.ROOT))
-                val extra = extraPaths(current)
+                val sources = result.signatureSources()
+                val extra = splitExtraPaths(current, sources)
                 if (!extra.isEmpty) parts.add(CollectionTypeAlignment.Part(type, extra))
-                pending.addAll(result.signatureSources())
+                pending.addAll(sources)
             }
 
             current is KtQualifiedExpression -> {
@@ -248,10 +271,30 @@ internal class CollectionSignatureSites(
             if (isCallback) {
                 pending.add(selector)
             } else {
-                parts.add(CollectionTypeAlignment.Part(type, coveredPaths(selector)))
+                addIdentitySelectorPart(
+                    selector = selector,
+                    receiver = current.receiverExpression,
+                    type = type,
+                    parts = parts,
+                )
             }
         } else {
             parts.add(CollectionTypeAlignment.Part(type, coveredPaths(current)))
+        }
+    }
+
+    private fun addIdentitySelectorPart(
+        selector: KtExpression,
+        receiver: KtExpression,
+        type: KaType,
+        parts: MutableList<CollectionTypeAlignment.Part>,
+    ) {
+        if (selector is KtCallExpression) {
+            if (selector in sites) parts.add(CollectionTypeAlignment.Part(type, CoveredPositions.ROOT))
+            val extra = splitExtraPaths(selector, listOf(receiver))
+            if (!extra.isEmpty) parts.add(CollectionTypeAlignment.Part(type, extra))
+        } else {
+            parts.add(CollectionTypeAlignment.Part(type, coveredPaths(selector)))
         }
     }
 
@@ -288,6 +331,15 @@ internal class CollectionSignatureSites(
     }
 
     private fun extraPaths(value: KtExpression): CoveredPositions = extras.getOrPut(value) { computeExtraPaths(value) }
+
+    // For a call already being split into `splitSources`, skip identity-projected arguments that `branchParts`
+    // enqueues directly so chains such as `also` and `fold` do not re-align every earlier link per step.
+    private fun splitExtraPaths(value: KtExpression, splitSources: List<KtExpression>): CoveredPositions =
+        if (value is KtCallExpression && splitSources.isNotEmpty()) {
+            splitExtras.getOrPut(value) { callPaths(value, skipIdentityArgs = splitSources.toSet()) }
+        } else {
+            extraPaths(value)
+        }
 
     private fun computeExtraPaths(value: KtExpression): CoveredPositions = when (value) {
         is KtCallExpression -> {
@@ -371,12 +423,9 @@ internal class CollectionSignatureSites(
                     types.argumentPrefixes(written, index, followStars = true).forEach { prefix ->
                         add(nested.prepend(prefix))
                         val rootArg = prefix.singleOrNull()
-                        val starPrefixes = if (rootArg != null && classifier != null) {
-                            types.siblingStarPrefixes(classifier, rootArg)
-                        } else {
-                            emptyList()
+                        if (rootArg != null && classifier != null) {
+                            add(types.siblingStarCovered(type = classifier, index = rootArg, nested = nested))
                         }
-                        starPrefixes.forEach { starPrefix -> add(nested.prepend(starPrefix)) }
                     }
                 }
             }
@@ -414,37 +463,69 @@ internal class CollectionSignatureSites(
         return CoveredPositions.merge(parts)
     }
 
-    private fun callPaths(call: KtCallExpression): CoveredPositions = with(flow.session) {
-        val resolved = call.resolveToCall()?.successfulFunctionCallOrNull() ?: return CoveredPositions.EMPTY
-        val template = resolved.symbol.returnType
-        val parts = buildList {
-            addAll(callTypeArgumentPaths(call, resolved, template))
-            resolved.valueArgumentMapping.forEach { (argument, parameter) ->
-                val isSpread = (argument.parent as? KtValueArgument)?.getSpreadElement() != null
-                add(
-                    projectedArgumentPaths(
-                        argument = argument,
-                        input = parameter.symbol.returnType,
-                        expectedInput = parameter.returnType,
-                        template = template,
-                        isSpread = isSpread,
-                    ),
+    private fun callPaths(call: KtCallExpression, skipIdentityArgs: Set<KtExpression> = emptySet()): CoveredPositions =
+        with(flow.session) {
+            val resolved = call.resolveToCall()?.successfulFunctionCallOrNull() ?: return CoveredPositions.EMPTY
+            val template = resolved.symbol.returnType
+            val parts = buildList {
+                addAll(callTypeArgumentPaths(call, resolved, template))
+                addAll(callValueArgumentPaths(resolved = resolved, template = template, skip = skipIdentityArgs))
+                val receiverPart = callReceiverPaths(
+                    call = call,
+                    resolved = resolved,
+                    template = template,
+                    skip = skipIdentityArgs,
                 )
+                if (receiverPart != null) add(receiverPart)
             }
-            val receiver = call.getQualifiedExpressionForSelector()?.receiverExpression
-            val receiverInput = if (resolved is KaImplicitInvokeCall) null else receiverTemplateType(resolved)
-            if (receiver != null && receiverInput != null) {
-                add(
-                    projectedArgumentPaths(
-                        argument = receiver,
-                        input = receiverInput,
-                        expectedInput = expectedReceiverType(resolved),
-                        template = template,
-                    ),
-                )
-            }
+            CoveredPositions.merge(parts)
         }
-        CoveredPositions.merge(parts)
+
+    private fun KaSession.callValueArgumentPaths(
+        resolved: KaFunctionCall<*>,
+        template: KaType,
+        skip: Set<KtExpression>,
+    ): List<CoveredPositions> = resolved.valueArgumentMapping.mapNotNull { (argument, parameter) ->
+        val input = parameter.symbol.returnType
+        if (argument in skip && isIdentityProjection(input, template)) {
+            null
+        } else {
+            val isSpread = (argument.parent as? KtValueArgument)?.getSpreadElement() != null
+            projectedArgumentPaths(
+                argument = argument,
+                input = input,
+                expectedInput = parameter.returnType,
+                template = template,
+                isSpread = isSpread,
+            )
+        }
+    }
+
+    private fun KaSession.callReceiverPaths(
+        call: KtCallExpression,
+        resolved: KaFunctionCall<*>,
+        template: KaType,
+        skip: Set<KtExpression>,
+    ): CoveredPositions? {
+        val receiver = call.getQualifiedExpressionForSelector()?.receiverExpression
+        val receiverInput = if (resolved is KaImplicitInvokeCall) null else receiverTemplateType(resolved)
+        if (receiver == null || receiverInput == null) return null
+        return if (receiver in skip && isIdentityProjection(receiverInput, template)) {
+            null
+        } else {
+            projectedArgumentPaths(
+                argument = receiver,
+                input = receiverInput,
+                expectedInput = expectedReceiverType(resolved),
+                template = template,
+            )
+        }
+    }
+
+    private fun isIdentityProjection(input: KaType, template: KaType): Boolean {
+        val inputParam = (types.expand(input.unwrap()) as? KaTypeParameterType)?.symbol
+        val templateParam = (types.expand(template.unwrap()) as? KaTypeParameterType)?.symbol
+        return inputParam != null && inputParam == templateParam
     }
 
     private fun callTypeArgumentPaths(
@@ -480,16 +561,20 @@ internal class CollectionSignatureSites(
         template: KaType,
         isSpread: Boolean = false,
     ): CoveredPositions {
+        if (!types.canProject(input, template)) return CoveredPositions.EMPTY
         val parts = branchParts(argument)
-        if (parts.all { it.covered.isEmpty }) return CoveredPositions.EMPTY
-        val samExpected = (expectedInput?.unwrap() as? KaClassType)?.takeIf { it !is KaFunctionType }
-        val isSam = !isSpread && samExpected != null && isSamConverted(argument, expectedInput)
-        val aligned = if (isSam) {
-            samLambdaPaths(samExpected, argument, coveredPaths(argument))
+        return if (parts.all { it.covered.isEmpty }) {
+            CoveredPositions.EMPTY
         } else {
-            alignArgumentCovered(parts = parts, input = input, expectedInput = expectedInput, isSpread = isSpread)
+            val samExpected = (expectedInput?.unwrap() as? KaClassType)?.takeIf { it !is KaFunctionType }
+            val isSam = !isSpread && samExpected != null && isSamConverted(argument, expectedInput)
+            val aligned = if (isSam) {
+                samLambdaPaths(samExpected, argument, coveredPaths(argument))
+            } else {
+                alignArgumentCovered(parts = parts, input = input, expectedInput = expectedInput, isSpread = isSpread)
+            }
+            types.projectCovered(input, aligned, template)
         }
-        return types.projectCovered(input, aligned, template)
     }
 
     private fun alignArgumentCovered(
@@ -759,12 +844,9 @@ internal class CollectionSignatureSites(
                         prefixes.forEach { prefix ->
                             add(nested.prepend(prefix))
                             val rootArg = prefix.singleOrNull()
-                            val starPrefixes = if (rootArg != null && expanded != null) {
-                                types.siblingStarPrefixes(expanded, rootArg)
-                            } else {
-                                emptyList()
+                            if (rootArg != null && expanded != null) {
+                                add(types.siblingStarCovered(type = expanded, index = rootArg, nested = nested))
                             }
-                            starPrefixes.forEach { starPrefix -> add(nested.prepend(starPrefix)) }
                         }
                     }
                 }
