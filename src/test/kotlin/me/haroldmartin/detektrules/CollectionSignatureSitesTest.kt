@@ -3,13 +3,21 @@ package me.haroldmartin.detektrules
 import dev.detekt.test.TestConfig
 import dev.detekt.test.junit.KotlinCoreEnvironmentTest
 import dev.detekt.test.lintWithContext
+import dev.detekt.test.utils.KotlinAnalysisApiEngine
 import dev.detekt.test.utils.KotlinEnvironmentContainer
 import io.kotest.matchers.shouldBe
+import org.jetbrains.kotlin.config.LanguageVersionSettingsImpl
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.jar.JarEntry
+import java.util.jar.JarOutputStream
+import javax.tools.ToolProvider
 
 @KotlinCoreEnvironmentTest
 internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentContainer) {
@@ -2019,14 +2027,409 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
             $above
             val dup = listOf<K3<Poly<String, *>, *>>()
             val leak = secondOf(firstOf(make<K3<$SUPPRESS MutableList<Int>, *>>().b).b)
+            val polyLeak = listOf<K3<Poly<$SUPPRESS MutableList<Int>, *>, *>>()
             $below
         """
         val warm = "val warm = listOf<Poly<Box<String>, *>>()"
         listOf(true, false).forEach { allowLocal ->
             listOf(code("", ""), code(warm, ""), code("", warm)).forEach { snippet ->
                 exposedSummary(snippet, allowLocal = allowLocal, allowCompilationErrors = true)
-                    .map { it.substringBefore(EXPOSES) } shouldBe listOf("leak")
+                    .map { it.substringBefore(EXPOSES) } shouldBe listOf("leak", "polyLeak")
             }
+        }
+    }
+
+    // Java permits expansive recursive star bounds without compilation errors; verify clean recursive Java stars stay
+    // covered regardless of declaration order while mutable ones still report.
+    @Test
+    fun `a Java-declared recursive star argument is covered whatever was checked before it`(
+        @TempDir tempDir: Path,
+    ) {
+        val javaFile = tempDir.resolve("fixture/RecStarFixtures.java")
+        Files.createDirectories(javaFile.parent)
+        Files.writeString(
+            javaFile,
+            """
+            package fixture;
+            public final class RecStarFixtures {
+                public interface Marker {}
+                public interface Box<T> {}
+                public interface Pair2<F, S> { F first(); S second(); }
+                public interface OtherPair<F, S> {}
+                public static final class Poly<A, N extends Pair2<Poly<Box<A>, ?>, Marker>> {}
+                public static final class K3<A, B extends Pair2<K3<A, ?, C>, Box<A>> & OtherPair<OtherPair<Marker, C>, C>, C> {
+                    public B b;
+                }
+            }
+            """.trimIndent(),
+        )
+        val classesDir = Files.createDirectories(tempDir.resolve("classes"))
+        val compiler = checkNotNull(ToolProvider.getSystemJavaCompiler())
+        compiler.run(null, null, null, "-d", classesDir.toString(), javaFile.toString()) shouldBe 0
+        val jarPath = tempDir.resolve("fixtures.jar")
+        JarOutputStream(Files.newOutputStream(jarPath)).use { jar ->
+            Files.walk(classesDir).use { stream ->
+                stream.filter { Files.isRegularFile(it) }.forEach { classFile ->
+                    val entryName = classesDir.relativize(classFile).toString().replace('\\', '/')
+                    jar.putNextEntry(JarEntry(entryName))
+                    Files.copy(classFile, jar)
+                    jar.closeEntry()
+                }
+            }
+        }
+        fun code(above: String, below: String) = """
+            import fixture.RecStarFixtures
+            $SUPPRESS class MutList(private val d: MutableList<Int>) : MutableList<Int> by d
+            $SUPPRESS typealias Big = $PAST_CAP
+            $SUPPRESS typealias BigK3<A> = RecStarFixtures.K3<A, *, Big>
+            fun <T> make(): T = error("unused")
+            fun <F, S> firstOf(p: RecStarFixtures.Pair2<F, S>): F = p.first()
+            fun <F, S> secondOf(p: RecStarFixtures.Pair2<F, S>): S = p.second()
+            $above
+            val dup = listOf<BigK3<RecStarFixtures.Poly<RecStarFixtures.Marker, *>>>()
+            val leak = secondOf(
+                firstOf(make<BigK3<$SUPPRESS MutList>>().b).b,
+            )
+            val explicitBigLeak = secondOf(
+                firstOf(make<RecStarFixtures.K3<$SUPPRESS MutList, *, Big>>().b).b,
+            )
+            val polyLeak = listOf<BigK3<RecStarFixtures.Poly<$SUPPRESS MutList, *>>>()
+            $below
+        """.trimIndent()
+        val warm = "val warm = listOf<RecStarFixtures.Poly<RecStarFixtures.Box<RecStarFixtures.Marker>, *>>()"
+        val settings = LanguageVersionSettingsImpl.DEFAULT
+        listOf(true, false).forEach { allowLocal ->
+            listOf(code("", ""), code(warm, ""), code("", warm)).forEach { snippet ->
+                val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+                val findings = KotlinAnalysisApiEngine().use { engine ->
+                    val file = engine.compile(
+                        snippet,
+                        emptyList(),
+                        env.javaSourceRoots,
+                        env.jvmClasspathRoots + listOf(jarPath),
+                        false,
+                        settings,
+                    )
+                    rule.visitFile(file, settings)
+                }
+                findings
+                    .filter { EXPOSES in it.message }
+                    .map { it.message.substringBefore(EXPOSES) } shouldBe listOf("leak", "explicitBigLeak", "polyLeak")
+            }
+        }
+    }
+
+    // Valid Kotlin F-bounded stars leave the self-parameter `S` unsubstituted inside its own bound; cutting it off
+    // must still detect mutable positions on `S`'s substituted bound while keeping clean F-bounded stars covered.
+    @Test
+    fun `an F-bounded recursive star with a mutable argument does not hide leaks`() {
+        fun code(above: String, below: String) = """
+            interface Box<out T>
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S>
+            $SUPPRESS typealias Big = $PAST_CAP
+            interface Self<A, S : Self<A, S>> { val a: A; val next: S }
+            $SUPPRESS class KValid<A, B>(val b: B) where
+                B : Pair2<A, Int>,
+                B : OtherPair<OtherPair<Int, OtherPair<Int, OtherPair<MutableSet<Int>, Int>>>, Big>
+            fun <T> make(): T = error("unused")
+            fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
+            fun <T> boxOf(x: T): Box<T> = error("unused")
+            $above
+            val validFBoundClean = listOf<KValid<Self<String, *>, *>>()
+            val validFBoundLeak = boxOf(
+                firstOf(make<KValid<Self<$SUPPRESS MutableList<Int>, *>, *>>().b).next.next.a,
+            )
+            $below
+        """
+        val warm = "val warm = listOf<Self<String, *>>()"
+        listOf(true, false).forEach { allowLocal ->
+            listOf(code("", ""), code(warm, ""), code("", warm)).forEach { snippet ->
+                exposedSummary(snippet, allowLocal = allowLocal)
+                    .map { it.substringBefore(EXPOSES) } shouldBe listOf("validFBoundLeak")
+            }
+        }
+    }
+
+    // A star bound leaves non-invariant sibling arguments unsubstituted, so a mutable `out`-projected argument must
+    // mark the explicit-position search as overflow for both non-recursive and recursive stars.
+    @Test
+    fun `a site-projected star with a mutable argument does not hide leaks`() {
+        val nonRecursiveCode = """
+            interface Box<out T>
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S>
+            $SUPPRESS typealias Big = $PAST_CAP
+            interface StarOwner<T : $SUPPRESS List<MutableSet<Int>>> {
+                fun makeKNonRec(): KNonRec<NonRec<T, *>, *> = error("unused")
+            }
+            class NonRec<A, N>(val n: N) where N : Pair2<Box<A>, Int>
+            $SUPPRESS class KNonRec<A, B>(val b: B) where
+                B : Pair2<A, Int>,
+                B : OtherPair<OtherPair<Int, OtherPair<Box<List<MutableSet<Int>>>, Int>>, Big>
+            fun <X> pass(x: X): X = x
+            fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
+            fun <E> idBoxList(xs: Box<List<E>>): Box<List<E>> = xs
+            $SUPPRESS val owner: StarOwner<*> = error("unused")
+            val nonRecClean = listOf<KNonRec<NonRec<String, *>, *>>()
+            val nonRecProjectedLeak = idBoxList(firstOf(firstOf(pass<_>(owner.makeKNonRec()).b).n))
+        """
+        val recursiveCode = """
+            interface Box<out T>
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S>
+            $SUPPRESS typealias Big = $PAST_CAP
+            interface StarOwner<T : $SUPPRESS List<MutableSet<Int>>> {
+                fun makeKPoly(): KPoly<Poly<T, *>, *> = error("unused")
+            }
+            class Poly<A, N>(val a: A, val n: N) where N : Pair2<Poly<Box<A>, *>, Int>
+            $SUPPRESS class KPoly<A, B>(val b: B) where
+                B : Pair2<A, Int>,
+                B : OtherPair<OtherPair<Int, OtherPair<OtherPair<Box<List<MutableSet<Int>>>, Int>, Int>>, Big>
+            fun <X> pass(x: X): X = x
+            fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
+            fun <E> idBoxList(xs: Box<List<E>>): Box<List<E>> = xs
+            $SUPPRESS val owner: StarOwner<*> = error("unused")
+            val polyClean = listOf<KPoly<Poly<String, *>, *>>()
+            val polyCapturedLeak = idBoxList(firstOf(firstOf(pass<_>(owner.makeKPoly()).b).n).a)
+        """
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(nonRecursiveCode, allowLocal = allowLocal)
+                .map { it.substringBefore(EXPOSES) } shouldBe listOf("nonRecProjectedLeak")
+            exposedSummary(recursiveCode, allowLocal = allowLocal, allowCompilationErrors = true)
+                .map { it.substringBefore(EXPOSES) } shouldBe listOf("polyCapturedLeak")
+        }
+    }
+
+    // Non-growing recursive stars cut off on `type in ancestors` before reaching `star in expandedStars`; those
+    // ancestor cutoffs must also check mutability so depth-2+ leaks stay reported while clean ones stay covered.
+    @Test
+    fun `a non-growing recursive star with a mutable argument does not hide leaks`() {
+        val code = """
+            interface Box<out T>
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S>
+            $SUPPRESS typealias Big = $PAST_CAP
+            class Self2<A, N>(val a: A, val n: N) where N : Pair2<Self2<A, *>, Int>
+            $SUPPRESS class RecArg<R>(val r: R) where R : Pair2<RecArg<*>, MutableList<Int>>
+            $SUPPRESS class KSelf<A, B>(val b: B) where
+                B : Pair2<A, Int>,
+                B : OtherPair<OtherPair<Int, OtherPair<OtherPair<MutableSet<Int>, Int>, Int>>, Big>
+            $SUPPRESS class KNoCut<A, B>(val b: B) where
+                B : Pair2<A, Int>,
+                B : OtherPair<Big, Big>
+            fun <T> make(): T = error("unused")
+            fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
+            fun <T> boxOf(x: T): Box<T> = error("unused")
+            fun <F, S> secondBox(p: Pair2<F, S>): Box<S> = error("unused")
+            val cleanSelf = listOf<KSelf<Self2<String, *>, *>>()
+            val selfCycleLeak = boxOf(
+                firstOf(firstOf(make<KSelf<Self2<$SUPPRESS MutableList<Int>, *>, *>>().b).n).a,
+            )
+            val recArgLeak = secondBox(
+                firstOf(firstOf(make<KNoCut<$SUPPRESS RecArg<*>, *>>().b).r).r,
+            )
+        """
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal, allowCompilationErrors = true)
+                .map { it.substringBefore(EXPOSES) } shouldBe listOf("selfCycleLeak", "recArgLeak")
+        }
+    }
+
+    // A variance-changing recursive star (`Swap<in Nothing, *>`) exposes its mutable parameter only on the second
+    // unfolding. Types cleared via a star cutoff must not pollute `cleanTypes` across declarations.
+    @Test
+    fun `a variance-changing recursive star keeps order-independent findings and catches hidden leaks`() {
+        fun orderCode(above: String, below: String) = """
+            interface Box<out T>
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S>
+            $SUPPRESS typealias Big = $PAST_CAP
+            $SUPPRESS class Swap<A : MutableList<Int>, N>(val n: N) where N : Pair2<Swap<in Nothing, *>, A>
+            $SUPPRESS class K3Rev<B, A>(val b: B) where
+                B : OtherPair<Big, Big>,
+                B : Pair2<A, Int>
+            $above
+            val dup = listOf<K3Rev<*, Box<Swap<Nothing, *>>>>()
+            $below
+        """
+        val warm = "val warm = listOf<Swap<Nothing, *>>()"
+        val leakCode = """
+            interface Box<out T>
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S>
+            $SUPPRESS typealias Big = $PAST_CAP
+            $SUPPRESS class Swap<A : MutableList<Int>, N>(val n: N) where N : Pair2<Swap<in Nothing, *>, A>
+            class Holder<H : Swap<Nothing, *>>(val h: H)
+            $SUPPRESS class KSwap<A, B>(val b: B) where
+                B : Pair2<A, Int>,
+                B : OtherPair<Big, Big>
+            fun <T> make(): T = error("unused")
+            fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
+            fun <F, S> secondBox(p: Pair2<F, S>): Box<S> = error("unused")
+            val swapLeak = secondBox(firstOf(firstOf(make<KSwap<Holder<*>, *>>().b).h.n).n)
+        """
+        listOf(true, false).forEach { allowLocal ->
+            listOf(orderCode("", ""), orderCode(warm, ""), orderCode("", warm)).forEach { snippet ->
+                exposedSummary(snippet, allowLocal = allowLocal, allowCompilationErrors = true)
+                    .map { it.substringBefore(EXPOSES) } shouldBe listOf("dup")
+            }
+            exposedSummary(leakCode, allowLocal = allowLocal, allowCompilationErrors = true)
+                .map { it.substringBefore(EXPOSES) } shouldBe listOf("swapLeak")
+        }
+    }
+
+    // Exercises `fallbackSingleMatch` and `UninspectedBoundFinder`'s nested-bound check: when `T` is a mutable
+    // type parameter whose bound contains another mutable position (directly or through a chained parameter `U`),
+    // `fallbackSingleMatch` must still reject crediting `T` from a contravariantly narrowed branch.
+    @Test
+    fun `nested mutable positions inside a mutable type-parameter bound still drop fallback coverage`() {
+        val code = """
+            interface In<in T>
+            open class ParentIn<A, in B>
+            class ReorderedIn<in A, B> : ParentIn<B, A>()
+            class ReorderedChildIn<U> : In<ParentIn<Long, U>>
+            class FallbackNestedHolder<T : $SUPPRESS MutableList<MutableSet<Int>>> {
+                private val handler = { items: ReorderedChildIn<T> -> items.hashCode() }
+                fun fallbackNestedLeak(flag: Boolean) = if (flag) {
+                    { items: In<ReorderedIn<List<MutableSet<Int>>, Long>> -> items.hashCode() }
+                } else {
+                    handler
+                }
+            }
+            class FallbackNestedParamHolder<
+                U : $SUPPRESS List<MutableSet<Int>>,
+                T : $SUPPRESS MutableList<U>,
+            > {
+                private val handler = { items: ReorderedChildIn<T> -> items.hashCode() }
+                fun fallbackNestedParamLeak(flag: Boolean) = if (flag) {
+                    { items: In<ReorderedIn<List<List<MutableSet<Int>>>, Long>> -> items.hashCode() }
+                } else {
+                    handler
+                }
+            }
+            class FallbackDirectHolder<T : $SUPPRESS MutableList<Int>> {
+                private val handler = { items: ReorderedChildIn<T> -> items.hashCode() }
+                fun fallbackDirectCovered(flag: Boolean) = if (flag) {
+                    { items: In<ReorderedIn<T, Long>> -> items.hashCode() }
+                } else {
+                    handler
+                }
+                fun fallbackDirectLeak(flag: Boolean) = if (flag) {
+                    { items: In<ReorderedIn<List<Int>, Long>> -> items.hashCode() }
+                } else {
+                    handler
+                }
+            }
+        """
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal).map { it.substringBefore(EXPOSES) } shouldBe
+                listOf("fallbackNestedLeak", "fallbackNestedParamLeak", "fallbackDirectLeak")
+        }
+    }
+
+    // Covers suppressed type parameters, multi-bound type parameters, definitely non-null `T & Any`, and
+    // fixed-supertype bounds alongside shared conjuncts.
+    @Test
+    fun `type-parameter bounds with suppression, multiple bounds, and definitely non-null types keep exact coverage`() {
+        val code = """
+            interface A<out T>
+            interface B2<out T, out U>
+            interface X2<out T, out U> : A<T>, B2<Int, U>
+            interface Y2<out T, out U> : A<T>, B2<Int, U>
+            interface X<out T, out U> : A<T>, B2<U, Int>
+            interface Y<out T, out U> : A<T>, B2<U, Int>
+            fun <T> make(): T = error("unused")
+            fun <T> first(x: A<T>): List<T> = error("unused")
+            fun <T : $SUPPRESS MutableList<Int>> suppressedDirect(flag: Boolean) {
+                val suppressed = if (flag) {
+                    make<X2<$SUPPRESS T, MutableSet<Int>>>()
+                } else {
+                    make<Y2<$SUPPRESS T, MutableSet<Int>>>()
+                }
+                suppressed.hashCode()
+            }
+            fun <T : $SUPPRESS MutableList<Int>> collidingLeak(flag: Boolean) = first(
+                if (flag) {
+                    make<X<$SUPPRESS T, MutableSet<Int>>>()
+                } else {
+                    make<Y<$SUPPRESS T, MutableSet<Int>>>()
+                },
+            )
+            fun <T> multiBoundClean(flag: Boolean) where T : MutableList<Int>, T : CharSequence {
+                val clean = if (flag) make<X2<T, MutableSet<Int>>>() else make<Y2<T, MutableSet<Int>>>()
+                clean.hashCode()
+            }
+            fun <T : MutableList<Int>?> dnnClean(flag: Boolean) {
+                val clean = if (flag) make<X2<T & Any, MutableSet<Int>>>() else make<Y2<T & Any, MutableSet<Int>>>()
+                clean.hashCode()
+            }
+        """
+        exposedSummary(code, allowLocal = false) shouldBe listOf(
+            "suppressed exposes mutable collections at argument 1",
+            "collidingLeak exposes mutable collections at argument 1",
+        )
+        exposedSummary(code, allowLocal = true) shouldBe listOf(
+            "collidingLeak exposes mutable collections at argument 1",
+        )
+    }
+
+    // A qualified non-identity callback (`ifEmpty`) whose reported sites live only in its receiver must still
+    // split the receiver's shared conjuncts instead of falling back to the intersection type.
+    @Test
+    fun `a non-identity callback with sites only in its receiver still splits shared conjuncts`() {
+        val code = """
+            interface A<out T> : Collection<Int>
+            interface B<out T>
+            interface X<out T, out U> : A<T>, B<U>
+            interface Y<out T, out U> : A<T>, B<U>
+            fun <T> make(): T = error("unused")
+            fun emptyX(): X<Nothing, Nothing> = error("unused")
+            fun <T> first(x: A<T>): List<T> = error("unused")
+            fun withIfEmpty(flag: Boolean) = first(
+                (if (flag) {
+                    make<X<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                } else {
+                    make<Y<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                }).ifEmpty { emptyX() },
+            )
+            fun withIfEmptyLeak(flag: Boolean) = first(
+                (if (flag) {
+                    make<X<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                } else {
+                    make<Y<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                }).ifEmpty { emptyX() },
+            )
+        """
+        exposedSummary(code, allowLocal = false).map { it.substringBefore(EXPOSES) } shouldBe listOf("withIfEmptyLeak")
+        exposedSummary(code, allowLocal = true).map { it.substringBefore(EXPOSES) } shouldBe
+            listOf("withIfEmpty", "withIfEmptyLeak")
+    }
+
+    // A written argument referenced by one bound of a multi-bound star must not cover a colliding mutable position
+    // on another bound of the same star, while clean sibling bounds keep their coverage.
+    @Test
+    fun `a multi-bound star sibling argument does not cover mutable positions on other bounds`() {
+        val code = """
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S>
+            $SUPPRESS typealias Big = $PAST_CAP
+            class Box<out T>(val value: T)
+            class Multi<A, B, C>(val b: B) where
+                B : Pair2<Box<A>, Int>,
+                B : OtherPair<C, Int>
+            class CleanMulti<A, B, C>(val b: B) where
+                B : Pair2<A, Int>,
+                B : OtherPair<C, Int>
+            fun <T> make(): T = error("unused")
+            fun <T> boxOf(x: T): Box<T> = Box(x)
+            fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
+            fun <F, S> otherFirstOf(p: OtherPair<F, S>): F = error("unused")
+            val clean = boxOf(otherFirstOf(make<CleanMulti<String, *, MutableList<Int>>>().b))
+            val leak = firstOf(make<Multi<$SUPPRESS MutableSet<Int>, *, Big>>().b)
+        """
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal).map { it.substringBefore(EXPOSES) } shouldBe listOf("leak")
         }
     }
 

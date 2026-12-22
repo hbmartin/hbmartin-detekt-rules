@@ -701,6 +701,89 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
         classifications(links.getValue("let"), DEEP_CHAIN_LINKS) shouldBeLessThanOrEqual DEEP_CHAIN_LINKS * 50
     }
 
+    // Distinct branch types prevent deduplicating earlier links, so memoizing `branchParts`, caching
+    // `isIdentityReceiverSelector`, short-circuiting unprojected receivers, and skipping identity-projected
+    // split arguments are all required to keep `let`, `ifEmpty`, `with`, `also`, and `fold` chains linear.
+    @Test
+    fun `callback chains with distinct branch types stay linear`() {
+        val links = mapOf<String, (String, Int) -> String>(
+            "let" to { inner, i -> "$inner.let { if (flag) it else make<X<MutableList<Int>, U$i>>() }" },
+            "ifEmpty" to { inner, i -> "$inner.ifEmpty { make<X<MutableList<Int>, U$i>>() }" },
+            "with" to { inner, i -> "with($inner) { if (flag) this else make<X<MutableList<Int>, U$i>>() }" },
+            "also" to { inner, i -> "(if (flag) $inner else make<X<MutableList<Int>, U$i>>()).also {}" },
+            "fold" to { inner, i ->
+                "emptyList<Int>().fold($inner) { acc, _ -> if (flag) acc else make<X<MutableList<Int>, U$i>>() }"
+            },
+        )
+        fun classifications(link: (String, Int) -> String, count: Int): Int {
+            val classes = (0..(count + 1)).joinToString("\n") { "class U$it" }
+            val seed = "(if (flag) make<X<MutableList<Int>, U0>>() else make<Y<MutableList<Int>, U1>>())"
+            val chain = (2..(count + 1)).fold(seed) { inner, i -> link(inner, i) }
+            val code = """
+                interface A<out T> : Collection<Int>
+                interface B<out T>
+                interface X<out T, out U> : A<T>, B<U>
+                interface Y<out T, out U> : A<T>, B<U>
+                $classes
+                fun <T> make(): T = error("unused")
+                fun <T> first(x: A<T>): List<T> = error("unused")
+                fun chain(flag: Boolean) = first($chain)
+            """.trimIndent()
+            val rule = AvoidMutableCollections(Config.empty)
+            val findings = KotlinAnalysisApiEngine().use { engine ->
+                val settings = LanguageVersionSettingsImpl.DEFAULT
+                val file = engine.compile(
+                    code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, false, settings,
+                )
+                assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
+            }
+            findings.size shouldBe count + 2
+            return checkNotNull(rule.lastWork).classifications
+        }
+        links.forEach { (name, link) ->
+            val short = classifications(link, CHAIN_LINKS)
+            val long = classifications(link, CHAIN_LINKS * 2)
+            withClue("$name: $short classifications for $CHAIN_LINKS links, $long for ${CHAIN_LINKS * 2}") {
+                (long * 2) shouldBeLessThanOrEqual (short * 5)
+            }
+        }
+        classifications(links.getValue("let"), DEEP_CHAIN_LINKS) shouldBeLessThanOrEqual DEEP_CHAIN_LINKS * 50
+    }
+
+    // A branching cycle of clean polymorphic star bounds generates 2^k distinct leaf instantiations.
+    // Sharing a visit budget across `explicitPositions` and nested cutoff checks prevents O(4^k) blowups.
+    @Test
+    fun `branching clean polymorphic star cutoffs stay bounded`() {
+        val depth = 8
+        val classes = (1..depth).joinToString("\n") { i ->
+            val next = if (i < depth) i + 1 else 1
+            "class P$i<A, N> where N : Pair2<P$next<Box<A>, *>, P$next<Wrap<A>, *>>"
+        }
+        fun pairs(d: Int): String = if (d == 0) "MutableList<Int>" else "Pair<${pairs(d - 1)}, ${pairs(d - 1)}>"
+        val pastCap = "Pair<${pairs(6)}, MutableList<Int>>"
+        val code = """
+            interface Box<out T>
+            interface Wrap<out T>
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S>
+            $SUPPRESS typealias Big = $pastCap
+            $classes
+            $SUPPRESS class K3<A, B>(val b: B) where
+                B : Pair2<K3<A, *>, Box<A>>,
+                B : OtherPair<OtherPair<Int, Big>, Big>
+            val dup = listOf<K3<P1<String, *>, *>>()
+        """.trimIndent()
+        val rule = AvoidMutableCollections(Config.empty)
+        KotlinAnalysisApiEngine().use { engine ->
+            val settings = LanguageVersionSettingsImpl.DEFAULT
+            val file = engine.compile(
+                code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, true, settings,
+            )
+            assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
+        }
+        checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 25_000
+    }
+
     private fun constructionCode(body: String, members: String, topLevel: String = ""): String = """
             |import kotlin.reflect.jvm.isAccessible
             |

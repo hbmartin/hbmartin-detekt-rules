@@ -82,6 +82,9 @@ internal class CollectionValueFlow(val session: KaSession) {
     private val receiverSharing = IdentityHashMap<KtExpression, Boolean>()
 
     @Suppress("AvoidMutableCollections")
+    private val identitySelectors = IdentityHashMap<KtExpression, Boolean>()
+
+    @Suppress("AvoidMutableCollections")
     private val resultExpressionsCache = IdentityHashMap<KtDeclarationWithBody, List<KtExpression>>()
 
     @Suppress("AvoidMutableCollections")
@@ -138,7 +141,7 @@ internal class CollectionValueFlow(val session: KaSession) {
 
     // This selector returns its receiver itself (not a view such as `keys` or `subList`).
     fun isIdentityReceiverSelector(expression: KtExpression): Boolean =
-        session.computeIdentitySelector(expression, this)
+        identitySelectors.getOrPut(expression) { session.computeIdentitySelector(expression, this) }
 
     // Look up the enclosing construct, then use its one description to decide if it owns this result.
     fun enclosingResult(expression: KtExpression): KtExpression? {
