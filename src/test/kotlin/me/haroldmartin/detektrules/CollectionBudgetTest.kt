@@ -657,23 +657,25 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
     }
 
     // Each link of these chains has a lambda with reported sites and a result whose type has two conjuncts, so the
-    // coverage of every link is split again into its parts. Each link is computed once, so the work stays linear.
+    // coverage of every link is split again into its parts. Both repeated-type and distinct-type links stay linear.
     @Test
     fun `callback chains over shared conjuncts stay linear`() {
         val x = "make<X<MutableList<Int>, MutableSet<Int>>>()"
         val y = "make<Y<MutableList<Int>, MutableSet<Int>>>()"
-        val links = mapOf<String, (String) -> String>(
-            "let" to { inner -> "$inner.let { if (flag) it else $x }" },
-            "ifEmpty" to { inner -> "$inner.ifEmpty { $x }" },
-            "with" to { inner -> "with($inner) { if (flag) this else $x }" },
-        )
-        fun classifications(link: (String) -> String, count: Int): Int {
-            val chain = (1..count).fold("(if (flag) $x else $y)") { inner, _ -> link(inner) }
+        fun runChain(
+            seed: String,
+            count: Int,
+            extraDecls: String = "",
+            expectedFindings: Int,
+            step: (String, Int) -> String,
+        ): Int {
+            val chain = (2..(count + 1)).fold(seed) { inner, i -> step(inner, i) }
             val code = """
                 interface A<out T> : Collection<Int>
                 interface B<out T>
                 interface X<out T, out U> : A<T>, B<U>
                 interface Y<out T, out U> : A<T>, B<U>
+                $extraDecls
                 fun <T> make(): T = error("unused")
                 fun <T> first(x: A<T>): List<T> = error("unused")
                 fun chain(flag: Boolean) = first($chain)
@@ -687,78 +689,64 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
                 assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
             }
             // Every written mutable argument is reported, and they cover the result of `chain`.
-            findings.size shouldBe (count + 2) * 2
+            findings.size shouldBe expectedFindings
             return checkNotNull(rule.lastWork).classifications
         }
-        links.forEach { (name, link) ->
-            val short = classifications(link, CHAIN_LINKS)
-            val long = classifications(link, CHAIN_LINKS * 2)
+        val repeatedLinks = mapOf<String, (String, Int) -> String>(
+            "let" to { inner, _ -> "$inner.let { if (flag) it else $x }" },
+            "ifEmpty" to { inner, _ -> "$inner.ifEmpty { $x }" },
+            "with" to { inner, _ -> "with($inner) { if (flag) this else $x }" },
+        )
+        repeatedLinks.forEach { (name, link) ->
+            val short = runChain("(if (flag) $x else $y)", CHAIN_LINKS, expectedFindings = (CHAIN_LINKS + 2) * 2, step = link)
+            val long = runChain("(if (flag) $x else $y)", CHAIN_LINKS * 2, expectedFindings = (CHAIN_LINKS * 2 + 2) * 2, step = link)
             withClue("$name: $short classifications for $CHAIN_LINKS links, $long for ${CHAIN_LINKS * 2}") {
                 long shouldBeLessThanOrEqual short * 3
             }
         }
-        // Each link is resolved through the one before it, so a long chain must not overflow the stack either.
-        classifications(links.getValue("let"), DEEP_CHAIN_LINKS) shouldBeLessThanOrEqual DEEP_CHAIN_LINKS * 50
-    }
+        runChain(
+            "(if (flag) $x else $y)",
+            DEEP_CHAIN_LINKS,
+            expectedFindings = (DEEP_CHAIN_LINKS + 2) * 2,
+            step = repeatedLinks.getValue("let"),
+        ) shouldBeLessThanOrEqual DEEP_CHAIN_LINKS * 50
 
-    // Distinct branch types prevent deduplicating earlier links, so memoizing `branchParts`, caching
-    // `isIdentityReceiverSelector`, short-circuiting unprojected receivers, and skipping identity-projected
-    // split arguments are all required to keep `let`, `ifEmpty`, `with`, `also`, and `fold` chains linear.
-    @Test
-    fun `callback chains with distinct branch types stay linear`() {
-        val links = mapOf<String, (String, Int) -> String>(
-            "let" to { inner, i -> "$inner.let { if (flag) it else make<X<MutableList<Int>, U$i>>() }" },
-            "ifEmpty" to { inner, i -> "$inner.ifEmpty { make<X<MutableList<Int>, U$i>>() }" },
-            "with" to { inner, i -> "with($inner) { if (flag) this else make<X<MutableList<Int>, U$i>>() }" },
-            "also" to { inner, i -> "(if (flag) $inner else make<X<MutableList<Int>, U$i>>()).also {}" },
-            "fold" to { inner, i ->
+        val distinctLinks = mapOf<String, (String, Int) -> String>(
+            "distinct-let" to { inner, i -> "$inner.let { if (flag) it else make<X<MutableList<Int>, U$i>>() }" },
+            "distinct-ifEmpty" to { inner, i -> "$inner.ifEmpty { make<X<MutableList<Int>, U$i>>() }" },
+            "distinct-with" to { inner, i -> "with($inner) { if (flag) this else make<X<MutableList<Int>, U$i>>() }" },
+            "distinct-also" to { inner, i -> "(if (flag) $inner else make<X<MutableList<Int>, U$i>>()).also {}" },
+            "distinct-fold" to { inner, i ->
                 "emptyList<Int>().fold($inner) { acc, _ -> if (flag) acc else make<X<MutableList<Int>, U$i>>() }"
             },
         )
-        fun classifications(link: (String, Int) -> String, count: Int): Int {
-            val classes = (0..(count + 1)).joinToString("\n") { "class U$it" }
-            val seed = "(if (flag) make<X<MutableList<Int>, U0>>() else make<Y<MutableList<Int>, U1>>())"
-            val chain = (2..(count + 1)).fold(seed) { inner, i -> link(inner, i) }
-            val code = """
-                interface A<out T> : Collection<Int>
-                interface B<out T>
-                interface X<out T, out U> : A<T>, B<U>
-                interface Y<out T, out U> : A<T>, B<U>
-                $classes
-                fun <T> make(): T = error("unused")
-                fun <T> first(x: A<T>): List<T> = error("unused")
-                fun chain(flag: Boolean) = first($chain)
-            """.trimIndent()
-            val rule = AvoidMutableCollections(Config.empty)
-            val findings = KotlinAnalysisApiEngine().use { engine ->
-                val settings = LanguageVersionSettingsImpl.DEFAULT
-                val file = engine.compile(
-                    code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, false, settings,
-                )
-                assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
-            }
-            findings.size shouldBe count + 2
-            return checkNotNull(rule.lastWork).classifications
-        }
-        links.forEach { (name, link) ->
-            val short = classifications(link, CHAIN_LINKS)
-            val long = classifications(link, CHAIN_LINKS * 2)
+        fun runDistinct(link: (String, Int) -> String, count: Int): Int = runChain(
+            seed = "(if (flag) make<X<MutableList<Int>, U0>>() else make<Y<MutableList<Int>, U1>>())",
+            count = count,
+            extraDecls = (0..(count + 1)).joinToString("\n") { "class U$it" },
+            expectedFindings = count + 2,
+            step = link,
+        )
+        distinctLinks.forEach { (name, link) ->
+            val short = runDistinct(link, CHAIN_LINKS)
+            val long = runDistinct(link, CHAIN_LINKS * 2)
             withClue("$name: $short classifications for $CHAIN_LINKS links, $long for ${CHAIN_LINKS * 2}") {
                 (long * 2) shouldBeLessThanOrEqual (short * 5)
             }
         }
-        classifications(links.getValue("let"), DEEP_CHAIN_LINKS) shouldBeLessThanOrEqual DEEP_CHAIN_LINKS * 50
+        runDistinct(distinctLinks.getValue("distinct-let"), DEEP_CHAIN_LINKS) shouldBeLessThanOrEqual
+            DEEP_CHAIN_LINKS * 50
     }
 
-    // A branching cycle of clean polymorphic star bounds generates 2^k distinct leaf instantiations.
-    // Sharing a visit budget across `explicitPositions` and nested cutoff checks prevents O(4^k) blowups.
+    // Branching clean polymorphic star cycles and non-projectable alias DAG parameters must stay bounded.
     @Test
-    fun `branching clean polymorphic star cutoffs stay bounded`() {
+    fun `branching clean polymorphic star cutoffs and non-projectable DAG parameters stay bounded`() {
         val depth = 8
         val classes = (1..depth).joinToString("\n") { i ->
             val next = if (i < depth) i + 1 else 1
             "class P$i<A, N> where N : Pair2<P$next<Box<A>, *>, P$next<Wrap<A>, *>>"
         }
+        val dagAliases = (1..24).joinToString("\n") { "typealias D$it = Pair<D${it - 1}, D${it - 1}>" }
         fun pairs(d: Int): String = if (d == 0) "MutableList<Int>" else "Pair<${pairs(d - 1)}, ${pairs(d - 1)}>"
         val pastCap = "Pair<${pairs(6)}, MutableList<Int>>"
         val code = """
@@ -767,11 +755,17 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
             interface Pair2<out F, out S> { val first: F; val second: S }
             interface OtherPair<out F, out S>
             $SUPPRESS typealias Big = $pastCap
+            typealias D0 = String
+            $dagAliases
             $classes
             $SUPPRESS class K3<A, B>(val b: B) where
                 B : Pair2<K3<A, *>, Box<A>>,
                 B : OtherPair<OtherPair<Int, Big>, Big>
+            fun <T> make(): T = error("unused")
+            fun <T> keepSecond(unused: D24, value: T): List<T> = listOf(value)
             val dup = listOf<K3<P1<String, *>, *>>()
+            val dagUnused = keepSecond(make<D24>(), mutableListOf(1))
+            val dagWithSite = keepSecond(run { mutableListOf(1).size; make<D24>() }, mutableListOf(1))
         """.trimIndent()
         val rule = AvoidMutableCollections(Config.empty)
         KotlinAnalysisApiEngine().use { engine ->
