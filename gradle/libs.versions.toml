@@ -5,7 +5,7 @@ jacoco = "0.8.16"
 # Must match the Kotlin version detekt is built on: the rules compile against its Analysis API and run on its stdlib.
 kotlin = "2.5.0"
 junit = "6.1.3"
-kotest = "6.2.7"
+kotest = "6.3.0"
 kotlinx-collections-immutable = "0.5.2"
 kotlinx-coroutines = "1.11.0"
 snakeyaml-engine = "3.2"
