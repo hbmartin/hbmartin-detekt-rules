@@ -2306,6 +2306,187 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         )
     }
 
+    // Two written arguments can reach the same position of a star through different bounds. They cover it together,
+    // and a hidden one still leaves it reported.
+    @Test
+    fun `written arguments on different bounds of one star cover their shared position together`() {
+        val code = """
+            interface Pair2<out F, out S>
+            interface OtherPair<out F, out S>
+            class Multi<A, B, C> where B : Pair2<A, Int>, B : OtherPair<C, Int>
+            fun <T> make(): T = error("unused")
+            val covered = listOf(make<Multi<MutableList<Int>, *, MutableSet<Int>>>())
+            val firstHidden = listOf(make<Multi<$SUPPRESS MutableList<Int>, *, MutableSet<Int>>>())
+            val secondHidden = listOf(make<Multi<MutableList<Int>, *, $SUPPRESS MutableSet<Int>>>())
+            val reference = Multi<MutableList<Int>, *, MutableSet<Int>>::hashCode
+            val hiddenReference = Multi<MutableList<Int>, *, $SUPPRESS MutableSet<Int>>::hashCode
+        """
+        val star = "argument 1 → argument 2 → argument 1"
+        val parameterStar = "parameter 1 → argument 2 → argument 1"
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal) shouldBe listOf(
+                "firstHidden exposes mutable collections at argument 1 → argument 1, $star, $star",
+                "secondHidden exposes mutable collections at $star, $star, argument 1 → argument 3",
+                "hiddenReference exposes mutable collections at $parameterStar, $parameterStar, parameter 1 → argument 3",
+            )
+        }
+    }
+
+    // A projected argument stays a parameter in the star's bounds. It hides a position only when those bounds use the
+    // parameter and the argument itself is not covered.
+    @Test
+    fun `a projected argument beside a star only blocks coverage it could hide`() {
+        val code = """
+            class Box<out T>(val value: T)
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S>
+            interface A<out T>
+            interface B2<out T, out U>
+            interface X2<out T, out U> : A<T>, B2<Int, U>
+            interface Y2<out T, out U> : A<T>, B2<Int, U>
+            class Uses<A, N>(val n: N) where N : Pair2<A, Int>
+            class UsesThrough<A, N, M>(val n: N) where N : Pair2<M, Int>, M : Pair2<A, Int>
+            class Apart<P, C, B>(val b: B) where B : Pair2<P, Int>, B : OtherPair<Int, C>
+            class Shared<P, C, B>(val b: B) where B : Pair2<P, Int>, B : OtherPair<C, Int>
+            fun <T> make(): T = error("unused")
+            fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
+            fun <F, S> firstBox(p: Pair2<F, S>): Box<F> = Box(p.first)
+            val unusedParameter = listOf(make<Apart<MutableMap<out MutableList<Int>, *>, MutableSet<Int>, *>>())
+            val visibleArgument = listOf(make<Apart<Uses<out MutableList<Int>, *>, MutableSet<Int>, *>>())
+            val visibleSibling = listOf(make<Shared<out MutableList<Int>, MutableSet<Int>, *>>())
+            fun conjuncts(flag: Boolean) {
+                val local = if (flag) {
+                    make<X2<MutableMap<out MutableList<Int>, *>, MutableSet<Int>>>()
+                } else {
+                    make<Y2<MutableMap<out MutableList<Int>, *>, MutableSet<Int>>>()
+                }
+                local.hashCode()
+            }
+            val hiddenLeak = firstBox(
+                firstOf(
+                    make<Shared<
+                        Uses<out $SUPPRESS MutableList<Int>, *>,
+                        Pair2<Int, Pair2<MutableSet<Int>, Int>>,
+                        *,
+                    >>().b,
+                ).n,
+            )
+            val hiddenThroughLeak = firstBox(
+                firstOf(
+                    firstOf(
+                        make<Shared<
+                            UsesThrough<out $SUPPRESS MutableList<Int>, *, *>,
+                            Pair2<Int, Pair2<Pair2<MutableSet<Int>, Int>, Int>>,
+                            *,
+                        >>().b,
+                    ).n,
+                ),
+            )
+            val hiddenSiblingLeak = firstBox(make<Shared<out $SUPPRESS MutableList<Int>, MutableSet<Int>, *>>().b)
+        """
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal) shouldBe listOf(
+                "hiddenLeak exposes mutable collections at argument 1",
+                "hiddenThroughLeak exposes mutable collections at argument 1",
+                "hiddenSiblingLeak exposes mutable collections at argument 1",
+            )
+        }
+    }
+
+    // The argument replaces its parameter, so only what is written there counts, not what the parameter's bound allows.
+    @Test
+    fun `a written argument covers a star whatever the declared bound of its parameter holds`() {
+        val code = """
+            interface Pair2<out F, out S>
+            interface OtherPair<out F, out S>
+            class Nested<A : List<MutableList<Int>>, B> where B : Pair2<A, Int>, B : OtherPair<A, Int>
+            fun <T> make(): T = error("unused")
+            val covered = listOf(make<Nested<List<MutableList<Int>>, *>>())
+            val hidden = listOf(make<Nested<List<$SUPPRESS MutableList<Int>>, *>>())
+        """
+        val star = "argument 1 → argument 2 → argument 1 → argument 1"
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal) shouldBe listOf(
+                "hidden exposes mutable collections at argument 1 → argument 1 → argument 1, $star, $star",
+            )
+        }
+    }
+
+    // `S` is itself mutable, so it is listed where the search stops. What lies below only blocks coverage from there on.
+    @Test
+    fun `a recursive star with a mutable self-bound lists its parameter and keeps unrelated coverage`() {
+        val code = """
+            class Box<out T>(val value: T)
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S>
+            $SUPPRESS class Node<S : MutableList<S>>(val s: S)
+            class Apart<P, C, B>(val b: B) where B : Pair2<P, Int>, B : OtherPair<Int, C>
+            class Shared<P, C, B>(val b: B) where B : Pair2<P, Int>, B : OtherPair<C, Int>
+            fun <T> make(): T = error("unused")
+            fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
+            fun <E> elementBox(xs: List<E>): Box<E> = error("unused")
+            val listed = listOf(make<$SUPPRESS Node<*>>())
+            val unrelated = listOf(make<Apart<Node<*>, MutableSet<Int>, *>>())
+            val belowCutoff = elementBox(
+                firstOf(
+                    make<Shared<
+                        $SUPPRESS Node<*>,
+                        Pair2<Pair2<Pair2<MutableSet<Int>, Int>, Int>, Int>,
+                        *,
+                    >>().b,
+                ).s[0],
+            )
+        """
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal) shouldBe listOf(
+                "listed exposes mutable collections at argument 1 → argument 1, argument 1 → argument 1 → argument 1",
+                "belowCutoff exposes mutable collections at argument 1",
+            )
+        }
+    }
+
+    // `Swap<Nothing, *>` lists no mutable position but hides one below its repeated star, and `Nest`'s inner occurrence
+    // has a projected argument of its own. Neither may be taken for clean on the strength of the first occurrence.
+    @Test
+    fun `every occurrence of a type that hides a mutable position blocks coverage below it`() {
+        val code = """
+            class Box<out T>(val value: T)
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S>
+            $SUPPRESS class Swap<A : MutableList<Int>, N>(val n: N) where N : Pair2<Swap<in Nothing, *>, A>
+            class Shared<P, C, B>(val b: B) where B : Pair2<P, Int>, B : OtherPair<C, Int>
+            class Nest<A : $SUPPRESS MutableList<Int>, B, C>(val b: B) where
+                B : Pair2<Nest<in Nothing, *, *>, A>,
+                B : OtherPair<C, Int>
+            fun <T> make(): T = error("unused")
+            fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
+            fun <F, S> secondOf(p: Pair2<F, S>): S = p.second
+            fun <F, S> secondBox(p: Pair2<F, S>): Box<S> = Box(p.second)
+            val repeatedLeak = secondBox(
+                firstOf(
+                    secondOf(
+                        firstOf(
+                            make<Shared<
+                                Pair2<Swap<Nothing, *>, Swap<Nothing, *>>,
+                                Pair2<Int, Pair2<Int, Pair2<Pair2<Int, Pair2<Int, MutableSet<Int>>>, Int>>>,
+                                *,
+                            >>().b,
+                        ),
+                    ).n,
+                ).n,
+            )
+            val nestedLeak = secondBox(
+                firstOf(make<Nest<MutableList<Int>, *, Pair2<Int, Pair2<Int, MutableSet<Int>>>>>().b).b,
+            )
+        """
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal, allowCompilationErrors = true) shouldBe listOf(
+                "repeatedLeak exposes mutable collections at argument 1",
+                "nestedLeak exposes mutable collections at argument 1",
+            )
+        }
+    }
+
     private companion object {
         const val SUPPRESS = "@Suppress(\"AvoidMutableCollections\")"
         const val EXPOSES = " exposes "

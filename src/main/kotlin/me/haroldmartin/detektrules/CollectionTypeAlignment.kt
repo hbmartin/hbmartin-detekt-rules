@@ -93,33 +93,30 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
     // The conjuncts of an intersection share coordinates, so coverage aligned to one of them would also cover the
     // others. Leave out every position that another conjunct has and its own coverage does not reach. When there are
     // too many of those to list, drop the coverage instead, since a missing one would hide a finding.
-    private fun mergeConjuncts(conjuncts: List<KaType>, aligned: List<CoveredPositions>): CoveredPositions {
-        if (conjuncts.size <= 1 || aligned.all { it.isEmpty }) return CoveredPositions.merge(aligned)
-        val uncovered = conjuncts.zip(aligned) { conjunct, covered -> uncoveredConjunct(conjunct, covered) }
-        return CoveredPositions.merge(
+    private fun mergeConjuncts(conjuncts: List<KaType>, aligned: List<CoveredPositions>): CoveredPositions =
+        if (conjuncts.size <= 1 || aligned.all { it.isEmpty }) {
+            CoveredPositions.merge(aligned)
+        } else {
+            val uncovered = conjuncts.zip(aligned) { conjunct, covered -> types.uncoveredPositions(conjunct, covered) }
+            mergeUncovered(aligned = aligned, uncovered = uncovered)
+        }
+
+    // `uncovered` holds what each conjunct in `aligned` has left. A subtree that was not searched only costs the
+    // others their coverage from there on.
+    fun mergeUncovered(aligned: List<CoveredPositions>, uncovered: List<CollectionTypes.Uncovered>): CoveredPositions =
+        CoveredPositions.merge(
             aligned.mapIndexed { index, covered ->
                 val others = uncovered.filterIndexed { other, _ -> other != index }
                 if (others.any { it.isOverflow }) {
                     CoveredPositions.EMPTY
                 } else {
-                    covered.without(others.flatMap { it.positions }.toSet())
+                    covered.without(
+                        positions = others.flatMap { it.positions }.toSet(),
+                        subtrees = others.flatMap { it.cutoffs }.toSet(),
+                    )
                 }
             },
         )
-    }
-
-    private fun uncoveredConjunct(conjunct: KaType, covered: CoveredPositions): UncoveredConjunct {
-        if (types.hasUninspectedMutableBound(conjunct)) {
-            return UncoveredConjunct(positions = emptySet(), isOverflow = true)
-        }
-        val tracked = types.trackedMutableArguments(root = conjunct, limit = MAX_COVERAGE_PATHS, covered = covered)
-        val positions = buildSet {
-            if (types.isMutableCollection(conjunct) && !covered.contains(emptyList())) add(emptyList())
-            tracked.positions.mapTo(this) { it.indices }
-        }
-        val isOverflow = tracked.positions.size >= MAX_COVERAGE_PATHS || tracked.hasMutableCutoff
-        return UncoveredConjunct(positions = positions, isOverflow = isOverflow)
-    }
 
     fun alignToClassifier(source: KaType?, target: ClassId, covered: CoveredPositions): CoveredPositions {
         if (covered.isEmpty || source == null) return covered
@@ -1130,8 +1127,6 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
             }
         }
     }
-
-    private data class UncoveredConjunct(val positions: Set<List<Int>>, val isOverflow: Boolean)
 
     private data class ExactKey(val source: KaClassType, val target: KaClassType, val paths: List<List<Int>>)
 
