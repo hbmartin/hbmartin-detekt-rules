@@ -15,7 +15,8 @@ import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
 // by the number of types that their stars can spell out, so unlike a listing of every position it has no budget.
 internal class CollectionReach(private val types: CollectionTypes, private val skipped: CollectionTypes.Skipped) {
     // What earlier searches and walks found out: types that have a mutable position on some route, with the parameters
-    // skipped there, and types that have none, always or only with the same skipped parameters.
+    // skipped there, and types that have none, always or only where all of `skipped.params` are skipped. A search can
+    // start below a class that recurs with arguments of its own, where fewer are.
     data class Known(
         val reaching: Set<Pair<KaType, Set<KaTypeParameterSymbol>>> = emptySet(),
         val clean: Set<KaType> = emptySet(),
@@ -106,7 +107,7 @@ internal class CollectionReach(private val types: CollectionTypes, private val s
                     found = step.position
                 }
 
-                isDefaultParams && type in known.cleanWithSkips -> {
+                step.params == skipped.params && type in known.cleanWithSkips -> {
                     hasSkips = true
                 }
 

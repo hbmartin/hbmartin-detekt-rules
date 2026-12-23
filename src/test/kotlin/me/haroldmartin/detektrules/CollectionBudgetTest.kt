@@ -992,6 +992,27 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
         }
     }
 
+    // `C`'s bound is clean where the written `A` is skipped, but not in the nested occurrence, where `A` stands for its
+    // own mutable bound. Only a large walk looks ahead, so the size of the clean type in between must not matter.
+    @Test
+    fun `a large walk still finds the position of a parameter that a nested occurrence leaves open`() {
+        listOf(1, 40).forEach { depth ->
+            val clean = "Box<".repeat(depth) + "Int" + ">".repeat(depth)
+            val code = """
+                interface Box<out T>
+                interface Pair2<out F, out S>
+                class Root<A : $SUPPRESS MutableList<Int>, C : Box<A>, P : Pair2<$clean, Root<out Nothing, *, Nothing>>>
+                class Clean<A : $SUPPRESS MutableList<Int>, C : Box<A>, P : Pair2<$clean, Box<Box<Int>>>>
+                fun leak(x: Root<$SUPPRESS MutableList<Int>, *, *>) = x.hashCode()
+                fun clean(x: Clean<$SUPPRESS MutableList<Int>, *, *>) = x.hashCode()
+            """.trimIndent()
+            val reported = AvoidMutableCollections(config).lintWithContext(env, code)
+                .map { it.entity.ktElement.text }
+                .filter { "$SUPPRESS MutableList<Int>, *, *" in it }
+            withClue("depth=$depth") { reported shouldBe listOf("Root<$SUPPRESS MutableList<Int>, *, *>") }
+        }
+    }
+
     private fun branchingStarClassifications(argument: String, extraDecls: String = ""): Int {
         val depth = 8
         val classes = (1..depth).joinToString("\n") { i ->
