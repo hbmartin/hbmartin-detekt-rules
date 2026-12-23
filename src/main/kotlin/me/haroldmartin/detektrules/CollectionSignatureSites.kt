@@ -85,42 +85,46 @@ internal class CollectionSignatureSites(
     }
 
     fun remaining(value: KtExpression?, result: KaType): List<CollectionTypes.TypePosition> {
-        val positions = types.mutableArguments(result)
-        if (positions.isEmpty() || value == null) return positions
+        val listed = types.mutableArgumentsChecked(result, isStoppingOnExhaustion = false)
+        if (listed.positions.isEmpty() || value == null) return listed.positions
         val covered = if (value.isStandardLazyDelegate()) {
             coveredPaths(value)
         } else {
             types.alignParts(branchParts(value), result)
         }
-        return uncovered(result, positions, covered)
+        return uncovered(result, listed, covered)
     }
 
     fun remainingForEntry(entry: KtDestructuringDeclarationEntry, result: KaType): List<CollectionTypes.TypePosition> {
-        val positions = types.mutableArguments(result)
+        val listed = types.mutableArgumentsChecked(result, isStoppingOnExhaustion = false)
         val destructuring = entry.parent as? KtDestructuringDeclaration
         val initializer = destructuring?.initializer
         val index = destructuring?.run { entries.indexOf(entry) } ?: -1
         val initType = initializer?.let(::expressionClassType)
         val isTuple = initType?.run { classId.asSingleFqName().asString() } in TUPLE_FQ_NAMES
-        if (positions.isEmpty() || initializer == null || !isTuple) return positions
+        if (listed.positions.isEmpty() || initializer == null || !isTuple) return listed.positions
         val raw = coveredPaths(initializer).forChild(index)
         val covered = types.alignCovered(source = initType?.argumentType(index), target = result, covered = raw)
-        return uncovered(result, positions, covered)
+        return uncovered(result, listed, covered)
     }
 
-    // The first collection stops at the cap. When it reaches the cap and covered excludes at least one of those
-    // positions, collect again with the covered positions left out of the cap.
+    // The first collection stops at the cap, or lists only some positions when its budget runs out. If covered excludes
+    // at least one of them then, collect again with the covered positions left out of the cap. When that runs out too
+    // without finding anything, an uncovered position could still be missing, so report the covered ones again.
     private fun uncovered(
         result: KaType,
-        positions: List<CollectionTypes.TypePosition>,
+        listed: CollectionTypes.CollectedPositions,
         covered: CoveredPositions,
     ): List<CollectionTypes.TypePosition> {
+        val positions = listed.positions
         val remaining = positions.filterNot { it.isCoveredBy(covered) }
-        return if (positions.size < MAX_MUTABLE_POSITIONS || remaining.size == positions.size) {
+        val isComplete = positions.size < MAX_MUTABLE_POSITIONS && !listed.isBudgetExhausted
+        return if (isComplete || remaining.size == positions.size) {
             remaining
         } else {
-            val recollected = types.mutableArgumentsChecked(result, covered = covered)
-            if (recollected.isBudgetExhausted) positions else recollected.positions
+            val again = types.mutableArgumentsChecked(result, covered = covered, isStoppingOnExhaustion = false)
+            val found = (again.positions + remaining).distinctBy { it.indices to it.type }.take(MAX_MUTABLE_POSITIONS)
+            if (found.isEmpty() && again.isBudgetExhausted) positions else found
         }
     }
 
@@ -417,15 +421,8 @@ internal class CollectionSignatureSites(
         written: KaClassType,
         classifier: KaClassType?,
     ): CoveredPositions {
-        val parts = buildList {
-            reference.argumentTypeReferences().forEachIndexed { index, argument ->
-                val nested = writtenPaths(argument)
-                if (!nested.isEmpty) {
-                    types.argumentPrefixes(written, index, followStars = true).mapTo(this, nested::prepend)
-                }
-            }
-        }
-        return withSiblingStars(classifier, CoveredPositions.merge(parts))
+        val nested = reference.argumentTypeReferences().map(::writtenPaths)
+        return withSiblingStars(classifier, types.argumentsCovered(written = written, covered = nested))
     }
 
     // The coverage of a type's written arguments, extended to the stars beside them.
@@ -837,17 +834,10 @@ internal class CollectionSignatureSites(
                 .map { (it as? KtQualifiedExpression)?.selectorExpression ?: it }
                 .flatMap { (it as? KtCallExpression)?.typeArguments.orEmpty() }
                 .toList()
-            val parts = buildList {
-                typeArgs.forEachIndexed { index, projection ->
-                    val nested = writtenPaths(projection.typeReference)
-                    if (!nested.isEmpty) {
-                        val prefixes = written?.let { types.argumentPrefixes(it, index, followStars = true) }
-                            ?: listOf(listOf(index))
-                        prefixes.mapTo(this, nested::prepend)
-                    }
-                }
-            }
-            return withSiblingStars(expanded, CoveredPositions.merge(parts))
+            val nested = typeArgs.map { writtenPaths(it.typeReference) }
+            val covered = written?.let { types.argumentsCovered(written = it, covered = nested) }
+                ?: CoveredPositions.merge(nested.mapIndexed { index, paths -> paths.prepend(listOf(index)) })
+            return withSiblingStars(expanded, covered)
         }
     }
 }

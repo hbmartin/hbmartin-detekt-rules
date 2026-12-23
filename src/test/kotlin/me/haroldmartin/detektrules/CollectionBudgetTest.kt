@@ -912,6 +912,86 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
         }
     }
 
+    // A clean star tree or alias tree that spells out a new type at every branch can use up the budget of a walk before
+    // it gets to a mutable position. The result must not depend on that, or on what earlier walks found out.
+    @Test
+    fun `walks that run out of budget still report what they did not reach`() {
+        val declarations = """
+            interface Box<out T>
+            interface L<out T>
+            interface R<out T>
+            fun <T> make(): T = error("unused")
+        """.trimIndent()
+        fun starTree(leaf: String): String = (0..5).joinToString("\n") { i ->
+            "class S$i<A, B : Pair<S${i + 1}<L<A>, *>, S${i + 1}<R<A>, *>>>"
+        } + "\nclass S6<A, B : $leaf>"
+        fun aliasTree(levels: Int): String = "typealias T0<A> = Box<A>\n" + (1..levels).joinToString("\n") { i ->
+            "typealias T$i<A> = Pair<T${i - 1}<L<A>>, T${i - 1}<R<A>>>"
+        }
+        fun pairs(depth: Int): String =
+            if (depth == 0) "MutableSet<Int>" else "Pair<${pairs(depth - 1)}, ${pairs(depth - 1)}>"
+        val starsFirst = """
+            $declarations
+            ${starTree("L<A>")}
+            class M<X : $SUPPRESS MutableList<Int>>
+            class Root<A, B : Pair<S0<A, *>, M<*>>>
+            ${(1..6).joinToString("\n") { "fun late$it(x: Root<Int, *>) = x.hashCode()" }}
+            fun clean(x: S0<Int, *>) = x.hashCode()
+        """.trimIndent()
+        val aliasesFirst = """
+            $declarations
+            ${aliasTree(12)}
+            fun late() = make<Pair<T12<Int>, $SUPPRESS MutableList<Int>>>()
+            fun early() = make<Pair<$SUPPRESS MutableList<Int>, T12<Int>>>()
+            fun clean() = make<T12<Int>>()
+        """.trimIndent()
+        val recollected = """
+            $declarations
+            ${aliasTree(11)}
+            val leak = make<Pair<${pairs(6)}, Pair<T11<Int>, $SUPPRESS MutableList<Int>>>>()
+            val covered = make<Pair<${pairs(6)}, T11<Int>>>()
+        """.trimIndent()
+        val coveredStars = """
+            $declarations
+            ${starTree("Pair<L<A>, $SUPPRESS MutableList<Int>>")}
+            val covered = make<S0<Int, *>>()
+            val leak = make<Pair<S0<Int, *>, $SUPPRESS MutableList<Int>>>()
+        """.trimIndent()
+        val cases = listOf(
+            Triple("starsFirst", starsFirst, (1..6).map { "Root<Int, *>" }),
+            Triple("aliasesFirst", aliasesFirst, listOf("late at argument 2", "early at argument 1")),
+            Triple("recollected", recollected, listOf("leak at argument 2 → argument 2")),
+            Triple("coveredStars", coveredStars, listOf("S0<Int, *>", "leak at argument 2", "S0<Int, *>")),
+        )
+        cases.forEach { (name, code, expected) ->
+            val rule = AvoidMutableCollections(config)
+            // Allowing errors skips the bytecode, where a type this large does not fit into a signature.
+            val findings = KotlinAnalysisApiEngine().use { engine ->
+                val settings = LanguageVersionSettingsImpl.DEFAULT
+                val file = engine.compile(
+                    code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, true, settings,
+                )
+                withClue(name) {
+                    assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
+                }
+            }
+            val rendered = Regex("""\s?\([^()]*\)""")
+            val reported = findings.mapNotNull { finding ->
+                val text = finding.entity.ktElement.text
+                val message = generateSequence(finding.message) { message ->
+                    message.replace(rendered, "").takeIf { it != message }
+                }.last()
+                when {
+                    " exposes " in message -> message.replace("exposes mutable collections at", "at")
+                    text.startsWith("Root<") || text.startsWith("S0<") -> text
+                    else -> null
+                }
+            }
+            withClue(name) { reported shouldBe expected }
+            withClue(name) { checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 60_000 }
+        }
+    }
+
     private fun branchingStarClassifications(argument: String, extraDecls: String = ""): Int {
         val depth = 8
         val classes = (1..depth).joinToString("\n") { i ->

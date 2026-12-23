@@ -92,42 +92,46 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
 
     // The conjuncts of an intersection share coordinates, so coverage aligned to one of them would also cover the
     // others. Leave out every position that another conjunct has and its own coverage does not reach. When there are
-    // too many of those to list, drop the coverage instead, since a missing one would hide a finding.
+    // too many of those to list, drop the coverage instead, since a missing one would hide a finding. The conjuncts can
+    // be the bounds of `ownStars` or of a captured type, which `expandedStars` do not have to repeat.
     private fun mergeConjuncts(
         conjuncts: List<KaType>,
         aligned: List<CoveredPositions>,
         expandedStars: Set<KaTypeParameterSymbol> = emptySet(),
+        ownStars: Set<KaTypeParameterSymbol> = emptySet(),
         expandedCaptured: Set<KaCapturedType> = emptySet(),
     ): CoveredPositions = if (conjuncts.size <= 1 || aligned.all { it.isEmpty }) {
         CoveredPositions.merge(aligned)
     } else {
+        val skipped = CollectionTypes.Skipped(
+            expandedStars = expandedStars + ownStars,
+            ownStars = ownStars,
+            expandedCaptured = expandedCaptured,
+        )
         val uncovered = conjuncts.zip(aligned) { conjunct, covered ->
-            types.uncoveredPositions(
-                type = conjunct,
-                covered = covered,
-                expandedStars = expandedStars,
-                expandedCaptured = expandedCaptured,
-            )
+            types.uncoveredPositions(type = conjunct, covered = covered, skipped = skipped)
         }
-        mergeUncovered(aligned = aligned, uncovered = uncovered)
+        mergeUncovered(aligned = aligned, uncovered = uncovered.withRecurrences())
     }
 
     // `uncovered` holds what each conjunct in `aligned` has left. A subtree that was not searched only costs the
     // others their coverage from there on.
-    fun mergeUncovered(aligned: List<CoveredPositions>, uncovered: List<CollectionTypes.Uncovered>): CoveredPositions =
-        CoveredPositions.merge(
-            aligned.mapIndexed { index, covered ->
-                val others = uncovered.filterIndexed { other, _ -> other != index }
-                if (others.any { it.isOverflow }) {
-                    CoveredPositions.EMPTY
-                } else {
-                    covered.without(
-                        positions = others.flatMap { it.positions }.toSet(),
-                        subtrees = others.flatMap { it.cutoffs }.toSet(),
-                    )
-                }
-            },
-        )
+    private fun mergeUncovered(
+        aligned: List<CoveredPositions>,
+        uncovered: List<CollectionTypes.Uncovered>,
+    ): CoveredPositions = CoveredPositions.merge(
+        aligned.mapIndexed { index, covered ->
+            val others = uncovered.filterIndexed { other, _ -> other != index }
+            if (others.any { it.isOverflow }) {
+                CoveredPositions.EMPTY
+            } else {
+                covered.without(
+                    positions = others.flatMap { it.positions }.toSet(),
+                    subtrees = others.flatMap { it.cutoffs }.toSet(),
+                )
+            }
+        },
+    )
 
     fun alignToClassifier(source: KaType?, target: ClassId, covered: CoveredPositions): CoveredPositions {
         if (covered.isEmpty || source == null) return covered
@@ -459,11 +463,13 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
         }
 
         // `shared` already holds for every conjunct.
+        @Suppress("LongParameterList")
         private fun alignConjuncts(
             parts: List<AlignedPart>,
             conjuncts: List<KaType>,
             shared: CoveredPositions,
             expandedStars: Set<KaTypeParameterSymbol>,
+            ownStars: Set<KaTypeParameterSymbol> = emptySet(),
             expandedCaptured: Set<KaCapturedType> = emptySet(),
         ): CoveredPositions {
             val aligned = conjuncts.map { conjunct ->
@@ -473,6 +479,7 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
                 conjuncts = conjuncts,
                 aligned = aligned,
                 expandedStars = expandedStars,
+                ownStars = ownStars,
                 expandedCaptured = expandedCaptured,
             )
         }
@@ -554,11 +561,22 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
                     val aligned = targetBounds.map { bound ->
                         CoveredPositions.merge(listOf(shared) + sources.map { it.alignTo(bound) })
                     }
-                    mergeConjuncts(conjuncts = targetBounds, aligned = aligned, expandedStars = stars)
+                    mergeConjuncts(
+                        conjuncts = targetBounds,
+                        aligned = aligned,
+                        expandedStars = stars,
+                        ownStars = setOf(star),
+                    )
                 }
 
                 else -> {
-                    alignConjuncts(parts = sources, conjuncts = targetBounds, shared = shared, expandedStars = stars)
+                    alignConjuncts(
+                        parts = sources,
+                        conjuncts = targetBounds,
+                        shared = shared,
+                        expandedStars = stars,
+                        ownStars = setOfNotNull(star),
+                    )
                 }
             }
         }
@@ -734,7 +752,7 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
                 mergeConjuncts(
                     conjuncts = targetBounds,
                     aligned = aligned,
-                    expandedStars = setOfNotNull(targetStar),
+                    ownStars = setOfNotNull(targetStar),
                 ).exact.toList()
             }
 
@@ -1136,7 +1154,7 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
                 mergeConjuncts(
                     conjuncts = targetBounds,
                     aligned = aligned,
-                    expandedStars = starParamsAt(step.target, step.targetPath),
+                    ownStars = starParamsAt(step.target, step.targetPath),
                 )
             }
         }
