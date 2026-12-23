@@ -1013,6 +1013,43 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
         }
     }
 
+    // Every bound repeats the class once for each parameter that it leaves open there, so the ways to combine them
+    // double with each parameter. The look-ahead must not try them all, or start over for every type of the walk.
+    @Test
+    fun `nested occurrences that leave different parameters open are searched in bounded work`() {
+        val count = 9
+        val params = (1..count).map { "A$it" }
+        fun tree(types: List<String>): String = types.singleOrNull() ?: types.chunked((types.size + 1) / 2)
+            .joinToString(prefix = "Pair2<", postfix = ">", transform = ::tree)
+        listOf("out Any", "*").forEach { open ->
+            val stars = (1..count).map { level ->
+                val nested = params.map { left ->
+                    val written = params.map { if (it == left) open else it }
+                    val next = (1..count).map { if (it == level + 1) "*" else "Nothing" }
+                    "Many<${(written + next).joinToString()}>"
+                }
+                "S$level : ${if (level == count) "Box<A1>" else tree(nested)}"
+            }
+            fun many(first: String): String =
+                "Many<${(listOf(first) + List(count - 1) { "Int" } + List(count) { "*" }).joinToString()}>"
+            val code = """
+                interface Box<out T>
+                interface Pair2<out F, out S>
+                fun <T> make(): T = error("unused")
+                class Many<${(params + stars).joinToString()}>
+                fun clean(x: ${many("Int")}) = x.hashCode()
+                val cleanValue = make<${many("Int")}>()
+                fun leak(x: Box<${many("MutableList<Int>")}>) = x.hashCode()
+            """.trimIndent()
+            val rule = AvoidMutableCollections(config)
+            val findings = assertTimeoutPreemptively(Duration.ofSeconds(60)) { rule.lintWithContext(env, code) }
+            withClue(open) {
+                findings.map { it.entity.ktElement.text } shouldBe listOf("MutableList<Int>")
+                checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 60_000
+            }
+        }
+    }
+
     private fun branchingStarClassifications(argument: String, extraDecls: String = ""): Int {
         val depth = 8
         val classes = (1..depth).joinToString("\n") { i ->

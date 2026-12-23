@@ -11,8 +11,10 @@ import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
 
 // Finds the nearest mutable position of a type. Each star expands once for each set of parameters it leaves open,
 // whatever its other arguments are. Those arguments are positions of their own, so expanding the star with different
-// ones cannot add a mutable position. That bounds the search by the size of the type and the declarations involved, not
-// by the number of types that their stars can spell out, so unlike a listing of every position it has no budget.
+// ones cannot add a mutable position. It expands again only where a parameter is skipped that was not skipped there
+// before, or the other way around. What a parameter leads to depends on nothing but that, so the combinations do not
+// matter. That bounds the search by the size of the type and the declarations involved, not by the number of types that
+// their stars can spell out, so unlike a listing of every position it has no budget.
 internal class CollectionReach(private val types: CollectionTypes, private val skipped: CollectionTypes.Skipped) {
     // What earlier searches and walks found out: types that have a mutable position on some route, with the parameters
     // skipped there, and types that have none, always or only where all of `skipped.params` are skipped. A search can
@@ -21,10 +23,25 @@ internal class CollectionReach(private val types: CollectionTypes, private val s
         val reaching: Set<Pair<KaType, Set<KaTypeParameterSymbol>>> = emptySet(),
         val clean: Set<KaType> = emptySet(),
         val cleanWithSkips: Set<KaType> = emptySet(),
+        val proven: Proven = Proven(),
     )
 
-    // Every type in `visited` is clean when the searched one is. `hasSkips` marks a result that holds only for these
-    // skipped parameters. `route` holds the types on the way to where the search ended early, which all lead there too.
+    // The types and stars that searches with the same `skipped` passed without finding anything.
+    @Suppress("AvoidMutableCollections")
+    class Proven {
+        private val statuses = mutableMapOf<Any, Statuses>()
+
+        operator fun get(key: Any): Statuses? = statuses[key]
+
+        fun addAll(passed: Map<Any, Statuses>) = statuses.putAll(passed)
+    }
+
+    // The parameters that were skipped at some visit of one type or star, and those that were not at some visit.
+    data class Statuses(val skipped: Set<KaTypeParameterSymbol>, val open: Set<KaTypeParameterSymbol>)
+
+    // Every type in `visited` is clean where all of `skipped.params` are skipped when the searched one is clean.
+    // `hasSkips` marks a result that holds only for skipped parameters. `route` holds the types on the way to where the
+    // search ended early, which all lead there too.
     data class Result(val isClean: Boolean, val visited: Set<KaType>, val route: Set<KaType>, val hasSkips: Boolean)
 
     // The nearest position below `root`, leaving out what a walk with the same `skipped` leaves out.
@@ -47,11 +64,7 @@ internal class CollectionReach(private val types: CollectionTypes, private val s
         val parent: Step?,
     )
 
-    private data class StarKey(
-        val star: KaTypeParameterSymbol,
-        val unsubstituted: Set<KaTypeParameterSymbol>,
-        val params: Set<KaTypeParameterSymbol>,
-    )
+    private data class StarKey(val star: KaTypeParameterSymbol, val unsubstituted: Set<KaTypeParameterSymbol>)
 
     @Suppress("AvoidMutableCollections", "AvoidVarsExceptWithDelegate")
     private inner class Search(
@@ -60,11 +73,12 @@ internal class CollectionReach(private val types: CollectionTypes, private val s
         private val known: Known = Known(),
     ) {
         private val queue = ArrayDeque<Step>()
-        private val seenTypes = mutableSetOf<Pair<KaType, Set<KaTypeParameterSymbol>>>()
-        private val seenStars = mutableSetOf<StarKey>()
+        private val seen = mutableMapOf<Any, Statuses>()
         private val visited = mutableSetOf<KaType>()
         var found: CollectionTypes.TypePosition? = null
             private set
+        private val isSkipping =
+            listOf(skipped.params, skipped.starParams, skipped.projectedParams).any { it.isNotEmpty() }
         private var hasSkips = false
         private var isOpen = false
 
@@ -75,13 +89,14 @@ internal class CollectionReach(private val types: CollectionTypes, private val s
             var last: Step? = null
             while (queue.isNotEmpty() && !isStopped()) {
                 val step = queue.removeFirst()
-                visit(step = step, isDefaultParams = step.params == params)
+                visit(step)
                 last = step
             }
             val route = generateSequence(last?.takeIf { isStopped() }) { it.parent }
                 .filter { it.params == params }
                 .map { it.type }
                 .toSet()
+            if (!isStopped()) known.proven.addAll(seen)
             return Result(isClean = !isStopped(), visited = visited, route = route, hasSkips = hasSkips)
         }
 
@@ -90,8 +105,9 @@ internal class CollectionReach(private val types: CollectionTypes, private val s
             return found != null || isStoppedByOpen
         }
 
-        private fun visit(step: Step, isDefaultParams: Boolean) {
+        private fun visit(step: Step) {
             val type = step.type
+            val isDefaultParams = step.params == skipped.params
             val param = (type.unwrap() as? KaTypeParameterType)?.symbol
             when {
                 type is KaErrorType -> {
@@ -107,15 +123,29 @@ internal class CollectionReach(private val types: CollectionTypes, private val s
                     found = step.position
                 }
 
-                step.params == skipped.params && type in known.cleanWithSkips -> {
+                isDefaultParams && type in known.cleanWithSkips -> {
                     hasSkips = true
                 }
 
-                type !in known.clean && seenTypes.add(type to step.params) -> {
+                type !in known.clean && isNew(type, step.params) -> {
                     if (isDefaultParams) visited.add(type)
                     expand(step)
                 }
             }
+        }
+
+        // Whether `key` can lead to something that it did not lead to at its other visits.
+        private fun isNew(key: Any, params: Set<KaTypeParameterSymbol>): Boolean {
+            val open = skipped.params - params
+            val before = seen[key] ?: known.proven[key]
+            val after = Statuses(
+                skipped = before?.skipped.orEmpty() + params,
+                open = before?.open.orEmpty() + open,
+            )
+            // An earlier search does not tell whether it skipped anything below.
+            if (before != null && key !in seen) hasSkips = hasSkips || isSkipping
+            seen[key] = after
+            return after != before
         }
 
         private fun expand(step: Step) {
@@ -145,23 +175,26 @@ internal class CollectionReach(private val types: CollectionTypes, private val s
                 starParams = skipped.starParams,
                 projectedParams = skipped.projectedParams,
             )
-            val children = types.positionsOf(container, skipped = skipped, unsubstituted = rootParams)
             val starParams = step.params - (unsubstituted - rootParams)
-            val fresh = children.mapNotNull { it.star }.toSet().filter { star ->
-                val isCut = isCuttingStars && star in skipped.expandedStars
-                val key = StarKey(star = star, unsubstituted = unsubstituted + rootParams, params = starParams)
-                !isCut && seenStars.add(key)
-            }
             val parent = step.position?.takeIf { it.indices.isNotEmpty() }
-            children.filter { it.star == null || it.star in fresh }.forEach { child ->
-                val position = childPosition(parent = parent, child = child)
-                if (isCuttingStars && skipped.prefixes.any { position.indices.startsWithPrefix(it) }) {
-                    hasSkips = true
-                } else {
-                    val params = if (child.star == null) step.params else starParams
-                    queue.add(Step(type = child.type, position = position, params = params, parent = step))
-                }
+            val children = types.positionsOf(container, skipped = skipped, unsubstituted = rootParams)
+                .map { child -> child to childPosition(parent = parent, child = child) }
+                .filterNot { (_, position) -> isLeftOut(position) }
+            // All bounds of a star expand together.
+            val fresh = children.mapNotNull { (child, _) -> child.star }.toSet().filter { star ->
+                val isCut = isCuttingStars && star in skipped.expandedStars
+                !isCut && isNew(StarKey(star = star, unsubstituted = unsubstituted + rootParams), starParams)
             }
+            children.filter { (child, _) -> child.star == null || child.star in fresh }.forEach { (child, position) ->
+                val params = if (child.star == null) step.params else starParams
+                queue.add(Step(type = child.type, position = position, params = params, parent = step))
+            }
+        }
+
+        private fun isLeftOut(position: CollectionTypes.TypePosition): Boolean {
+            val isBelowPrefix = isCuttingStars && skipped.prefixes.any { position.indices.startsWithPrefix(it) }
+            if (isBelowPrefix) hasSkips = true
+            return isBelowPrefix
         }
     }
 }

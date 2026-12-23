@@ -49,6 +49,9 @@ internal class CollectionTypes(internal val session: KaSession) {
     private val reachingTypes = mutableMapOf<CleanKey, MutableSet<Pair<KaType, Stars>>>()
 
     @Suppress("AvoidMutableCollections")
+    private val provenSearches = mutableMapOf<CleanKey, CollectionReach.Proven>()
+
+    @Suppress("AvoidMutableCollections")
     private val widenedSearches = mutableMapOf<WidenedKey, PathSearch>()
 
     fun isMutableCollection(type: KaType): Boolean {
@@ -1462,6 +1465,7 @@ internal class CollectionTypes(internal val session: KaSession) {
             reaching = reaching,
             clean = alwaysClean,
             cleanWithSkips = cleanWithSkips,
+            proven = provenSearches.getOrPut(cleanKey) { CollectionReach.Proven() },
         )
         private var expansions = 0
         private var excluded = 0
@@ -1574,8 +1578,7 @@ internal class CollectionTypes(internal val session: KaSession) {
             )
             if (result.isClean) {
                 if (result.hasSkips) skips++
-                val isDefaultSkips = state.skippedParams == skipped.params
-                if (isDefaultSkips) (if (result.hasSkips) cleanWithSkips else alwaysClean).addAll(result.visited)
+                (if (result.hasSkips) cleanWithSkips else alwaysClean).addAll(result.visited)
             } else {
                 result.route.mapTo(reaching) { it to state.skippedParams }
             }
