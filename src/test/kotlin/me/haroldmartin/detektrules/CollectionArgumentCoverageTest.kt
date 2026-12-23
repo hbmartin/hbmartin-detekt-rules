@@ -134,6 +134,7 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
                 val both = make<Both<MutableSet<Int>, Int>>()
                 val bothLeak = make<Both<Pair2<MutableSet<Int>, Int>, Pair2<$SUPPRESS MutableList<Int>, Int>>>()
             """,
+            // `Inner.Y` reaches `MutableSet` through `Pair2` and `MutableList` through `OtherPair` at the same path.
             "bothLeak exposes mutable collections at " +
                 "argument 1 → argument 2 → argument 1 → argument 1, " +
                 "argument 1 → argument 2 → argument 1 → argument 1, " +
@@ -202,6 +203,91 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
                 "argument 3 → argument 1 → argument 2, " +
                 "argument 3 → argument 1 → argument 4 → argument 2",
             allowCompilationErrors = true,
+        )
+    }
+
+    // In `Rec<out Pair2<Int, A>, A, Nothing, *>`, `D`'s `B` slot receives outer `A` invariantly, not inner `A`'s
+    // projection. Searching `D`'s bounds for inner `A` must not match `B` and fabricate a path that hides `MutableList`.
+    @Test
+    fun `a recursive projected sibling does not match an outer parameter passed invariantly`() {
+        checkExposed(
+            """
+                interface Rec<A, B, C, D> where C : Box<Rec<out Pair2<Int, A>, A, Nothing, *>>, D : Pair2<A, B>
+                typealias AliasRec<X> = Rec<X, Int, *, *>
+                val direct = make<Rec<Pair2<MutableSet<Int>, Pair2<$SUPPRESS MutableList<Int>, Int>>, Int, *, *>>()
+                val aliased = make<AliasRec<Pair2<MutableSet<Int>, Pair2<$SUPPRESS MutableList<Int>, Int>>>>()
+                val covered = make<Rec<Pair2<MutableSet<Int>, Int>, Int, *, *>>()
+                val coveredAlias = make<AliasRec<Pair2<MutableSet<Int>, Int>>>()
+            """,
+            "direct exposes mutable collections at argument 1 → argument 2 → argument 1, " +
+                "argument 3 → argument 1 → argument 1 → argument 2 → argument 2 → argument 1, " +
+                "argument 3 → argument 1 → argument 2 → argument 2 → argument 1, " +
+                "argument 3 → argument 1 → argument 4 → argument 2 → argument 2 → argument 1, " +
+                "argument 4 → argument 1 → argument 2 → argument 1",
+            "aliased exposes mutable collections at argument 1 → argument 2 → argument 1, " +
+                "argument 3 → argument 1 → argument 1 → argument 2 → argument 2 → argument 1, " +
+                "argument 3 → argument 1 → argument 2 → argument 2 → argument 1, " +
+                "argument 3 → argument 1 → argument 4 → argument 2 → argument 2 → argument 1, " +
+                "argument 4 → argument 1 → argument 2 → argument 1",
+        )
+    }
+
+    // A reported projected argument covers the root of its own upper bound in a sibling star, whether the star has
+    // one bound, several bounds, or sits behind a type alias. Suppressed or non-mutable projections still expose it.
+    @Test
+    fun `projected arguments cover their own mutable bound consistently across stars and aliases`() {
+        checkExposed(
+            """
+                interface One<Z : $SUPPRESS MutableCollection<Int>, Y : Pair2<Z, Int>>
+                interface Two<Z : $SUPPRESS MutableCollection<Int>, Y> where Y : Pair2<Z, Int>, Y : OtherPair<Int, Int>
+                typealias AliasTwo<T> = Two<T, *>
+                val oneOut = make<One<out MutableList<Int>, *>>()
+                val twoOut = make<Two<out MutableList<Int>, *>>()
+                val aliasOut = make<AliasTwo<out MutableList<Int>>>()
+                val oneIn = make<One<in MutableList<Int>, *>>()
+                val twoIn = make<Two<in MutableList<Int>, *>>()
+                val aliasIn = make<AliasTwo<in MutableList<Int>>>()
+                val oneOutLeak = make<One<out $SUPPRESS MutableList<Int>, *>>()
+                val twoOutLeak = make<Two<out $SUPPRESS MutableList<Int>, *>>()
+                val aliasOutLeak = make<AliasTwo<out $SUPPRESS MutableList<Int>>>()
+                val oneInLeak = make<One<in $SUPPRESS MutableList<Int>, *>>()
+                val twoInLeak = make<Two<in $SUPPRESS MutableList<Int>, *>>()
+                val aliasInLeak = make<AliasTwo<in $SUPPRESS MutableList<Int>>>()
+                val oneNothingLeak = make<$SUPPRESS One<out Nothing, *>>()
+                val twoNothingLeak = make<$SUPPRESS Two<out Nothing, *>>()
+                val aliasNothingLeak = make<$SUPPRESS AliasTwo<out Nothing>>()
+            """,
+            "oneOutLeak exposes mutable collections at argument 1, argument 2 → argument 1",
+            "twoOutLeak exposes mutable collections at argument 1, argument 2 → argument 1",
+            "aliasOutLeak exposes mutable collections at argument 1, argument 2 → argument 1",
+            "oneInLeak exposes mutable collections at argument 1, argument 2 → argument 1",
+            "twoInLeak exposes mutable collections at argument 1, argument 2 → argument 1",
+            "aliasInLeak exposes mutable collections at argument 1, argument 2 → argument 1",
+            "oneNothingLeak exposes mutable collections at argument 2 → argument 1",
+            "twoNothingLeak exposes mutable collections at argument 2 → argument 1",
+            "aliasNothingLeak exposes mutable collections at argument 2 → argument 1",
+        )
+    }
+
+    // Inside `DirtyNode<out Nothing, *>`, the shadowed `A` stands for its own mutable upper bound rather than the
+    // covered outer `A`. The F-bound cutoff on `C` must check `C`'s origin bounds under that inner skip scope,
+    // dropping coverage of `OtherPair`'s `Box<A>` below the cutoff while leaving `OuterClean` covered.
+    @Test
+    fun `an F-bound cutoff under a shadowed skipped parameter checks bounds in the inner scope`() {
+        checkExposed(
+            """
+                interface DirtyNode<A : $SUPPRESS MutableCollection<Int>, C : Pair2<Box<A>, C>>
+                interface CleanNode<A, C : Pair2<Box<A>, C>>
+                interface OuterDirty<A : $SUPPRESS MutableCollection<Int>, B> where
+                    B : Pair2<DirtyNode<out Nothing, *>, Int>,
+                    B : OtherPair<Pair2<Int, Pair2<Int, Box<A>>>, Int>
+                interface OuterClean<A, B> where
+                    B : Pair2<CleanNode<out Any, *>, Int>,
+                    B : OtherPair<Pair2<Int, Pair2<Int, Box<A>>>, Int>
+                val dirty = make<OuterDirty<MutableList<Int>, *>>()
+                val clean = make<OuterClean<MutableList<Int>, *>>()
+            """,
+            "dirty exposes mutable collections at argument 2 → argument 1 → argument 2 → argument 2 → argument 1",
         )
     }
 

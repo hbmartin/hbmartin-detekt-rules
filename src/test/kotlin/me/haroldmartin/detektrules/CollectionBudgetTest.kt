@@ -1050,6 +1050,74 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
         }
     }
 
+    // A >64-level star chain in a function value header exhausts the root-star cap. When the enclosing signature
+    // exposes it, the fail-closed check still reports the dirty chain while leaving clean or local chains unreported.
+    @Test
+    fun `deep star chains in function value headers fail closed only when exposed`() {
+        val depth = 66
+        val dirtyChain = (0 until depth).joinToString("\n") { i ->
+            "$SUPPRESS interface D$i<T : D${i + 1}<*>>"
+        } + "\n$SUPPRESS interface D$depth<T : MutableList<Int>>"
+        val cleanChain = (0 until depth).joinToString("\n") { i ->
+            "interface C$i<T : C${i + 1}<*>>"
+        } + "\ninterface C$depth<T : String>"
+        val code = """
+            $dirtyChain
+            $cleanChain
+            fun exposedDirty() = fun(x: D0<*>) { x.hashCode() }
+            fun exposedClean() = fun(x: C0<*>) { x.hashCode() }
+            fun widenedClean(): Any = fun(x: D0<*>) { x.hashCode() }
+            fun localDirty() {
+                val f = fun(x: D0<*>) { x.hashCode() }
+                f.hashCode()
+            }
+        """.trimIndent()
+        val findings = AvoidMutableCollections(config).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "fun exposedDirty() = fun(x: D0<*>) { x.hashCode() }",
+            "D0<*>",
+        )
+    }
+
+    // Projected siblings in a star's bound share budgets and abort state with the enclosing path search, so an
+    // aborting projected search overflows cleanly instead of multiplying budgets across sibling parameters.
+    @Test
+    fun `projected sibling path searches share budgets and abort state`() {
+        val depth = 13
+        val polyClasses = (1 until depth).joinToString("\n") { i ->
+            "interface S$i<A, N : Pair2<S${i + 1}<Box<A>, *>, S${i + 1}<Wrap<A>, *>>>"
+        }
+        fun pairs(d: Int): String = if (d == 0) "MutableList<Int>" else "Pair<${pairs(d - 1)}, ${pairs(d - 1)}>"
+        val inners = (1..6).joinToString("\n") { i -> "interface Inner$i<X$i, Y$i : S1<X$i, *>>" }
+        val siblings = (1..6).joinToString(", ") { i -> "Inner$i<out A, *>" }
+        val code = """
+            interface Box<out T>
+            interface Wrap<out T>
+            interface Pair2<out F, out S>
+            interface OtherPair<out F, out S>
+            interface Tuple6<out T1, out T2, out T3, out T4, out T5, out T6>
+            fun <T> make(): T = error("unused")
+            $SUPPRESS typealias Big = ${pairs(6)}
+            $polyClasses
+            interface S$depth<A, N : Box<A>>
+            $inners
+            interface Outer<A, B> where
+                B : Pair2<Tuple6<$siblings>, Big>,
+                B : OtherPair<Int, A>
+            val leak = make<Outer<Pair2<MutableSet<Int>, $SUPPRESS MutableList<Int>>, *>>()
+        """.trimIndent()
+        val rule = AvoidMutableCollections(config)
+        val findings = KotlinAnalysisApiEngine().use { engine ->
+            val settings = LanguageVersionSettingsImpl.DEFAULT
+            val file = engine.compile(
+                code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, true, settings,
+            )
+            assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
+        }
+        findings.any { it.message.startsWith("leak exposes ") } shouldBe true
+        checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 60_000
+    }
+
     private fun branchingStarClassifications(argument: String, extraDecls: String = ""): Int {
         val depth = 8
         val classes = (1..depth).joinToString("\n") { i ->
