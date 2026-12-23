@@ -119,7 +119,8 @@ internal class CollectionSignatureSites(
         return if (positions.size < MAX_MUTABLE_POSITIONS || remaining.size == positions.size) {
             remaining
         } else {
-            types.mutableArguments(result, covered = covered)
+            val recollected = types.mutableArgumentsChecked(result, covered = covered)
+            if (recollected.isBudgetExhausted) positions else recollected.positions
         }
     }
 

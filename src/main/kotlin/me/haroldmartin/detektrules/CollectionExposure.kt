@@ -21,11 +21,17 @@ internal class CollectionExposure(private val types: CollectionTypes) {
 
     // Past a cap some paths are never seen, and one of them could be exposed. Report the reference then, unless the
     // exposed type has no mutable position for it to reach.
-    fun exposesMutableAt(written: KaType, exposed: KaType, path: List<Int>, implicit: List<List<Int>>): Boolean {
+    fun exposesMutableAt(
+        written: KaType,
+        exposed: KaType,
+        path: List<Int>,
+        implicit: List<List<Int>>,
+        isImplicitOverflow: Boolean = false,
+    ): Boolean {
         if (!hasMutablePosition(exposed)) return false
         val prefixes = expandedPaths(written, path)
         val probes = prefixes.paths.size * (implicit.size + 1)
-        val isImplicitCut = probes > 0 && implicit.size >= MAX_COVERAGE_PATHS
+        val isImplicitCut = probes > 0 && (isImplicitOverflow || implicit.size >= MAX_COVERAGE_PATHS)
         return if (prefixes.isOverflow || isImplicitCut || probes > MAX_EXPOSURE_PROBES) {
             true
         } else {
@@ -40,10 +46,16 @@ internal class CollectionExposure(private val types: CollectionTypes) {
         root: KaType,
         skippedParams: Set<KaTypeParameterSymbol> = emptySet(),
         isTrackingCutoffs: Boolean = false,
-    ): Boolean = UninspectedBoundFinder(skippedParams, isTrackingCutoffs).find(root)
+        expandedStars: Set<KaTypeParameterSymbol> = emptySet(),
+        expandedCaptured: Set<KaCapturedType> = emptySet(),
+    ): Boolean = UninspectedBoundFinder(
+        skippedParams = skippedParams,
+        isTrackingCutoffs = isTrackingCutoffs,
+        expandedCaptured = expandedCaptured,
+    ).find(root, expandedStars)
 
     private fun hasMutablePosition(type: KaType): Boolean = types.isMutableCollection(type) ||
-        types.mutableArguments(type, limit = 1).isNotEmpty() ||
+        types.mutableArgumentsChecked(type, limit = 1).let { it.positions.isNotEmpty() || it.isBudgetExhausted } ||
         hasUninspectedMutableBound(type)
 
     // Convert a path through written type arguments to paths through the expanded semantic type.
@@ -426,25 +438,35 @@ internal class CollectionExposure(private val types: CollectionTypes) {
     private inner class UninspectedBoundFinder(
         skippedParams: Set<KaTypeParameterSymbol>,
         private val isTrackingCutoffs: Boolean,
+        private val expandedCaptured: Set<KaCapturedType> = emptySet(),
     ) {
         private val skipped = CollectionTypes.Skipped(params = skippedParams)
         private val clean = mutableSetOf<Pair<KaType, BoundState>>()
         private val inProgress = mutableSetOf<Pair<KaType, BoundState>>()
+        private val starExpansions = mutableMapOf<KaTypeParameterSymbol, Int>()
+        private val rootStarExpansions = mutableMapOf<KaTypeParameterSymbol, Int>()
         private var budget = MAX_EXPOSURE_VISITS
         private var cutoffs = 0
 
-        fun find(root: KaType): Boolean = search(type = root, state = BoundState.OUTSIDE, expandedStars = emptySet())
+        fun find(root: KaType, expandedStars: Set<KaTypeParameterSymbol> = emptySet()): Boolean =
+            search(type = root, state = BoundState.OUTSIDE, expandedStars = expandedStars, rootStar = null)
 
-        private fun search(type: KaType, state: BoundState, expandedStars: Set<KaTypeParameterSymbol>): Boolean {
+        private fun search(
+            type: KaType,
+            state: BoundState,
+            expandedStars: Set<KaTypeParameterSymbol>,
+            rootStar: KaTypeParameterSymbol?,
+        ): Boolean {
             val normalized = normalize(type)
             val key = normalized to state
             val param = (normalized as? KaTypeParameterType)?.symbol
+            val isExpandedBound = param in expandedStars || normalized in expandedCaptured
             return when {
                 param in skipped.params -> {
                     false
                 }
 
-                isTrackingCutoffs && state == BoundState.OUTSIDE && param in expandedStars -> {
+                isTrackingCutoffs && state == BoundState.OUTSIDE && isExpandedBound -> {
                     cutoffs++
                     false
                 }
@@ -471,8 +493,8 @@ internal class CollectionExposure(private val types: CollectionTypes) {
                         raw = type,
                         type = normalized,
                         state = state,
-                        key = key,
                         expandedStars = expandedStars,
+                        rootStar = rootStar,
                     )
                 }
             }
@@ -481,9 +503,18 @@ internal class CollectionExposure(private val types: CollectionTypes) {
         private fun isMutableInBound(type: KaType, state: BoundState): Boolean {
             val isRootMutable = state == BoundState.UNLISTED_BOUND && types.isMutableCollection(type)
             return when {
-                isRootMutable -> true
-                state == BoundState.OUTSIDE -> false
-                else -> types.mutableArguments(type, limit = 1, skipped = skipped).isNotEmpty()
+                isRootMutable -> {
+                    true
+                }
+
+                state == BoundState.OUTSIDE -> {
+                    false
+                }
+
+                else -> {
+                    val result = types.mutableArgumentsChecked(type, limit = 1, skipped = skipped)
+                    result.positions.isNotEmpty() || result.isBudgetExhausted
+                }
             }
         }
 
@@ -491,9 +522,10 @@ internal class CollectionExposure(private val types: CollectionTypes) {
             raw: KaType,
             type: KaType,
             state: BoundState,
-            key: Pair<KaType, BoundState>,
             expandedStars: Set<KaTypeParameterSymbol>,
+            rootStar: KaTypeParameterSymbol?,
         ): Boolean {
+            val key = type to state
             budget--
             inProgress.add(key)
             val cutoffsBefore = cutoffs
@@ -506,16 +538,35 @@ internal class CollectionExposure(private val types: CollectionTypes) {
                         BoundState.UNLISTED_BOUND
                     }
                     with(types.session) { type.directSupertypes.toList() }.any { bound ->
-                        search(type = bound, state = boundState, expandedStars = expandedStars)
+                        search(
+                            type = bound,
+                            state = boundState,
+                            expandedStars = expandedStars,
+                            rootStar = rootStar,
+                        )
                     }
                 }
 
                 is KaIntersectionType -> {
-                    type.conjuncts.any { search(type = it, state = state, expandedStars = expandedStars) }
+                    val childState = if (state == BoundState.OUTSIDE) BoundState.UNLISTED_BOUND else state
+                    type.conjuncts.any { conjunct ->
+                        val nextState = if (conjunct.unwrap() is KaClassType) state else childState
+                        search(
+                            type = conjunct,
+                            state = nextState,
+                            expandedStars = expandedStars,
+                            rootStar = rootStar,
+                        )
+                    }
                 }
 
                 is KaClassType -> {
-                    searchClass(type = type, inBound = state != BoundState.OUTSIDE, expandedStars = expandedStars)
+                    searchClass(
+                        type = type,
+                        inBound = state != BoundState.OUTSIDE,
+                        expandedStars = expandedStars,
+                        rootStar = rootStar,
+                    )
                 }
 
                 else -> {
@@ -531,22 +582,49 @@ internal class CollectionExposure(private val types: CollectionTypes) {
             type: KaClassType,
             inBound: Boolean,
             expandedStars: Set<KaTypeParameterSymbol>,
+            rootStar: KaTypeParameterSymbol?,
         ): Boolean {
             val argument = if (inBound) BoundState.UNLISTED_BOUND else BoundState.OUTSIDE
             return type.allTypeArguments.withIndex().any { (index, projection) ->
                 if (projection is KaStarTypeProjection) {
-                    val star = types.templateParameter(type, index)
-                    if (star == null || star in expandedStars) {
-                        cutoffs++
-                        false
-                    } else {
-                        val nextStars = expandedStars + star
-                        types.starArgumentBounds(type, index).any { bound ->
-                            search(type = bound, state = argument, expandedStars = nextStars)
-                        }
-                    }
+                    searchStar(
+                        type = type,
+                        index = index,
+                        argument = argument,
+                        expandedStars = expandedStars,
+                        rootStar = rootStar,
+                    )
                 } else {
-                    projection.type?.let { search(type = it, state = argument, expandedStars = expandedStars) } == true
+                    projection.type?.let {
+                        search(type = it, state = argument, expandedStars = expandedStars, rootStar = rootStar)
+                    } == true
+                }
+            }
+        }
+
+        private fun searchStar(
+            type: KaClassType,
+            index: Int,
+            argument: BoundState,
+            expandedStars: Set<KaTypeParameterSymbol>,
+            rootStar: KaTypeParameterSymbol?,
+        ): Boolean {
+            val star = types.templateParameter(type, index)
+            if (star == null || star in expandedStars) {
+                cutoffs++
+                return false
+            }
+            val effectiveRoot = rootStar ?: star
+            val starCount = starExpansions[star] ?: 0
+            val rootCount = rootStarExpansions[effectiveRoot] ?: 0
+            return if (starCount >= MAX_STAR_EXPANSIONS || rootCount >= MAX_STAR_EXPANSIONS) {
+                true
+            } else {
+                starExpansions[star] = starCount + 1
+                rootStarExpansions[effectiveRoot] = rootCount + 1
+                val nextStars = expandedStars + star
+                types.starArgumentBounds(type, index).any { bound ->
+                    search(type = bound, state = argument, expandedStars = nextStars, rootStar = effectiveRoot)
                 }
             }
         }

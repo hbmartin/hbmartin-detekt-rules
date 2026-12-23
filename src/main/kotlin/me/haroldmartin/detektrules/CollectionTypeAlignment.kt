@@ -93,13 +93,24 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
     // The conjuncts of an intersection share coordinates, so coverage aligned to one of them would also cover the
     // others. Leave out every position that another conjunct has and its own coverage does not reach. When there are
     // too many of those to list, drop the coverage instead, since a missing one would hide a finding.
-    private fun mergeConjuncts(conjuncts: List<KaType>, aligned: List<CoveredPositions>): CoveredPositions =
-        if (conjuncts.size <= 1 || aligned.all { it.isEmpty }) {
-            CoveredPositions.merge(aligned)
-        } else {
-            val uncovered = conjuncts.zip(aligned) { conjunct, covered -> types.uncoveredPositions(conjunct, covered) }
-            mergeUncovered(aligned = aligned, uncovered = uncovered)
+    private fun mergeConjuncts(
+        conjuncts: List<KaType>,
+        aligned: List<CoveredPositions>,
+        expandedStars: Set<KaTypeParameterSymbol> = emptySet(),
+        expandedCaptured: Set<KaCapturedType> = emptySet(),
+    ): CoveredPositions = if (conjuncts.size <= 1 || aligned.all { it.isEmpty }) {
+        CoveredPositions.merge(aligned)
+    } else {
+        val uncovered = conjuncts.zip(aligned) { conjunct, covered ->
+            types.uncoveredPositions(
+                type = conjunct,
+                covered = covered,
+                expandedStars = expandedStars,
+                expandedCaptured = expandedCaptured,
+            )
         }
+        mergeUncovered(aligned = aligned, uncovered = uncovered)
+    }
 
     // `uncovered` holds what each conjunct in `aligned` has left. A subtree that was not searched only costs the
     // others their coverage from there on.
@@ -424,7 +435,13 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
                 }
 
                 views.size > 1 -> {
-                    alignConjuncts(parts = others, conjuncts = views, shared = shared, expandedStars = expandedStars)
+                    alignConjuncts(
+                        parts = others,
+                        conjuncts = views,
+                        shared = shared,
+                        expandedStars = expandedStars,
+                        expandedCaptured = setOfNotNull(target.unwrap() as? KaCapturedType),
+                    )
                 }
 
                 view != null && hasNested && budget > 0 -> {
@@ -447,11 +464,17 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
             conjuncts: List<KaType>,
             shared: CoveredPositions,
             expandedStars: Set<KaTypeParameterSymbol>,
+            expandedCaptured: Set<KaCapturedType> = emptySet(),
         ): CoveredPositions {
             val aligned = conjuncts.map { conjunct ->
                 CoveredPositions.merge(listOf(shared, align(parts, conjunct, expandedStars)))
             }
-            return mergeConjuncts(conjuncts, aligned)
+            return mergeConjuncts(
+                conjuncts = conjuncts,
+                aligned = aligned,
+                expandedStars = expandedStars,
+                expandedCaptured = expandedCaptured,
+            )
         }
 
         private fun alignArguments(
@@ -531,7 +554,7 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
                     val aligned = targetBounds.map { bound ->
                         CoveredPositions.merge(listOf(shared) + sources.map { it.alignTo(bound) })
                     }
-                    mergeConjuncts(targetBounds, aligned)
+                    mergeConjuncts(conjuncts = targetBounds, aligned = aligned, expandedStars = stars)
                 }
 
                 else -> {
@@ -575,7 +598,11 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
                     val aligned = targets.map { view ->
                         CoveredPositions(exact = alignToView(sources, view, paths).toSet())
                     }
-                    mergeConjuncts(targets, aligned).exact.toList()
+                    mergeConjuncts(
+                        conjuncts = targets,
+                        aligned = aligned,
+                        expandedCaptured = setOfNotNull(target.unwrap() as? KaCapturedType),
+                    ).exact.toList()
                 }
 
                 else -> {
@@ -640,7 +667,8 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
             val single = if (types.hasUninspectedMutableBound(target)) {
                 null
             } else {
-                types.mutableArguments(target, limit = 2).singleOrNull()
+                val collected = types.mutableArgumentsChecked(target, limit = 2)
+                if (collected.isBudgetExhausted) null else collected.positions.singleOrNull()
             }
             val isMatch = single != null &&
                 nested.any { types.exposesMutable(written = source, exposed = target, path = it) }
@@ -667,8 +695,17 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
                 if (index != null) {
                     val sourceBounds = types.projectionBounds(source, index)
                     val targetBounds = types.projectionBounds(target, index)
-                    alignBounds(sourceBounds = sourceBounds, targetBounds = targetBounds, suffixes = suffixes)
-                        .mapTo(this) { listOf(index) + it }
+                    val targetStar = if (target.allTypeArguments.getOrNull(index) is KaStarTypeProjection) {
+                        types.templateParameter(target, index)
+                    } else {
+                        null
+                    }
+                    alignBounds(
+                        sourceBounds = sourceBounds,
+                        targetBounds = targetBounds,
+                        suffixes = suffixes,
+                        targetStar = targetStar,
+                    ).mapTo(this) { listOf(index) + it }
                 }
             }
         }
@@ -677,6 +714,7 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
             sourceBounds: List<KaType>,
             targetBounds: List<KaType>,
             suffixes: List<List<Int>>,
+            targetStar: KaTypeParameterSymbol? = null,
         ): List<List<Int>> = when {
             sourceBounds.isEmpty() || targetBounds.isEmpty() -> {
                 emptyList()
@@ -693,7 +731,11 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
                     }.toSet()
                     CoveredPositions(exact = exact)
                 }
-                mergeConjuncts(targetBounds, aligned).exact.toList()
+                mergeConjuncts(
+                    conjuncts = targetBounds,
+                    aligned = aligned,
+                    expandedStars = setOfNotNull(targetStar),
+                ).exact.toList()
             }
 
             else -> {
@@ -754,12 +796,21 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
                 if (emptyList<Int>() in paths && types.isMutableCollection(widerTarget)) add(emptyList())
                 target.allTypeArguments.indices.forEach { index ->
                     val targetBounds = types.projectionBounds(target, index)
+                    val targetStar = if (target.allTypeArguments.getOrNull(index) is KaStarTypeProjection) {
+                        types.templateParameter(target, index)
+                    } else {
+                        null
+                    }
                     types.widenedArgumentPaths(target, widerTarget.classId, index).forEach { prefix ->
                         val suffixes = paths.filter { it.startsWithPrefix(prefix) }.map { it.drop(prefix.size) }
                         if (suffixes.isNotEmpty()) {
                             val sourceBounds = typesAtPath(widerTarget, prefix)
-                            alignBounds(sourceBounds = sourceBounds, targetBounds = targetBounds, suffixes = suffixes)
-                                .mapTo(this) { listOf(index) + it }
+                            alignBounds(
+                                sourceBounds = sourceBounds,
+                                targetBounds = targetBounds,
+                                suffixes = suffixes,
+                                targetStar = targetStar,
+                            ).mapTo(this) { listOf(index) + it }
                         }
                     }
                 }
@@ -844,7 +895,11 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
                         },
                     )
                 }
-                mergeConjuncts(targets, children)
+                mergeConjuncts(
+                    conjuncts = targets,
+                    aligned = children,
+                    expandedCaptured = setOfNotNull(key.target.unwrap() as? KaCapturedType),
+                )
             }
         }
 
@@ -1078,12 +1133,28 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
                 val aligned = targetBounds.map { bound ->
                     alignPath(source = sourceArg, target = bound, slice = slice)
                 }
-                mergeConjuncts(targetBounds, aligned)
+                mergeConjuncts(
+                    conjuncts = targetBounds,
+                    aligned = aligned,
+                    expandedStars = starParamsAt(step.target, step.targetPath),
+                )
             }
         }
 
+        private fun starParamsAt(target: KaClassType, path: List<Int>): Set<KaTypeParameterSymbol> {
+            val targetIndex = path.lastOrNull() ?: return emptySet()
+            val parents = typesAtPath(target, path.dropLast(1)).flatMap { alignedContainers(it) }
+            return parents.mapNotNull { parent ->
+                if (parent.allTypeArguments.getOrNull(targetIndex) is KaStarTypeProjection) {
+                    types.templateParameter(parent, targetIndex)
+                } else {
+                    null
+                }
+            }.toSet()
+        }
+
         private fun isCleanBound(bound: KaType): Boolean = !types.isMutableCollection(bound) &&
-            types.mutableArguments(bound, limit = 1).isEmpty() &&
+            types.mutableArgumentsChecked(bound, limit = 1).let { it.positions.isEmpty() && !it.isBudgetExhausted } &&
             !types.hasUninspectedMutableBound(bound)
 
         private fun starBoundsAt(target: KaClassType, path: List<Int>): List<KaType> {
