@@ -912,6 +912,144 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
         }
     }
 
+    // A clean star tree or alias tree that spells out a new type at every branch can use up the budget of a walk before
+    // it gets to a mutable position. The result must not depend on that, or on what earlier walks found out.
+    @Test
+    fun `walks that run out of budget still report what they did not reach`() {
+        val declarations = """
+            interface Box<out T>
+            interface L<out T>
+            interface R<out T>
+            fun <T> make(): T = error("unused")
+        """.trimIndent()
+        fun starTree(leaf: String): String = (0..5).joinToString("\n") { i ->
+            "class S$i<A, B : Pair<S${i + 1}<L<A>, *>, S${i + 1}<R<A>, *>>>"
+        } + "\nclass S6<A, B : $leaf>"
+        fun aliasTree(levels: Int): String = "typealias T0<A> = Box<A>\n" + (1..levels).joinToString("\n") { i ->
+            "typealias T$i<A> = Pair<T${i - 1}<L<A>>, T${i - 1}<R<A>>>"
+        }
+        fun pairs(depth: Int): String =
+            if (depth == 0) "MutableSet<Int>" else "Pair<${pairs(depth - 1)}, ${pairs(depth - 1)}>"
+        val starsFirst = """
+            $declarations
+            ${starTree("L<A>")}
+            class M<X : $SUPPRESS MutableList<Int>>
+            class Root<A, B : Pair<S0<A, *>, M<*>>>
+            ${(1..6).joinToString("\n") { "fun late$it(x: Root<Int, *>) = x.hashCode()" }}
+            fun clean(x: S0<Int, *>) = x.hashCode()
+        """.trimIndent()
+        val aliasesFirst = """
+            $declarations
+            ${aliasTree(12)}
+            fun late() = make<Pair<T12<Int>, $SUPPRESS MutableList<Int>>>()
+            fun early() = make<Pair<$SUPPRESS MutableList<Int>, T12<Int>>>()
+            fun clean() = make<T12<Int>>()
+        """.trimIndent()
+        val recollected = """
+            $declarations
+            ${aliasTree(11)}
+            val leak = make<Pair<${pairs(6)}, Pair<T11<Int>, $SUPPRESS MutableList<Int>>>>()
+            val covered = make<Pair<${pairs(6)}, T11<Int>>>()
+        """.trimIndent()
+        val coveredStars = """
+            $declarations
+            ${starTree("Pair<L<A>, $SUPPRESS MutableList<Int>>")}
+            val covered = make<S0<Int, *>>()
+            val leak = make<Pair<S0<Int, *>, $SUPPRESS MutableList<Int>>>()
+        """.trimIndent()
+        val cases = listOf(
+            Triple("starsFirst", starsFirst, (1..6).map { "Root<Int, *>" }),
+            Triple("aliasesFirst", aliasesFirst, listOf("late at argument 2", "early at argument 1")),
+            Triple("recollected", recollected, listOf("leak at argument 2 → argument 2")),
+            Triple("coveredStars", coveredStars, listOf("S0<Int, *>", "leak at argument 2", "S0<Int, *>")),
+        )
+        cases.forEach { (name, code, expected) ->
+            val rule = AvoidMutableCollections(config)
+            // Allowing errors skips the bytecode, where a type this large does not fit into a signature.
+            val findings = KotlinAnalysisApiEngine().use { engine ->
+                val settings = LanguageVersionSettingsImpl.DEFAULT
+                val file = engine.compile(
+                    code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, true, settings,
+                )
+                withClue(name) {
+                    assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
+                }
+            }
+            val rendered = Regex("""\s?\([^()]*\)""")
+            val reported = findings.mapNotNull { finding ->
+                val text = finding.entity.ktElement.text
+                val message = generateSequence(finding.message) { message ->
+                    message.replace(rendered, "").takeIf { it != message }
+                }.last()
+                when {
+                    " exposes " in message -> message.replace("exposes mutable collections at", "at")
+                    text.startsWith("Root<") || text.startsWith("S0<") -> text
+                    else -> null
+                }
+            }
+            withClue(name) { reported shouldBe expected }
+            withClue(name) { checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 60_000 }
+        }
+    }
+
+    // `C`'s bound is clean where the written `A` is skipped, but not in the nested occurrence, where `A` stands for its
+    // own mutable bound. Only a large walk looks ahead, so the size of the clean type in between must not matter.
+    @Test
+    fun `a large walk still finds the position of a parameter that a nested occurrence leaves open`() {
+        listOf(1, 40).forEach { depth ->
+            val clean = "Box<".repeat(depth) + "Int" + ">".repeat(depth)
+            val code = """
+                interface Box<out T>
+                interface Pair2<out F, out S>
+                class Root<A : $SUPPRESS MutableList<Int>, C : Box<A>, P : Pair2<$clean, Root<out Nothing, *, Nothing>>>
+                class Clean<A : $SUPPRESS MutableList<Int>, C : Box<A>, P : Pair2<$clean, Box<Box<Int>>>>
+                fun leak(x: Root<$SUPPRESS MutableList<Int>, *, *>) = x.hashCode()
+                fun clean(x: Clean<$SUPPRESS MutableList<Int>, *, *>) = x.hashCode()
+            """.trimIndent()
+            val reported = AvoidMutableCollections(config).lintWithContext(env, code)
+                .map { it.entity.ktElement.text }
+                .filter { "$SUPPRESS MutableList<Int>, *, *" in it }
+            withClue("depth=$depth") { reported shouldBe listOf("Root<$SUPPRESS MutableList<Int>, *, *>") }
+        }
+    }
+
+    // Every bound repeats the class once for each parameter that it leaves open there, so the ways to combine them
+    // double with each parameter. The look-ahead must not try them all, or start over for every type of the walk.
+    @Test
+    fun `nested occurrences that leave different parameters open are searched in bounded work`() {
+        val count = 9
+        val params = (1..count).map { "A$it" }
+        fun tree(types: List<String>): String = types.singleOrNull() ?: types.chunked((types.size + 1) / 2)
+            .joinToString(prefix = "Pair2<", postfix = ">", transform = ::tree)
+        listOf("out Any", "*").forEach { open ->
+            val stars = (1..count).map { level ->
+                val nested = params.map { left ->
+                    val written = params.map { if (it == left) open else it }
+                    val next = (1..count).map { if (it == level + 1) "*" else "Nothing" }
+                    "Many<${(written + next).joinToString()}>"
+                }
+                "S$level : ${if (level == count) "Box<A1>" else tree(nested)}"
+            }
+            fun many(first: String): String =
+                "Many<${(listOf(first) + List(count - 1) { "Int" } + List(count) { "*" }).joinToString()}>"
+            val code = """
+                interface Box<out T>
+                interface Pair2<out F, out S>
+                fun <T> make(): T = error("unused")
+                class Many<${(params + stars).joinToString()}>
+                fun clean(x: ${many("Int")}) = x.hashCode()
+                val cleanValue = make<${many("Int")}>()
+                fun leak(x: Box<${many("MutableList<Int>")}>) = x.hashCode()
+            """.trimIndent()
+            val rule = AvoidMutableCollections(config)
+            val findings = assertTimeoutPreemptively(Duration.ofSeconds(60)) { rule.lintWithContext(env, code) }
+            withClue(open) {
+                findings.map { it.entity.ktElement.text } shouldBe listOf("MutableList<Int>")
+                checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 60_000
+            }
+        }
+    }
+
     private fun branchingStarClassifications(argument: String, extraDecls: String = ""): Int {
         val depth = 8
         val classes = (1..depth).joinToString("\n") { i ->
