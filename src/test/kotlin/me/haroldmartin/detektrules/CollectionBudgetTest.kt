@@ -760,7 +760,8 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
     }
 
     // Both bounds of each star lead to one path, so the number of routes to the leaf doubles with every class while the
-    // number of paths stays the same. The leaf hides a mutable position in one chain and is a covered one in the other.
+    // number of paths stays the same. Cover hiding cutoffs, prefix-covered, exact-aligned, holed-prefix, exact-covered,
+    // and skipped-recovery chains.
     @Test
     fun `chains of stars with two bounds on one path stay bounded`() {
         val depth = 24
@@ -768,10 +769,25 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
             val next = if (i < depth) "$name${i + 1}<*>" else leaf
             "class $name$i<N>(val n: N) where N : Pair2<$next, Int>, N : OtherPair<$next, Int>"
         }
-        fun nested(levels: Int): String = if (levels == 0) "MutableSet<Int>" else "Pair2<${nested(levels - 1)}, Int>"
+        fun paramChain(name: String): String = (1..depth).joinToString("\n") { i ->
+            val next = if (i < depth) "$name${i + 1}<A, *>" else "A"
+            "class $name$i<A, N>(val n: N) where N : Pair2<$next, Int>, N : OtherPair<$next, Int>"
+        }
+        fun linearAliases(leaf: String): String = (depth downTo 1).joinToString("\n") { i ->
+            val inner = if (i == depth) leaf else "L${i + 1}"
+            "typealias L$i = E$i<Both<$inner, Int>>"
+        }
+        fun nested(levels: Int, leaf: String = "MutableSet<Int>"): String =
+            if (levels == 0) leaf else "Pair2<${nested(levels - 1, leaf)}, Int>"
+        fun pairChain(levels: Int): String = (1..levels).joinToString("\n") { i ->
+            val inner = if (i == 1) "T" else "N${i - 1}<T>"
+            "typealias N$i<T> = Pair2<$inner, Int>"
+        }
         val declarations = """
             interface Pair2<out F, out S> { val first: F; val second: S }
             interface OtherPair<out F, out S>
+            interface ThirdPair<out F, out S>
+            interface Both<out F, out S> : Pair2<F, S>, OtherPair<F, S>
             fun <T> make(): T = error("unused")
         """.trimIndent()
         val hiding = """
@@ -787,17 +803,111 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
             class Shared<P, C, B>(val b: B) where B : Pair2<P, Int>, B : OtherPair<C, Int>
             val covered = listOf(make<Shared<E1<*>, ${nested(depth * 2)}, *>>())
         """.trimIndent()
-        listOf("hiding" to hiding, "covered" to covered).forEach { (name, code) ->
+        val exactAligned = """
+            $declarations
+            ${chain("E", "MutableSet<Int>")}
+            ${linearAliases("MutableSet<Int>")}
+            val exactAligned = listOf(make<L1>(), make<$SUPPRESS E1<*>>())
+        """.trimIndent()
+        val holedLeaf = "Pair2<MutableSet<Int>, $SUPPRESS MutableList<Int>>"
+        val holedPrefix = """
+            $declarations
+            ${chain("E", "MutableSet<Int>")}
+            class Shared<P, C, B>(val b: B) where B : Pair2<P, Int>, B : OtherPair<C, Int>
+            val holedPrefix = listOf(make<Shared<E1<*>, ${nested(depth * 2 - 1, holedLeaf)}, *>>())
+        """.trimIndent()
+        val exactCovered = """
+            $declarations
+            ${paramChain("P")}
+            val exactCovered = listOf(make<P1<MutableSet<Int>, *>>())
+        """.trimIndent()
+        val doubled = (2..6).joinToString("\n") { "typealias B$it<T> = Pair<B${it - 1}<T>, B${it - 1}<T>>" }
+        val recoverySkip = """
+            $declarations
+            typealias B1<T> = Pair<T, T>
+            $doubled
+            $SUPPRESS typealias Big = B6<MutableList<Int>>
+            ${chain("E", "MutableSet<Int>")}
+            ${pairChain(depth * 2)}
+            class Outer<A, B> where
+                B : OtherPair<Big, A>,
+                B : Pair2<Int, E1<*>>,
+                B : ThirdPair<Int, N${depth * 2}<A>>
+            val recoverySkip = listOf<Outer<String, *>>()
+        """.trimIndent()
+        val cases = listOf(
+            Triple("hiding", hiding, true),
+            Triple("covered", covered, false),
+            Triple("exactAligned", exactAligned, false),
+            Triple("holedPrefix", holedPrefix, true),
+            Triple("exactCovered", exactCovered, false),
+            Triple("recoverySkip", recoverySkip, false),
+        )
+        cases.forEach { (name, code, expectsExposure) ->
             val rule = AvoidMutableCollections(config)
-            KotlinAnalysisApiEngine().use { engine ->
+            val findings = KotlinAnalysisApiEngine().use { engine ->
                 val settings = LanguageVersionSettingsImpl.DEFAULT
                 val file = engine.compile(
-                    code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, true, settings,
+                    code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, false, settings,
                 )
                 withClue(name) {
                     assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
                 }
             }
+            withClue(name) { checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 25_000 }
+            withClue(name) { findings.any { it.message.startsWith("$name exposes ") } shouldBe expectsExposure }
+        }
+    }
+
+    // Polymorphic star trees that synthesize a new type at every branch and cyclic clean DAGs with more than 16 active
+    // cutoff contexts both stay within budget and emit zero findings.
+    @Test
+    fun `clean polymorphic star trees and many-context cyclic clean DAGs stay bounded`() {
+        val depth = 24
+        val polyClasses = (1 until depth).joinToString("\n") { i ->
+            "class P$i<A, N : Pair2<P${i + 1}<Box<A>, *>, P${i + 1}<Wrap<A>, *>>>"
+        }
+        val polyTree = """
+            interface Box<out T>
+            interface Wrap<out T>
+            interface Pair2<out F, out S>
+            $polyClasses
+            class P$depth<A, N : Pair2<Box<A>, Wrap<A>>>
+            val polyTree: P1<String, *>? = null
+            val positive = mutableListOf(1)
+        """.trimIndent()
+        val contexts = 17
+        val cDecls = (1..contexts).joinToString("\n") { i -> "class C$i<X : D1<*, *>>" }
+        val hubParams = (1..contexts).joinToString(", ") { i -> "B$i : C$i<*>" }
+        val rootParams = (1..contexts).joinToString(", ") { i -> "A$i : C$i<*>" }
+        val stars = (1..contexts).joinToString(", ") { "*" }
+        val dDecls = (depth - 1 downTo 1).joinToString("\n") { i ->
+            "interface D$i<X : D${i + 1}<*, *>, Y : D${i + 1}<*, *>>"
+        }
+        val manyContextDag = """
+            val manyContextDag: Root<$stars>? = null
+            val positive = mutableListOf(1)
+            $cDecls
+            interface Hub<$hubParams>
+            interface Root<$rootParams>
+            interface D$depth<X : Hub<$stars>, Y : Hub<$stars>>
+            $dDecls
+        """.trimIndent()
+        listOf(
+            Triple("polyTree", polyTree, false),
+            Triple("manyContextDag", manyContextDag, true),
+        ).forEach { (name, code, allowErrors) ->
+            val rule = AvoidMutableCollections(config)
+            val findings = KotlinAnalysisApiEngine().use { engine ->
+                val settings = LanguageVersionSettingsImpl.DEFAULT
+                val file = engine.compile(
+                    code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, allowErrors, settings,
+                )
+                withClue(name) {
+                    assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
+                }
+            }
+            withClue(name) { findings.map { it.entity.ktElement.text } shouldBe listOf("mutableListOf(1)") }
             withClue(name) { checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 25_000 }
         }
     }

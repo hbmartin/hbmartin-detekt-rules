@@ -632,13 +632,14 @@ internal class MutableCollectionAnalysis(
         val written = writtenType(root)
         val refType = writtenType(reference) as? KaClassType
         val implicit = refType?.let {
-            types.implicitMutablePaths(it, reference.writtenUserArgCount(), limit = MAX_COVERAGE_PATHS)
-        }.orEmpty()
+            types.implicitMutablePathsChecked(it, reference.writtenUserArgCount(), limit = MAX_COVERAGE_PATHS)
+        }
         return written != null && types.exposesMutableAt(
             written = written,
             exposed = exposed,
             path = path,
-            implicit = implicit,
+            implicit = implicit?.paths.orEmpty(),
+            isImplicitOverflow = implicit?.isBudgetExhausted == true,
         )
     }
 

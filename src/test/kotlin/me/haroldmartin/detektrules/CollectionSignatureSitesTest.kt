@@ -2488,7 +2488,7 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
     }
 
     // Checking a hidden subtree walks it without tracking cutoffs. What that walk takes for clean can still hide a
-    // mutable position, here below `Box<S>` and below the inner `Nest`.
+    // mutable position, here below `Box<S>` and below the inner `Nest`. Clean counterparts keep their coverage.
     @Test
     fun `a type a plain walk takes for clean still blocks coverage where a tracking walk cuts it off`() {
         val code = """
@@ -2497,10 +2497,16 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
             interface OtherPair<out F, out S>
             class Shared<P, C, B>(val b: B) where B : Pair2<P, Int>, B : OtherPair<C, Int>
             class Node<S : Pair2<Box<S>, $SUPPRESS MutableList<Int>>>(val s: S)
+            class CleanNode<S : Pair2<Box<S>, Int>>(val s: S)
             class Wrap<X, Y>(val x: X, val y: Y)
-            class Nest<A : $SUPPRESS MutableList<Int>, B, C>(val b: B) where
-                B : Pair2<Wrap<out Box<Nest<in Nothing, *, *>>, *>, A>,
-                B : OtherPair<C, Int>
+            class Nest<A : $SUPPRESS MutableList<Int>, B, C, E>(val b: B, val e: E) where
+                B : Pair2<Wrap<out Box<Nest<in Nothing, Nothing, Nothing, *>>, *>, A>,
+                B : OtherPair<C, Int>,
+                E : Pair2<Int, A>
+            class CleanNest<A, B, C, E>(val b: B, val e: E) where
+                B : Pair2<Wrap<out Box<CleanNest<in Nothing, Nothing, Nothing, *>>, *>, A>,
+                B : OtherPair<C, Int>,
+                E : Pair2<Int, A>
             fun <T> make(): T = error("unused")
             fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
             fun <F, S> secondBox(p: Pair2<F, S>): Box<S> = Box(p.second)
@@ -2517,16 +2523,30 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
             )
             val skippedLeak = secondBox(
                 firstOf(
-                    make<Nest<
+                    make<$SUPPRESS Nest<
                         MutableList<Int>,
                         *,
                         Pair2<Pair2<Pair2<Int, Pair2<Int, MutableSet<Int>>>, Int>, Int>,
+                        Nothing,
                     >>().b,
-                ).x.value.b,
+                ).x.value.e,
+            )
+            val cleanCovered = listOf(
+                make<Shared<
+                    CleanNode<*>,
+                    Pair2<Pair2<Pair2<Pair2<Int, MutableSet<Int>>, Int>, Int>, Int>,
+                    *,
+                >>(),
+                make<CleanNest<
+                    MutableList<Int>,
+                    *,
+                    Pair2<Pair2<Pair2<Int, Pair2<Int, MutableSet<Int>>>, Int>, Int>,
+                    Nothing,
+                >>(),
             )
         """
         listOf(true, false).forEach { allowLocal ->
-            exposedSummary(code, allowLocal = allowLocal, allowCompilationErrors = true) shouldBe listOf(
+            exposedSummary(code, allowLocal = allowLocal) shouldBe listOf(
                 "boundLeak exposes mutable collections at argument 1",
                 "skippedLeak exposes mutable collections at argument 1",
             )
@@ -2541,26 +2561,29 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
             class Box<out T>(val value: T)
             interface Pair2<out F, out S> { val first: F; val second: S }
             interface OtherPair<out F, out S>
-            class Nest<A : $SUPPRESS MutableList<Int>, B, C, D>(val b: B) where
-                B : Pair2<Pair2<Nest<*, *, *, String>, D>, A>,
-                B : OtherPair<C, Int>
-            class Plain<A, B, C, D>(val b: B) where
-                B : Pair2<Pair2<Plain<*, *, *, String>, D>, A>,
-                B : OtherPair<C, Int>
+            class Nest<A : $SUPPRESS MutableList<Int>, B, C, D, E>(val b: B, val e: E) where
+                B : Pair2<Pair2<Nest<*, Nothing, Nothing, String, *>, D>, A>,
+                B : OtherPair<C, Int>,
+                E : Pair2<Int, A>
+            class Plain<A, B, C, D, E>(val b: B, val e: E) where
+                B : Pair2<Pair2<Plain<*, Nothing, Nothing, String, *>, D>, A>,
+                B : OtherPair<C, Int>,
+                E : Pair2<Int, A>
             fun <T> make(): T = error("unused")
             fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
             fun <F, S> secondBox(p: Pair2<F, S>): Box<S> = Box(p.second)
             val nestedLeak = secondBox(
                 firstOf(
                     firstOf(
-                        make<Nest<
+                        make<$SUPPRESS Nest<
                             MutableList<Int>,
                             *,
                             Pair2<Pair2<Int, Pair2<Int, MutableSet<Int>>>, Int>,
                             Int,
+                            Nothing,
                         >>().b,
                     ),
-                ).b,
+                ).e,
             )
             val covered = listOf(
                 make<Plain<
@@ -2568,35 +2591,516 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
                     *,
                     Pair2<Pair2<Int, Pair2<Int, MutableSet<Int>>>, Int>,
                     Int,
+                    Nothing,
                 >>(),
             )
         """
         listOf(true, false).forEach { allowLocal ->
-            exposedSummary(code, allowLocal = allowLocal, allowCompilationErrors = true) shouldBe listOf(
+            exposedSummary(code, allowLocal = allowLocal) shouldBe listOf(
                 "nestedLeak exposes mutable collections at argument 1",
             )
         }
     }
 
     // `S` stands for one type wherever it recurs. The common type of two branches no longer shows the inner occurrence,
-    // so the coverage of the star itself has to count for it.
+    // so the coverage of the star itself has to count for it, including past the position cap and with generic bounds.
     @Test
     fun `a recursive star's parameter is covered along with the star`() {
         val code = """
             interface Marker
+            interface Pair2<out F, out S> { val first: F; val second: S }
             $SUPPRESS open class Tree<S>(val kids: S) where S : MutableList<S>, S : Marker
             $SUPPRESS class Leaf<S>(kids: S) : Tree<S>(kids) where S : MutableList<S>, S : Marker
             $SUPPRESS class Branch<S>(kids: S) : Tree<S>(kids) where S : MutableList<S>, S : Marker
+            $SUPPRESS open class CmpTree<S>(val kids: S) where S : MutableList<S>, S : Comparable<S>
+            $SUPPRESS class CmpLeaf<S>(kids: S) : CmpTree<S>(kids) where S : MutableList<S>, S : Comparable<S>
+            $SUPPRESS class CmpBranch<S>(kids: S) : CmpTree<S>(kids) where S : MutableList<S>, S : Comparable<S>
+            $SUPPRESS open class SibTree<S>(val kids: S) where
+                S : MutableList<S>,
+                S : Pair2<S, $SUPPRESS MutableSet<Int>>
+            $SUPPRESS class SibLeaf<S>(kids: S) : SibTree<S>(kids) where
+                S : MutableList<S>,
+                S : Pair2<S, $SUPPRESS MutableSet<Int>>
+            $SUPPRESS class SibBranch<S>(kids: S) : SibTree<S>(kids) where
+                S : MutableList<S>,
+                S : Pair2<S, $SUPPRESS MutableSet<Int>>
+            $SUPPRESS typealias Big = $PAST_CAP
             fun <T> make(): T = error("unused")
             fun flag(): Boolean = error("unused")
             val visible = listOf(make<Leaf<*>>(), make<Branch<*>>())
             val visibleBranches = listOf(if (flag()) make<Leaf<*>>() else make<Branch<*>>())
+            val visiblePastCap = Pair(make<Big>(), if (flag()) make<Leaf<*>>() else make<Branch<*>>())
+            val visibleComparable = listOf(make<CmpLeaf<*>>(), make<CmpBranch<*>>())
+            val visibleComparableBranches = listOf(if (flag()) make<CmpLeaf<*>>() else make<CmpBranch<*>>())
+            val narrowedComparable = listOf(make<CmpTree<*>>() as $SUPPRESS CmpLeaf<*>)
             val hidden = listOf(make<$SUPPRESS Leaf<*>>(), make<$SUPPRESS Branch<*>>())
+            val siblingUncovered = listOf(make<$SUPPRESS SibLeaf<*>>(), make<$SUPPRESS SibBranch<*>>())
         """
         val star = "argument 1 → argument 1"
         listOf(true, false).forEach { allowLocal ->
             exposedSummary(code, allowLocal = allowLocal) shouldBe listOf(
                 "hidden exposes mutable collections at $star, $star → argument 1",
+                "siblingUncovered exposes mutable collections at $star, $star → argument 1, " +
+                    "$star → argument 1, $star → argument 2",
+            )
+        }
+    }
+
+    // A nested occurrence's unsubstituted parameter is distinct from an outer star of the same class, and a nested star
+    // that is itself mutable must not lose coverage on clean positions inside its own bound.
+    @Test
+    fun `nested star shadowing and own-slot cutoffs preserve soundness and precision`() {
+        val code = """
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S>
+            class Tree<S, T, E>(val s: S, val t: T) where
+                S : $SUPPRESS MutableList<E>,
+                T : Pair2<S, Int>
+            class Twin<A : Pair2<$SUPPRESS MutableList<Int>, Int>, B, C>(val b: B) where
+                B : Pair2<Twin<*, Nothing, Int>, A>,
+                B : OtherPair<C, Int>
+            fun <T> make(): T = error("unused")
+            fun <T> id(x: T): T = x
+            val shadowedInner = listOf(
+                id<$SUPPRESS Tree<*, Nothing, $SUPPRESS Tree<*, *, Int>>>(
+                    make<Tree<MutableList<$SUPPRESS Tree<*, *, Int>>, Nothing, $SUPPRESS Tree<*, *, Int>>>(),
+                ),
+            )
+            val ownSlotCovered = listOf(
+                make<Twin<Pair2<MutableList<Int>, Int>, *, Pair2<Pair2<Int, MutableSet<Int>>, Int>>>(),
+            )
+        """
+        val innerTFirst = "argument 1 → argument 1 → argument 1 → argument 2 → argument 1"
+        listOf(true, false).forEach { allowLocal ->
+            val summary = exposedSummary(code, allowLocal = allowLocal)
+            summary.none { it.startsWith("ownSlotCovered exposes ") } shouldBe true
+            summary.single { it.startsWith("shadowedInner exposes ") }.contains(innerTFirst) shouldBe true
+        }
+    }
+
+    // Free type parameters, varying F-bound instantiations, and nested star origins must never poison clean caches or
+    // drop cutoffs regardless of declaration or argument order.
+    @Test
+    fun `tracking clean caches and cutoff checks stay sound across free parameters and star origins`() {
+        fun freeParamCode(nodeFirst: Boolean): String {
+            val nodeDecl = """
+                class Node<T, S : Pair2<Box<S>, T>>(val s: S) {
+                    val warm = listOf(make<Shared<Pair2<Box<S>, Int>, Pair2<Int, MutableSet<Int>>, *>>())
+                }
+            """.trimIndent()
+            val leakDecl = """
+                val freeParamLeak = secondBox(
+                    firstOf(
+                        firstOf(
+                            make<Shared<
+                                $SUPPRESS Node<MutableList<Int>, *>,
+                                Pair2<Int, Pair2<Pair2<Pair2<Int, MutableSet<Int>>, Int>, Int>>,
+                                *,
+                            >>().b,
+                        ).s,
+                    ).value,
+                )
+            """.trimIndent()
+            val ordered = if (nodeFirst) "$nodeDecl\n$leakDecl" else "$leakDecl\n$nodeDecl"
+            return """
+                class Box<out T>(val value: T)
+                interface Pair2<out F, out S> { val first: F; val second: S }
+                interface OtherPair<out F, out S>
+                class Shared<P, C, B>(val b: B) where B : Pair2<P, Int>, B : OtherPair<C, Int>
+                fun <T> make(): T = error("unused")
+                fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
+                fun <F, S> secondBox(p: Pair2<F, S>): Box<S> = Box(p.second)
+                $ordered
+            """
+        }
+        val localAndOriginCode = """
+            class Box<out T>(val value: T)
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S>
+            class Shared<P, C, B>(val b: B) where B : Pair2<P, Int>, B : OtherPair<C, Int>
+            class Node<T, S : Pair2<Box<S>, T>>(val s: S)
+            class Inner<out X, Q : Pair2<Box<Q>, X>>(val q: Q)
+            class Outer<T, P : Pair2<Inner<P, *>, T>>(val p: P)
+            fun <T> make(): T = error("unused")
+            fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
+            fun <F, S> secondOf(p: Pair2<F, S>): S = p.second
+            fun <F, S> secondBox(p: Pair2<F, S>): Box<S> = Box(p.second)
+            val localCleanFirstClean = secondBox(
+                firstOf(
+                    secondOf(
+                        firstOf(
+                            make<Shared<
+                                Pair2<Node<Int, *>, $SUPPRESS Node<MutableList<Int>, *>>,
+                                Pair2<Int, Pair2<Int, Pair2<Pair2<Pair2<Int, MutableSet<Int>>, Int>, Int>>>,
+                                *,
+                            >>().b,
+                        ),
+                    ).s,
+                ).value,
+            )
+            val localCleanFirstMut = secondBox(
+                firstOf(
+                    firstOf(
+                        firstOf(
+                            make<Shared<
+                                Pair2<$SUPPRESS Node<MutableList<Int>, *>, Node<Int, *>>,
+                                Pair2<Pair2<Int, Pair2<Pair2<Pair2<Int, MutableSet<Int>>, Int>, Int>>, Int>,
+                                *,
+                            >>().b,
+                        ),
+                    ).s,
+                ).value,
+            )
+            val nestedOriginLeak = secondBox(
+                firstOf(
+                    make<Shared<
+                        $SUPPRESS Outer<MutableList<Int>, *>,
+                        Pair2<Int, Pair2<Pair2<Int, Pair2<Pair2<Pair2<Int, Pair2<Int, MutableSet<Int>>>, Int>, Int>>, Int>>,
+                        *,
+                    >>().b,
+                ).p.first.q.first.value.second,
+            )
+            val cleanOrigin = listOf(
+                make<Shared<
+                    Outer<Int, *>,
+                    Pair2<Int, Pair2<Pair2<Int, Pair2<Pair2<Pair2<Int, Pair2<Int, MutableSet<Int>>>, Int>, Int>>, Int>>,
+                    *,
+                >>(),
+            )
+        """
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(freeParamCode(nodeFirst = true), allowLocal = allowLocal) shouldBe listOf(
+                "freeParamLeak exposes mutable collections at argument 1",
+            )
+            exposedSummary(freeParamCode(nodeFirst = false), allowLocal = allowLocal) shouldBe listOf(
+                "freeParamLeak exposes mutable collections at argument 1",
+            )
+            exposedSummary(localAndOriginCode, allowLocal = allowLocal) shouldBe listOf(
+                "localCleanFirstClean exposes mutable collections at argument 1",
+                "localCleanFirstMut exposes mutable collections at argument 1",
+                "nestedOriginLeak exposes mutable collections at argument 1",
+            )
+        }
+    }
+
+    // Substituted bounds of projected/star siblings, occurrence-path coverage on projections, expanded-star precedence
+    // over skipped parameters, and contravariant `in Nothing` on bounded parameters all block coverage cleanly.
+    @Test
+    fun `substituted sibling bounds, occurrence-path checks, and contravariant bounds block leaks`() {
+        val code = """
+            class Box<out T>(val value: T)
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S>
+            interface Left<out T> { val left: T }
+            interface SubLeft<out T> : Left<T>
+            interface Right<out U>
+            class Shared<P, C, B>(val b: B) where B : Pair2<P, Int>, B : OtherPair<C, Int>
+            class Uses<A, N, D>(val n: N) where A : D, N : Pair2<A, Int>
+            class Foo<D, A, B, C>(val b: B) where A : D, B : Pair2<A, Int>, B : OtherPair<C, Int>
+            class Nest<A : Pair2<D, Int>, B, C, D, E>(val b: B, val e: E) where
+                B : Pair2<Pair2<Nest<*, Nothing, Nothing, $SUPPRESS MutableList<Int>, *>, Int>, A>,
+                B : OtherPair<C, Int>,
+                E : Pair2<Int, A>
+            class CleanNest<A : Pair2<D, Int>, B, C, D, E>(val b: B, val e: E) where
+                B : Pair2<Pair2<CleanNest<*, Nothing, Nothing, Int, *>, Int>, A>,
+                B : OtherPair<C, Int>,
+                E : Pair2<Int, A>
+            class Holder<T, S : Pair2<T, Int>>(val s: S)
+            interface Sub1<T, out U> : SubLeft<Holder<out T, *>>, Right<U>
+            interface Sub2<T, out U> : SubLeft<Holder<out T, *>>, Right<U>
+            interface InSub1<T, out U> : SubLeft<Holder<out T, in Nothing>>, Right<U>
+            interface InSub2<T, out U> : SubLeft<Holder<out T, in Nothing>>, Right<U>
+            class Rec<S : Pair2<Box<S>, T>, T, B, C>(val s: S, val b: B) where
+                B : Pair2<Rec<*, $SUPPRESS MutableList<Int>, Nothing, Int>, S>,
+                B : OtherPair<C, Int>
+            fun <T> make(): T = error("unused")
+            fun <T> id(x: T): T = x
+            fun flag(): Boolean = error("unused")
+            fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
+            fun <F, S> secondOf(p: Pair2<F, S>): S = p.second
+            fun <F, S> firstBox(p: Pair2<F, S>): Box<F> = Box(p.first)
+            fun <F, S> secondBox(p: Pair2<F, S>): Box<S> = Box(p.second)
+            val nestedSubstitutedLeak = firstBox(
+                secondOf(
+                    firstOf(
+                        firstOf(
+                            make<Nest<
+                                Pair2<Int, Int>,
+                                *,
+                                Pair2<Pair2<Int, Pair2<Int, Pair2<MutableSet<Int>, Int>>>, Int>,
+                                Int,
+                                Nothing,
+                            >>().b,
+                        ),
+                    ).e,
+                ),
+            )
+            val cleanNestedSubstituted = listOf(
+                make<CleanNest<
+                    Pair2<Int, Int>,
+                    *,
+                    Pair2<Pair2<Int, Pair2<Int, Pair2<MutableSet<Int>, Int>>>, Int>,
+                    Int,
+                    Nothing,
+                >>(),
+            )
+            val nonNestedStarLeak = firstBox(
+                firstOf(
+                    make<Shared<
+                        $SUPPRESS Uses<*, *, $SUPPRESS MutableList<Int>>,
+                        Pair2<Int, Pair2<MutableSet<Int>, Int>>,
+                        *,
+                    >>().b,
+                ).n,
+            )
+            val nonNestedProjLeak = firstBox(
+                firstOf(
+                    make<Shared<
+                        $SUPPRESS Uses<in Nothing, *, $SUPPRESS MutableList<Int>>,
+                        Pair2<Int, Pair2<MutableSet<Int>, Int>>,
+                        *,
+                    >>().b,
+                ).n,
+            )
+            val rootStarLeak = firstBox(
+                make<$SUPPRESS Foo<$SUPPRESS MutableList<Int>, *, *, MutableSet<Int>>>().b,
+            )
+            val rootProjLeak = firstBox(
+                make<$SUPPRESS Foo<$SUPPRESS MutableList<Int>, in Nothing, *, MutableSet<Int>>>().b,
+            )
+            val wrongCoordLeak = firstBox(
+                id(
+                    if (flag()) {
+                        make<Sub1<MutableList<Int>, Pair2<Int, Pair2<MutableSet<Int>, Int>>>>()
+                    } else {
+                        make<Sub2<MutableList<Int>, Pair2<Int, Pair2<MutableSet<Int>, Int>>>>()
+                    },
+                ).left.s,
+            )
+            val inNothingBoundLeak = firstBox(
+                id(
+                    if (flag()) {
+                        make<InSub1<MutableList<Int>, Pair2<Int, Pair2<MutableSet<Int>, Int>>>>()
+                    } else {
+                        make<InSub2<MutableList<Int>, Pair2<Int, Pair2<MutableSet<Int>, Int>>>>()
+                    },
+                ).left.s,
+            )
+            val fBoundSkipLeak = secondBox(
+                firstOf(
+                    firstOf(
+                        make<Rec<
+                            Nothing,
+                            Int,
+                            *,
+                            Pair2<Pair2<Pair2<Pair2<Int, MutableSet<Int>>, Int>, Int>, Int>,
+                        >>().b,
+                    ).s,
+                ).value,
+            )
+        """
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal) shouldBe listOf(
+                "nestedSubstitutedLeak exposes mutable collections at argument 1",
+                "nonNestedStarLeak exposes mutable collections at argument 1",
+                "nonNestedProjLeak exposes mutable collections at argument 1",
+                "rootStarLeak exposes mutable collections at argument 1",
+                "rootProjLeak exposes mutable collections at argument 1",
+                "wrongCoordLeak exposes mutable collections at argument 1",
+                "inNothingBoundLeak exposes mutable collections at argument 1",
+                "fBoundSkipLeak exposes mutable collections at argument 1",
+            )
+        }
+    }
+
+    // Coverage must not cross an uncovered nested multi-bound star or credit an outer parameter to a shadowed inner one.
+    @Test
+    fun `nested multi-bound stars and shadowed parameters do not grant false coverage`() {
+        val code = """
+            class Box<out T>(val value: T)
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S> { val otherFirst: F; val otherSecond: S }
+            class Inner<X, Y, Z>(val y: Y) where Y : Pair2<X, Int>, Y : OtherPair<Z, Int>
+            class Outer<A, Z, B : Box<Inner<A, *, Z>>>(val b: B)
+            typealias AliasInner<X, Z> = Inner<X, *, Z>
+            class Nest<A : $SUPPRESS MutableList<Int>, B, C, E>(val b: B, val e: E) where
+                B : Pair2<Nest<in Nothing, Nothing, Int, *>, A>,
+                B : OtherPair<C, Int>,
+                E : Pair2<Int, A>
+            fun <T> make(): T = error("unused")
+            fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
+            fun <F, S> secondBox(p: Pair2<F, S>): Box<S> = Box(p.second)
+            fun <F, S> otherFirstBox(p: OtherPair<F, S>): Box<F> = Box(p.otherFirst)
+            val starNestedLeak = otherFirstBox(
+                make<Outer<MutableSet<Int>, $SUPPRESS MutableList<Int>, *>>().b.value.y,
+            )
+            val aliasNestedLeak = otherFirstBox(
+                make<AliasInner<MutableSet<Int>, $SUPPRESS MutableList<Int>>>().y,
+            )
+            val cleanNested = listOf(
+                make<Outer<MutableSet<Int>, Int, *>>(),
+                make<AliasInner<MutableSet<Int>, Int>>(),
+            )
+            val shadowedParamLeak = secondBox(
+                firstOf(make<$SUPPRESS Nest<MutableList<Int>, *, Int, Nothing>>().b).e,
+            )
+        """
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal) shouldBe listOf(
+                "starNestedLeak exposes mutable collections at argument 1",
+                "aliasNestedLeak exposes mutable collections at argument 1",
+                "shadowedParamLeak exposes mutable collections at argument 1",
+            )
+        }
+    }
+
+    // `implicitMutablePaths` must still find mutable bounds behind projections on non-mutable args without duplicating
+    // findings when the written argument is already mutable.
+    @Test
+    fun `implicit mutable bounds behind contravariant projections are reported`() {
+        val code = """
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            $SUPPRESS class Nest<A : MutableList<Int>, B, E>(val b: B, val e: E) where
+                B : Pair2<Nest<in Nothing, Nothing, *>, A>,
+                E : Pair2<A, Int>
+            class CleanNest<A, B, E>(val b: B, val e: E) where
+                B : Pair2<CleanNest<in Nothing, Nothing, *>, A>,
+                E : Pair2<A, Int>
+            $SUPPRESS class Uses<A : MutableList<Int>, N>(val n: N) where N : Pair2<A, Int>
+            class CleanUses<A, N>(val n: N) where N : Pair2<A, Int>
+            typealias StarUses<T> = Uses<T, *>
+            typealias CleanStarUses<T> = CleanUses<T, *>
+            fun takeNest(x: Nest<Nothing, *, Nothing>) = x.hashCode()
+            fun takeCleanNest(x: CleanNest<Nothing, *, Nothing>) = x.hashCode()
+            fun takeClass(u: Uses<in Nothing, *>) = u.hashCode()
+            fun takeOutNothing(u: Uses<out Nothing, *>) = u.hashCode()
+            fun takeInMutable(u: Uses<in MutableList<Int>, *>) = u.hashCode()
+            fun takeCleanClass(u: CleanUses<in Nothing, *>) = u.hashCode()
+            fun takeAlias(u: StarUses<in Nothing>) = u.hashCode()
+            fun takeAliasOutNothing(u: StarUses<out Nothing>) = u.hashCode()
+            fun takeAliasInMutable(u: StarUses<in MutableList<Int>>) = u.hashCode()
+            fun takeCleanAlias(u: CleanStarUses<in Nothing>) = u.hashCode()
+            fun exposedNest(): () -> Nest<Nothing, *, Nothing> = error("unused")
+        """
+        listOf(true, false).forEach { allowLocal ->
+            val findings = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+                .lintWithContext(env, code.trimIndent())
+                .map { it.entity.ktElement.text }
+            findings shouldBe listOf(
+                "Nest<Nothing, *, Nothing>",
+                "Uses<in Nothing, *>",
+                "Uses<out Nothing, *>",
+                "MutableList<Int>",
+                "StarUses<in Nothing>",
+                "StarUses<out Nothing>",
+                "MutableList<Int>",
+                "Nest<Nothing, *, Nothing>",
+            )
+        }
+    }
+
+    // Dirty nested multi-bound stars behind projected or shadowed siblings, nested projected stars, 2-hop chains,
+    // recursive star cutoffs, and star-budget exhaustion on an unrelated sibling must never hide a leak.
+    @Test
+    fun `nested multi-bound projections, indirect star chains, and sibling exhaustion keep leaks visible`() {
+        val code = """
+            class Box<out T>(val value: T)
+            class L<out T>
+            class R<out T>
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface OtherPair<out F, out S> { val otherFirst: F; val otherSecond: S }
+            class Shared<P, C, B>(val b: B) where B : Pair2<P, Int>, B : OtherPair<C, Int>
+            class Inner<X, Y, Z>(val y: Y) where Y : Pair2<X, Int>, Y : OtherPair<Z, Int>
+            class OuterInnerProj<A, B : Box<Inner<A, *, out $SUPPRESS MutableList<Int>>>>(val b: B)
+            class OuterSiblingProj<A, Z, B : Box<Inner<A, *, Z>>>(val b: B)
+            class OuterRecShadow<A, Z : $SUPPRESS MutableList<Int>, B, C>(val b: B, val c: C) where
+                B : Pair2<A, Int>,
+                B : OtherPair<Z, Int>,
+                C : Box<OuterRecShadow<A, *, *, Nothing>>
+            class ProjChild<X, D>(val d: D) where D : Pair2<X, Int>
+            class OuterProjChild<A, B, C>(val b: B) where
+                B : Pair2<ProjChild<out A, *>, Int>,
+                B : OtherPair<C, Int>
+            class Chain<A, M, N>(val n: N) where M : Pair2<Int, A>, N : Pair2<A, M>
+            class Hop<R : Pair2<Q, R>, Q : Pair2<P, Q>, P : Box<A>, A>(val r: R)
+            class CovBox<A : $SUPPRESS MutableList<Int>>(val a: A)
+            class S6<A, P6 : L<A>>
+            class S5<A, P5 : Pair<S6<L<A>, *>, S6<R<A>, *>>>
+            class S4<A, P4 : Pair<S5<L<A>, *>, S5<R<A>, *>>>
+            class S3<A, P3 : Pair<S4<L<A>, *>, S4<R<A>, *>>>
+            class S2<A, P2 : Pair<S3<L<A>, *>, S3<R<A>, *>>>
+            class S1<A, P1 : Pair<S2<L<A>, *>, S2<R<A>, *>>>
+            class S0<A, P0 : Pair<S1<L<A>, *>, S1<R<A>, *>>>
+            fun <T> make(): T = error("unused")
+            fun <F, S> firstOf(p: Pair2<F, S>): F = p.first
+            fun <F, S> secondOf(p: Pair2<F, S>): S = p.second
+            fun <F, S> firstBox(p: Pair2<F, S>): Box<F> = Box(p.first)
+            fun <F, S> secondBox(p: Pair2<F, S>): Box<S> = Box(p.second)
+            fun <F, S> otherFirstBox(p: OtherPair<F, S>): Box<F> = Box(p.otherFirst)
+            val innerProjLeak = otherFirstBox(make<OuterInnerProj<MutableSet<Int>, *>>().b.value.y)
+            val outerProjLeak = firstBox(
+                make<OuterSiblingProj<out $SUPPRESS MutableList<Int>, MutableSet<Int>, *>>().b.value.y,
+            )
+            val recShadowLeak = otherFirstBox(
+                make<$SUPPRESS OuterRecShadow<MutableSet<Int>, Nothing, Nothing, *>>().c.value.b,
+            )
+            val nestedProjChildLeak = firstBox(
+                firstOf(
+                    make<OuterProjChild<
+                        out $SUPPRESS MutableList<Int>,
+                        *,
+                        Pair2<Int, Pair2<MutableSet<Int>, Int>>,
+                    >>().b,
+                ).d,
+            )
+            val twoHopChainLeak = secondBox(
+                secondOf(
+                    firstOf(
+                        make<Shared<
+                            Chain<out MutableList<Int>, *, *>,
+                            Pair2<Int, Pair2<Int, Pair2<Int, Pair2<Int, MutableSet<Int>>>>>,
+                            *,
+                        >>().b,
+                    ).n,
+                ),
+            )
+            val hopOriginLeak = Box(
+                firstOf(
+                    firstOf(
+                        secondOf(
+                            secondOf(
+                                firstOf(
+                                    make<Shared<
+                                        Pair2<Hop<*, *, *, String>, Hop<*, *, *, $SUPPRESS MutableList<Int>>>,
+                                        Pair2<
+                                            Int,
+                                            Pair2<
+                                                Pair2<Int, Pair2<Pair2<Box<MutableSet<Int>>, Int>, Int>>,
+                                                Int,
+                                            >,
+                                        >,
+                                        *,
+                                    >>().b,
+                                ),
+                            ).r,
+                        ),
+                    ),
+                ).value,
+            )
+            val coveredContravariant = listOf(
+                make<Shared<CovBox<in MutableList<Int>>, Pair2<Pair2<MutableSet<Int>, Int>, Int>, *>>(),
+            )
+            val siblingAfterExhaustedStar = make<Pair<S0<Int, *>, $SUPPRESS MutableList<String>>>()
+        """
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal) shouldBe listOf(
+                "innerProjLeak exposes mutable collections at argument 1",
+                "outerProjLeak exposes mutable collections at argument 1",
+                "recShadowLeak exposes mutable collections at argument 1",
+                "nestedProjChildLeak exposes mutable collections at argument 1",
+                "twoHopChainLeak exposes mutable collections at argument 1",
+                "hopOriginLeak exposes mutable collections at argument 1",
+                "siblingAfterExhaustedStar exposes mutable collections at argument 2",
             )
         }
     }
