@@ -14,7 +14,7 @@ internal class CollectionCutoffs {
     // stops on it too: the routes to one path can double with every class on the way.
     var count = 0
         private set
-    val isOverflow: Boolean get() = count > MAX_COVERAGE_PATHS
+    val isOverflow: Boolean get() = count > MAX_COVERAGE_PATHS || cutoffs.size > MAX_COVERAGE_PATHS
 
     // Hides a mutable position.
     fun addCutoff(path: List<Int>) {

@@ -39,4 +39,22 @@ internal class CoveredPositionsTest {
         covered.without(positions = emptySet(), subtrees = subtrees(MAX_COVERAGE_PATHS)).isEmpty shouldBe false
         covered.without(positions = emptySet(), subtrees = subtrees(MAX_COVERAGE_PATHS + 1)).isEmpty shouldBe true
     }
+
+    @Test
+    fun `batched slot cutoffs still overflow once stored cutoffs exceed the cap`() {
+        val log = CollectionCutoffs()
+        val batchSize = 16
+        val batches = MAX_COVERAGE_PATHS / batchSize
+        repeat(batches) { batch ->
+            val start = batch * batchSize
+            log.addCutoffs((start..<(start + batchSize)).map(::listOf))
+        }
+        log.count shouldBe batches
+        log.isOverflow shouldBe false
+
+        log.addCutoffs(listOf(listOf(MAX_COVERAGE_PATHS)))
+        log.count shouldBe batches + 1
+        log.isOverflow shouldBe true
+        log.settle(positions = emptySet(), isOverflow = false).isOverflow shouldBe true
+    }
 }
