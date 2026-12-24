@@ -2118,11 +2118,13 @@ internal class CollectionTypes(internal val session: KaSession) {
             }
 
         // Fresh search without active star/ancestor cutoffs, sharing the caller's budget and failing closed on
-        // exhaustion so branching polymorphic star cycles stay bounded.
+        // exhaustion so branching polymorphic star cycles stay bounded. With `isCountingHidden`, what a cutoff or a
+        // projected sibling hides inside `type` counts as well, such as the bound behind a nested `in` slot.
         private fun hasUncoveredMutable(
             type: KaType,
             below: CoveredPositions,
             activeSkipped: Stars = skipped.params,
+            isCountingHidden: Boolean = false,
         ): Boolean {
             val currentBudget = cutoffBudget
             val param = (type.unwrap() as? KaTypeParameterType)?.symbol
@@ -2153,10 +2155,15 @@ internal class CollectionTypes(internal val session: KaSession) {
                             projectedParams = skipped.projectedParams,
                         ),
                         covered = below,
+                        isTrackingCutoffs = isCountingHidden,
                         budget = currentBudget,
                         isStoppingOnExhaustion = true,
                     )
-                    nested.collect(type).isNotEmpty() || nested.isBudgetExhausted
+                    val isOpen = nested.collect(type).isNotEmpty() || nested.isBudgetExhausted
+                    isOpen ||
+                        nested.cutoffLog.settle(positions = emptySet(), isOverflow = false).let { hidden ->
+                            hidden.cutoffs.isNotEmpty() || hidden.isOverflow
+                        }
                 }
             }
         }
@@ -2454,14 +2461,27 @@ internal class CollectionTypes(internal val session: KaSession) {
             private fun hidesAny(site: ProjectionSite, argType: KaType): Boolean =
                 mentionsAny(argType, skipped.ownStars) || hasMutableOrUninspected(argType, site.activeSkipped)
 
-            // Whether the projected argument at `index` has something that its own coverage does not reach. A covered
-            // argument is covered wherever its parameter stands for it.
+            // Whether the projected argument at `index` has something that its own coverage does not reach, also
+            // behind a cutoff of its own. A covered argument is covered wherever its parameter stands for it.
             private fun hidesUncovered(site: ProjectionSite, index: Int, argType: KaType): Boolean {
                 val below = coveredBelow(site.indices + index)
                 return when {
-                    below.isEmpty -> hidesAny(site = site, argType = argType)
-                    mentionsAny(argType, skipped.ownStars) -> true
-                    else -> hasUncoveredMutable(argType, below, site.activeSkipped)
+                    below.isEmpty -> {
+                        hidesAny(site = site, argType = argType)
+                    }
+
+                    mentionsAny(argType, skipped.ownStars) -> {
+                        true
+                    }
+
+                    else -> {
+                        hasUncoveredMutable(
+                            type = argType,
+                            below = below,
+                            activeSkipped = site.activeSkipped,
+                            isCountingHidden = true,
+                        )
+                    }
                 }
             }
 

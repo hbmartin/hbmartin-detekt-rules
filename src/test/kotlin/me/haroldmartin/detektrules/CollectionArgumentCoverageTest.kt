@@ -585,7 +585,8 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
     // A contravariant (`in`) slot has its argument's own coordinate structure, not that of its parameter's upper
     // bounds; nested coverage at a bound coordinate must not suppress cutting off the `in` slot, while root coverage
     // still covers a bound whose only mutable position is at the root. A projected sibling that is written and
-    // reported hides nothing, so what is recorded for the slot stays covered.
+    // reported hides nothing, so what is recorded for the slot stays covered, unless that sibling has an `in` slot
+    // of its own with a bound that hides something.
     @Test
     fun `contravariant slot with hiding projected sibling or bound is cut off without nested bound coverage`() {
         checkExposed(
@@ -619,6 +620,16 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
                         *,
                     >,
                 >()
+                val contraNestedLeak = make<
+                    OuterContra<
+                        Contra<
+                            out InBound<Int, in SubSwapped<MutableList<Int>, Nothing>>,
+                            in SubSwapped<MutableList<Int>, Nothing>,
+                        >,
+                        MutableSet<Int>,
+                        *,
+                    >,
+                >()
                 val inBoundLeak = make<
                     OuterContra<
                         InBound<Int, in SubSwapped<MutableList<Int>, Nothing>>,
@@ -636,6 +647,9 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
             "contraLeak exposes mutable collections at argument 1 → argument 1, " +
                 "argument 3 → argument 1 → argument 1, argument 3 → argument 1 → argument 2 → argument 1, " +
                 "argument 3 → argument 1 → argument 2",
+            "contraNestedLeak exposes mutable collections at " +
+                "argument 3 → argument 1 → argument 1 → argument 2 → argument 1, " +
+                "argument 3 → argument 1 → argument 2 → argument 1, argument 3 → argument 1 → argument 2",
             "inBoundLeak exposes mutable collections at " +
                 "argument 3 → argument 1 → argument 2 → argument 1, argument 3 → argument 1 → argument 2",
             "inRootLeak exposes mutable collections at argument 1 → argument 2, " +
@@ -644,13 +658,16 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
     }
 
     // A projected argument that is written and reported is covered wherever its parameter stands for it, also below
-    // the recurrence of a sibling star. A suppressed one is hidden there, so the recurrence is cut off, which discards
-    // the coverage that another bound has at that path.
+    // the recurrence of a sibling star. A suppressed one is hidden there, and so is the bound behind an `in` slot of
+    // the argument. Then the recurrence is cut off, which discards the coverage that another bound has at that path.
     @Test
     fun `self-recurring sibling star stays covered with its projected argument`() {
         checkExposed(
             """
                 interface Tri<out X, out Y, out Z>
+                interface Derived<out A, out B>
+                interface SubSwapped<out X, out Y> : Derived<Y, X>
+                interface InBound<U, B : Derived<$SUPPRESS MutableList<Int>, Any?>>
                 interface RecStar<A, B, C : Pair2<B, Pair2<A, C>>>
                 interface OuterRec<T, Y, S> where
                     S : Pair2<T, Int>,
@@ -667,9 +684,19 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
                 val recurLeak = make<
                     OuterRec<RecStar<out $SUPPRESS MutableList<Int>, Int, *>, MutableSet<Int>, *>,
                 >()
+                val recurNestedLeak = make<
+                    OuterRec<
+                        RecStar<out InBound<Int, in SubSwapped<MutableList<Int>, Nothing>>, Int, *>,
+                        MutableSet<Int>,
+                        *,
+                    >,
+                >()
             """,
             "recurLeak exposes mutable collections at argument 1 → argument 1, " +
                 "argument 3 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 3 → argument 2 → argument 2",
+            "recurNestedLeak exposes mutable collections at " +
+                "argument 3 → argument 1 → argument 1 → argument 2 → argument 1, " +
                 "argument 3 → argument 1 → argument 3 → argument 2 → argument 2",
         )
     }
