@@ -364,6 +364,7 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
         checkExposed(
             """
                 interface Tri<out X, out Y, out Z>
+                interface Quad<out T1, out T2, out T3, out T4>
                 interface Quint<out T1, out T2, out T3, out T4, out T5>
                 typealias WithInt<T> = Pair2<Int, T>
                 interface PassedNoCutoff<A, B, C, D> where
@@ -378,6 +379,10 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
                     C : Pair2<Box<A>, Box<B>>,
                     D : Pair2<BothDirty<out Nothing, A, *, Nothing>, Int>,
                     D : OtherPair<Tri<Int, Int, Pair2<Box<A>, Box<A>>>, Int>
+                interface ShadowCollide<A, B, E, C, D> where
+                    C : Pair2<Box<A>, Box<B>>,
+                    D : Pair2<ShadowCollide<out E, A, E, *, Nothing>, Int>,
+                    D : OtherPair<Quad<Int, Int, Int, Pair2<Box<A>, Box<A>>>, Int>
                 interface MixedForward<A, B, C, D> where
                     C : Pair2<A, Pair2<C, B>>,
                     D : Pair2<MixedForward<out Any?, Pair2<A, $SUPPRESS MutableList<Int>>, *, Nothing>, Int>,
@@ -393,6 +398,8 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
                 val bothLeak = make<Both<WithInt<$SUPPRESS MutableList<Int>>, WithInt<MutableSet<Int>>, *, *>>()
                 val bothDirty = make<BothDirty<MutableList<Int>, Int, *, *>>()
                 val bothDirtyLeak = make<BothDirty<$SUPPRESS MutableList<Int>, Int, *, *>>()
+                val shadowCollidePlain = make<ShadowCollide<MutableList<Int>, Int, MutableSet<Int>, *, *>>()
+                val shadowCollideLeak = make<ShadowCollide<MutableList<Int>, Int, $SUPPRESS MutableSet<Int>, *, *>>()
                 val mixedForward = make<MixedForward<MutableList<Int>, MutableSet<Int>, *, *>>()
                 val siblingPlain = make<SiblingPassed<MutableList<Int>, MutableSet<Int>, *, *, *>>()
                 val siblingLeak = make<SiblingPassed<$SUPPRESS MutableList<Int>, MutableSet<Int>, *, *, *>>()
@@ -410,6 +417,9 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
                 "argument 4 → argument 1 → argument 2, " +
                 "argument 4 → argument 1 → argument 3 → argument 2 → argument 1, " +
                 "argument 4 → argument 1 → argument 3 → argument 2 → argument 1",
+            "shadowCollideLeak exposes mutable collections at argument 3, " +
+                "argument 5 → argument 1 → argument 1, argument 5 → argument 1 → argument 3, " +
+                "argument 5 → argument 1 → argument 4 → argument 1 → argument 1",
             "mixedForward exposes mutable collections at " +
                 "argument 4 → argument 1 → argument 3 → argument 2 → argument 1 → argument 2",
             "siblingLeak exposes mutable collections at argument 1, " +
@@ -469,6 +479,7 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
                 val plain = make<JavaStars.Outer<JavaStars.Muts, *, *>>()
                 val leak = make<JavaStars.Outer<$SUPPRESS JavaStars.Muts, *, *>>()
                 val twoPlain = make<JavaStars.TwoOuter<JavaStars.Muts, *, *>>()
+                val twoLeak = make<JavaStars.TwoOuter<$SUPPRESS JavaStars.Muts, *, *>>()
             """,
             "leak exposes mutable collections at argument 1, argument 2 → argument 1 → argument 1, " +
                 "argument 2 → argument 1 → argument 2 → argument 1 → argument 1, " +
@@ -476,6 +487,20 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
                 "argument 3 → argument 1 → argument 1, " +
                 "argument 3 → argument 1 → argument 2 → argument 1 → argument 1, " +
                 "argument 3 → argument 1 → argument 2 → argument 1 → argument 2 → argument 1 → argument 1",
+            "twoLeak exposes mutable collections at argument 1, argument 2 → argument 1 → argument 1, " +
+                "argument 2 → argument 1 → argument 2 → argument 1 → argument 1, " +
+                "argument 2 → argument 1 → argument 2 → argument 1 → argument 3 → argument 1 → argument 1, " +
+                "argument 2 → argument 1 → argument 2 → argument 1 → argument 3 → argument 1 → argument 3 → argument 1 → argument 1, " +
+                "argument 2 → argument 1 → argument 3 → argument 1 → argument 1, " +
+                "argument 2 → argument 1 → argument 3 → argument 1 → argument 3 → argument 1 → argument 1, " +
+                "argument 2 → argument 1 → argument 3 → argument 1 → argument 3 → argument 1 → argument 2 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 2 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 2 → argument 1 → argument 2 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 2 → argument 1 → argument 2 → argument 1 → argument 3 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 3 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 3 → argument 1 → argument 2 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 3 → argument 1 → argument 2 → argument 1 → argument 2 → argument 1 → argument 1",
         )
     }
 
@@ -501,12 +526,181 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
         )
     }
 
+    // Nested sibling stars and nested F-bounded stars inside a sibling-projected star's bound can reach the hidden
+    // projected parameter, so per-occurrence cutoffs must still discard another bound's coverage at those paths.
+    @Test
+    fun `nested F-bounded and sibling stars in a sibling-projected bound do not hide uncovered positions`() {
+        checkExposed(
+            """
+                interface Tri<out T1, out T2, out T3>
+                interface NestedSibling<X, S1 : Box<S2>, S2 : Box<X>>
+                interface SiblingHost<A, B, C : Pair2<B, NestedSibling<A, *, *>>>
+                interface OuterSibling<Y, X, S> where
+                    S : SiblingHost<out Y, X, *>,
+                    S : Tri<Int, Int, Pair2<Int, Tri<Int, Box<Box<X>>, Int>>>
+                interface NestedSelf<X, S : Pair2<X, S>>
+                interface SelfInvHost<A, B, C : Pair2<B, NestedSelf<A, *>>>
+                interface OuterSelfInv<Y, X, S> where
+                    S : SelfInvHost<out Y, X, *>,
+                    S : Tri<Int, Int, Pair2<Int, Pair2<Int, Pair2<Int, Pair2<X, Int>>>>>
+                interface SelfProjHost<A, B, C : Pair2<B, NestedSelf<out A, *>>>
+                interface OuterSelfProj<Y, X, S> where
+                    S : SelfProjHost<out Y, X, *>,
+                    S : Tri<Int, Int, Pair2<Int, Pair2<Int, Pair2<Int, Pair2<X, Int>>>>>
+                val siblingPlain = make<OuterSibling<MutableList<Int>, MutableSet<Int>, *>>()
+                val siblingLeak = make<OuterSibling<$SUPPRESS MutableList<Int>, MutableSet<Int>, *>>()
+                val selfInvPlain = make<OuterSelfInv<MutableList<Int>, MutableSet<Int>, *>>()
+                val selfInvLeak = make<OuterSelfInv<$SUPPRESS MutableList<Int>, MutableSet<Int>, *>>()
+                val selfProjPlain = make<OuterSelfProj<MutableList<Int>, MutableSet<Int>, *>>()
+                val selfProjLeak = make<OuterSelfProj<$SUPPRESS MutableList<Int>, MutableSet<Int>, *>>()
+            """,
+            "siblingLeak exposes mutable collections at argument 1, argument 3 → argument 1, " +
+                "argument 3 → argument 3 → argument 2 → argument 2 → argument 1 → argument 1",
+            "selfInvLeak exposes mutable collections at argument 1, argument 3 → argument 1, " +
+                "argument 3 → argument 3 → argument 2 → argument 2 → argument 2 → argument 1",
+            "selfProjLeak exposes mutable collections at argument 1, argument 3 → argument 1, " +
+                "argument 3 → argument 3 → argument 2 → argument 2 → argument 2 → argument 1",
+        )
+    }
+
+    // Recursive star bounds that mention `@NotNull Function0<Q>` must not collide with the internal
+    // argument marker used to tell substituted root arguments apart from unsubstituted inner parameters.
+    @Test
+    fun `recursive star bounds mentioning Function0 stay covered`(@TempDir tempDir: Path) {
+        checkJavaExposed(
+            jar = compileJavaStars(tempDir),
+            code = """
+                val plain = make<JavaStars.FnOuter<JavaStars.Muts, JavaStars.Tag, *, *>>()
+                val leak = make<JavaStars.FnOuter<$SUPPRESS JavaStars.Muts, JavaStars.Tag, *, *>>()
+            """,
+            "leak exposes mutable collections at argument 1, argument 3 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 3 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 3 → argument 1 → argument 4 → argument 1 → argument 1, " +
+                "argument 4 → argument 1 → argument 1, " +
+                "argument 4 → argument 1 → argument 3 → argument 1 → argument 1, " +
+                "argument 4 → argument 1 → argument 3 → argument 1 → argument 3 → argument 1 → argument 1",
+        )
+    }
+
+    // A contravariant (`in`) slot has its argument's own coordinate structure, not that of its parameter's upper
+    // bounds; nested coverage at a bound coordinate must not suppress cutting off the `in` slot, while root coverage
+    // still covers a bound whose only mutable position is at the root.
+    @Test
+    fun `contravariant slot with hiding projected sibling or bound is cut off without nested bound coverage`() {
+        checkExposed(
+            """
+                interface Derived<out A, out B>
+                interface SubSwapped<out X, out Y> : Derived<Y, X>
+                interface Contra<A, B : Derived<A, Any?>>
+                interface InBound<U, B : Derived<$SUPPRESS MutableList<Int>, Any?>>
+                interface InRootBound<U, B : $SUPPRESS MutableCollection<Int>>
+                interface OuterContra<T, X, S> where
+                    S : Pair2<T, Int>,
+                    S : OtherPair<Pair2<Int, X>, Int>
+                val contraClean = make<
+                    OuterContra<
+                        Contra<out Int, in SubSwapped<MutableList<Int>, Nothing>>,
+                        MutableSet<Int>,
+                        *,
+                    >,
+                >()
+                val contraLeak = make<
+                    OuterContra<
+                        Contra<out $SUPPRESS MutableList<Int>, in SubSwapped<MutableList<Int>, Nothing>>,
+                        MutableSet<Int>,
+                        *,
+                    >,
+                >()
+                val inBoundLeak = make<
+                    OuterContra<
+                        InBound<Int, in SubSwapped<MutableList<Int>, Nothing>>,
+                        MutableSet<Int>,
+                        *,
+                    >,
+                >()
+                val inRootClean = make<
+                    OuterContra<InRootBound<Int, in MutableList<Int>>, MutableSet<Int>, *>,
+                >()
+                val inRootLeak = make<
+                    OuterContra<InRootBound<Int, in $SUPPRESS MutableList<Int>>, MutableSet<Int>, *>,
+                >()
+            """,
+            "contraLeak exposes mutable collections at argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 1, argument 3 → argument 1 → argument 2 → argument 1, " +
+                "argument 3 → argument 1 → argument 2",
+            "inBoundLeak exposes mutable collections at " +
+                "argument 3 → argument 1 → argument 2 → argument 1, argument 3 → argument 1 → argument 2",
+            "inRootLeak exposes mutable collections at argument 1 → argument 2, " +
+                "argument 3 → argument 1 → argument 2, argument 3 → argument 1 → argument 2",
+        )
+    }
+
+    // When a sibling star's direct occurrence of a hiding projected argument is covered, its self-recurrence still
+    // hides that projected argument and must be cut off while leaving clean siblings covered.
+    @Test
+    fun `self-recurring sibling star cuts off its recurrence even when direct occurrences are covered`() {
+        checkExposed(
+            """
+                interface Tri<out X, out Y, out Z>
+                interface RecStar<A, B, C : Pair2<B, Pair2<A, C>>>
+                interface OuterRec<T, Y, S> where
+                    S : Pair2<T, Int>,
+                    S : OtherPair<Tri<Int, Int, Pair2<Int, Pair2<Int, Y>>>, Int>
+                val clean = make<
+                    OuterRec<RecStar<out Int, MutableList<Int>, *>, MutableSet<Int>, *>,
+                >()
+                val recurCleanSibling = make<
+                    OuterRec<RecStar<out MutableList<Int>, Int, *>, MutableSet<Int>, *>,
+                >()
+                val recurWithSibling = make<
+                    OuterRec<RecStar<out MutableList<Int>, MutableList<Int>, *>, MutableSet<Int>, *>,
+                >()
+            """,
+            "recurCleanSibling exposes mutable collections at " +
+                "argument 3 → argument 1 → argument 3 → argument 2 → argument 2",
+            "recurWithSibling exposes mutable collections at " +
+                "argument 3 → argument 1 → argument 3 → argument 2 → argument 2",
+        )
+    }
+
+    // Up to MAX_SLOT_CUTOFFS (16) occurrences of a hiding projected sibling are cut off individually (keeping covered
+    // siblings outside those coordinates), while 17+ occurrences fall back to cutting off the whole slot.
+    @Test
+    fun `sibling projection cuts off the whole slot once offsets exceed the per-slot cap`() {
+        checkExposed(
+            """
+                interface Tri<out X, out Y, out Z>
+                typealias P2<T> = Pair2<T, T>
+                typealias P4<T> = P2<P2<T>>
+                typealias P8<T> = P2<P4<T>>
+                typealias P16<T> = P2<P8<T>>
+                interface Cap16<A, B, C : Pair2<P16<A>, B>>
+                interface Cap17<A, B, C : Pair2<Pair2<P16<A>, A>, B>>
+                interface OuterCap<T, X, S> where
+                    S : Pair2<T, Int>,
+                    S : OtherPair<Tri<Int, Int, Pair2<Int, X>>, Int>
+                val atCap = make<
+                    OuterCap<Cap16<out $SUPPRESS MutableList<Int>, MutableList<Int>, *>, MutableSet<Int>, *>,
+                >()
+                val overCap = make<
+                    OuterCap<Cap17<out $SUPPRESS MutableList<Int>, MutableList<Int>, *>, MutableSet<Int>, *>,
+                >()
+            """,
+            "atCap exposes mutable collections at argument 1 → argument 1, argument 3 → argument 1 → argument 1",
+            "overCap exposes mutable collections at argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 3 → argument 2, " +
+                "argument 3 → argument 1 → argument 3 → argument 2",
+        )
+    }
+
     private fun compileJavaStars(directory: Path): Path = compileJavaFixture(
         env = env,
         directory = directory,
         className = "JavaStars",
         source = """
             package fixture;
+            import org.jetbrains.annotations.NotNull;
             public final class JavaStars {
                 public interface Tag {}
                 public interface Box<T> {}
@@ -553,6 +747,17 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
                     A extends Muts,
                     C extends Box<TwoOuter<? extends A, ?, ?>>,
                     D extends Pair2<TwoOuter<? extends A, ?, ?>, Integer>
+                > {}
+                public interface FnOuter<
+                    A extends Muts,
+                    Q extends @NotNull Object,
+                    C extends Box<FnInner<@NotNull A, Q, ?>>,
+                    D extends Pair2<FnInner<@NotNull A, kotlin.jvm.functions.@NotNull Function0<Q>, ?>, Integer>
+                > {}
+                public interface FnInner<
+                    A extends Muts,
+                    Q extends @NotNull Object,
+                    C extends Box<FnOuter<@NotNull A, ? extends Q, ?, ?>>
                 > {}
                 public interface Forwarded<
                     A extends Muts,
