@@ -13,11 +13,7 @@ import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
-import java.nio.file.Files
 import java.nio.file.Path
-import java.util.jar.JarEntry
-import java.util.jar.JarOutputStream
-import javax.tools.ToolProvider
 
 @KotlinCoreEnvironmentTest
 internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentContainer) {
@@ -2045,38 +2041,24 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
     fun `a Java-declared recursive star argument is covered whatever was checked before it`(
         @TempDir tempDir: Path,
     ) {
-        val javaFile = tempDir.resolve("fixture/RecStarFixtures.java")
-        Files.createDirectories(javaFile.parent)
-        Files.writeString(
-            javaFile,
-            """
-            package fixture;
-            public final class RecStarFixtures {
-                public interface Marker {}
-                public interface Box<T> {}
-                public interface Pair2<F, S> { F first(); S second(); }
-                public interface OtherPair<F, S> {}
-                public static final class Poly<A, N extends Pair2<Poly<Box<A>, ?>, Marker>> {}
-                public static final class K3<A, B extends Pair2<K3<A, ?, C>, Box<A>> & OtherPair<OtherPair<Marker, C>, C>, C> {
-                    public B b;
+        val jarPath = compileJavaFixture(
+            env = env,
+            directory = tempDir,
+            className = "RecStarFixtures",
+            source = """
+                package fixture;
+                public final class RecStarFixtures {
+                    public interface Marker {}
+                    public interface Box<T> {}
+                    public interface Pair2<F, S> { F first(); S second(); }
+                    public interface OtherPair<F, S> {}
+                    public static final class Poly<A, N extends Pair2<Poly<Box<A>, ?>, Marker>> {}
+                    public static final class K3<A, B extends Pair2<K3<A, ?, C>, Box<A>> & OtherPair<OtherPair<Marker, C>, C>, C> {
+                        public B b;
+                    }
                 }
-            }
             """.trimIndent(),
         )
-        val classesDir = Files.createDirectories(tempDir.resolve("classes"))
-        val compiler = checkNotNull(ToolProvider.getSystemJavaCompiler())
-        compiler.run(null, null, null, "-d", classesDir.toString(), javaFile.toString()) shouldBe 0
-        val jarPath = tempDir.resolve("fixtures.jar")
-        JarOutputStream(Files.newOutputStream(jarPath)).use { jar ->
-            Files.walk(classesDir).use { stream ->
-                stream.filter { Files.isRegularFile(it) }.forEach { classFile ->
-                    val entryName = classesDir.relativize(classFile).toString().replace('\\', '/')
-                    jar.putNextEntry(JarEntry(entryName))
-                    Files.copy(classFile, jar)
-                    jar.closeEntry()
-                }
-            }
-        }
         fun code(above: String, below: String) = """
             import fixture.RecStarFixtures
             $SUPPRESS class MutList(private val d: MutableList<Int>) : MutableList<Int> by d

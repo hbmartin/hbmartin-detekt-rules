@@ -1006,10 +1006,6 @@ internal class CollectionTypes(internal val session: KaSession) {
         private val memo = mutableMapOf<KaType, MutableList<PathMemoEntry>>()
         private val inProgress = mutableSetOf<KaType>()
 
-        init {
-            context.projectedFinders.putIfAbsent(parameter, this)
-        }
-
         fun search(type: KaType, expandedStars: Stars): PathSearch {
             if (context.isAborted) return PathSearch(paths = emptyList(), isOverflow = true)
             val found = find(type, expandedStars)
@@ -1256,6 +1252,8 @@ internal class CollectionTypes(internal val session: KaSession) {
             }
         }
 
+        // Never the finder that started the search, even for its own parameter. A class that recurs in the bounds of
+        // its stars can lead back to a type which that one is still searching, and it would take that for a cycle.
         private fun finderFor(param: KaTypeParameterSymbol): PathFinder = context.projectedFinders.getOrPut(param) {
             PathFinder(
                 parameter = param,
@@ -1762,18 +1760,23 @@ internal class CollectionTypes(internal val session: KaSession) {
 
         // What `types` hide directly or via an expanded star whose origin bounds hide something.
         private fun hidingOf(types: List<KaType>, state: WalkState, activeSkipped: Stars): Hiding = when {
-            types.any { hasMutableOrUninspected(it, activeSkipped) } -> Hiding.MUTABLE
+            types.any { isHidingMutable(it, activeSkipped) } -> Hiding.MUTABLE
             types.any { mentionsAny(it, hidingExpandedStars(state)) } -> Hiding.MUTABLE
             types.any { mentionsAny(it, transitiveHidingStars(state, skipped.ownStars)) } -> Hiding.RECURRING
             else -> Hiding.NOTHING
         }
+
+        // A class that recurs with a star or projection shadows its own parameter, but it can also pass the outer one
+        // on to another slot, under the same symbol. What that one has left counts too, so check both readings.
+        private fun isHidingMutable(type: KaType, activeSkipped: Stars): Boolean =
+            hasMutableOrUninspected(type, activeSkipped) || hasMutableOrUninspected(type)
 
         private fun mentionsAny(type: KaType, stars: Stars): Boolean = stars.any { mentionsStar(type, it) }
 
         private fun hidingExpandedStars(state: WalkState): Stars {
             val direct = (state.expandedStars - skipped.ownStars).filter { star ->
                 val origin = state.starOrigins[star]
-                origin == null || origin.bounds.any { hasMutableOrUninspected(it, origin.skippedParams) }
+                origin == null || origin.bounds.any { isHidingMutable(it, origin.skippedParams) }
             }.toSet()
             return if (direct.isEmpty()) emptySet() else transitiveHidingStars(state, direct)
         }
