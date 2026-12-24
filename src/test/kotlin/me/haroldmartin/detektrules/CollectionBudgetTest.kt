@@ -15,6 +15,8 @@ import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertTimeout
 import org.junit.jupiter.api.assertTimeoutPreemptively
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
 import java.time.Duration
 
 @KotlinCoreEnvironmentTest
@@ -1116,6 +1118,51 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
         }
         findings.any { it.message.startsWith("leak exposes ") } shouldBe true
         checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 60_000
+    }
+
+    // A class with many symmetric stars that each repeat `ProjectedMany<? extends A, ...>` must bound active-type
+    // re-entry instead of enumerating all star permutations, keeping `plain` covered and `leak` reported cleanly.
+    @Test
+    fun `multi-star symmetric projected recursion stays bounded and covered`(@TempDir tempDir: Path) {
+        val starCount = 8
+        val wildcards = List(starCount) { "?" }.joinToString(", ")
+        val stars = List(starCount) { "*" }.joinToString(", ")
+        val starParams = (1..starCount).joinToString(",\n                ") { i ->
+            "S$i extends Box<ProjectedMany<? extends A, $wildcards>>"
+        }
+        val jar = compileJavaFixture(
+            env = env,
+            directory = tempDir,
+            className = "ProjectedManyFixture",
+            source = """
+                package fixture;
+                public final class ProjectedManyFixture {
+                    public interface Box<T> {}
+                    public static abstract class Muts extends kotlin.collections.AbstractMutableList<Integer> {}
+                    public interface ProjectedMany<
+                        A extends Muts,
+                        $starParams
+                    > {}
+                }
+            """.trimIndent(),
+        )
+        val code = """
+            import fixture.ProjectedManyFixture
+            fun <T> make(): T = error("unused")
+            val plain = make<ProjectedManyFixture.ProjectedMany<ProjectedManyFixture.Muts, $stars>>()
+            val leak = make<ProjectedManyFixture.ProjectedMany<$SUPPRESS ProjectedManyFixture.Muts, $stars>>()
+        """.trimIndent()
+        val rule = AvoidMutableCollections(config)
+        val findings = KotlinAnalysisApiEngine().use { engine ->
+            val settings = LanguageVersionSettingsImpl.DEFAULT
+            val file = engine.compile(
+                code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots + listOf(jar), false, settings,
+            )
+            assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
+        }
+        findings.any { it.message.startsWith("plain exposes ") } shouldBe false
+        findings.any { it.message.startsWith("leak exposes ") } shouldBe true
+        checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 10_000
     }
 
     private fun branchingStarClassifications(argument: String, extraDecls: String = ""): Int {

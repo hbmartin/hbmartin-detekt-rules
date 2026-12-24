@@ -313,7 +313,8 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
     }
 
     // Inside `D`, `Passed` shadows `A` and also passes the outer `A` on as `B`, and its star `C` leads back to the same
-    // type. That cutoff hides the suppressed `MutableList` at the path of the reported `MutableSet`.
+    // type. That cutoff hides the suppressed `MutableList` at the path of the reported `MutableSet`, while `C` itself
+    // only shadows `A` without forwarding it and must keep `B` covered (including when `C` is projected out alone).
     @Test
     fun `a cutoff in a Java class that passes on its shadowed parameter keeps the outer argument`(
         @TempDir tempDir: Path,
@@ -324,13 +325,133 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
                 typealias WithInt<T> = JavaStars.Pair2<Int, T>
                 val plain = make<JavaStars.Passed<WithInt<MutableList<Int>>, WithInt<MutableSet<Int>>, *, *>>()
                 val leak = make<JavaStars.Passed<WithInt<$SUPPRESS MutableList<Int>>, WithInt<MutableSet<Int>>, *, *>>()
+                val cleanThird =
+                    make<JavaStars.Passed<WithInt<$SUPPRESS MutableList<Int>>, WithInt<MutableSet<Int>>, *, *>>().getC()
             """,
             "leak exposes mutable collections at argument 1 → argument 2, " +
-                "argument 3 → argument 1 → argument 4 → argument 1 → argument 3 → argument 1 → " +
-                "argument 2 → argument 2, " +
                 "argument 4 → argument 1 → argument 2 → argument 2, " +
                 "argument 4 → argument 1 → argument 3 → argument 2 → argument 2, " +
                 "argument 4 → argument 1 → argument 3 → argument 1 → argument 2 → argument 2",
+        )
+    }
+
+    // Wrapping the forwarded parameter (`Box<A>`) must not let the first check poison `alwaysClean` and hide the
+    // suppressed list, and a shadowed wildcard without forwarding (`ShadowedOnly`) must keep sibling coverage.
+    @Test
+    fun `wrapped forwarded parameters and unforwarded shadowed wildcards keep exact coverage`(@TempDir tempDir: Path) {
+        checkJavaExposed(
+            jar = compileJavaStars(tempDir),
+            code = """
+                typealias WithInt<T> = JavaStars.Pair2<Int, T>
+                val plainBox = make<JavaStars.PassedBox<WithInt<MutableList<Int>>, WithInt<MutableSet<Int>>, *, *>>()
+                val boxLeak = make<JavaStars.PassedBox<WithInt<$SUPPRESS MutableList<Int>>, WithInt<MutableSet<Int>>, *, *>>()
+                val plainShadow = make<JavaStars.ShadowedOnly<MutableList<Int>, MutableSet<Int>, *>>()
+                val shadowLeak = make<JavaStars.ShadowedOnly<$SUPPRESS MutableList<Int>, MutableSet<Int>, *>>()
+            """,
+            "boxLeak exposes mutable collections at argument 1 → argument 2, " +
+                "argument 4 → argument 1 → argument 2 → argument 1 → argument 2, " +
+                "argument 4 → argument 1 → argument 3 → argument 1 → argument 2 → argument 1 → argument 2",
+            "shadowLeak exposes mutable collections at argument 1, argument 3 → argument 1",
+        )
+    }
+
+    // Even without a cutoff, a recursive class that shadows `A` while forwarding outer `A` through `B` (directly,
+    // alongside an inner occurrence of `A` in the same star, or via a projected sibling) must keep inner and outer
+    // readings separate.
+    @Test
+    fun `shadowed and forwarded parameters stay separate outside cutoffs and in sibling projections`() {
+        checkExposed(
+            """
+                interface Tri<out X, out Y, out Z>
+                interface Quint<out T1, out T2, out T3, out T4, out T5>
+                typealias WithInt<T> = Pair2<Int, T>
+                interface PassedNoCutoff<A, B, C, D> where
+                    C : Pair2<Int, B>,
+                    D : Pair2<PassedNoCutoff<out Any?, A, *, Nothing>, Int>,
+                    D : OtherPair<Tri<Int, Int, Pair2<Int, B>>, Int>
+                interface Both<A, B, C, D> where
+                    C : Pair2<A, B>,
+                    D : Pair2<Both<out Any?, A, *, Nothing>, Int>,
+                    D : OtherPair<Tri<Int, Int, Pair2<B, B>>, Int>
+                interface BothDirty<A : $SUPPRESS MutableCollection<Int>, B, C, D> where
+                    C : Pair2<Box<A>, Box<B>>,
+                    D : Pair2<BothDirty<out Nothing, A, *, Nothing>, Int>,
+                    D : OtherPair<Tri<Int, Int, Pair2<Box<A>, Box<A>>>, Int>
+                interface MixedForward<A, B, C, D> where
+                    C : Pair2<A, Pair2<C, B>>,
+                    D : Pair2<MixedForward<out Any?, Pair2<A, $SUPPRESS MutableList<Int>>, *, Nothing>, Int>,
+                    D : OtherPair<Tri<Int, Int, Pair2<Int, Pair2<Pair2<Int, B>, Int>>>, Int>
+                interface SiblingPassed<A, B, C, D, E> where
+                    C : Box<B>,
+                    D : Pair2<SiblingPassed<out Any?, A, out Nothing, Nothing, *>, Int>,
+                    D : OtherPair<Quint<Int, Int, Int, Int, Box<B>>, Int>,
+                    E : Box<C>
+                val noCutoffPlain = make<PassedNoCutoff<WithInt<MutableList<Int>>, WithInt<MutableSet<Int>>, *, *>>()
+                val noCutoffLeak = make<PassedNoCutoff<WithInt<$SUPPRESS MutableList<Int>>, WithInt<MutableSet<Int>>, *, *>>()
+                val bothPlain = make<Both<WithInt<MutableList<Int>>, WithInt<MutableSet<Int>>, *, *>>()
+                val bothLeak = make<Both<WithInt<$SUPPRESS MutableList<Int>>, WithInt<MutableSet<Int>>, *, *>>()
+                val bothDirty = make<BothDirty<MutableList<Int>, Int, *, *>>()
+                val mixedForward = make<MixedForward<MutableList<Int>, MutableSet<Int>, *, *>>()
+                val siblingPlain = make<SiblingPassed<MutableList<Int>, MutableSet<Int>, *, *, *>>()
+                val siblingLeak = make<SiblingPassed<$SUPPRESS MutableList<Int>, MutableSet<Int>, *, *, *>>()
+            """,
+            "noCutoffLeak exposes mutable collections at argument 1 → argument 2, " +
+                "argument 4 → argument 1 → argument 2 → argument 2, " +
+                "argument 4 → argument 1 → argument 3 → argument 2 → argument 2, " +
+                "argument 4 → argument 1 → argument 3 → argument 2 → argument 2",
+            "bothLeak exposes mutable collections at argument 1 → argument 2, " +
+                "argument 3 → argument 1 → argument 2, " +
+                "argument 4 → argument 1 → argument 2 → argument 2, " +
+                "argument 4 → argument 1 → argument 3 → argument 2 → argument 2, " +
+                "argument 4 → argument 1 → argument 3 → argument 2 → argument 2",
+            "bothDirty exposes mutable collections at argument 4 → argument 1 → argument 3 → argument 2 → argument 1, " +
+                "argument 4 → argument 1 → argument 3 → argument 2 → argument 1",
+            "mixedForward exposes mutable collections at " +
+                "argument 4 → argument 1 → argument 3 → argument 2 → argument 1 → argument 2",
+            "siblingLeak exposes mutable collections at argument 1, " +
+                "argument 4 → argument 1 → argument 2, " +
+                "argument 4 → argument 1 → argument 5 → argument 1",
+        )
+    }
+
+    // Re-entering a projected sibling's parameter across multiple star levels (`AliasOut2`, `Chain`) or recurring
+    // with an invariant target beside a projected sibling (`Inv2`) must not cycle-cut prematurely in `PathFinder`.
+    @Test
+    fun `multi-level projected and mixed recursive Java stars stay covered`(@TempDir tempDir: Path) {
+        checkJavaExposed(
+            jar = compileJavaStars(tempDir),
+            code = """
+                typealias AliasOut2<X> = JavaStars.Projected2<out X, JavaStars.Tag, *, *>
+                val aliasPlain = make<AliasOut2<JavaStars.Muts>>()
+                val aliasLeak = make<$SUPPRESS AliasOut2<$SUPPRESS JavaStars.Muts>>()
+                val chainPlain = make<JavaStars.Chain<JavaStars.Muts, JavaStars.Tag, *, *, *>>()
+                val chainLeak = make<$SUPPRESS JavaStars.Chain<$SUPPRESS JavaStars.Muts, JavaStars.Tag, *, *, *>>()
+                val invPlain = make<JavaStars.Inv2<JavaStars.Muts, JavaStars.Tag, *, *>>()
+                val invLeak = make<JavaStars.Inv2<$SUPPRESS JavaStars.Muts, JavaStars.Tag, *, *>>()
+            """,
+            "aliasLeak exposes mutable collections at argument 1, argument 3 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 4 → argument 1 → argument 1, " +
+                "argument 4 → argument 1 → argument 1, " +
+                "argument 4 → argument 1 → argument 3 → argument 1 → argument 1",
+            "chainLeak exposes mutable collections at argument 1, argument 3 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 4 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 4 → argument 1 → argument 5 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 5 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 5 → argument 1 → argument 4 → argument 1 → argument 1, " +
+                "argument 4 → argument 1 → argument 1, " +
+                "argument 4 → argument 1 → argument 3 → argument 1 → argument 1, " +
+                "argument 4 → argument 1 → argument 3 → argument 1 → argument 5 → argument 1 → argument 1, " +
+                "argument 4 → argument 1 → argument 5 → argument 1 → argument 1, " +
+                "argument 4 → argument 1 → argument 5 → argument 1 → argument 3 → argument 1 → argument 1, " +
+                "argument 5 → argument 1 → argument 1, " +
+                "argument 5 → argument 1 → argument 3 → argument 1 → argument 1, " +
+                "argument 5 → argument 1 → argument 3 → argument 1 → argument 4 → argument 1 → argument 1, " +
+                "argument 5 → argument 1 → argument 4 → argument 1 → argument 1, " +
+                "argument 5 → argument 1 → argument 4 → argument 1 → argument 3 → argument 1 → argument 1",
+            "invLeak exposes mutable collections at argument 1, argument 3 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 4 → argument 1 → argument 1, " +
+                "argument 4 → argument 1 → argument 1, " +
+                "argument 4 → argument 1 → argument 3 → argument 1 → argument 1",
         )
     }
 
@@ -341,6 +462,7 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
         source = """
             package fixture;
             public final class JavaStars {
+                public interface Tag {}
                 public interface Box<T> {}
                 public interface Pair2<F, S> {}
                 public interface OtherPair<F, S> {}
@@ -351,12 +473,46 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
                     C extends Box<Projected<? extends A, ?, ?>>,
                     D extends Pair2<Projected<? extends A, ?, ?>, Integer>
                 > {}
+                public interface Projected2<
+                    A extends Muts,
+                    Q,
+                    C extends Box<Projected2<? extends A, ? extends Q, ?, ?>>,
+                    D extends Pair2<Projected2<? extends A, ? extends Q, ?, ?>, Integer>
+                > {}
+                public interface Chain<
+                    A extends Muts,
+                    Q,
+                    B extends Box<Chain<? extends A, Q, ?, ?, ?>>,
+                    C extends Pair2<Chain<? extends A, ? extends Q, ?, ?, ?>, Integer>,
+                    D extends Tri<Chain<? extends A, ? extends Q, ?, ?, ?>, Integer, Integer>
+                > {}
+                public interface Inv2<
+                    A extends Muts,
+                    Q,
+                    C extends Box<Inv2<A, ? extends Q, ?, ?>>,
+                    D extends Pair2<Inv2<A, ? extends Q, ?, ?>, Integer>
+                > {}
                 public interface Passed<
                     A,
                     B,
                     C extends Pair2<Passed<? extends Object, B, ?, ?>, B>,
                     D extends Pair2<Passed<? extends Object, A, ?, ?>, Integer>
                         & OtherPair<Tri<Integer, Integer, Pair2<Tri<Integer, B, Integer>, Integer>>, Integer>
+                > {
+                    C getC();
+                }
+                public interface PassedBox<
+                    A,
+                    B,
+                    C extends Pair2<PassedBox<? extends Object, B, ?, ?>, Integer>,
+                    D extends Pair2<PassedBox<? extends Object, Box<A>, ?, ?>, Integer>
+                        & OtherPair<Tri<Integer, Integer, Pair2<Tri<Integer, Box<B>, Integer>, Integer>>, Integer>
+                > {}
+                public interface ShadowedOnly<
+                    A,
+                    B,
+                    C extends Pair2<A, ShadowedOnly<?, Integer, ?>>
+                        & OtherPair<Integer, Tri<Integer, Integer, Box<B>>>
                 > {}
             }
         """.trimIndent(),
