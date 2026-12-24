@@ -112,9 +112,15 @@ internal class CollectionArgumentCoverage(private val types: CollectionTypes) {
         open: Lazy<Map<KaTypeParameterSymbol, CollectionTypes.Uncovered>>,
     ): CoveredPositions {
         val bounds = star.upperBounds
+        val substituted = arguments.filterNot { it.isProjected }.map { it.param }.toSet()
         val searches = bounds.map { bound ->
             arguments.withCoverage().associate { argument ->
-                argument.param to types.pathsBelowStar(bound = bound, param = argument.param, star = star)
+                argument.param to types.pathsBelowStar(
+                    bound = bound,
+                    param = argument.param,
+                    star = star,
+                    substituted = substituted,
+                )
             }
         }
         val covered = CoveredPositions.merge(searches.map { arguments.coveredAt(it) })

@@ -357,7 +357,8 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
 
     // Even without a cutoff, a recursive class that shadows `A` while forwarding outer `A` through `B` (directly,
     // alongside an inner occurrence of `A` in the same star, or via a projected sibling) must keep inner and outer
-    // readings separate.
+    // readings separate. In `BothDirty` only the outer `A` is reported below `D`, so `bothDirty` is covered with its
+    // written argument, although the inner `A` has a mutable bound of its own.
     @Test
     fun `shadowed and forwarded parameters stay separate outside cutoffs and in sibling projections`() {
         checkExposed(
@@ -391,6 +392,7 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
                 val bothPlain = make<Both<WithInt<MutableList<Int>>, WithInt<MutableSet<Int>>, *, *>>()
                 val bothLeak = make<Both<WithInt<$SUPPRESS MutableList<Int>>, WithInt<MutableSet<Int>>, *, *>>()
                 val bothDirty = make<BothDirty<MutableList<Int>, Int, *, *>>()
+                val bothDirtyLeak = make<BothDirty<$SUPPRESS MutableList<Int>, Int, *, *>>()
                 val mixedForward = make<MixedForward<MutableList<Int>, MutableSet<Int>, *, *>>()
                 val siblingPlain = make<SiblingPassed<MutableList<Int>, MutableSet<Int>, *, *, *>>()
                 val siblingLeak = make<SiblingPassed<$SUPPRESS MutableList<Int>, MutableSet<Int>, *, *, *>>()
@@ -404,7 +406,9 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
                 "argument 4 → argument 1 → argument 2 → argument 2, " +
                 "argument 4 → argument 1 → argument 3 → argument 2 → argument 2, " +
                 "argument 4 → argument 1 → argument 3 → argument 2 → argument 2",
-            "bothDirty exposes mutable collections at argument 4 → argument 1 → argument 3 → argument 2 → argument 1, " +
+            "bothDirtyLeak exposes mutable collections at argument 1, argument 3 → argument 1 → argument 1, " +
+                "argument 4 → argument 1 → argument 2, " +
+                "argument 4 → argument 1 → argument 3 → argument 2 → argument 1, " +
                 "argument 4 → argument 1 → argument 3 → argument 2 → argument 1",
             "mixedForward exposes mutable collections at " +
                 "argument 4 → argument 1 → argument 3 → argument 2 → argument 1 → argument 2",
@@ -455,6 +459,48 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
         )
     }
 
+    // Two classes that repeat each other: `Inner<A, ?>` occurs again with the inner `A` of `Outer`, so it is another
+    // type there, although both have the same declared form.
+    @Test
+    fun `two Java classes that recur through each other stay covered`(@TempDir tempDir: Path) {
+        checkJavaExposed(
+            jar = compileJavaStars(tempDir),
+            code = """
+                val plain = make<JavaStars.Outer<JavaStars.Muts, *, *>>()
+                val leak = make<JavaStars.Outer<$SUPPRESS JavaStars.Muts, *, *>>()
+                val twoPlain = make<JavaStars.TwoOuter<JavaStars.Muts, *, *>>()
+            """,
+            "leak exposes mutable collections at argument 1, argument 2 → argument 1 → argument 1, " +
+                "argument 2 → argument 1 → argument 2 → argument 1 → argument 1, " +
+                "argument 2 → argument 1 → argument 2 → argument 1 → argument 3 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 2 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 2 → argument 1 → argument 2 → argument 1 → argument 1",
+        )
+    }
+
+    // In the bounds of `D`, `C` has the outer `A` as `B` beside the inner `A`, whose own bound is mutable. Only the
+    // inner one is cut off from the coverage of the written argument.
+    @Test
+    fun `an argument that is passed on beside a projected parameter with a mutable bound stays covered`(
+        @TempDir tempDir: Path,
+    ) {
+        checkJavaExposed(
+            jar = compileJavaStars(tempDir),
+            code = """
+                val plain = make<JavaStars.Forwarded<JavaStars.Muts, JavaStars.Tag, *, *>>()
+                val leak = make<JavaStars.Forwarded<$SUPPRESS JavaStars.Muts, JavaStars.Tag, *, *>>()
+                val boundPlain = make<JavaStars.ForwardedBound<JavaStars.Muts, JavaStars.Tag, *, *>>()
+                val boundLeak = make<JavaStars.ForwardedBound<$SUPPRESS JavaStars.Muts, JavaStars.Tag, *, *>>()
+            """,
+            "leak exposes mutable collections at argument 1, argument 3 → argument 2, " +
+                "argument 4 → argument 1 → argument 1, argument 4 → argument 1 → argument 2, " +
+                "argument 4 → argument 1 → argument 3 → argument 1",
+            "boundLeak exposes mutable collections at argument 1, argument 3 → argument 2, " +
+                "argument 4 → argument 1 → argument 2, argument 4 → argument 1 → argument 3 → argument 1",
+        )
+    }
+
     private fun compileJavaStars(directory: Path): Path = compileJavaFixture(
         env = env,
         directory = directory,
@@ -491,6 +537,34 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
                     Q,
                     C extends Box<Inv2<A, ? extends Q, ?, ?>>,
                     D extends Pair2<Inv2<A, ? extends Q, ?, ?>, Integer>
+                > {}
+                public interface Outer<
+                    A extends Muts,
+                    C extends Box<Inner<A, ?>>,
+                    D extends Pair2<Inner<A, ?>, Integer>
+                > {}
+                public interface Inner<A extends Muts, C extends Box<Outer<? extends A, ?, ?>>> {}
+                public interface TwoOuter<
+                    A extends Muts,
+                    C extends Box<TwoInner<A, ?, ?>>,
+                    D extends Pair2<TwoInner<A, ?, ?>, Integer>
+                > {}
+                public interface TwoInner<
+                    A extends Muts,
+                    C extends Box<TwoOuter<? extends A, ?, ?>>,
+                    D extends Pair2<TwoOuter<? extends A, ?, ?>, Integer>
+                > {}
+                public interface Forwarded<
+                    A extends Muts,
+                    B,
+                    C extends Pair2<B, A> & OtherPair<Integer, Integer>,
+                    D extends Box<Forwarded<? extends A, A, ?, ?>>
+                > {}
+                public interface ForwardedBound<
+                    A extends Muts,
+                    B,
+                    C extends Pair2<B, A> & OtherPair<Integer, Integer>,
+                    D extends Box<ForwardedBound<? extends Muts, A, ?, ?>>
                 > {}
                 public interface Passed<
                     A,
