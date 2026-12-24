@@ -77,8 +77,6 @@ internal class CollectionReach(private val types: CollectionTypes, private val s
         private val visited = mutableSetOf<KaType>()
         var found: CollectionTypes.TypePosition? = null
             private set
-        private val isSkipping =
-            listOf(skipped.params, skipped.starParams, skipped.projectedParams).any { it.isNotEmpty() }
         private var hasSkips = false
         private var isOpen = false
 
@@ -142,14 +140,17 @@ internal class CollectionReach(private val types: CollectionTypes, private val s
                 skipped = before?.skipped.orEmpty() + params,
                 open = before?.open.orEmpty() + open,
             )
-            // An earlier search does not tell whether it skipped anything below.
-            if (before != null && key !in seen) hasSkips = hasSkips || isSkipping
+            // An earlier search does not tell whether it skipped anything or hit a free parameter below.
+            if (before != null && key !in seen) hasSkips = true
             seen[key] = after
             return after != before
         }
 
         private fun expand(step: Step) {
-            if (step.type.isFreeBoundType()) isOpen = true
+            if (step.type.isFreeBoundType()) {
+                isOpen = true
+                hasSkips = true
+            }
             if (step.position != null && types.isMutableCollection(step.type)) {
                 found = step.position
             } else {
@@ -175,19 +176,76 @@ internal class CollectionReach(private val types: CollectionTypes, private val s
                 starParams = skipped.starParams,
                 projectedParams = skipped.projectedParams,
             )
-            val starParams = step.params - (unsubstituted - rootParams)
+            val containerUnsubstituted = unsubstituted - rootParams
             val parent = step.position?.takeIf { it.indices.isNotEmpty() }
             val children = types.positionsOf(container, skipped = skipped, unsubstituted = rootParams)
                 .map { child -> child to childPosition(parent = parent, child = child) }
                 .filterNot { (_, position) -> isLeftOut(position) }
-            // All bounds of a star expand together.
-            val fresh = children.mapNotNull { (child, _) -> child.star }.toSet().filter { star ->
-                val isCut = isCuttingStars && star in skipped.expandedStars
-                !isCut && isNew(StarKey(star = star, unsubstituted = unsubstituted + rootParams), starParams)
+            val starBounds = children.filter { (child, _) -> child.star != null }
+                .groupBy({ (child, _) -> child.star }, { (child, _) -> child.type })
+            val handledStars = mutableSetOf<Pair<KaTypeParameterSymbol, Int>>()
+            children.forEach { (child, position) ->
+                val star = child.star
+                val slot = child.indices.firstOrNull()
+                if (star == null || slot == null) {
+                    queue.add(Step(type = child.type, position = position, params = step.params, parent = step))
+                } else if (handledStars.add(star to slot)) {
+                    enqueueStarSlot(
+                        container = container,
+                        parent = parent,
+                        slot = slot,
+                        star = star,
+                        defaultBounds = starBounds[star].orEmpty(),
+                        rootParams = rootParams,
+                        unsubstituted = unsubstituted,
+                        containerUnsubstituted = containerUnsubstituted,
+                        step = step,
+                    )
+                }
             }
-            children.filter { (child, _) -> child.star == null || child.star in fresh }.forEach { (child, position) ->
-                val params = if (child.star == null) step.params else starParams
-                queue.add(Step(type = child.type, position = position, params = params, parent = step))
+        }
+
+        @Suppress("LongParameterList")
+        private fun enqueueStarSlot(
+            container: KaClassType,
+            parent: CollectionTypes.TypePosition?,
+            slot: Int,
+            star: KaTypeParameterSymbol,
+            defaultBounds: List<KaType>,
+            rootParams: Set<KaTypeParameterSymbol>,
+            unsubstituted: Set<KaTypeParameterSymbol>,
+            containerUnsubstituted: Set<KaTypeParameterSymbol>,
+            step: Step,
+        ) {
+            if (isCuttingStars && star in skipped.expandedStars) return
+            val scopes = types.scopedStarBounds(
+                container = container,
+                slot = slot,
+                star = star,
+                unsubstituted = rootParams,
+                containerUnsubstituted = containerUnsubstituted,
+                skipped = skipped,
+                activeSkipped = step.params,
+                defaultBounds = defaultBounds,
+            )
+            val key = StarKey(star = star, unsubstituted = unsubstituted + rootParams)
+            scopes.forEach { scoped ->
+                if (isNew(key, scoped.skippedParams)) {
+                    scoped.bounds.forEach { bound ->
+                        val child = CollectionTypes.TypePosition(
+                            path = "argument ${slot + 1}",
+                            type = bound,
+                            indices = listOf(slot),
+                            star = star,
+                        )
+                        val position = childPosition(parent = parent, child = child)
+                        if (!isLeftOut(position)) {
+                            queue.add(
+                                Step(type = bound, position = position, params = scoped.skippedParams, parent = step),
+                            )
+                        }
+                    }
+                }
             }
         }
 

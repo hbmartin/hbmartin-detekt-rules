@@ -1,7 +1,9 @@
 package me.haroldmartin.detektrules
 
 import dev.detekt.test.utils.KotlinEnvironmentContainer
+import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
@@ -20,13 +22,22 @@ internal fun compileJavaFixture(
     val javaFile = directory.resolve("fixture/$className.java")
     Files.createDirectories(javaFile.parent)
     Files.writeString(javaFile, source)
-    val classesDir = Files.createDirectories(directory.resolve("classes"))
+    val classesDir = Files.createDirectories(directory.resolve("classes-$className"))
     val classpath = env.jvmClasspathRoots.joinToString(File.pathSeparator)
     val compiler = checkNotNull(ToolProvider.getSystemJavaCompiler())
-    compiler.run(
-        null, null, null, "-cp", classpath, "-d", classesDir.toString(), javaFile.toString(),
-    ) shouldBe 0
-    val jarPath = directory.resolve("fixtures.jar")
+    val stderr = ByteArrayOutputStream()
+    val args = buildList {
+        if (classpath.isNotEmpty()) {
+            add("-cp")
+            add(classpath)
+        }
+        add("-d")
+        add(classesDir.toString())
+        add(javaFile.toString())
+    }
+    val exitCode = compiler.run(null, null, stderr, *args.toTypedArray())
+    withClue(stderr.toString(Charsets.UTF_8)) { exitCode shouldBe 0 }
+    val jarPath = directory.resolve("$className.jar")
     JarOutputStream(Files.newOutputStream(jarPath)).use { jar ->
         Files.walk(classesDir).use { stream ->
             stream.filter { Files.isRegularFile(it) }.forEach { classFile ->
