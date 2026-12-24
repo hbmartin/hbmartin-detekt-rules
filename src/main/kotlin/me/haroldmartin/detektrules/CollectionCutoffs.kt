@@ -49,7 +49,7 @@ internal class CollectionCutoffs {
             positions = positions,
             cutoffs = cutoffs + hiding,
             recurrences = recurrences,
-            dependents = dependents + dependent,
+            dependents = dependents + (dependent - hiding),
             isOverflow = isOverflow || this.isOverflow,
         )
     }

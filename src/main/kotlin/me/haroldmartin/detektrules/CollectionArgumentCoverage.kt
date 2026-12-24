@@ -161,12 +161,23 @@ internal class CollectionArgumentCoverage(private val types: CollectionTypes) {
         stars: List<KaTypeParameterSymbol>,
     ): Map<KaTypeParameterSymbol, CollectionTypes.Uncovered> {
         val left = uncoveredArguments(arguments)
+        val byParam = arguments.associateBy { it.param }
         val projected = arguments.filter { it.isProjected }.map { it.param }
         val unsubstituted = (stars + projected).toSet()
         val params = unsubstituted + arguments.map { it.param }
         val concrete = left - unsubstituted
         val own = unsubstituted.associateWith { param ->
-            val bounds = uncoveredBounds(star = param, params = params, open = concrete).withRecurrences()
+            val covered = if (byParam[param]?.run { covered.contains(emptyList()) } == true) {
+                CoveredPositions.ROOT
+            } else {
+                CoveredPositions.EMPTY
+            }
+            val bounds = uncoveredBounds(
+                star = param,
+                params = params,
+                open = concrete,
+                covered = covered,
+            ).withRecurrences()
             (bounds + listOfNotNull(left[param])).combined()
         }.filterValues { !it.isEmpty }
         val hiding = exposingParams(unsubstituted = unsubstituted, hidden = own.keys)
@@ -187,6 +198,7 @@ internal class CollectionArgumentCoverage(private val types: CollectionTypes) {
         star: KaTypeParameterSymbol,
         params: Set<KaTypeParameterSymbol>,
         open: Map<KaTypeParameterSymbol, CollectionTypes.Uncovered>,
+        covered: CoveredPositions = CoveredPositions.EMPTY,
     ): List<CollectionTypes.Uncovered> {
         val skipped = CollectionTypes.Skipped(
             params = params - star,
@@ -194,7 +206,9 @@ internal class CollectionArgumentCoverage(private val types: CollectionTypes) {
             expandedStars = setOf(star),
             ownStars = setOf(star),
         )
-        return star.upperBounds.map { bound -> types.uncoveredPositions(type = bound, skipped = skipped) }
+        return star.upperBounds.map { bound ->
+            types.uncoveredPositions(type = bound, covered = covered, skipped = skipped)
+        }
     }
 }
 
