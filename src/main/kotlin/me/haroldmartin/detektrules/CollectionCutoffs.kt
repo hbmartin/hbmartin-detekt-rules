@@ -22,6 +22,12 @@ internal class CollectionCutoffs {
         cutoffs.add(path)
     }
 
+    // The places that one star hides a mutable position at. They count once, as cutting off the whole star would.
+    fun addCutoffs(paths: List<List<Int>>) {
+        if (paths.isNotEmpty()) count++
+        cutoffs.addAll(paths)
+    }
+
     // The type whose bounds are being walked.
     fun addRecurrence(path: List<Int>) {
         count++

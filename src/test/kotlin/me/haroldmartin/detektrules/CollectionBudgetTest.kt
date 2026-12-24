@@ -1120,37 +1120,49 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
         checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 60_000
     }
 
-    // A class with many symmetric stars that each repeat `ProjectedMany<? extends A, ...>` must bound active-type
-    // re-entry instead of enumerating all star permutations, keeping `plain` covered and `leak` reported cleanly.
+    // A class with many symmetric stars that each repeat `ProjectedMany<? extends A1, ...>` must bound how often it
+    // recurs instead of enumerating all star permutations, keeping `plain` covered and `leak` reported cleanly. More
+    // projected arguments don't change how often it recurs.
     @Test
     fun `multi-star symmetric projected recursion stays bounded and covered`(@TempDir tempDir: Path) {
-        val starCount = 8
+        (1..4).forEach { argumentCount ->
+            withClue("projected arguments = $argumentCount") {
+                checkProjectedMany(directory = tempDir, argumentCount = argumentCount, starCount = 8)
+            }
+        }
+    }
+
+    private fun checkProjectedMany(directory: Path, argumentCount: Int, starCount: Int) {
+        val fixture = "ProjectedManyFixture$argumentCount"
+        val params = (1..argumentCount).joinToString(", ") { "A$it extends Muts" }
+        val repeated = (1..argumentCount).joinToString(", ") { "? extends A$it" }
         val wildcards = List(starCount) { "?" }.joinToString(", ")
         val stars = List(starCount) { "*" }.joinToString(", ")
         val starParams = (1..starCount).joinToString(",\n                ") { i ->
-            "S$i extends Box<ProjectedMany<? extends A, $wildcards>>"
+            "S$i extends Box<ProjectedMany<$repeated, $wildcards>>"
         }
         val jar = compileJavaFixture(
             env = env,
-            directory = tempDir,
-            className = "ProjectedManyFixture",
+            directory = directory,
+            className = fixture,
             source = """
                 package fixture;
-                public final class ProjectedManyFixture {
+                public final class $fixture {
                     public interface Box<T> {}
                     public static abstract class Muts extends kotlin.collections.AbstractMutableList<Integer> {}
                     public interface ProjectedMany<
-                        A extends Muts,
+                        $params,
                         $starParams
                     > {}
                 }
             """.trimIndent(),
         )
+        val others = ", $fixture.Muts".repeat(argumentCount - 1)
         val code = """
-            import fixture.ProjectedManyFixture
+            import fixture.$fixture
             fun <T> make(): T = error("unused")
-            val plain = make<ProjectedManyFixture.ProjectedMany<ProjectedManyFixture.Muts, $stars>>()
-            val leak = make<ProjectedManyFixture.ProjectedMany<$SUPPRESS ProjectedManyFixture.Muts, $stars>>()
+            val plain = make<$fixture.ProjectedMany<$fixture.Muts$others, $stars>>()
+            val leak = make<$fixture.ProjectedMany<$SUPPRESS $fixture.Muts$others, $stars>>()
         """.trimIndent()
         val rule = AvoidMutableCollections(config)
         val findings = KotlinAnalysisApiEngine().use { engine ->
