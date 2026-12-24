@@ -3,10 +3,14 @@ package me.haroldmartin.detektrules
 import dev.detekt.test.TestConfig
 import dev.detekt.test.junit.KotlinCoreEnvironmentTest
 import dev.detekt.test.lintWithContext
+import dev.detekt.test.utils.KotlinAnalysisApiEngine
 import dev.detekt.test.utils.KotlinEnvironmentContainer
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
+import org.jetbrains.kotlin.config.LanguageVersionSettingsImpl
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
 
 // A written argument has a finding of its own, so a star or alias that repeats it must not add another one. Every
 // snippet also has a suppressed argument, which nothing else reports and which must therefore stay visible.
@@ -289,6 +293,93 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
             """,
             "dirty exposes mutable collections at argument 2 → argument 1 → argument 2 → argument 2 → argument 1",
         )
+    }
+
+    // `C` and `D` repeat their class with `out A`, so the same type is searched again below itself. The declared bound
+    // of `A` is mutable there, and `plain` covers it with the finding on its argument.
+    @Test
+    fun `a Java class that repeats a projection of its parameter in two stars stays covered`(@TempDir tempDir: Path) {
+        checkJavaExposed(
+            jar = compileJavaStars(tempDir),
+            code = """
+                val plain = make<JavaStars.Projected<JavaStars.Muts, *, *>>()
+                val leak = make<JavaStars.Projected<$SUPPRESS JavaStars.Muts, *, *>>()
+            """,
+            "leak exposes mutable collections at argument 1, argument 2 → argument 1 → argument 1, " +
+                "argument 2 → argument 1 → argument 3 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 2 → argument 1 → argument 1",
+        )
+    }
+
+    // Inside `D`, `Passed` shadows `A` and also passes the outer `A` on as `B`, and its star `C` leads back to the same
+    // type. That cutoff hides the suppressed `MutableList` at the path of the reported `MutableSet`.
+    @Test
+    fun `a cutoff in a Java class that passes on its shadowed parameter keeps the outer argument`(
+        @TempDir tempDir: Path,
+    ) {
+        checkJavaExposed(
+            jar = compileJavaStars(tempDir),
+            code = """
+                typealias WithInt<T> = JavaStars.Pair2<Int, T>
+                val plain = make<JavaStars.Passed<WithInt<MutableList<Int>>, WithInt<MutableSet<Int>>, *, *>>()
+                val leak = make<JavaStars.Passed<WithInt<$SUPPRESS MutableList<Int>>, WithInt<MutableSet<Int>>, *, *>>()
+            """,
+            "leak exposes mutable collections at argument 1 → argument 2, " +
+                "argument 3 → argument 1 → argument 4 → argument 1 → argument 3 → argument 1 → " +
+                "argument 2 → argument 2, " +
+                "argument 4 → argument 1 → argument 2 → argument 2, " +
+                "argument 4 → argument 1 → argument 3 → argument 2 → argument 2, " +
+                "argument 4 → argument 1 → argument 3 → argument 1 → argument 2 → argument 2",
+        )
+    }
+
+    private fun compileJavaStars(directory: Path): Path = compileJavaFixture(
+        env = env,
+        directory = directory,
+        className = "JavaStars",
+        source = """
+            package fixture;
+            public final class JavaStars {
+                public interface Box<T> {}
+                public interface Pair2<F, S> {}
+                public interface OtherPair<F, S> {}
+                public interface Tri<X, Y, Z> {}
+                public static abstract class Muts extends kotlin.collections.AbstractMutableList<Integer> {}
+                public interface Projected<
+                    A extends Muts,
+                    C extends Box<Projected<? extends A, ?, ?>>,
+                    D extends Pair2<Projected<? extends A, ?, ?>, Integer>
+                > {}
+                public interface Passed<
+                    A,
+                    B,
+                    C extends Pair2<Passed<? extends Object, B, ?, ?>, B>,
+                    D extends Pair2<Passed<? extends Object, A, ?, ?>, Integer>
+                        & OtherPair<Tri<Integer, Integer, Pair2<Tri<Integer, B, Integer>, Integer>>, Integer>
+                > {}
+            }
+        """.trimIndent(),
+    )
+
+    private fun checkJavaExposed(jar: Path, code: String, vararg expected: String) {
+        val source = """
+            import fixture.JavaStars
+            fun <T> make(): T = error("unused")
+        """.trimIndent() + "\n${code.trimIndent()}"
+        val settings = LanguageVersionSettingsImpl.DEFAULT
+        listOf(true, false).forEach { allowLocal ->
+            val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+            val findings = KotlinAnalysisApiEngine().use { engine ->
+                val classpath = env.jvmClasspathRoots + listOf(jar)
+                val file = engine.compile(source, emptyList(), env.javaSourceRoots, classpath, false, settings)
+                rule.visitFile(file, settings)
+            }
+            withClue("allowPrivateAndLocal=$allowLocal") {
+                findings.map { it.message }.filter { EXPOSES in it }.map { it.withoutRenderedTypes() } shouldBe
+                    expected.toList()
+            }
+        }
     }
 
     private companion object {
