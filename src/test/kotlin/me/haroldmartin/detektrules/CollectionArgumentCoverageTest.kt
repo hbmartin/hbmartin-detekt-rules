@@ -584,7 +584,8 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
 
     // A contravariant (`in`) slot has its argument's own coordinate structure, not that of its parameter's upper
     // bounds; nested coverage at a bound coordinate must not suppress cutting off the `in` slot, while root coverage
-    // still covers a bound whose only mutable position is at the root.
+    // still covers a bound whose only mutable position is at the root. A projected sibling that is written and
+    // reported hides nothing, so what is recorded for the slot stays covered.
     @Test
     fun `contravariant slot with hiding projected sibling or bound is cut off without nested bound coverage`() {
         checkExposed(
@@ -600,6 +601,13 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
                 val contraClean = make<
                     OuterContra<
                         Contra<out Int, in SubSwapped<MutableList<Int>, Nothing>>,
+                        MutableSet<Int>,
+                        *,
+                    >,
+                >()
+                val contraCovered = make<
+                    OuterContra<
+                        Contra<out MutableList<Int>, in SubSwapped<MutableList<Int>, Nothing>>,
                         MutableSet<Int>,
                         *,
                     >,
@@ -635,10 +643,11 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
         )
     }
 
-    // When a sibling star's direct occurrence of a hiding projected argument is covered, its self-recurrence still
-    // hides that projected argument and must be cut off while leaving clean siblings covered.
+    // A projected argument that is written and reported is covered wherever its parameter stands for it, also below
+    // the recurrence of a sibling star. A suppressed one is hidden there, so the recurrence is cut off, which discards
+    // the coverage that another bound has at that path.
     @Test
-    fun `self-recurring sibling star cuts off its recurrence even when direct occurrences are covered`() {
+    fun `self-recurring sibling star stays covered with its projected argument`() {
         checkExposed(
             """
                 interface Tri<out X, out Y, out Z>
@@ -649,17 +658,50 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
                 val clean = make<
                     OuterRec<RecStar<out Int, MutableList<Int>, *>, MutableSet<Int>, *>,
                 >()
-                val recurCleanSibling = make<
+                val recurCovered = make<
                     OuterRec<RecStar<out MutableList<Int>, Int, *>, MutableSet<Int>, *>,
                 >()
                 val recurWithSibling = make<
                     OuterRec<RecStar<out MutableList<Int>, MutableList<Int>, *>, MutableSet<Int>, *>,
                 >()
+                val recurLeak = make<
+                    OuterRec<RecStar<out $SUPPRESS MutableList<Int>, Int, *>, MutableSet<Int>, *>,
+                >()
             """,
-            "recurCleanSibling exposes mutable collections at " +
+            "recurLeak exposes mutable collections at argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 1, " +
                 "argument 3 → argument 1 → argument 3 → argument 2 → argument 2",
-            "recurWithSibling exposes mutable collections at " +
-                "argument 3 → argument 1 → argument 3 → argument 2 → argument 2",
+        )
+    }
+
+    // The search of a star's bounds ends where a star that it has expanded occurs again, which says nothing about the
+    // projected argument. The recurrence of the nested star is cut off only where its bounds lead to that argument.
+    @Test
+    fun `a star met again in the bounds of a nested star does not cut off its recurrence`() {
+        checkExposed(
+            """
+                interface Tri<out X, out Y, out Z>
+                interface SelfHost<X, S : Pair2<Box<S>, X>>
+                interface CycleStar<A, B, C : Pair2<A, SelfHost<SelfHost<B, *>, *>>>
+                interface ReachStar<A, B, C : Pair2<B, SelfHost<SelfHost<A, *>, *>>>
+                interface OuterCycle<T, Y, S> where
+                    S : Pair2<T, Int>,
+                    S : OtherPair<Tri<Int, Int, Pair2<Int, Pair2<Int, Pair2<Pair2<Y, Int>, Int>>>>, Int>
+                val cyclePlain = make<
+                    OuterCycle<CycleStar<out MutableList<Int>, Int, *>, MutableSet<Int>, *>,
+                >()
+                val cycleLeak = make<
+                    OuterCycle<CycleStar<out $SUPPRESS MutableList<Int>, Int, *>, MutableSet<Int>, *>,
+                >()
+                val reachLeak = make<
+                    OuterCycle<ReachStar<out $SUPPRESS MutableList<Int>, Int, *>, MutableSet<Int>, *>,
+                >()
+            """,
+            "cycleLeak exposes mutable collections at argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 1",
+            "reachLeak exposes mutable collections at argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 3 → argument 2 → argument 2 → argument 1 → argument 1",
         )
     }
 
