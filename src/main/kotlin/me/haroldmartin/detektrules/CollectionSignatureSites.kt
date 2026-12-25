@@ -186,7 +186,8 @@ internal class CollectionSignatureSites(
             if (value in sites) add(CoveredPositions(exact = setOf(emptyList())))
             val receiver = (value as? KtQualifiedExpression)?.receiverExpression
             val (aligned, raw) = result.signatureSources().partition { isAligning || it == receiver }
-            add(types.alignParts(aligned.flatMap(::branchParts), target))
+            // `target` is the value's own type, and a top-level captured `in X` is read through its upper bound.
+            add(types.alignParts(aligned.flatMap(::branchParts), target, keepsTargetLower = false))
             addAll(raw.map(::coveredPaths))
             val extra = extraPaths(value)
             add(if (isLazyDelegate && value is KtCallExpression) extra.forChild(0) else extra)
