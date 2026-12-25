@@ -3215,6 +3215,79 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         }
     }
 
+    // A captured `in X` has the positions of `X` on both sides of an alignment, so coverage never crosses between `X`
+    // and the capture's upper bound: not behind a use-site `out`, not through a narrowed callback parameter whose
+    // coverage is a capped prefix, and not in a callback that receives the captured argument itself.
+    @Test
+    fun `captured contravariant arguments align through their lower bound and never through their upper bound`() {
+        val code = """
+            class Cell<T>
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface SubSwapped<out X, out Y> : Pair2<Y, X>
+            interface Base<T> { val item: T }
+            interface OutCellSub<S : Pair2<$SUPPRESS MutableList<Int>, Any?>> : Base<Cell<out S>>
+            interface CellSub<S : Pair2<$SUPPRESS MutableList<Int>, Any?>> : Base<Cell<S>>
+            $SUPPRESS typealias CappedTree = $PAST_CAP
+            interface BigStar<S : CappedTree>
+            interface CovBase<out T>
+            interface CovSub<S : Pair2<$SUPPRESS BigStar<*>, Any?>> : CovBase<S>
+            class Holder<S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>>
+            fun <T> make(): T = error("unused")
+            fun <T> itemOf(b: Base<T>): T = b.item
+            fun <T> pass(f: (T) -> Unit): (T) -> Unit = f
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> handler(h: Holder<S>): (S) -> Unit =
+                error("unused")
+            val <T> Base<T>.ext: T get() = item
+            val outCapturedReadLeak = make<OutCellSub<in SubSwapped<MutableList<Int>, Nothing>>>().item
+            val outCapturedCallLeak = itemOf(make<OutCellSub<in SubSwapped<MutableList<Int>, Nothing>>>())
+            val outCapturedRefLeak = make<OutCellSub<in SubSwapped<MutableList<Int>, Nothing>>>()::ext
+            val keptCapturedCallClean = itemOf(make<CellSub<in SubSwapped<MutableList<Int>, Nothing>>>())
+            val keptCapturedRefClean = make<CellSub<in SubSwapped<MutableList<Int>, Nothing>>>()::ext
+            val keptCapturedCallLeak = itemOf(make<CellSub<in SubSwapped<$SUPPRESS MutableList<Int>, Nothing>>>())
+            val narrowedCappedLeak = pass<CovSub<in SubSwapped<List<$SUPPRESS MutableList<Int>>, Nothing>>>(
+                make<(CovBase<Pair2<BigStar<*>, Any?>>) -> Unit>(),
+            )
+            val capturedCallbackLeak = handler(
+                make<Holder<in SubSwapped<MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+            )
+        """
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal) shouldBe listOf(
+                "outCapturedReadLeak exposes mutable collections at argument 1 → argument 1",
+                "outCapturedCallLeak exposes mutable collections at argument 1 → argument 1",
+                "outCapturedRefLeak exposes mutable collections at argument 1 → argument 1 → argument 1",
+                "keptCapturedCallLeak exposes mutable collections at argument 1 → argument 1",
+                "narrowedCappedLeak exposes mutable collections at " +
+                    "parameter 1 → argument 1 → argument 1 → argument 1",
+                "capturedCallbackLeak exposes mutable collections at parameter 1 → argument 2",
+            )
+        }
+    }
+
+    // A use-site `in` on a parameter that is declared `in` captures nothing, so `Sink<in X>` shares the positions of
+    // `Sink<X>`, also inside a callback parameter where the two contravariant steps would otherwise read as covariant.
+    @Test
+    fun `a redundant in projection on a declaration-site in parameter keeps its coverage`() {
+        val code = """
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface Sink<in T>
+            interface SubSink<in S> : Sink<S>
+            fun <T> make(): T = error("unused")
+            fun <T> passSink(f: (Sink<T>) -> Unit): (Sink<T>) -> Unit = f
+            fun <T> widenSink(s: Sink<T>): Sink<T> = s
+            val redundantInClean = passSink(make<(Sink<in Pair2<MutableList<Int>, Int>>) -> Unit>())
+            val redundantInLeak = passSink(make<(Sink<in Pair2<$SUPPRESS MutableList<Int>, Int>>) -> Unit>())
+            val widenedRedundantInClean = widenSink(make<SubSink<in Pair2<MutableList<Int>, Int>>>())
+            val widenedRedundantInLeak = widenSink(make<SubSink<in Pair2<$SUPPRESS MutableList<Int>, Int>>>())
+        """
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal) shouldBe listOf(
+                "redundantInLeak exposes mutable collections at parameter 1 → argument 1 → argument 1",
+                "widenedRedundantInLeak exposes mutable collections at argument 1 → argument 1",
+            )
+        }
+    }
+
     private companion object {
         const val SUPPRESS = "@Suppress(\"AvoidMutableCollections\")"
         const val EXPOSES = " exposes "

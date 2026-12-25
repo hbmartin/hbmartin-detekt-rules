@@ -391,10 +391,21 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
         else -> Variance.IN_VARIANCE
     }
 
-    // In a strictly contravariant position, Kotlin approximates `Captured(in X)` to its lower bound `X`.
+    // A `Captured(in X)` stands for an argument that `X` only bounds from below. Positions below it are those of `X`
+    // on both sides of an alignment, as they are below a written `in X`. Its upper bound has other coordinates, and a
+    // step that reads it there (`isContravariantToCovariant`, `isWidenedInToOut`) drops them.
     private fun contravariantCapturedLower(type: KaType): KaType {
         val captured = type.unwrap() as? KaCapturedType
         return captured?.run { projection.takeIf { it.isContravariant }?.type } ?: type
+    }
+
+    // True when the argument at `index` is `in X` or a captured `in X`. An `in` on a parameter that is declared `in`
+    // projects nothing: `Sink<in X>` is `Sink<X>`, which captures no bound to switch to.
+    private fun isProjectedIn(owner: KaClassType, index: Int): Boolean {
+        val projection = owner.allTypeArguments.getOrNull(index)
+        val isRedundant = projection?.isContravariant == true &&
+            types.templateParameter(owner, index)?.variance == Variance.IN_VARIANCE
+        return projection?.isContravariantOrCaptured() == true && !isRedundant
     }
 
     // True when `source` has a contravariant (`in` / captured `in`) argument at `sourceIndex` aligning into a target
@@ -406,9 +417,9 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
         targetIndex: Int,
         polarity: Variance,
     ): Boolean {
-        val isSourceIn = source.allTypeArguments.getOrNull(sourceIndex)?.isContravariantOrCaptured() == true
+        val isSourceIn = isProjectedIn(source, sourceIndex)
         val targetProjection = target.allTypeArguments.getOrNull(targetIndex)
-        val isTargetKeptIn = targetProjection?.isContravariantOrCaptured() == true
+        val isTargetKeptIn = targetProjection?.keepsLowerBound() == true
         val step = stepVariance(target, targetIndex)
         val nextTargetPolarity = combineVariance(outer = polarity, step = step)
         val isInvariantOut = polarity == Variance.INVARIANT && step == Variance.OUT_VARIANCE
@@ -427,13 +438,13 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
         widerPath: List<Int>,
         polarity: Variance,
     ): Boolean {
-        val isSourceIn = source.allTypeArguments.getOrNull(sourceIndex)?.isContravariantOrCaptured() == true
+        val isSourceIn = isProjectedIn(source, sourceIndex)
         val targetIndex = widerPath.lastOrNull()
         if (!isSourceIn || targetIndex == null) return false
         val targetProjection = typesAtPath(wider, widerPath.dropLast(1))
             .flatMap(::alignedContainers)
             .firstNotNullOfOrNull { it.allTypeArguments.getOrNull(targetIndex) }
-        return targetProjection?.isContravariantOrCaptured() != true &&
+        return targetProjection?.keepsLowerBound() != true &&
             !isContravariantPosition(template = wider, base = widerPath, initialPolarity = polarity)
     }
 
@@ -828,7 +839,7 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
             val targetProjection = target.allTypeArguments.getOrNull(index)
             val isStar = targetProjection is KaStarTypeProjection
             val star = if (isStar) types.templateParameter(target, index) else null
-            val targetBounds = types.projectionBounds(target, index)
+            val targetBounds = types.projectionBounds(target, index).map(::contravariantCapturedLower)
             val nextPolarity = combineVariance(outer = polarity, step = stepVariance(target, index))
             val children = parts.mapNotNull { part ->
                 argumentPart(
@@ -884,14 +895,7 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
         ): ArgumentPart? {
             val covered = part.covered.forChild(index)
             val source = part.source as? KaClassType
-            val nextPolarity = source?.let { combineVariance(outer = polarity, step = stepVariance(it, index)) }
-                ?: Variance.INVARIANT
-            val rawBounds = source?.let { types.projectionBounds(it, index) }
-            val bounds = if (nextPolarity == Variance.IN_VARIANCE) {
-                rawBounds?.map(::contravariantCapturedLower)
-            } else {
-                rawBounds
-            }
+            val bounds = source?.let { types.projectionBounds(it, index).map(::contravariantCapturedLower) }
             val isInToOut = source != null && isContravariantToCovariant(
                 source = source,
                 sourceIndex = index,
@@ -899,7 +903,7 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
                 targetIndex = index,
                 polarity = polarity,
             )
-            val isMutableRoot = rawBounds?.any { types.isMutableCollection(contravariantCapturedLower(it)) } == true
+            val isMutableRoot = bounds?.any(types::isMutableCollection) == true
             val effective = when {
                 !isInToOut -> {
                     covered
@@ -1091,13 +1095,8 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
             polarity: Variance,
         ): List<List<Int>> {
             val nextPolarity = combineVariance(outer = polarity, step = stepVariance(source, index))
-            val rawBounds = types.projectionBounds(source, index)
-            val sourceBounds = if (nextPolarity == Variance.IN_VARIANCE) {
-                rawBounds.map(::contravariantCapturedLower)
-            } else {
-                rawBounds
-            }
-            val targetBounds = types.projectionBounds(target, index)
+            val sourceBounds = types.projectionBounds(source, index).map(::contravariantCapturedLower)
+            val targetBounds = types.projectionBounds(target, index).map(::contravariantCapturedLower)
             val targetProjection = target.allTypeArguments.getOrNull(index)
             val targetStar = if (targetProjection is KaStarTypeProjection) {
                 types.templateParameter(target, index)
@@ -1111,7 +1110,7 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
                 targetIndex = index,
                 polarity = polarity,
             )
-            val isMutableRoot = rawBounds.map(::contravariantCapturedLower).any(types::isMutableCollection)
+            val isMutableRoot = sourceBounds.any(types::isMutableCollection)
             val effectiveSuffixes = when {
                 !isInToOut -> {
                     suffixes
@@ -1257,7 +1256,7 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
         ): List<List<Int>> = buildList {
             if (emptyList<Int>() in paths && types.isMutableCollection(widerTarget)) add(emptyList())
             target.allTypeArguments.indices.forEach { index ->
-                val targetBounds = types.projectionBounds(target, index)
+                val targetBounds = types.projectionBounds(target, index).map(::contravariantCapturedLower)
                 val targetStar = if (target.allTypeArguments.getOrNull(index) is KaStarTypeProjection) {
                     types.templateParameter(target, index)
                 } else {
@@ -1267,7 +1266,7 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
                 types.widenedArgumentPaths(target, widerTarget.classId, index).forEach { prefix ->
                     val suffixes = paths.filter { it.startsWithPrefix(prefix) }.map { it.drop(prefix.size) }
                     if (suffixes.isNotEmpty()) {
-                        val sourceBounds = typesAtPath(widerTarget, prefix)
+                        val sourceBounds = typesAtPath(widerTarget, prefix).map(::contravariantCapturedLower)
                         alignBounds(
                             sourceBounds = sourceBounds,
                             targetBounds = targetBounds,
@@ -1621,19 +1620,14 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
                 outer = polarity,
                 step = stepVariance(step.sourceOwner, step.sourceIndex),
             )
-            val rawSourceArg = step.sourceOwner.argumentType(step.sourceIndex)
-            val sourceArg = if (nextPolarity == Variance.IN_VARIANCE) {
-                rawSourceArg?.let(::contravariantCapturedLower)
-            } else {
-                rawSourceArg
-            }
+            val sourceArg = step.sourceOwner.argumentType(step.sourceIndex)?.let(::contravariantCapturedLower)
             val targetProjection = targetProjectionAt(step.target, step.targetPath)
-            val targetArg = typesAtPath(step.target, step.targetPath).singleOrNull()?.takeIf {
-                targetProjection !is KaStarTypeProjection
-            }
+            val targetArg = typesAtPath(step.target, step.targetPath).singleOrNull()
+                ?.takeIf { targetProjection !is KaStarTypeProjection }
+                ?.let(::contravariantCapturedLower)
             val result = when {
                 step.isInToOut -> {
-                    alignContravariantRoot(sourceArg = rawSourceArg, step = step, slice = slice)
+                    alignContravariantRoot(sourceArg = sourceArg, step = step, slice = slice)
                 }
 
                 sourceArg != null && targetArg != null -> {
@@ -1660,9 +1654,7 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
         }
 
         private fun alignContravariantRoot(sourceArg: KaType?, step: ProjectionStep, slice: Slice): CoveredPositions {
-            val isSourceMutable = slice.isRootCovered() &&
-                sourceArg != null &&
-                types.isMutableCollection(contravariantCapturedLower(sourceArg))
+            val isSourceMutable = slice.isRootCovered() && sourceArg != null && types.isMutableCollection(sourceArg)
             val isTargetMutable = isSourceMutable &&
                 typesAtPath(step.target, step.targetPath).any(types::isMutableCollection)
             return if (isTargetMutable) CoveredPositions.ROOT else CoveredPositions.EMPTY
@@ -1800,6 +1792,10 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
 
 private fun KaTypeProjection.isContravariantOrCaptured(): Boolean =
     isContravariant || (type?.unwrap() as? KaCapturedType)?.run { projection.isContravariant } == true
+
+// An `in Y`, or an invariant captured `in Y`, which approximates to one. An `out` or `*` reads the upper bound
+// instead, whatever it holds.
+private fun KaTypeProjection.keepsLowerBound(): Boolean = !isCovariantOrStar && isContravariantOrCaptured()
 
 private fun Slice.isRootCovered(): Boolean =
     path.isEmpty() && emptyList<Int>() !in excluded && emptyList<Int>() !in holes
