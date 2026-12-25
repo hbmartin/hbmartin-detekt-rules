@@ -3451,6 +3451,65 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         )
     }
 
+    // An elvis or a scope function around a call typed as a top-level `Captured(in X)` aligns its branches to that
+    // captured type. A declaration reads it through its upper bound, so the branches keep upper-bound coordinates.
+    @Test
+    fun `branches of a top-level captured contravariant result keep upper-bound coordinates`() {
+        val code = """
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface SubSwapped<out X, out Y> : Pair2<Y, X>
+            class Box<out T>
+            class Holder<S : Pair2<$SUPPRESS MutableList<Int>, $SUPPRESS MutableCollection<Int>>>
+            fun <T> make(): T = error("unused")
+            fun <S : Pair2<$SUPPRESS MutableList<Int>, $SUPPRESS MutableCollection<Int>>> unbox(
+                h: Holder<S>,
+                b: Box<S>,
+            ): S? = error("unused")
+
+            val plainFirstLeak = unbox(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                make<Box<SubSwapped<MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+            )
+            val elvisFirstLeak = unbox(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                make<Box<SubSwapped<MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+            ) ?: error("unused")
+            val elvisSecondLeak = unbox(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                make<Box<SubSwapped<$SUPPRESS MutableList<Int>, MutableList<Int>>>>(),
+            ) ?: error("unused")
+            val elvisBothLeak = unbox(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                make<Box<SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+            ) ?: error("unused")
+            val elvisClean = unbox(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                make<Box<SubSwapped<MutableList<Int>, MutableList<Int>>>>(),
+            ) ?: error("unused")
+            val runElvisFirstLeak = run {
+                unbox(
+                    make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                    make<Box<SubSwapped<MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                ) ?: error("unused")
+            }
+        """
+        exposedSummary(code, allowLocal = false) shouldBe listOf(
+            "plainFirstLeak exposes mutable collections at argument 1",
+            "elvisFirstLeak exposes mutable collections at argument 1",
+            "elvisSecondLeak exposes mutable collections at argument 2",
+            "elvisBothLeak exposes mutable collections at argument 1, argument 2",
+            "runElvisFirstLeak exposes mutable collections at argument 1",
+        )
+        // With local declarations allowed, the types written inside the lambda are not reported there.
+        exposedSummary(code, allowLocal = true) shouldBe listOf(
+            "plainFirstLeak exposes mutable collections at argument 1",
+            "elvisFirstLeak exposes mutable collections at argument 1",
+            "elvisSecondLeak exposes mutable collections at argument 2",
+            "elvisBothLeak exposes mutable collections at argument 1, argument 2",
+            "runElvisFirstLeak exposes mutable collections at argument 1, argument 2",
+        )
+    }
+
     // A redundant use-site `in` on a declaration-site `in` parameter still drops nested coverage when its argument is
     // a captured `in X`; declaration-site `out`, `IN * IN = OUT`, and star-bound captures read the upper bound, while
     // invariant and contravariant slots keep the lower bound.
