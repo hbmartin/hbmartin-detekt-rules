@@ -987,8 +987,17 @@ internal class CollectionTypes(internal val session: KaSession) {
 
     fun canProject(input: KaType, template: KaType): Boolean = alignment.canProject(input = input, template = template)
 
-    fun projectCovered(input: KaType, covered: CoveredPositions, template: KaType): CoveredPositions =
-        alignment.projectCovered(input = input, covered = covered, template = template)
+    fun projectCovered(
+        input: KaType,
+        covered: CoveredPositions,
+        template: KaType,
+        actualInput: KaType? = null,
+    ): CoveredPositions = alignment.projectCovered(
+        input = input,
+        covered = covered,
+        template = template,
+        actualInput = actualInput,
+    )
 
     // Paths to one or more parameters, plus any star-cutoff paths when excluding uninspected recursive stars.
     // An overflowed search lists only some of them, so its paths can add coverage but must not be the only exclusions.
@@ -1026,8 +1035,9 @@ internal class CollectionTypes(internal val session: KaSession) {
     private class PathContext {
         val memos = mutableMapOf<KaTypeParameterSymbol, MutableMap<KaType, MutableList<PathMemoEntry>>>()
 
-        // Whether a type names a parameter, in what is written there or in the declared bounds of its stars.
+        // Whether a normalized type names a parameter, in what is written there or in the declared bounds of its stars.
         val naming = mutableMapOf<Pair<KaTypeParameterSymbol, KaType>, Boolean>()
+        var namingBudget = MAX_PATH_VISITS
 
         // The types on the current route, as a walk of the mutable positions sees them. Shared by all finders.
         val ancestors = mutableSetOf<KaType>()
@@ -1087,7 +1097,7 @@ internal class CollectionTypes(internal val session: KaSession) {
 
                 ancestor in context.ancestors -> {
                     context.cycleCuts++
-                    if (isExcludingCutoffs) {
+                    if (isExcludingCutoffs && namesParameter(unwrapped)) {
                         FoundPaths(paths = emptyList(), cutoffs = listOf(emptyList()), met = emptySet())
                     } else {
                         FoundPaths.NONE
@@ -1152,15 +1162,17 @@ internal class CollectionTypes(internal val session: KaSession) {
             var hasConjuncts = false
             for (container in templateContainers(type = type, concrete = concrete)) {
                 if (context.isAborted) break
-                for (index in container.template.allTypeArguments.indices) {
-                    if (context.isAborted) break
-                    val nested = argumentPaths(container = container, index = index, expandedStars = expandedStars)
-                    nested.forEach { found ->
-                        met.addAll(found.met)
-                        hasConjuncts = hasConjuncts || found.hasConjuncts
-                        val hasAllPaths = appendPrefixed(index = index, source = found.paths, target = paths)
-                        val hasAllCutoffs = appendPrefixed(index = index, source = found.cutoffs, target = cutoffs)
-                        isCut = isCut || found.isCut || !hasAllPaths || !hasAllCutoffs
+                if (!isUnrelatedStarContainer(container.template)) {
+                    for (index in container.template.allTypeArguments.indices) {
+                        if (context.isAborted) break
+                        val nested = argumentPaths(container = container, index = index, expandedStars = expandedStars)
+                        nested.forEach { found ->
+                            met.addAll(found.met)
+                            hasConjuncts = hasConjuncts || found.hasConjuncts
+                            val hasAllPaths = appendPrefixed(index = index, source = found.paths, target = paths)
+                            val hasAllCutoffs = appendPrefixed(index = index, source = found.cutoffs, target = cutoffs)
+                            isCut = isCut || found.isCut || !hasAllPaths || !hasAllCutoffs
+                        }
                     }
                 }
             }
@@ -1172,6 +1184,10 @@ internal class CollectionTypes(internal val session: KaSession) {
                 hasConjuncts = hasConjuncts,
             )
         }
+
+        private fun isUnrelatedStarContainer(template: KaClassType): Boolean = isFollowingStars &&
+            template.allTypeArguments.any { it.isStar(starParams) } &&
+            !namesParameter(template)
 
         // False when the target filled up or the work budget ran out before every suffix was added.
         private fun appendPrefixed(index: Int, source: List<List<Int>>, target: MutableSet<List<Int>>): Boolean {
@@ -1256,7 +1272,8 @@ internal class CollectionTypes(internal val session: KaSession) {
         ): List<FoundPaths> {
             val met = FoundPaths.NONE.copy(met = setOf(star))
             if (star in expandedStars) {
-                return listOf(if (isExcludingCutoffs) met.copy(cutoffs = listOf(emptyList())) else met)
+                val hasCutoff = isExcludingCutoffs && namesParameter(container.template)
+                return listOf(if (hasCutoff) met.copy(cutoffs = listOf(emptyList())) else met)
             }
             val bounds = starArgumentBounds(
                 exposed = container.template,
@@ -1313,14 +1330,17 @@ internal class CollectionTypes(internal val session: KaSession) {
             expandedStars: Stars,
         ): List<FoundPaths> {
             val classifier = container.template
+            val arguments = classifier.allTypeArguments
+            if (arguments.none { it.isProjected }) return emptyList()
             val unsubstituted = unsubstitutedParams(type = classifier, starParams = starParams)
-            val searches = classifier.allTypeArguments.mapIndexedNotNull { argIndex, argument ->
+            val searches = arguments.mapIndexedNotNull { argIndex, argument ->
                 val argType = if (argument.isProjected) argument.type else null
                 val param = argType?.let { templateParameter(classifier, argIndex) }
                 val isMentioned = param != null && star in exposingStars(unsubstituted, setOf(param))
                 if (param != null && isMentioned && !context.isAborted) {
                     ProjectedSearch(
                         param = param,
+                        argType = argType,
                         isContravariant = argument.isContravariant,
                         found = findArgument(
                             type = argType,
@@ -1334,7 +1354,9 @@ internal class CollectionTypes(internal val session: KaSession) {
                 }
             }
             val met = searches.map { FoundPaths.NONE.copy(met = it.found.met) }
-            val hits = searches.filter { isHit(it.found) }
+            val hits = searches.filter { search ->
+                if (isExcludingCutoffs) reachesParameter(search.argType, search.found) else isHit(search.found)
+            }
             val stars = expandedStars + star
             return when {
                 context.isAborted -> {
@@ -1369,22 +1391,26 @@ internal class CollectionTypes(internal val session: KaSession) {
             hasSubstitutedHit: Boolean,
             expandedStars: Stars,
         ): List<FoundPaths> {
-            val unsubstituted = unsubstitutedParams(type = container.template, starParams = starParams)
+            val arguments = container.template.allTypeArguments
+            val hasInvariant = arguments.any { !it.isProjected && !it.isStar(starParams) }
             val met = mutableListOf<FoundPaths>()
             val hidden = mutableSetOf<KaTypeParameterSymbol>()
             if (hasSubstitutedHit && star.upperBounds.any { mentions(it, star) }) hidden.add(star)
-            container.template.allTypeArguments.forEachIndexed { argIndex, argument ->
-                val checked = invariantStarSearch(
-                    container = container,
-                    argIndex = argIndex,
-                    argument = argument,
-                    star = star,
-                    unsubstituted = unsubstituted,
-                    expandedStars = expandedStars,
-                )
-                if (checked != null) {
-                    met.add(FoundPaths.NONE.copy(met = checked.first))
-                    hidden.addAll(checked.second)
+            if (hasInvariant) {
+                val unsubstituted = unsubstitutedParams(type = container.template, starParams = starParams)
+                arguments.forEachIndexed { argIndex, argument ->
+                    val checked = invariantStarSearch(
+                        container = container,
+                        argIndex = argIndex,
+                        argument = argument,
+                        star = star,
+                        unsubstituted = unsubstituted,
+                        expandedStars = expandedStars,
+                    )
+                    if (checked != null) {
+                        met.add(FoundPaths.NONE.copy(met = checked.first))
+                        hidden.addAll(checked.second)
+                    }
                 }
             }
             return if (context.isAborted || hidden.isEmpty()) {
@@ -1428,36 +1454,83 @@ internal class CollectionTypes(internal val session: KaSession) {
         private fun reachesParameter(type: KaType, found: FoundPaths): Boolean = when {
             context.isAborted || found.isCut || found.paths.isNotEmpty() -> true
             found.cutoffs.isEmpty() -> false
-            else -> context.naming.getOrPut(parameter to type) { names(type = type, seen = mutableSetOf()) }
+            else -> namesParameter(type)
         }
 
         // Whether `parameter` is written in `type`, or in the declared bounds of its stars and of theirs. A type leads
         // to `parameter` in no other way, because substitution only puts the arguments of that same type into those
         // bounds. A bound can also name a parameter of its own class that an argument stands for, which keeps a
-        // cutoff and never drops one. Each type is looked at once, so this needs no budget.
-        private fun names(type: KaType, seen: MutableSet<KaType>): Boolean {
-            val unwrapped = type.unwrap()
-            return when {
-                unwrapped is KaTypeParameterType -> {
-                    unwrapped.symbol == parameter
-                }
+        // cutoff and never drops one. Bounded by `context.namingBudget`, failing closed on exhaustion.
+        private fun namesParameter(type: KaType): Boolean =
+            context.naming[parameter to normalizeForNaming(type)] ?: NameSearch().find(type)
 
-                !seen.add(unwrapped) -> {
-                    false
-                }
+        private tailrec fun normalizeForNaming(type: KaType): KaType = when {
+            type is KaDefinitelyNotNullType -> normalizeForNaming(type.original)
+            type is KaClassType && type.symbol is KaTypeAliasSymbol -> normalizeForNaming(type.expandAlias())
+            else -> type
+        }
 
-                else -> {
-                    containerTypesOf(unwrapped).any { container ->
-                        container.allTypeArguments.withIndex().any { (index, argument) ->
-                            if (argument.isStar(starParams)) {
-                                templateParameter(container, index)?.upperBounds.orEmpty().any { names(it, seen) }
-                            } else {
-                                argument.type?.let { names(it, seen) } == true
-                            }
-                        }
+        @Suppress("AvoidMutableCollections", "AvoidVarsExceptWithDelegate")
+        private inner class NameSearch {
+            private val seen = mutableSetOf<KaType>()
+            private var isExhausted = false
+
+            // A complete search that finds nothing clears every type it visited; an exhausted one fails closed without
+            // caching.
+            fun find(root: KaType): Boolean {
+                val isNamed = visit(root)
+                if (!isExhausted) {
+                    if (isNamed) {
+                        context.naming[parameter to normalizeForNaming(root)] = true
+                    } else {
+                        seen.forEach { context.naming[parameter to it] = false }
+                    }
+                }
+                return isNamed
+            }
+
+            private fun visit(type: KaType): Boolean {
+                val unwrapped = normalizeForNaming(type)
+                val isCached = context.naming[parameter to unwrapped]
+                return when {
+                    unwrapped is KaTypeParameterType -> {
+                        unwrapped.symbol == parameter
+                    }
+
+                    isCached != null -> {
+                        isCached
+                    }
+
+                    !seen.add(unwrapped) -> {
+                        false
+                    }
+
+                    context.namingBudget <= 0 -> {
+                        isExhausted = true
+                        true
+                    }
+
+                    else -> {
+                        context.namingBudget--
+                        visitChildren(unwrapped)
                     }
                 }
             }
+
+            private fun visitChildren(unwrapped: KaType): Boolean = when (unwrapped) {
+                is KaFlexibleType -> visit(unwrapped.lowerBound) || visit(unwrapped.upperBound)
+                is KaIntersectionType -> unwrapped.conjuncts.any(::visit)
+                else -> containerTypesOf(unwrapped).any(::visitContainer)
+            }
+
+            private fun visitContainer(container: KaClassType): Boolean =
+                container.allTypeArguments.withIndex().any { (index, argument) ->
+                    if (argument.isStar(starParams)) {
+                        templateParameter(container, index)?.upperBounds.orEmpty().any(::visit)
+                    } else {
+                        argument.type?.let(::visit) == true
+                    }
+                }
         }
 
         private fun reachingUnsubstitutedStars(unsubstituted: Stars, param: KaTypeParameterSymbol): Stars {
@@ -1540,6 +1613,7 @@ internal class CollectionTypes(internal val session: KaSession) {
     // What a projected argument has, with the parameter that stands for it in the bounds of its siblings.
     private data class ProjectedSearch(
         val param: KaTypeParameterSymbol,
+        val argType: KaType,
         val isContravariant: Boolean,
         val found: FoundPaths,
     )
@@ -1689,6 +1763,9 @@ internal class CollectionTypes(internal val session: KaSession) {
         val substituted: Stars,
     )
 
+    // One projected or star argument of a container, as its slot index and template parameter.
+    internal data class ProjectedArg(val index: Int, val param: KaTypeParameterSymbol)
+
     private data class LocalClean(val cutoffs: Set<Any>, val hasSkips: Boolean, val hasStarCutoff: Boolean)
 
     internal data class FBoundClean(
@@ -1715,9 +1792,14 @@ internal class CollectionTypes(internal val session: KaSession) {
 
     internal data class ScopedStarBounds(val bounds: List<KaType>, val skippedParams: Stars, val shadowed: Stars)
 
-    @Suppress("AvoidVarsExceptWithDelegate")
+    private data class CheckKey(val type: KaType, val covered: CoveredPositions, val activeSkipped: Stars)
+
+    @Suppress("AvoidMutableCollections", "AvoidVarsExceptWithDelegate")
     private class VisitBudget {
         private var remaining = MAX_PATH_VISITS
+        private val activeChecks = mutableSetOf<CheckKey>()
+        var cycleCuts = 0
+            private set
         var isExhausted = false
             private set
 
@@ -1726,6 +1808,54 @@ internal class CollectionTypes(internal val session: KaSession) {
             if (hasBudget) remaining-- else isExhausted = true
             return hasBudget
         }
+
+        fun checkCycle(key: CheckKey): Boolean? = when {
+            key in activeChecks -> {
+                cycleCuts++
+                false
+            }
+
+            activeChecks.size >= MAX_CUTOFF_CHECK_DEPTH || !spend() -> {
+                true
+            }
+
+            else -> {
+                null
+            }
+        }
+
+        fun enterCheck(key: CheckKey) {
+            activeChecks.add(key)
+        }
+
+        fun exitCheck(key: CheckKey) {
+            activeChecks.remove(key)
+        }
+    }
+
+    private fun hasNestedUncoveredMutable(
+        type: KaType,
+        below: CoveredPositions,
+        skipped: Skipped,
+        budget: VisitBudget?,
+        key: CheckKey,
+    ): Boolean {
+        budget?.enterCheck(key)
+        val nested = PositionCollector(
+            limit = 1,
+            skipped = skipped,
+            covered = below,
+            isTrackingCutoffs = true,
+            budget = budget,
+            isStoppingOnExhaustion = true,
+        )
+        val isOpen = nested.collect(type).isNotEmpty() || nested.isBudgetExhausted
+        val isHidden = !isOpen &&
+            nested.cutoffLog.settle(positions = emptySet(), isOverflow = false).let { hidden ->
+                hidden.cutoffs.isNotEmpty() || hidden.isOverflow
+            }
+        budget?.exitCheck(key)
+        return isOpen || isHidden
     }
 
     private data object BudgetCutoff
@@ -1787,6 +1917,7 @@ internal class CollectionTypes(internal val session: KaSession) {
         private val isEarlyExhausted: Boolean get() = isStoppingOnExhaustion && isBudgetExhausted
         private val isBudgetStopped: Boolean get() = budget?.isExhausted == true || isEarlyExhausted
         private val isDone: Boolean get() = output.size >= limit || cutoffLog.isOverflow || isBudgetStopped
+        private val checkCycleCuts: Int get() = cutoffBudget?.cycleCuts ?: 0
 
         fun collect(root: KaType): List<TypePosition> {
             val state = WalkState(
@@ -2108,65 +2239,59 @@ internal class CollectionTypes(internal val session: KaSession) {
             }
         }
 
-        private fun hasMutableOrUninspected(type: KaType, activeSkipped: Stars = skipped.params): Boolean =
-            if (activeSkipped == skipped.params) {
-                cutTypes.getOrPut(type) { hasUncoveredMutable(type, CoveredPositions.EMPTY, activeSkipped) }
-            } else {
-                scopedCutTypes.getOrPut(type to activeSkipped) {
-                    hasUncoveredMutable(type, CoveredPositions.EMPTY, activeSkipped)
-                }
+        private fun hasMutableOrUninspected(type: KaType, activeSkipped: Stars = skipped.params): Boolean {
+            val isDefault = activeSkipped == skipped.params
+            val isCached = if (isDefault) cutTypes[type] else scopedCutTypes[type to activeSkipped]
+            if (isCached != null) return isCached
+            val cutsBefore = checkCycleCuts
+            val isFound = hasUncoveredMutable(type, CoveredPositions.EMPTY, activeSkipped)
+            if (isFound || checkCycleCuts == cutsBefore) {
+                if (isDefault) cutTypes[type] = isFound else scopedCutTypes[type to activeSkipped] = isFound
             }
+            return isFound
+        }
 
         // Fresh search without active star/ancestor cutoffs, sharing the caller's budget and failing closed on
-        // exhaustion so branching polymorphic star cycles stay bounded. With `isCountingHidden`, what a cutoff or a
-        // projected sibling hides inside `type` counts as well, such as the bound behind a nested `in` slot.
+        // exhaustion so branching polymorphic star cycles stay bounded. What a cutoff or a projected sibling hides
+        // inside `type` counts as well, such as the bound behind a nested `in` slot.
         private fun hasUncoveredMutable(
             type: KaType,
             below: CoveredPositions,
             activeSkipped: Stars = skipped.params,
-            isCountingHidden: Boolean = false,
         ): Boolean {
-            val currentBudget = cutoffBudget
             val param = (type.unwrap() as? KaTypeParameterType)?.symbol
-            return when {
-                param in activeSkipped -> {
-                    param in skipped.openParams
-                }
-
-                currentBudget != null && !currentBudget.spend() -> {
-                    true
-                }
-
-                isMutableCollection(type) && !below.contains(emptyList()) -> {
-                    true
-                }
-
-                hasUninspectedMutableBound(type, activeSkipped) -> {
-                    true
-                }
-
-                else -> {
-                    val nested = PositionCollector(
-                        limit = 1,
-                        skipped = Skipped(
-                            params = activeSkipped,
-                            openParams = skipped.openParams.filterKeys { it in activeSkipped },
-                            starParams = skipped.starParams,
-                            projectedParams = skipped.projectedParams,
-                        ),
-                        covered = below,
-                        isTrackingCutoffs = isCountingHidden,
-                        budget = currentBudget,
-                        isStoppingOnExhaustion = true,
-                    )
-                    val isOpen = nested.collect(type).isNotEmpty() || nested.isBudgetExhausted
-                    isOpen ||
-                        nested.cutoffLog.settle(positions = emptySet(), isOverflow = false).let { hidden ->
-                            hidden.cutoffs.isNotEmpty() || hidden.isOverflow
-                        }
-                }
+            val key = CheckKey(type = type, covered = below, activeSkipped = activeSkipped)
+            val isShortCut = if (param in activeSkipped) param in skipped.openParams else cutoffBudget?.checkCycle(key)
+            return isShortCut ?: when {
+                isMutableCollection(type) && !below.contains(emptyList()) -> true
+                hasUninspectedMutableBound(type, activeSkipped) -> true
+                isCleanByReach(type, activeSkipped) -> false
+                else -> runNestedCheck(type = type, below = below, activeSkipped = activeSkipped, key = key)
             }
         }
+
+        private fun isCleanByReach(type: KaType, activeSkipped: Stars): Boolean =
+            activeSkipped.all { it in skipped.params } &&
+                type to activeSkipped !in reaching &&
+                searchReach(type, WalkState(expandedStars = emptySet(), skippedParams = activeSkipped))
+
+        private fun runNestedCheck(
+            type: KaType,
+            below: CoveredPositions,
+            activeSkipped: Stars,
+            key: CheckKey,
+        ): Boolean = hasNestedUncoveredMutable(
+            type = type,
+            below = below,
+            skipped = Skipped(
+                params = activeSkipped,
+                openParams = skipped.openParams.filterKeys { it in activeSkipped },
+                starParams = skipped.starParams,
+                projectedParams = skipped.projectedParams,
+            ),
+            budget = cutoffBudget,
+            key = key,
+        )
 
         private fun isStopped(position: TypePosition): Boolean {
             val isSkipped = skipped.prefixes.any { prefix -> position.indices.startsWithPrefix(prefix) }
@@ -2215,6 +2340,7 @@ internal class CollectionTypes(internal val session: KaSession) {
             val starCutoffsBefore = starCutoffs
             val hiddenBefore = cutoffLog.count
             val freeBefore = freeTypeParams
+            val checkCutsBefore = checkCycleCuts
             if (type.isFreeBoundType()) {
                 if (isTrackingCutoffs) freeTypeParams++ else skips++
             }
@@ -2225,10 +2351,13 @@ internal class CollectionTypes(internal val session: KaSession) {
             val isNewAncestor = ancestors.add(type)
             val cutoffs = expandNested(position = position, type = type, state = nextState)
             if (isNewAncestor) ancestors.remove(type)
-            val isCleanOutputs = output.size == before &&
-                cutoffLog.count == hiddenBefore &&
-                freeTypeParams == freeBefore
-            if (isCleanOutputs && !isDone) {
+            val isClean = isCleanExpansion(
+                before = before,
+                hiddenBefore = hiddenBefore,
+                freeBefore = freeBefore,
+                checkCutsBefore = checkCutsBefore,
+            )
+            if (isClean && !isDone) {
                 recordExpandedClean(
                     position = position,
                     remainingCutoffs = cutoffs - type,
@@ -2240,6 +2369,12 @@ internal class CollectionTypes(internal val session: KaSession) {
             }
             return stripStarCutoff(cutoffs - type, star)
         }
+
+        private fun isCleanExpansion(before: Int, hiddenBefore: Int, freeBefore: Int, checkCutsBefore: Int): Boolean =
+            output.size == before &&
+                cutoffLog.count == hiddenBefore &&
+                freeTypeParams == freeBefore &&
+                checkCycleCuts == checkCutsBefore
 
         private fun recordStarExpansion(star: KaTypeParameterSymbol, rootStar: KaTypeParameterSymbol?) {
             starExpansions[star] = (starExpansions[star] ?: 0) + 1
@@ -2406,18 +2541,13 @@ internal class CollectionTypes(internal val session: KaSession) {
                 target: KaTypeParameterSymbol,
                 slotIndex: Int,
                 hidingBounds: Stars,
-                hidingArguments: List<Pair<Int, KaTypeParameterSymbol>>,
+                hidingArguments: List<ProjectedArg>,
             ): List<List<Int>> {
                 val reachingBounds = reachingParams(site = site, target = target, hidden = hidingBounds)
                 val isContravariant = site.container.allTypeArguments.getOrNull(slotIndex)?.isContravariant == true
                 return if (isContravariant) {
                     val isHiding = reachingBounds.isNotEmpty() || hidingArguments.any { projected ->
-                        isHidingContravariantArg(
-                            site = site,
-                            projected = projected,
-                            target = target,
-                            slotIndex = slotIndex,
-                        )
+                        isHidingContravariantArg(site = site, projected = projected, target = target)
                     }
                     if (isHiding) WHOLE_SLOT else emptyList()
                 } else {
@@ -2437,25 +2567,16 @@ internal class CollectionTypes(internal val session: KaSession) {
             }
 
             // The slot of an `in` argument has that argument's own structure, not that of the bounds, so check
-            // directly whether a projected sibling reaching `target` hides a mutable position. That sibling comes as
-            // its index and the parameter that stands for it. A read through the slot counts as covered only with
-            // coverage that is recorded for the slot, so without any, whatever is mutable in the sibling is hidden.
-            // With some, the cutoff would discard it, so only what the sibling's own coverage does not reach is hidden.
+            // directly whether a projected sibling reaching `target` hides something its own coverage does not reach.
+            // Reads or covariant widenings out of the `in` slot drop nested coordinates separately during alignment.
             private fun isHidingContravariantArg(
                 site: ProjectionSite,
-                projected: Pair<Int, KaTypeParameterSymbol>,
+                projected: ProjectedArg,
                 target: KaTypeParameterSymbol,
-                slotIndex: Int,
             ): Boolean {
-                val (index, param) = projected
-                val reaching = reachingParams(site = site, target = target, hidden = setOf(param))
-                val argType = if (reaching.isEmpty()) null else site.container.argumentType(index)
-                val isSlotBare = coveredBelow(site.indices + slotIndex).isEmpty
-                return when {
-                    argType == null -> false
-                    isSlotBare -> hidesAny(site = site, argType = argType)
-                    else -> hidesUncovered(site = site, index = index, argType = argType)
-                }
+                val reaching = reachingParams(site = site, target = target, hidden = setOf(projected.param))
+                val argType = if (reaching.isEmpty()) null else site.container.argumentType(projected.index)
+                return argType != null && hidesUncovered(site = site, index = projected.index, argType = argType)
             }
 
             private fun hidesAny(site: ProjectionSite, argType: KaType): Boolean =
@@ -2466,22 +2587,9 @@ internal class CollectionTypes(internal val session: KaSession) {
             private fun hidesUncovered(site: ProjectionSite, index: Int, argType: KaType): Boolean {
                 val below = coveredBelow(site.indices + index)
                 return when {
-                    below.isEmpty -> {
-                        hidesAny(site = site, argType = argType)
-                    }
-
-                    mentionsAny(argType, skipped.ownStars) -> {
-                        true
-                    }
-
-                    else -> {
-                        hasUncoveredMutable(
-                            type = argType,
-                            below = below,
-                            activeSkipped = site.activeSkipped,
-                            isCountingHidden = true,
-                        )
-                    }
+                    below.isEmpty -> hidesAny(site = site, argType = argType)
+                    mentionsAny(argType, skipped.ownStars) -> true
+                    else -> hasUncoveredMutable(argType, below, site.activeSkipped)
                 }
             }
 
@@ -2493,21 +2601,21 @@ internal class CollectionTypes(internal val session: KaSession) {
                 target: KaTypeParameterSymbol,
                 slotIndex: Int,
                 reachingBounds: Stars,
-                hidingArguments: List<Pair<Int, KaTypeParameterSymbol>>,
+                hidingArguments: List<ProjectedArg>,
             ): Set<List<Int>> = buildSet {
                 if (reachingBounds.isNotEmpty()) {
                     addAll(occurrences(site = site, target = target, params = reachingBounds))
                 }
-                for ((index, param) in hidingArguments) {
+                for (projected in hidingArguments) {
                     if (isWholeSlot(this)) break
-                    val reaching = reachingParams(site = site, target = target, hidden = setOf(param))
-                    val argType = if (reaching.isEmpty()) null else site.container.argumentType(index)
+                    val reaching = reachingParams(site = site, target = target, hidden = setOf(projected.param))
+                    val argType = if (reaching.isEmpty()) null else site.container.argumentType(projected.index)
                     if (argType != null) {
                         addAll(
                             hiddenByArgument(
                                 site = site,
                                 argType = argType,
-                                projected = index to param,
+                                projected = projected,
                                 target = target,
                                 slotIndex = slotIndex,
                                 reaching = reaching,
@@ -2601,7 +2709,7 @@ internal class CollectionTypes(internal val session: KaSession) {
 
             private fun hidingBoundParams(
                 container: KaClassType,
-                candidates: List<Pair<Int, KaTypeParameterSymbol>>,
+                candidates: List<ProjectedArg>,
                 unsubstituted: Stars,
                 activeSkipped: Stars,
             ): Stars = candidates.filter { (index, param) ->
@@ -2618,15 +2726,14 @@ internal class CollectionTypes(internal val session: KaSession) {
                         hasMutableOrUninspected(it, scoped.skippedParams) || mentionsAny(it, skipped.ownStars)
                     }
                 }
-            }.map { it.second }.toSet()
+            }.map { it.param }.toSet()
 
-            // Where `target` leads to something that the coverage of the `projected` argument does not reach. That
-            // argument comes as its index and the parameter that stands for it.
+            // Where `target` leads to something that the coverage of the `projected` argument does not reach.
             @Suppress("LongParameterList")
             private fun hiddenByArgument(
                 site: ProjectionSite,
                 argType: KaType,
-                projected: Pair<Int, KaTypeParameterSymbol>,
+                projected: ProjectedArg,
                 target: KaTypeParameterSymbol,
                 slotIndex: Int,
                 reaching: Stars,
@@ -2672,8 +2779,7 @@ internal class CollectionTypes(internal val session: KaSession) {
                 searches: List<PathSearch>,
                 hidingAny: Lazy<Boolean>,
             ): List<List<Int>> = searches.asSequence().flatMap { it.paths }.distinct().filter { offset ->
-                val path = site.indices + slotIndex + offset
-                val below = path.fold(covered) { coverage, step -> coverage.forChild(step) }
+                val below = coveredBelow(site.indices + slotIndex + offset)
                 if (below.isEmpty) hidingAny.value else hasUncoveredMutable(argType, below, site.activeSkipped)
             }.toList()
 
@@ -2950,11 +3056,11 @@ private fun CollectionTypes.projectionCandidates(
     container: KaClassType,
     arguments: List<KaTypeProjection>,
     skipped: CollectionTypes.Skipped,
-): List<Pair<Int, KaTypeParameterSymbol>> = arguments.indices.mapNotNull { index ->
+): List<CollectionTypes.ProjectedArg> = arguments.indices.mapNotNull { index ->
     val arg = arguments[index]
     val isAliasParam = arg.isStar(skipped.starParams) || arg.isProjectedParam(skipped.projectedParams)
     val param = if (arg.isProjected || isAliasParam) templateParameter(container, index) else null
-    param?.let { index to it }
+    param?.let { CollectionTypes.ProjectedArg(index = index, param = it) }
 }
 
 internal fun childPosition(
@@ -3362,6 +3468,9 @@ internal const val MAX_COVERAGE_PATHS = 1024
 // The most types one path search expands, for bounds whose stars all reach each other.
 private const val MAX_PATH_VISITS = 4096
 
+// The deepest nested cutoff-hiding check before failing closed, preventing stack exhaustion on recursive star cycles.
+private const val MAX_CUTOFF_CHECK_DEPTH = 32
+
 // The most nested types in a bound whose arguments one path search tells apart from unsubstituted parameters.
 private const val MAX_MARKED_TYPES = 256
 
@@ -3417,8 +3526,14 @@ internal fun KaTypeProjection.isProjectedParam(projectedParams: Stars): Boolean 
 internal val KaTypeProjection.isProjected: Boolean
     get() = this is KaTypeArgumentWithVariance && variance != Variance.INVARIANT
 
-private val KaTypeProjection.isContravariant: Boolean
+internal val KaTypeProjection.isContravariant: Boolean
     get() = this is KaTypeArgumentWithVariance && variance == Variance.IN_VARIANCE
+
+internal val KaTypeProjection.isCovariantOrStar: Boolean
+    get() = when (this) {
+        is KaStarTypeProjection -> true
+        is KaTypeArgumentWithVariance -> variance == Variance.OUT_VARIANCE
+    }
 
 internal tailrec fun KaType.unwrap(): KaType = when (this) {
     is KaFlexibleType -> lowerBound.unwrap()

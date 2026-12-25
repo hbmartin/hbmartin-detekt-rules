@@ -3087,6 +3087,73 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         }
     }
 
+    // Reading or widening a contravariant (`in X`) argument switches from `X`'s coordinates to the parameter's upper
+    // bound, so nested coverage on `X` must not cover the bound, while root mutable coverage and strictly
+    // contravariant templates (such as callback parameters) remain covered.
+    @Test
+    fun `contravariant reads and widenings drop nested argument coverage while preserving root and callback coverage`() {
+        val code = """
+            class Box<out T>(val value: T)
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface SubSwapped<out X, out Y> : Pair2<Y, X>
+            interface Left<out T> { val left: T }
+            interface SubLeft<out T> : Left<T>
+            interface Right<out U>
+            class Holder<T, S : Pair2<T, Any?>>(val s: S)
+            interface InPartialSub1<T, out U> : SubLeft<Holder<out T, in Pair2<Nothing, T>>>, Right<U>
+            interface InPartialSub2<T, out U> : SubLeft<Holder<out T, in Pair2<Nothing, T>>>, Right<U>
+            class Callback<S>(val fn: (S) -> Unit)
+            class DoubleCallback<S : Pair2<T, Any?>, T>(val fn: ((S) -> Unit) -> Unit)
+            class InRootBound<U, B : $SUPPRESS MutableCollection<Int>>(val b: B)
+            class InRootNestedBound<U, B : $SUPPRESS MutableList<$SUPPRESS MutableSet<Int>>>(val b: B)
+            fun <T> make(): T = error("unused")
+            fun <T> id(x: T): T = x
+            fun flag(): Boolean = error("unused")
+            fun <F, S> firstBox(p: Pair2<F, S>): Box<F> = Box(p.first)
+            fun <T> widenOut(h: Holder<out T, out Pair2<T, Any?>>): Holder<out T, out Pair2<T, Any?>> = h
+            val inPartialCoveredBoundLeak = firstBox(
+                id(
+                    if (flag()) {
+                        make<InPartialSub1<MutableList<Int>, Pair2<Int, Pair2<MutableSet<Int>, Int>>>>()
+                    } else {
+                        make<InPartialSub2<MutableList<Int>, Pair2<Int, Pair2<MutableSet<Int>, Int>>>>()
+                    },
+                ).left.s,
+            )
+            val directSwappedReadLeak = firstBox(
+                make<Holder<out $SUPPRESS MutableList<Int>, in SubSwapped<MutableList<Int>, Nothing>>>().s,
+            )
+            val boundRefSwappedLeak =
+                make<Holder<out $SUPPRESS MutableList<Int>, in SubSwapped<MutableList<Int>, Nothing>>>()::s
+            val widenInToOutLeak = widenOut(
+                make<Holder<out $SUPPRESS MutableList<Int>, in SubSwapped<MutableList<Int>, Nothing>>>(),
+            )
+            val widenInToStarLeak = if (flag()) {
+                make<InRootNestedBound<Int, in MutableList<MutableSet<Int>>>>()
+            } else {
+                make<InRootNestedBound<Int, out $SUPPRESS MutableList<$SUPPRESS MutableSet<Int>>>>()
+            }
+            val inRootReadClean = make<InRootBound<Int, in MutableList<Int>>>().b
+            val inRootNestedReadLeak = make<InRootNestedBound<Int, in MutableList<MutableSet<Int>>>>().b
+            val contravariantCallbackClean = make<Callback<in Pair2<MutableList<Int>, Int>>>().fn
+            val contravariantCallbackRefClean = make<Callback<in Pair2<MutableList<Int>, Int>>>()::fn
+            val doubleContravariantLeak = make<
+                DoubleCallback<in SubSwapped<MutableList<Int>, Nothing>, out $SUPPRESS MutableList<Int>>,
+            >().fn
+        """
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal) shouldBe listOf(
+                "inPartialCoveredBoundLeak exposes mutable collections at argument 1",
+                "directSwappedReadLeak exposes mutable collections at argument 1",
+                "boundRefSwappedLeak exposes mutable collections at argument 1 → argument 1",
+                "widenInToOutLeak exposes mutable collections at argument 1, argument 2 → argument 1",
+                "widenInToStarLeak exposes mutable collections at argument 2 → argument 1",
+                "inRootNestedReadLeak exposes mutable collections at argument 1",
+                "doubleContravariantLeak exposes mutable collections at parameter 1 → parameter 1 → argument 1",
+            )
+        }
+    }
+
     private companion object {
         const val SUPPRESS = "@Suppress(\"AvoidMutableCollections\")"
         const val EXPOSES = " exposes "
