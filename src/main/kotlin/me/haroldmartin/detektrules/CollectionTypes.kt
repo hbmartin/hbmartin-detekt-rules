@@ -992,11 +992,13 @@ internal class CollectionTypes(internal val session: KaSession) {
         covered: CoveredPositions,
         template: KaType,
         actualInput: KaType? = null,
+        initialPolarity: Variance = Variance.OUT_VARIANCE,
     ): CoveredPositions = alignment.projectCovered(
         input = input,
         covered = covered,
         template = template,
         actualInput = actualInput,
+        initialPolarity = initialPolarity,
     )
 
     // Paths to one or more parameters, plus any star-cutoff paths when excluding uninspected recursive stars.

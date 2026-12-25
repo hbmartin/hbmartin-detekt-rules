@@ -3154,6 +3154,67 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         }
     }
 
+    // Declared `in T` on a parameter binds `T` directly instead of capturing; callable reference parameter slots start
+    // in contravariant polarity (so `fun accept(s: S)` keeps coverage while `fun accept(cb: (S) -> Unit)` drops nested
+    // coverage on `in SubSwapped`); widening `in` through declaration-site `out` or a covariant wrapper drops nested
+    // coverage while preserving root mutability and `in`-to-`in` callback alignment.
+    @Test
+    fun `declared contravariance, callable reference parameters, and covariant widenings keep exact coverage`() {
+        val code = """
+            class Cell<T>
+            class Box<out T>(val value: T)
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface SubSwapped<out X, out Y> : Pair2<Y, X>
+            class CallbackHost<T, S : Pair2<T, Any?>> {
+                fun accept(s: S) = Unit
+                fun acceptCallback(cb: (S) -> Unit) = Unit
+            }
+            interface CovBase<T, out S : Pair2<T, Any?>>
+            interface InToCovSub<T, S : Pair2<T, Any?>> : CovBase<T, S>
+            interface BoxBase<T, S>
+            interface InToBoxSub<T, S : Pair2<T, Any?>> : BoxBase<T, Box<S>>
+            interface RootCovBase<out S : $SUPPRESS MutableList<$SUPPRESS MutableSet<Int>>>
+            interface RootCovSub<S : $SUPPRESS MutableList<$SUPPRESS MutableSet<Int>>> : RootCovBase<S>
+            $SUPPRESS typealias CappedTree = $PAST_CAP
+            interface BigStar<S : CappedTree>
+            fun <T> make(): T = error("unused")
+            fun <T> wrapCell(cell: Cell<in T>): List<T> = emptyList()
+            fun <T> widenCovBase(b: CovBase<out T, Pair2<T, Any?>>): CovBase<out T, Pair2<T, Any?>> = b
+            fun <T> widenBoxBase(b: BoxBase<out T, out Box<Pair2<T, Any?>>>): BoxBase<out T, out Box<Pair2<T, Any?>>> = b
+            fun <T : $SUPPRESS MutableList<$SUPPRESS MutableSet<Int>>> widenRootCov(
+                b: RootCovBase<T>,
+            ): RootCovBase<T> = b
+            fun <T> narrowCellCallback(fn: (Cell<in T>) -> Unit): (Cell<in T>) -> Unit = fn
+            val declaredInClean = wrapCell(make<Cell<in List<MutableList<Int>>>>())
+            val declaredInInvariantClean = wrapCell(make<Cell<List<MutableList<Int>>>>())
+            val declaredInCappedClean = wrapCell(make<Cell<in BigStar<*>>>())
+            val boundParamClean =
+                make<CallbackHost<out MutableList<Int>, in SubSwapped<MutableList<Int>, Nothing>>>()::accept
+            val boundDoubleContraLeak =
+                make<CallbackHost<out $SUPPRESS MutableList<Int>, in SubSwapped<MutableList<Int>, Nothing>>>()::acceptCallback
+            val widenInToDeclOutLeak = widenCovBase(
+                make<InToCovSub<out $SUPPRESS MutableList<Int>, in SubSwapped<MutableList<Int>, Nothing>>>(),
+            )
+            val widenInToBoxSubLeak = widenBoxBase(
+                make<InToBoxSub<out $SUPPRESS MutableList<Int>, in SubSwapped<MutableList<Int>, Nothing>>>(),
+            )
+            val widenInToDeclOutRootNestedLeak = widenRootCov(
+                make<RootCovSub<in MutableList<MutableSet<Int>>>>(),
+            )
+            val contraCellInToInClean = narrowCellCallback<Pair2<Nothing, MutableList<Int>>>(
+                make<(Cell<in SubSwapped<MutableList<Int>, Nothing>>) -> Unit>(),
+            )
+        """
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal) shouldBe listOf(
+                "boundDoubleContraLeak exposes mutable collections at parameter 1 → parameter 1 → argument 1",
+                "widenInToDeclOutLeak exposes mutable collections at argument 1, argument 2 → argument 1",
+                "widenInToBoxSubLeak exposes mutable collections at argument 1, argument 2 → argument 1 → argument 1",
+                "widenInToDeclOutRootNestedLeak exposes mutable collections at argument 1 → argument 1",
+            )
+        }
+    }
+
     private companion object {
         const val SUPPRESS = "@Suppress(\"AvoidMutableCollections\")"
         const val EXPOSES = " exposes "
