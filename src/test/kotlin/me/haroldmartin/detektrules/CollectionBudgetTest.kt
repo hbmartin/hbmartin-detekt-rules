@@ -1247,6 +1247,46 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
         checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 10_000
     }
 
+    // Capped prefix projection through a branching generic alias tree (`D_n<T> = Tri<D_{n-1}<A<T>>, D_{n-1}<B<T>>, D_{n-1}<C<T>>>`)
+    // has exponentially many distinct input subtrees, so PrefixProjector must stop once the output cap or visit budget
+    // is reached rather than eagerly traversing every branch.
+    @Test
+    fun `branching generic alias tree prefix projection stays bounded`() {
+        val depth = 6
+        val distinctTree = (1..depth).joinToString("\n") { i ->
+            if (i == 1) {
+                "typealias D1<T> = T3<A<T>, B<T>, C<T>>"
+            } else {
+                "typealias D$i<T> = T3<D${i - 1}<A<T>>, D${i - 1}<B<T>>, D${i - 1}<C<T>>>"
+            }
+        }
+        fun pairs(d: Int): String = if (d == 0) "MutableList<Int>" else "Pair<${pairs(d - 1)}, ${pairs(d - 1)}>"
+        val pastCap = "Pair<${pairs(6)}, MutableList<Int>>"
+        val code = """
+            interface Box<out T>
+            interface A<out T>
+            interface B<out T>
+            interface C<out T>
+            interface T3<out X, out Y, out Z>
+            $SUPPRESS typealias CappedTree = $pastCap
+            interface BigStar<S : CappedTree>
+            $distinctTree
+            fun <T> make(): T = error("unused")
+            fun <T> mirror(x: D$depth<T>): D$depth<T> = x
+            fun <T> collapse(x: D$depth<T>): Box<T> = error("unused")
+            val mirrored = mirror(make<D$depth<BigStar<*>>>())
+            val collapsed = collapse(make<D$depth<BigStar<*>>>())
+        """.trimIndent()
+        val rule = AvoidMutableCollections(config)
+        val findings = KotlinAnalysisApiEngine().use { engine ->
+            val settings = LanguageVersionSettingsImpl.DEFAULT
+            val file = engine.compile(code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, false, settings)
+            assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
+        }
+        findings.any { it.message.startsWith("collapsed exposes ") } shouldBe false
+        checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 20_000
+    }
+
     private fun branchingStarClassifications(argument: String, extraDecls: String = ""): Int {
         val depth = 8
         val classes = (1..depth).joinToString("\n") { i ->

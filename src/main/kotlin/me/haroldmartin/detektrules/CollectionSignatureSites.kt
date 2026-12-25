@@ -51,6 +51,7 @@ import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtTypeReference
 import org.jetbrains.kotlin.psi.KtValueArgument
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
+import org.jetbrains.kotlin.types.Variance
 import java.util.IdentityHashMap
 import java.util.TreeSet
 
@@ -776,45 +777,86 @@ internal class CollectionSignatureSites(
                 parts = receiverParts,
                 isBound = !isUnbound,
             )
-            val parts = buildList {
-                if (isUnbound) add(unboundCovered.prepend(listOf(contextCount)))
-                val contexts = (call.symbol as? KaFunctionSymbol)?.contextParameters.orEmpty()
-                if (contexts.size == contextCount) {
-                    contexts.forEachIndexed { index, param ->
-                        add(types.projectCovered(input, aligned, param.returnType).prepend(listOf(index)))
-                    }
-                }
-                val paramTemplates = callableParamTemplates(
-                    call = call,
-                    refType = refType,
-                    paramStart = paramStart,
-                    returnSlot = returnSlot,
-                )
-                paramTemplates.forEachIndexed { index, template ->
-                    add(types.projectCovered(input, aligned, template).prepend(listOf(paramStart + index)))
-                }
-                add(
-                    returnSlotCovered(
-                        call = call,
-                        input = input,
-                        aligned = aligned,
-                        actualReceiverType = actualReceiverType,
-                    ).prepend(listOf(returnSlot)),
-                )
-            }
-            return CoveredPositions.merge(parts)
+            val actualInput = call.signature.receiverType ?: actualReceiverType
+            val slots = projectCallableSlots(
+                call = call,
+                refType = refType,
+                input = input,
+                aligned = aligned,
+                actualInput = actualInput,
+                contextCount = contextCount,
+                paramStart = paramStart,
+                returnSlot = returnSlot,
+            )
+            val unbound = if (isUnbound) listOf(unboundCovered.prepend(listOf(contextCount))) else emptyList()
+            return CoveredPositions.merge(unbound + slots)
         }
 
-        private fun returnSlotCovered(
+        @Suppress("LongParameterList")
+        private fun KaSession.projectCallableSlots(
             call: KaCallableReferenceCall<*, *>,
+            refType: KaClassType,
             input: KaType,
             aligned: CoveredPositions,
-            actualReceiverType: KaType?,
+            actualInput: KaType?,
+            contextCount: Int,
+            paramStart: Int,
+            returnSlot: Int,
+        ): List<CoveredPositions> = buildList {
+            val contexts = (call.symbol as? KaFunctionSymbol)?.contextParameters.orEmpty()
+            if (contexts.size == contextCount) {
+                contexts.forEachIndexed { index, param ->
+                    add(
+                        projectSlotCovered(
+                            input = input,
+                            aligned = aligned,
+                            template = param.returnType,
+                            actualInput = actualInput,
+                            initialPolarity = Variance.IN_VARIANCE,
+                        ).prepend(listOf(index)),
+                    )
+                }
+            }
+            val paramTemplates = callableParamTemplates(
+                call = call,
+                refType = refType,
+                paramStart = paramStart,
+                returnSlot = returnSlot,
+            )
+            paramTemplates.forEachIndexed { index, template ->
+                add(
+                    projectSlotCovered(
+                        input = input,
+                        aligned = aligned,
+                        template = template,
+                        actualInput = actualInput,
+                        initialPolarity = Variance.IN_VARIANCE,
+                    ).prepend(listOf(paramStart + index)),
+                )
+            }
+            add(
+                projectSlotCovered(
+                    input = input,
+                    aligned = aligned,
+                    template = call.symbol.returnType,
+                    actualInput = actualInput,
+                    initialPolarity = Variance.OUT_VARIANCE,
+                ).prepend(listOf(returnSlot)),
+            )
+        }
+
+        private fun projectSlotCovered(
+            input: KaType,
+            aligned: CoveredPositions,
+            template: KaType,
+            actualInput: KaType?,
+            initialPolarity: Variance,
         ): CoveredPositions = types.projectCovered(
             input = input,
             covered = aligned,
-            template = call.symbol.returnType,
-            actualInput = call.signature.receiverType ?: actualReceiverType,
+            template = template,
+            actualInput = actualInput,
+            initialPolarity = initialPolarity,
         )
 
         private fun alignReceiver(
