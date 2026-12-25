@@ -445,7 +445,14 @@ internal class CollectionSignatureSites(
                 if (!written.isEmpty) {
                     val target = exposed?.argumentType(index)
                     val source = reference?.let(writtenType)
-                    add(types.alignCovered(source = source, target = target, covered = written).prepend(listOf(index)))
+                    add(
+                        types.alignCovered(
+                            source = source,
+                            target = target,
+                            covered = written,
+                            keepsTargetLower = index < output,
+                        ).prepend(listOf(index)),
+                    )
                 }
             }
 
@@ -458,7 +465,13 @@ internal class CollectionSignatureSites(
             if (function.valueExpression in sites) add(CoveredPositions(exact = setOf(listOf(output))))
             val returnTarget = exposed?.argumentType(output) ?: symbol.returnType
             val results = flow.resultExpressions(function).flatMap(::branchParts)
-            add(types.alignParts(results, returnTarget).prepend(listOf(output)))
+            add(
+                types.alignParts(
+                    parts = results,
+                    target = returnTarget,
+                    keepsTargetLower = false,
+                ).prepend(listOf(output)),
+            )
         }
         return CoveredPositions.merge(parts)
     }

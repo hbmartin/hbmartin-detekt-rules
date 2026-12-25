@@ -3288,6 +3288,313 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         }
     }
 
+    // A top-level `Captured(in X)` (such as a direct `v: S` argument, lambda return into `() -> S`, or SAM slot)
+    // aligns in `X`'s coordinates rather than its upper bound's, while projecting into a covariant return still drops
+    // nested coverage (keeping only mutable roots).
+    @Test
+    fun `top-level captured contravariant targets align through their lower bound and project by polarity`() {
+        val code = """
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface SubSwapped<out X, out Y> : Pair2<Y, X>
+            class Holder<S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>>
+            class HolderList<S : Pair2<$SUPPRESS MutableList<Int>, Any?>>
+            class RootHolder<S : $SUPPRESS MutableCollection<Int>>
+            class RootNestedHolder<S : $SUPPRESS MutableList<$SUPPRESS MutableSet<Int>>>
+            $SUPPRESS typealias CappedTree = $PAST_CAP
+            interface BigStar<S : CappedTree>
+            interface HolderBig<S : Pair2<Any?, $SUPPRESS BigStar<*>>>
+            class Receiver<T> { fun consume(x: T) = Unit }
+            fun interface Producer<T> { fun get(): T }
+            fun interface Consumer<T> { fun accept(x: T) }
+            fun <T> make(): T = error("unused")
+            fun flag(): Boolean = error("unused")
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> feed(h: Holder<S>, v: S): (S) -> Unit =
+                error("unused")
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> feedReturn(h: Holder<S>, v: S): S = v
+            fun <S : $SUPPRESS MutableCollection<Int>> feedRootReturn(h: RootHolder<S>, v: S): S = v
+            fun <S : $SUPPRESS MutableList<$SUPPRESS MutableSet<Int>>> feedRootNestedReturn(
+                h: RootNestedHolder<S>,
+                v: S,
+            ): S = v
+            fun <S : Pair2<Any?, $SUPPRESS BigStar<*>>> feedBig(h: HolderBig<S>, v: S): (S) -> Unit =
+                error("unused")
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> feedProducer(
+                h: Holder<S>,
+                p: () -> S,
+            ): (S) -> Unit = error("unused")
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> feedProducerReturn(
+                h: Holder<S>,
+                p: () -> S,
+            ): S = p()
+            fun <S : Pair2<$SUPPRESS MutableList<Int>, Any?>> feedProducerReturnList(
+                h: HolderList<S>,
+                p: () -> S,
+            ): S = p()
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> feedSam(
+                h: Holder<S>,
+                p: Producer<S>,
+            ): (S) -> Unit = error("unused")
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> feedSamReturn(
+                h: Holder<S>,
+                p: Producer<S>,
+            ): S = p.get()
+            fun <S : Pair2<$SUPPRESS MutableList<Int>, Any?>> withSamConsumer(
+                h: HolderList<S>,
+                c: Consumer<S>,
+            ): (S) -> Unit = error("unused")
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> withSamConsumerClean(
+                h: Holder<S>,
+                c: Consumer<S>,
+            ): (S) -> Unit = error("unused")
+
+            val feedLeak = feed(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                make<SubSwapped<MutableList<Int>, $SUPPRESS MutableSet<Int>>>(),
+            )
+            val feedClean = feed(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                make<SubSwapped<MutableList<Int>, MutableSet<Int>>>(),
+            )
+            val feedReturnLeak = feedReturn(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, Nothing>>>(),
+                make<SubSwapped<MutableList<Int>, Nothing>>(),
+            )
+            val feedReturnRootClean = feedRootReturn(
+                make<RootHolder<in $SUPPRESS MutableList<Int>>>(),
+                make<MutableList<Int>>(),
+            )
+            val feedReturnRootNestedLeak = feedRootNestedReturn(
+                make<RootNestedHolder<in $SUPPRESS MutableList<$SUPPRESS MutableSet<Int>>>>(),
+                make<MutableList<MutableSet<Int>>>(),
+            )
+            val feedCappedLeak = feedBig(
+                make<HolderBig<in SubSwapped<$SUPPRESS BigStar<*>, List<$SUPPRESS MutableSet<Int>>>>>(),
+                make<SubSwapped<BigStar<*>, List<$SUPPRESS MutableSet<Int>>>>(),
+            )
+            val feedCappedClean = feedBig(
+                make<HolderBig<in SubSwapped<$SUPPRESS BigStar<*>, List<$SUPPRESS MutableSet<Int>>>>>(),
+                make<SubSwapped<BigStar<*>, List<MutableSet<Int>>>>(),
+            )
+            val feedBranchLeak = feed(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                if (flag()) {
+                    make<SubSwapped<MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                } else {
+                    make<SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>()
+                },
+            )
+            val feedProducerLeak = feedProducer(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                { make<SubSwapped<MutableList<Int>, $SUPPRESS MutableSet<Int>>>() },
+            )
+            val feedProducerReturnClean = feedProducerReturn(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, Nothing>>>(),
+                { make<SubSwapped<MutableList<Int>, Nothing>>() },
+            )
+            val feedProducerReturnLeak = feedProducerReturn(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, Nothing>>>(),
+                { make<SubSwapped<$SUPPRESS MutableList<Int>, Nothing>>() },
+            )
+            val feedProducerReturnListLeak = feedProducerReturnList(
+                make<HolderList<in SubSwapped<$SUPPRESS MutableList<Int>, Nothing>>>(),
+                { make<SubSwapped<MutableList<Int>, Nothing>>() },
+            )
+            val samProducerLeak = feedSam(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                { make<SubSwapped<MutableList<Int>, $SUPPRESS MutableSet<Int>>>() },
+            )
+            val samProducerReturnLeak = feedSamReturn(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, Nothing>>>(),
+                { make<SubSwapped<MutableList<Int>, Nothing>>() },
+            )
+            val samConsumerRefLeak = withSamConsumer(
+                make<HolderList<in SubSwapped<$SUPPRESS MutableSet<Int>, Nothing>>>(),
+                make<Receiver<Pair2<MutableList<Int>, Any?>>>()::consume,
+            )
+            val samConsumerRefClean = withSamConsumerClean(
+                make<Holder<in SubSwapped<$SUPPRESS MutableSet<Int>, Nothing>>>(),
+                make<Receiver<Pair2<Any?, MutableCollection<Int>>>>()::consume,
+            )
+            val samConsumerLambdaLeak = withSamConsumer(
+                make<HolderList<in SubSwapped<$SUPPRESS MutableSet<Int>, Nothing>>>(),
+                { _: Pair2<MutableList<Int>, Any?> -> Unit },
+            )
+        """
+        exposedSummary(code, allowLocal = false) shouldBe listOf(
+            "feedLeak exposes mutable collections at parameter 1 → argument 2",
+            "feedReturnLeak exposes mutable collections at argument 2",
+            "feedReturnRootNestedLeak exposes mutable collections at argument 1",
+            "feedCappedLeak exposes mutable collections at parameter 1 → argument 2 → argument 1",
+            "feedBranchLeak exposes mutable collections at parameter 1 → argument 2",
+            "feedProducerLeak exposes mutable collections at parameter 1 → argument 1, parameter 1 → argument 2",
+            "feedProducerReturnLeak exposes mutable collections at argument 2",
+            "feedProducerReturnListLeak exposes mutable collections at argument 1",
+            "samProducerLeak exposes mutable collections at parameter 1 → argument 2",
+            "samProducerReturnLeak exposes mutable collections at argument 2",
+            "samConsumerRefLeak exposes mutable collections at parameter 1 → argument 1",
+            "samConsumerLambdaLeak exposes mutable collections at parameter 1 → argument 1",
+        )
+        exposedSummary(code, allowLocal = true) shouldBe listOf(
+            "feedLeak exposes mutable collections at parameter 1 → argument 2",
+            "feedReturnLeak exposes mutable collections at argument 2",
+            "feedReturnRootNestedLeak exposes mutable collections at argument 1",
+            "feedCappedLeak exposes mutable collections at parameter 1 → argument 2 → argument 1",
+            "feedBranchLeak exposes mutable collections at parameter 1 → argument 2",
+            "feedProducerLeak exposes mutable collections at parameter 1 → argument 1, parameter 1 → argument 2",
+            "feedProducerReturnClean exposes mutable collections at argument 2",
+            "feedProducerReturnLeak exposes mutable collections at argument 2",
+            "feedProducerReturnListLeak exposes mutable collections at argument 1",
+            "samProducerLeak exposes mutable collections at parameter 1 → argument 1, parameter 1 → argument 2",
+            "samProducerReturnLeak exposes mutable collections at argument 2",
+            "samConsumerRefLeak exposes mutable collections at parameter 1 → argument 1",
+            "samConsumerLambdaLeak exposes mutable collections at parameter 1 → argument 1",
+        )
+    }
+
+    // A redundant use-site `in` on a declaration-site `in` parameter still drops nested coverage when its argument is
+    // a captured `in X`; declaration-site `out`, `IN * IN = OUT`, and star-bound captures read the upper bound, while
+    // invariant and contravariant slots keep the lower bound.
+    @Test
+    fun `redundant in on captured arguments and variance-aware lower-bound slots keep exact coverage`() {
+        val code = """
+            class Cell<T>
+            class Box<out T>
+            interface Sink<in T>
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface SubSwapped<out X, out Y> : Pair2<Y, X>
+            interface Base<T> { val item: T }
+            interface OutCellSub<S : Pair2<$SUPPRESS MutableSet<Int>, Any?>> : Base<Cell<out S>>
+            interface BoxSub<S : Pair2<$SUPPRESS MutableSet<Int>, Any?>> : Base<Box<S>>
+            interface FunSub<S : Pair2<$SUPPRESS MutableSet<Int>, Any?>> : Base<() -> S>
+            interface ListSub<S : Pair2<$SUPPRESS MutableSet<Int>, Any?>> : Base<List<S>>
+            interface DoubleCbSub<S : Pair2<$SUPPRESS MutableSet<Int>, Any?>> : Base<((S) -> Unit) -> Unit>
+            interface CellDoubleCbSub<S : Pair2<$SUPPRESS MutableSet<Int>, Any?>> : Base<Cell<((S) -> Unit) -> Unit>>
+            interface SinkCbSub<S : Pair2<$SUPPRESS MutableSet<Int>, Any?>> : Base<(Sink<S>) -> Unit>
+            interface CellInCbSub<S : Pair2<$SUPPRESS MutableSet<Int>, Any?>> : Base<(Cell<in S>) -> Unit>
+            interface SinkOfCbSub<S : Pair2<$SUPPRESS MutableSet<Int>, Any?>> : Base<Sink<(S) -> Unit>>
+            interface SinkSub<S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> : Base<Sink<S>>
+            interface SinkFirstSub<S : Pair2<$SUPPRESS MutableCollection<Int>, Any?>> : Base<Sink<S>>
+            interface RedundantSinkSub<S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> : Base<Sink<in S>>
+            $SUPPRESS typealias CappedTree = $PAST_CAP
+            interface BigStar<S : CappedTree>
+            interface OutCellBigSub<S : Pair2<List<$SUPPRESS MutableSet<Int>>, Any?>> : Base<Cell<out S>>
+            interface SinkFirstBigSub<S : Pair2<List<$SUPPRESS MutableSet<Int>>, Any?>> : Base<Sink<S>>
+            interface CovDep<out A : Pair2<$SUPPRESS MutableSet<Int>, Any?>, out B : A>
+            interface DepSub<S : Pair2<$SUPPRESS MutableSet<Int>, Any?>> : Base<CovDep<S, *>>
+            interface CovBase<out T>
+            interface CovSub<S : Pair2<Any?, $SUPPRESS BigStar<*>>> : CovBase<S>
+            class Holder<S : Pair2<$SUPPRESS MutableSet<Int>, Any?>>
+            fun <T> make(): T = error("unused")
+            fun <T> itemOf(b: Base<T>): T = b.item
+            fun <T> makeCb(b: Base<T>): (T) -> Unit = error("unused")
+            fun <T> choose(a: Base<T>, b: T): T = b
+            fun <T> pass(f: (T) -> Unit): (T) -> Unit = f
+            fun <T> passCellCb(f: (Cell<T>) -> Unit): (Cell<T>) -> Unit = f
+            fun <T> takeSinkCbToList(f: (Sink<T>) -> Unit): List<T> = emptyList()
+            fun <S : Pair2<$SUPPRESS MutableSet<Int>, Any?>> toCell(h: Holder<S>): Cell<S> = error("unused")
+            fun <S : Pair2<$SUPPRESS MutableSet<Int>, Any?>> toCellBox(h: Holder<S>): Cell<Box<S>> = error("unused")
+            fun <S : Pair2<$SUPPRESS MutableSet<Int>, Any?>> toCellFn(h: Holder<S>): Cell<(S) -> Unit> =
+                error("unused")
+            fun <S : Pair2<$SUPPRESS MutableSet<Int>, Any?>> toCellDoubleCb(
+                h: Holder<S>,
+            ): Cell<((S) -> Unit) -> Unit> = error("unused")
+            fun <S : Pair2<$SUPPRESS MutableSet<Int>, Any?>> wrapToCb(h: Holder<S>, b: Box<S>): (S) -> Unit =
+                error("unused")
+            fun <S : Pair2<$SUPPRESS MutableSet<Int>, Any?>> wrapToBox(h: Holder<S>, b: Box<S>): Box<S> = b
+
+            val controlSinkCbLeak = makeCb(make<SinkSub<in SubSwapped<MutableList<Int>, Nothing>>>())
+            val sinkFirstCbLeak = makeCb(make<SinkFirstSub<in SubSwapped<MutableList<Int>, Nothing>>>())
+            val sinkFirstCappedCbLeak = makeCb(make<SinkFirstBigSub<in SubSwapped<BigStar<*>, Nothing>>>())
+            val redundantInCapturedCbLeak = makeCb(make<RedundantSinkSub<in SubSwapped<MutableList<Int>, Nothing>>>())
+            val sinkCbToListClean = takeSinkCbToList(make<(Sink<in Pair2<MutableList<Int>, Int>>) -> Unit>())
+            val sinkCbToListLeak = takeSinkCbToList(make<(Sink<in Pair2<$SUPPRESS MutableList<Int>, Int>>) -> Unit>())
+            val cellInCbNarrowClean = passCellCb(make<(Cell<in Pair2<MutableList<Int>, Int>>) -> Unit>())
+            val boxCapturedReadLeak = make<BoxSub<in SubSwapped<MutableList<Int>, Nothing>>>().item
+            val boxCapturedCallLeak = itemOf(make<BoxSub<in SubSwapped<MutableList<Int>, Nothing>>>())
+            val funCapturedCallLeak = itemOf(make<FunSub<in SubSwapped<MutableList<Int>, Nothing>>>())
+            val listCapturedCallLeak = itemOf(make<ListSub<in SubSwapped<MutableList<Int>, Nothing>>>())
+            val doubleCbCallLeak = itemOf(make<DoubleCbSub<in SubSwapped<MutableList<Int>, Nothing>>>())
+            val cellDoubleCbCallLeak = itemOf(make<CellDoubleCbSub<in SubSwapped<MutableList<Int>, Nothing>>>())
+            val sinkCbCallLeak = itemOf(make<SinkCbSub<in SubSwapped<MutableList<Int>, Nothing>>>())
+            val cellInCbCallLeak = itemOf(make<CellInCbSub<in SubSwapped<MutableList<Int>, Nothing>>>())
+            val sinkOfCbCallLeak = itemOf(make<SinkOfCbSub<in SubSwapped<MutableList<Int>, Nothing>>>())
+            val toCellClean = toCell(make<Holder<in SubSwapped<MutableList<Int>, Nothing>>>())
+            val toCellLeak = toCell(make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, Nothing>>>())
+            val toCellBoxLeak = toCellBox(make<Holder<in SubSwapped<MutableList<Int>, Nothing>>>())
+            val toCellFnClean = toCellFn(make<Holder<in SubSwapped<MutableList<Int>, Nothing>>>())
+            val toCellFnLeak = toCellFn(make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, Nothing>>>())
+            val toCellDoubleCbLeak = toCellDoubleCb(make<Holder<in SubSwapped<MutableList<Int>, Nothing>>>())
+            val wrapToCbLeak = wrapToCb(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                make<Box<SubSwapped<$SUPPRESS MutableList<Int>, MutableSet<Int>>>>(),
+            )
+            val wrapToBoxClean = wrapToBox(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                make<Box<SubSwapped<$SUPPRESS MutableList<Int>, MutableSet<Int>>>>(),
+            )
+            val wrapToBoxLeak = wrapToBox(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, Nothing>>>(),
+                make<Box<SubSwapped<MutableList<Int>, Nothing>>>(),
+            )
+            val chooseOutCellLeak = choose(
+                make<OutCellSub<in SubSwapped<$SUPPRESS MutableList<Int>, Nothing>>>(),
+                make<Cell<out SubSwapped<MutableList<Int>, Nothing>>>(),
+            )
+            val chooseBoxLeak = choose(
+                make<BoxSub<in SubSwapped<$SUPPRESS MutableList<Int>, Nothing>>>(),
+                make<Box<SubSwapped<MutableList<Int>, Nothing>>>(),
+            )
+            val chooseDoubleCbLeak = choose(
+                make<DoubleCbSub<in SubSwapped<$SUPPRESS MutableList<Int>, Nothing>>>(),
+                make<((SubSwapped<MutableList<Int>, Nothing>) -> Unit) -> Unit>(),
+            )
+            val chooseCappedOutCellLeak = choose(
+                make<OutCellBigSub<in SubSwapped<$SUPPRESS BigStar<*>, Nothing>>>(),
+                make<Cell<out SubSwapped<BigStar<*>, Nothing>>>(),
+            )
+            val chooseStarCapturedLeak = choose(
+                make<DepSub<in SubSwapped<$SUPPRESS MutableList<Int>, Nothing>>>(),
+                make<CovDep<SubSwapped<$SUPPRESS MutableList<Int>, Nothing>, SubSwapped<MutableList<Int>, Nothing>>>(),
+            )
+            val narrowedCappedClean = pass<CovSub<in SubSwapped<$SUPPRESS BigStar<*>, Nothing>>>(
+                make<(CovBase<Pair2<Any?, BigStar<*>>>) -> Unit>(),
+            )
+        """
+        listOf(true, false).forEach { allowLocal ->
+            exposedSummary(code, allowLocal = allowLocal) shouldBe listOf(
+                "controlSinkCbLeak exposes mutable collections at parameter 1 → argument 1 → argument 2",
+                "sinkFirstCbLeak exposes mutable collections at parameter 1 → argument 1 → argument 1",
+                "sinkFirstCappedCbLeak exposes mutable collections at " +
+                    "parameter 1 → argument 1 → argument 1 → argument 1",
+                "redundantInCapturedCbLeak exposes mutable collections at parameter 1 → argument 1 → argument 2",
+                "sinkCbToListLeak exposes mutable collections at argument 1 → argument 1",
+                "boxCapturedReadLeak exposes mutable collections at argument 1 → argument 1",
+                "boxCapturedCallLeak exposes mutable collections at argument 1 → argument 1",
+                "funCapturedCallLeak exposes mutable collections at return → argument 1",
+                "listCapturedCallLeak exposes mutable collections at argument 1 → argument 1",
+                "doubleCbCallLeak exposes mutable collections at parameter 1 → parameter 1 → argument 1",
+                "cellDoubleCbCallLeak exposes mutable collections at " +
+                    "argument 1 → parameter 1 → parameter 1 → argument 1",
+                "sinkCbCallLeak exposes mutable collections at parameter 1 → argument 1 → argument 1",
+                "cellInCbCallLeak exposes mutable collections at parameter 1 → argument 1 → argument 1",
+                "sinkOfCbCallLeak exposes mutable collections at argument 1 → parameter 1 → argument 1",
+                "toCellLeak exposes mutable collections at argument 1 → argument 1",
+                "toCellBoxLeak exposes mutable collections at argument 1 → argument 1 → argument 1",
+                "toCellFnLeak exposes mutable collections at argument 1 → parameter 1 → argument 1",
+                "toCellDoubleCbLeak exposes mutable collections at " +
+                    "argument 1 → parameter 1 → parameter 1 → argument 1",
+                "wrapToCbLeak exposes mutable collections at parameter 1 → argument 1, parameter 1 → argument 2",
+                "wrapToBoxLeak exposes mutable collections at argument 1 → argument 1",
+                "chooseOutCellLeak exposes mutable collections at argument 1 → argument 1",
+                "chooseBoxLeak exposes mutable collections at argument 1 → argument 1",
+                "chooseDoubleCbLeak exposes mutable collections at parameter 1 → parameter 1 → argument 1",
+                "chooseCappedOutCellLeak exposes mutable collections at argument 1 → argument 1 → argument 1",
+                "chooseStarCapturedLeak exposes mutable collections at " +
+                    "argument 1 → argument 1, argument 2 → argument 1",
+            )
+        }
+    }
+
     private companion object {
         const val SUPPRESS = "@Suppress(\"AvoidMutableCollections\")"
         const val EXPOSES = " exposes "

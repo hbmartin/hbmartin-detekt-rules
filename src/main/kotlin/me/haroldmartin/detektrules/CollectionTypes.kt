@@ -971,11 +971,27 @@ internal class CollectionTypes(internal val session: KaSession) {
         }
     }
 
-    fun alignCovered(source: KaType?, target: KaType?, covered: CoveredPositions): CoveredPositions =
-        alignment.alignCovered(source = source, target = target, covered = covered)
+    fun alignCovered(
+        source: KaType?,
+        target: KaType?,
+        covered: CoveredPositions,
+        keepsTargetLower: Boolean = true,
+    ): CoveredPositions = alignment.alignCovered(
+        source = source,
+        target = target,
+        covered = covered,
+        keepsTargetLower = keepsTargetLower,
+    )
 
-    fun alignParts(parts: List<CollectionTypeAlignment.Part>, target: KaType?): CoveredPositions =
-        alignment.alignParts(parts = parts, target = target)
+    fun alignParts(
+        parts: List<CollectionTypeAlignment.Part>,
+        target: KaType?,
+        keepsTargetLower: Boolean = true,
+    ): CoveredPositions = alignment.alignParts(
+        parts = parts,
+        target = target,
+        keepsTargetLower = keepsTargetLower,
+    )
 
     fun hasConjuncts(type: KaType): Boolean = alignment.hasConjuncts(type)
 
