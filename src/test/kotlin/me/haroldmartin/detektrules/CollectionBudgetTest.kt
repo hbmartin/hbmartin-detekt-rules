@@ -1132,6 +1132,76 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
         }
     }
 
+    // Repeated parameter-naming checks across distinct containers sharing a large alias DAG stay bounded through
+    // negative-subtree memoization, and a naming search over more distinct types than `MAX_PATH_VISITS` stops at the
+    // budget and fails closed so a hidden parameter is never missed.
+    @Test
+    fun `parameter naming checks stay bounded across wide alias trees and fail closed`() {
+        val wrappers = (1..24).joinToString("\n") { i -> "interface W$i<out T>" }
+        val aliasDag = (1..8).joinToString("\n") { i ->
+            val prev = if (i == 1) "T" else "A${i - 1}<T>"
+            "typealias A$i<T> = Pair2<$prev, $prev>"
+        }
+        val distinctTree = (1..7).joinToString("\n") { i ->
+            if (i == 1) {
+                "typealias D1<T> = Pair2<L<T>, R<T>>"
+            } else {
+                "typealias D$i<T> = Pair2<D${i - 1}<L<T>>, D${i - 1}<R<T>>>"
+            }
+        }
+        val exhaustChain = (1..12).joinToString("\n") { i ->
+            if (i < 12) {
+                "interface C$i<X, S : Pair2<D7<X>, C${i + 1}<X, *>>>"
+            } else {
+                "interface C12<X, S : D7<X>>"
+            }
+        }
+        val cleanSiblings = (1..24).joinToString(", ") { i -> "SelfHost<W$i<Dag<B, *>>, *>" }
+        val tupleParams = (1..24).joinToString(", ") { i -> "out T$i" }
+        val code = """
+            interface Box<out T>
+            interface L<out T>
+            interface R<out T>
+            interface Pair2<out F, out S>
+            interface OtherPair<out F, out S>
+            interface Tri<out X, out Y, out Z>
+            interface Tuple24<$tupleParams>
+            $wrappers
+            $aliasDag
+            $distinctTree
+            interface Dag<X, S : A8<X>>
+            $exhaustChain
+            interface SelfHost<X, S : Pair2<Box<S>, X>>
+            interface WideCycle<A, B, C : Pair2<A, SelfHost<Tuple24<$cleanSiblings>, *>>>
+            interface ExhaustCycle<A, B, C : Pair2<B, SelfHost<SelfHost<Pair2<C1<B, *>, A>, *>, *>>>
+            interface OuterDirect<T, Y, S> where
+                S : Pair2<T, Int>,
+                S : OtherPair<Tri<Int, Int, Pair2<Y, Int>>, Int>
+            interface OuterExhaust<T, Y, S> where
+                S : Pair2<T, Int>,
+                S : OtherPair<Tri<Int, Int, Pair2<Int, Pair2<Int, Pair2<Int, Pair2<Int, Y>>>>>, Int>
+            fun <T> make(): T = error("unused")
+            val covered = make<OuterDirect<WideCycle<out MutableList<Int>, Int, *>, MutableSet<Int>, *>>()
+            val leak = make<OuterDirect<WideCycle<out $SUPPRESS MutableList<Int>, Int, *>, MutableSet<Int>, *>>()
+            val exhaustLeak = make<
+                OuterExhaust<ExhaustCycle<out $SUPPRESS MutableList<Int>, Int, *>, MutableSet<Int>, *>,
+            >()
+        """.trimIndent()
+        val rule = AvoidMutableCollections(config)
+        val findings = KotlinAnalysisApiEngine().use { engine ->
+            val settings = LanguageVersionSettingsImpl.DEFAULT
+            val file = engine.compile(code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, false, settings)
+            assertTimeoutPreemptively(Duration.ofSeconds(10)) { rule.visitFile(file, settings) }
+        }
+        findings.any { it.message.startsWith("covered exposes ") } shouldBe false
+        findings.any { it.message.startsWith("leak exposes ") } shouldBe true
+        findings.any {
+            it.message.startsWith("exhaustLeak exposes ") &&
+                "argument 3 → argument 1 → argument 3 → argument 2 → argument 2 → argument 2 → argument 2" in it.message
+        } shouldBe true
+        checkNotNull(rule.lastWork).classifications shouldBeLessThanOrEqual 20_000
+    }
+
     private fun checkProjectedMany(directory: Path, argumentCount: Int, starCount: Int) {
         val fixture = "ProjectedManyFixture$argumentCount"
         val params = (1..argumentCount).joinToString(", ") { "A$it extends Muts" }

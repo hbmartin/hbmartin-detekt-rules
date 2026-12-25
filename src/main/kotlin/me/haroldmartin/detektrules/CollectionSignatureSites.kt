@@ -572,7 +572,7 @@ internal class CollectionSignatureSites(
             } else {
                 alignArgumentCovered(parts = parts, input = input, expectedInput = expectedInput, isSpread = isSpread)
             }
-            types.projectCovered(input, aligned, template)
+            types.projectCovered(input = input, covered = aligned, template = template, actualInput = expectedInput)
         }
     }
 
@@ -639,7 +639,12 @@ internal class CollectionSignatureSites(
                 val expectedSlot = substitutor.substitute(slotTemplate)
                 val actualSlot = actualFn?.argumentType(slotIndex)
                 val slotAligned = types.alignCovered(source = actualSlot, target = expectedSlot, covered = slotRaw)
-                types.projectCovered(slotTemplate, slotAligned, samTemplate)
+                types.projectCovered(
+                    input = slotTemplate,
+                    covered = slotAligned,
+                    template = samTemplate,
+                    actualInput = expectedSlot,
+                )
             }
         }
         return CoveredPositions.merge(parts)
@@ -788,10 +793,29 @@ internal class CollectionSignatureSites(
                 paramTemplates.forEachIndexed { index, template ->
                     add(types.projectCovered(input, aligned, template).prepend(listOf(paramStart + index)))
                 }
-                add(types.projectCovered(input, aligned, call.symbol.returnType).prepend(listOf(returnSlot)))
+                add(
+                    returnSlotCovered(
+                        call = call,
+                        input = input,
+                        aligned = aligned,
+                        actualReceiverType = actualReceiverType,
+                    ).prepend(listOf(returnSlot)),
+                )
             }
             return CoveredPositions.merge(parts)
         }
+
+        private fun returnSlotCovered(
+            call: KaCallableReferenceCall<*, *>,
+            input: KaType,
+            aligned: CoveredPositions,
+            actualReceiverType: KaType?,
+        ): CoveredPositions = types.projectCovered(
+            input = input,
+            covered = aligned,
+            template = call.symbol.returnType,
+            actualInput = call.signature.receiverType ?: actualReceiverType,
+        )
 
         private fun alignReceiver(
             call: KaCallableReferenceCall<*, *>,

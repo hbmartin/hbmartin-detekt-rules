@@ -732,6 +732,164 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
         )
     }
 
+    // What a projected sibling hides behind its own nested `in` slot counts even when that `in` slot is bare
+    // (`in Nothing`) or checked at a direct occurrence of a sibling star; meanwhile a bare `in Nothing` whose sibling
+    // is written and reported stays covered without false positives.
+    @Test
+    fun `nested in-slot bounds inside projected siblings and bare contravariant siblings are tracked consistently`() {
+        checkExposed(
+            """
+                interface Tri<out X, out Y, out Z>
+                interface Derived<out A, out B>
+                interface SubSwapped<out X, out Y> : Derived<Y, X>
+                interface Contra<A, B : Derived<A, Any?>>
+                interface InBound<U, B : Derived<$SUPPRESS MutableList<Int>, Any?>>
+                interface RecStar<A, B, C : Pair2<B, Pair2<A, C>>>
+                interface OuterContra<T, X, S> where
+                    S : Pair2<T, Int>,
+                    S : OtherPair<Pair2<Int, X>, Int>
+                interface OuterRec<T, Y, S> where
+                    S : Pair2<T, Int>,
+                    S : OtherPair<Tri<Int, Int, Pair2<Int, Pair2<Int, Y>>>, Int>
+                interface OuterRecDirect<T, Y, S> where
+                    S : Pair2<T, Int>,
+                    S : OtherPair<Tri<Int, Int, Pair2<Int, Pair2<Pair2<Int, Pair2<Y, Int>>, Int>>>, Int>
+                val contraBareCovered = make<
+                    OuterContra<Contra<out MutableList<Int>, in Nothing>, MutableSet<Int>, *>,
+                >()
+                val contraBareInBoxClean = listOf(
+                    make<Box<Contra<out MutableList<Int>, in Nothing>>>(),
+                )
+                val contraBareNestedLeak = make<
+                    OuterContra<
+                        Contra<out InBound<Int, in Nothing>, in Nothing>,
+                        MutableSet<Int>,
+                        *,
+                    >,
+                >()
+                val contraSwappedBareNestedLeak = make<
+                    OuterContra<
+                        Contra<out InBound<Int, in Nothing>, in SubSwapped<MutableList<Int>, Nothing>>,
+                        MutableSet<Int>,
+                        *,
+                    >,
+                >()
+                val recurBareNestedLeak = make<
+                    OuterRec<RecStar<out InBound<Int, in Nothing>, Int, *>, MutableSet<Int>, *>,
+                >()
+                val recurDirectNestedLeak = make<
+                    OuterRecDirect<
+                        RecStar<out InBound<Int, in SubSwapped<MutableList<Int>, Nothing>>, Int, *>,
+                        MutableSet<Int>,
+                        *,
+                    >,
+                >()
+                val recurPartialLeak = make<
+                    OuterRec<
+                        RecStar<out Pair2<MutableList<Int>, $SUPPRESS MutableSet<Int>>, Int, *>,
+                        MutableSet<Int>,
+                        *,
+                    >,
+                >()
+            """,
+            "contraBareNestedLeak exposes mutable collections at argument 3 → argument 1 → argument 2",
+            "contraSwappedBareNestedLeak exposes mutable collections at " +
+                "argument 3 → argument 1 → argument 2 → argument 1, argument 3 → argument 1 → argument 2",
+            "recurBareNestedLeak exposes mutable collections at " +
+                "argument 3 → argument 1 → argument 3 → argument 2 → argument 2",
+            "recurDirectNestedLeak exposes mutable collections at " +
+                "argument 3 → argument 1 → argument 1 → argument 2 → argument 1, " +
+                "argument 3 → argument 1 → argument 3 → argument 2 → argument 1 → argument 2 → argument 1",
+            "recurPartialLeak exposes mutable collections at argument 1 → argument 1 → argument 2, " +
+                "argument 3 → argument 1 → argument 1 → argument 2, " +
+                "argument 3 → argument 1 → argument 3 → argument 2 → argument 2",
+        )
+    }
+
+    // An unrelated repeated star in a sibling star's bounds does not emit a cutoff for a projected argument that it
+    // never names, so direct occurrences, inner stars, projected siblings, and self-recurrences stay covered.
+    @Test
+    fun `unrelated repeated stars do not drop coverage of projected siblings`() {
+        checkExposed(
+            """
+                interface Tri<out X, out Y, out Z>
+                interface SelfHost<X, S : Pair2<Box<S>, X>>
+                interface CycleStar<A, B, C : Pair2<A, SelfHost<SelfHost<B, *>, *>>>
+                interface ProjCycle<A, B, C : Pair2<A, SelfHost<out SelfHost<B, *>, *>>>
+                interface RecCycle<A, B, C : Pair2<B, Pair2<A, Pair2<C, SelfHost<SelfHost<B, *>, *>>>>>
+                interface OuterDirect<T, Y, S> where
+                    S : Pair2<T, Int>,
+                    S : OtherPair<Tri<Int, Int, Pair2<Y, Int>>, Int>
+                interface OuterInnerStar<T, Y, S> where
+                    S : Pair2<T, Int>,
+                    S : OtherPair<Tri<Int, Int, Pair2<Int, Pair2<Int, Pair2<Int, Pair2<Int, Y>>>>>, Int>
+                interface OuterRecCycle<T, Y, S> where
+                    S : Pair2<T, Int>,
+                    S : OtherPair<Tri<Int, Int, Pair2<Int, Pair2<Int, Pair2<Y, Int>>>>, Int>
+                val directCovered = make<
+                    OuterDirect<CycleStar<out MutableList<Int>, Int, *>, MutableSet<Int>, *>,
+                >()
+                val directLeak = make<
+                    OuterDirect<CycleStar<out $SUPPRESS MutableList<Int>, Int, *>, MutableSet<Int>, *>,
+                >()
+                val innerStarCovered = make<
+                    OuterInnerStar<CycleStar<out MutableList<Int>, Int, *>, MutableSet<Int>, *>,
+                >()
+                val innerStarLeak = make<
+                    OuterInnerStar<CycleStar<out $SUPPRESS MutableList<Int>, Int, *>, MutableSet<Int>, *>,
+                >()
+                val projCycleCovered = make<
+                    OuterDirect<ProjCycle<out MutableList<Int>, Int, *>, MutableSet<Int>, *>,
+                >()
+                val recCycleCovered = make<
+                    OuterRecCycle<RecCycle<out MutableList<Int>, Int, *>, MutableSet<Int>, *>,
+                >()
+                val recCycleLeak = make<
+                    OuterRecCycle<RecCycle<out $SUPPRESS MutableList<Int>, Int, *>, MutableSet<Int>, *>,
+                >()
+            """,
+            "directLeak exposes mutable collections at argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 1, argument 3 → argument 1 → argument 3 → argument 1",
+            "innerStarLeak exposes mutable collections at argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 1",
+            "recCycleLeak exposes mutable collections at argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 3 → argument 2 → argument 2 → argument 1",
+        )
+    }
+
+    // An unrelated ancestor-type cycle in Java star bounds does not emit a cutoff for a projected argument it never
+    // names, while an ancestor cycle that names the argument still cuts off coverage at the cycle site.
+    @Test
+    fun `unrelated Java ancestor cycles do not drop coverage of projected siblings`(@TempDir tempDir: Path) {
+        val jar = compileJavaStars(tempDir)
+        checkJavaExposed(
+            jar,
+            """
+                interface OuterType<T, Y, S> where
+                    S : JavaStars.Pair2<T, Int>,
+                    S : JavaStars.OtherPair<
+                        JavaStars.Tri<Int, Int, JavaStars.Pair2<Int, JavaStars.Pair2<Int, JavaStars.Pair2<JavaStars.Box<Y>, Int>>>>,
+                        Int,
+                    >
+                val typeCycleCovered = make<
+                    OuterType<JavaStars.TypeCycleStar<out MutableList<Int>, Int, *>, MutableSet<Int>, *>,
+                >()
+                val typeCycleLeak = make<
+                    OuterType<JavaStars.TypeCycleStar<out $SUPPRESS MutableList<Int>, Int, *>, MutableSet<Int>, *>,
+                >()
+                val typeReachLeak = make<
+                    OuterType<JavaStars.TypeReachStar<out $SUPPRESS MutableList<Int>, Int, *>, MutableSet<Int>, *>,
+                >()
+            """,
+            "typeCycleLeak exposes mutable collections at argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 1",
+            "typeReachLeak exposes mutable collections at argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 1, " +
+                "argument 3 → argument 1 → argument 3 → argument 2 → argument 2 → argument 1 → argument 1",
+        )
+    }
+
     // Up to MAX_SLOT_CUTOFFS (16) occurrences of a hiding projected sibling are cut off individually (keeping covered
     // siblings outside those coordinates), while 17+ occurrences fall back to cutting off the whole slot.
     @Test
@@ -862,6 +1020,9 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
                     C extends Pair2<A, ShadowedOnly<?, Integer, ?>>
                         & OtherPair<Integer, Tri<Integer, Integer, Box<B>>>
                 > {}
+                public interface SelfType<X, S extends Pair2<Box<SelfType<X, ?>>, X>> {}
+                public interface TypeCycleStar<A, B, C extends Pair2<A, SelfType<B, ?>>> {}
+                public interface TypeReachStar<A, B, C extends Pair2<B, SelfType<A, ?>>> {}
             }
         """.trimIndent(),
     )
