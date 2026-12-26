@@ -3460,6 +3460,14 @@ internal fun CollectionTypes.aliasProjectedParams(written: KaClassType, alias: K
     }
 }
 
+// The coverage of a type's written arguments, extended to the stars beside them.
+internal fun CollectionTypes.withSiblingStars(type: KaClassType?, written: CoveredPositions): CoveredPositions =
+    if (type == null) {
+        written
+    } else {
+        CoveredPositions.merge(listOf(written, siblingStarCovered(type = type, written = written)))
+    }
+
 internal fun KaType.isFreeBoundType(): Boolean = when (val base = unwrap()) {
     is KaTypeParameterType, is KaCapturedType -> true
     is KaIntersectionType -> base.conjuncts.any(KaType::isFreeBoundType)

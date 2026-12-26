@@ -40,7 +40,7 @@ import org.jetbrains.kotlin.types.Variance
 // the expression's return type template.
 internal class CollectionCallSites(private val sites: CollectionSignatureSites) {
     fun callPaths(call: KtCallExpression, skipIdentityArgs: Set<KtExpression> = emptySet()): CoveredPositions =
-        with(sites.flow.session) {
+        with(sites.types.session) {
             val resolved = call.resolveToCall()?.successfulFunctionCallOrNull() ?: return CoveredPositions.EMPTY
             val template = resolved.symbol.returnType
             val parts = buildList {
@@ -57,7 +57,7 @@ internal class CollectionCallSites(private val sites: CollectionSignatureSites) 
             CoveredPositions.merge(parts)
         }
 
-    fun binaryPaths(binary: KtBinaryExpression): CoveredPositions = with(sites.flow.session) {
+    fun binaryPaths(binary: KtBinaryExpression): CoveredPositions = with(sites.types.session) {
         val resolved = binary.resolveToCall()?.successfulFunctionCallOrNull() ?: return CoveredPositions.EMPTY
         val template = resolved.symbol.returnType
         val parts = buildList {
@@ -89,31 +89,10 @@ internal class CollectionCallSites(private val sites: CollectionSignatureSites) 
     }
 
     fun arrayAccessPaths(access: KtArrayAccessExpression): CoveredPositions =
-        with(sites.flow.session) { resolveArrayAccessPaths(access) }
+        with(sites.types.session) { resolveArrayAccessPaths(access) }
 
     fun propertyAccessPaths(qualified: KtQualifiedExpression): CoveredPositions =
-        with(sites.flow.session) { resolvePropertyAccessPaths(qualified) }
-
-    fun alignCapturedUpperParts(
-        parts: List<CollectionTypeAlignment.Part>,
-        input: KaType,
-        expectedInput: KaType?,
-        isSpread: Boolean = false,
-    ): CoveredPositions {
-        val isBareCaptured = !isSpread &&
-            sites.types.expand(input.unwrap()) is KaTypeParameterType &&
-            expectedInput?.isCapturedContravariant() == true
-        val capturedParts = if (isBareCaptured) {
-            parts.filter { !it.covered.isEmpty && it.source?.isCapturedContravariant() == true }
-        } else {
-            emptyList()
-        }
-        return if (capturedParts.isEmpty()) {
-            CoveredPositions.EMPTY
-        } else {
-            sites.types.alignParts(parts = capturedParts, target = expectedInput, keepsTargetLower = false)
-        }
-    }
+        with(sites.types.session) { resolvePropertyAccessPaths(qualified) }
 
     private fun KaSession.callValueArgumentPaths(
         resolved: KaFunctionCall<*>,
@@ -238,7 +217,7 @@ internal class CollectionCallSites(private val sites: CollectionSignatureSites) 
         template: KaType,
         isSpread: Boolean = false,
     ): CoveredPositions {
-        val aligned = alignCapturedUpperParts(
+        val aligned = sites.types.alignCapturedUpperParts(
             parts = parts,
             input = input,
             expectedInput = expectedInput,

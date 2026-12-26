@@ -39,7 +39,7 @@ import java.util.TreeSet
 // Only selected sites and accepted written bindings can displace a name finding.
 @Suppress("AvoidMutableCollections")
 internal class CollectionSignatureSites(
-    internal val flow: CollectionValueFlow,
+    private val flow: CollectionValueFlow,
     internal val types: CollectionTypes,
     private val writtenType: (KtTypeReference) -> KaType?,
     private val exposedType: (KtExpression) -> KaFunctionType?,
@@ -55,7 +55,7 @@ internal class CollectionSignatureSites(
     private val branches = IdentityHashMap<KtExpression, List<CollectionTypeAlignment.Part>>()
 
     private val effectiveTypes = IdentityHashMap<KtExpression, KaType?>()
-    internal val calls = CollectionCallSites(this)
+    private val calls = CollectionCallSites(this)
     private val callableReferences = CollectionCallableReferenceSites(this)
 
     fun record(element: KtElement) {
@@ -131,13 +131,13 @@ internal class CollectionSignatureSites(
     }
 
     // A large local body may have no findings at all. Avoid resolving its calls again.
-    fun containsSite(element: KtElement): Boolean {
+    internal fun containsSite(element: KtElement): Boolean {
         val range = element.textRange
         val first = offsets.ceiling(range.startOffset)
         return first != null && first < range.endOffset
     }
 
-    fun coveredPaths(value: KtExpression): CoveredPositions {
+    internal fun coveredPaths(value: KtExpression): CoveredPositions {
         warmLinearChain(value)
         return computeCoveredPaths(value)
     }
@@ -182,7 +182,7 @@ internal class CollectionSignatureSites(
         return CoveredPositions.merge(parts)
     }
 
-    fun branchParts(value: KtExpression): List<CollectionTypeAlignment.Part> =
+    internal fun branchParts(value: KtExpression): List<CollectionTypeAlignment.Part> =
         branches.getOrPut(value) { computeBranchParts(value) }
 
     // The coverage of a value, split into its branches and identity wrappers when their common type has several
@@ -298,7 +298,7 @@ internal class CollectionSignatureSites(
 
     // Coordinate space for an expression's coveredPaths: directly returned callbacks already align
     // to exposedType, and wrapper/block expressions share their inner expression's coordinate space.
-    fun effectiveType(expression: KtExpression): KaType? {
+    internal fun effectiveType(expression: KtExpression): KaType? {
         if (effectiveTypes.containsKey(expression)) return effectiveTypes[expression]
         val chain = generateSequence(expression) { current ->
             if (effectiveTypes.containsKey(current)) null else effectiveTypeInner(current)
@@ -376,7 +376,7 @@ internal class CollectionSignatureSites(
         }
     }
 
-    fun writtenPaths(reference: KtTypeReference?): CoveredPositions {
+    internal fun writtenPaths(reference: KtTypeReference?): CoveredPositions {
         if (reference == null || !containsSite(reference)) return CoveredPositions.EMPTY
         val type = writtenType(reference)
         val classifier = type as? KaClassType
@@ -420,14 +420,7 @@ internal class CollectionSignatureSites(
         classifier: KaClassType?,
     ): CoveredPositions {
         val nested = reference.argumentTypeReferences().map(::writtenPaths)
-        return withSiblingStars(classifier, types.argumentsCovered(written = written, covered = nested))
-    }
-
-    // The coverage of a type's written arguments, extended to the stars beside them.
-    fun withSiblingStars(type: KaClassType?, written: CoveredPositions): CoveredPositions = if (type == null) {
-        written
-    } else {
-        CoveredPositions.merge(listOf(written, types.siblingStarCovered(type = type, written = written)))
+        return types.withSiblingStars(classifier, types.argumentsCovered(written = written, covered = nested))
     }
 
     private fun callbackPaths(function: KtFunction): CoveredPositions {

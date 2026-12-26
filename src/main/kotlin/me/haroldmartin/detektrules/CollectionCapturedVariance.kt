@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.analysis.api.types.KaIntersectionType
 import org.jetbrains.kotlin.analysis.api.types.KaStarTypeProjection
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.analysis.api.types.KaTypeArgumentWithVariance
+import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
 import org.jetbrains.kotlin.analysis.api.types.KaTypeProjection
 import org.jetbrains.kotlin.types.Variance
 
@@ -401,3 +402,24 @@ internal fun KaType.isCapturedContravariant(): Boolean =
     (unwrap() as? KaCapturedType)?.run { projection.isContravariant } == true
 
 internal fun KaTypeProjection.isCapturedContravariant(): Boolean = type?.isCapturedContravariant() == true
+
+internal fun CollectionTypes.alignCapturedUpperParts(
+    parts: List<CollectionTypeAlignment.Part>,
+    input: KaType,
+    expectedInput: KaType?,
+    isSpread: Boolean = false,
+): CoveredPositions {
+    val isBareCaptured = !isSpread &&
+        expand(input.unwrap()) is KaTypeParameterType &&
+        expectedInput?.isCapturedContravariant() == true
+    val capturedParts = if (isBareCaptured) {
+        parts.filter { !it.covered.isEmpty && it.source?.isCapturedContravariant() == true }
+    } else {
+        emptyList()
+    }
+    return if (capturedParts.isEmpty()) {
+        CoveredPositions.EMPTY
+    } else {
+        alignParts(parts = capturedParts, target = expectedInput, keepsTargetLower = false)
+    }
+}
