@@ -112,7 +112,7 @@ internal class CollectionCallableReferenceSites(private val sites: CollectionSig
     ): CoveredPositions = if (isUnbound) {
         CoveredPositions.EMPTY
     } else {
-        sites.alignCapturedUpperParts(parts = parts, input = input, expectedInput = expectedInput)
+        sites.calls.alignCapturedUpperParts(parts = parts, input = input, expectedInput = expectedInput)
     }
 
     @Suppress("LongParameterList")
