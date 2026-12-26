@@ -44,7 +44,8 @@ jobs:
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.release.outputs.ref }}
+          # Leave the ref empty for releases so checkout fails if the tag has moved since the release was published.
+          ref: ${{ github.event_name == 'workflow_dispatch' && steps.release.outputs.ref || '' }}
       - name: Set up Maven Central Repository
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
