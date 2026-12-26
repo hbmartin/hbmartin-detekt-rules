@@ -4,28 +4,10 @@
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
-import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.resolution.KaCallableReferenceCall
-import org.jetbrains.kotlin.analysis.api.resolution.KaFunctionCall
-import org.jetbrains.kotlin.analysis.api.resolution.KaImplicitInvokeCall
-import org.jetbrains.kotlin.analysis.api.resolution.KaSimpleCall
-import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
-import org.jetbrains.kotlin.analysis.api.resolution.successfulVariableAccessCall
-import org.jetbrains.kotlin.analysis.api.resolution.symbol
-import org.jetbrains.kotlin.analysis.api.signatures.KaFunctionSignature
-import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
-import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
-import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
-import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
-import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
-import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
 import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
-import org.jetbrains.kotlin.analysis.api.types.KaSubstitutor
 import org.jetbrains.kotlin.analysis.api.types.KaType
-import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
-import org.jetbrains.kotlin.analysis.api.types.buildSubstitutor
 import org.jetbrains.kotlin.psi.KtAnnotatedExpression
 import org.jetbrains.kotlin.psi.KtArrayAccessExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpression
@@ -40,7 +22,6 @@ import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtLabeledExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
-import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtPostfixExpression
@@ -49,7 +30,6 @@ import org.jetbrains.kotlin.psi.KtPropertyDelegate
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtTypeReference
-import org.jetbrains.kotlin.psi.KtValueArgument
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 import org.jetbrains.kotlin.types.Variance
 import java.util.IdentityHashMap
@@ -59,8 +39,8 @@ import java.util.TreeSet
 // Only selected sites and accepted written bindings can displace a name finding.
 @Suppress("AvoidMutableCollections")
 internal class CollectionSignatureSites(
-    private val flow: CollectionValueFlow,
-    private val types: CollectionTypes,
+    internal val flow: CollectionValueFlow,
+    internal val types: CollectionTypes,
     private val writtenType: (KtTypeReference) -> KaType?,
     private val exposedType: (KtExpression) -> KaFunctionType?,
 ) {
@@ -75,6 +55,8 @@ internal class CollectionSignatureSites(
     private val branches = IdentityHashMap<KtExpression, List<CollectionTypeAlignment.Part>>()
 
     private val effectiveTypes = IdentityHashMap<KtExpression, KaType?>()
+    internal val calls = CollectionCallSites(this)
+    private val callableReferences = CollectionCallableReferenceSites(this)
 
     fun record(element: KtElement) {
         sites.add(element)
@@ -149,13 +131,13 @@ internal class CollectionSignatureSites(
     }
 
     // A large local body may have no findings at all. Avoid resolving its calls again.
-    private fun containsSite(element: KtElement): Boolean {
+    fun containsSite(element: KtElement): Boolean {
         val range = element.textRange
         val first = offsets.ceiling(range.startOffset)
         return first != null && first < range.endOffset
     }
 
-    private fun coveredPaths(value: KtExpression): CoveredPositions {
+    fun coveredPaths(value: KtExpression): CoveredPositions {
         warmLinearChain(value)
         return computeCoveredPaths(value)
     }
@@ -200,7 +182,7 @@ internal class CollectionSignatureSites(
         return CoveredPositions.merge(parts)
     }
 
-    private fun branchParts(value: KtExpression): List<CollectionTypeAlignment.Part> =
+    fun branchParts(value: KtExpression): List<CollectionTypeAlignment.Part> =
         branches.getOrPut(value) { computeBranchParts(value) }
 
     // The coverage of a value, split into its branches and identity wrappers when their common type has several
@@ -316,7 +298,7 @@ internal class CollectionSignatureSites(
 
     // Coordinate space for an expression's coveredPaths: directly returned callbacks already align
     // to exposedType, and wrapper/block expressions share their inner expression's coordinate space.
-    private fun effectiveType(expression: KtExpression): KaType? {
+    fun effectiveType(expression: KtExpression): KaType? {
         if (effectiveTypes.containsKey(expression)) return effectiveTypes[expression]
         val chain = generateSequence(expression) { current ->
             if (effectiveTypes.containsKey(current)) null else effectiveTypeInner(current)
@@ -352,18 +334,18 @@ internal class CollectionSignatureSites(
     // enqueues directly so chains such as `also` and `fold` do not re-align every earlier link per step.
     private fun splitExtraPaths(value: KtExpression, splitSources: List<KtExpression>): CoveredPositions =
         if (value is KtCallExpression && splitSources.isNotEmpty()) {
-            splitExtras.getOrPut(value) { callPaths(value, skipIdentityArgs = splitSources.toSet()) }
+            splitExtras.getOrPut(value) { calls.callPaths(value, skipIdentityArgs = splitSources.toSet()) }
         } else {
             extraPaths(value)
         }
 
     private fun computeExtraPaths(value: KtExpression): CoveredPositions = when (value) {
         is KtCallExpression -> {
-            callPaths(value)
+            calls.callPaths(value)
         }
 
         is KtBinaryExpression -> {
-            binaryPaths(value)
+            calls.binaryPaths(value)
         }
 
         is KtBinaryExpressionWithTypeRHS -> {
@@ -378,15 +360,15 @@ internal class CollectionSignatureSites(
         }
 
         is KtArrayAccessExpression -> {
-            arrayAccessPaths(value)
+            calls.arrayAccessPaths(value)
         }
 
         is KtQualifiedExpression -> {
-            propertyAccessPaths(value)
+            calls.propertyAccessPaths(value)
         }
 
         is KtCallableReferenceExpression -> {
-            callableReferencePaths(value)
+            callableReferences.resolve(value)
         }
 
         else -> {
@@ -394,7 +376,7 @@ internal class CollectionSignatureSites(
         }
     }
 
-    private fun writtenPaths(reference: KtTypeReference?): CoveredPositions {
+    fun writtenPaths(reference: KtTypeReference?): CoveredPositions {
         if (reference == null || !containsSite(reference)) return CoveredPositions.EMPTY
         val type = writtenType(reference)
         val classifier = type as? KaClassType
@@ -442,7 +424,7 @@ internal class CollectionSignatureSites(
     }
 
     // The coverage of a type's written arguments, extended to the stars beside them.
-    private fun withSiblingStars(type: KaClassType?, written: CoveredPositions): CoveredPositions = if (type == null) {
+    fun withSiblingStars(type: KaClassType?, written: CoveredPositions): CoveredPositions = if (type == null) {
         written
     } else {
         CoveredPositions.merge(listOf(written, types.siblingStarCovered(type = type, written = written)))
@@ -491,590 +473,6 @@ internal class CollectionSignatureSites(
             )
         }
         return CoveredPositions.merge(parts)
-    }
-
-    private fun callPaths(call: KtCallExpression, skipIdentityArgs: Set<KtExpression> = emptySet()): CoveredPositions =
-        with(flow.session) {
-            val resolved = call.resolveToCall()?.successfulFunctionCallOrNull() ?: return CoveredPositions.EMPTY
-            val template = resolved.symbol.returnType
-            val parts = buildList {
-                addAll(callTypeArgumentPaths(call, resolved, template))
-                addAll(callValueArgumentPaths(resolved = resolved, template = template, skip = skipIdentityArgs))
-                val receiverPart = callReceiverPaths(
-                    call = call,
-                    resolved = resolved,
-                    template = template,
-                    skip = skipIdentityArgs,
-                )
-                if (receiverPart != null) add(receiverPart)
-            }
-            CoveredPositions.merge(parts)
-        }
-
-    private fun KaSession.callValueArgumentPaths(
-        resolved: KaFunctionCall<*>,
-        template: KaType,
-        skip: Set<KtExpression>,
-    ): List<CoveredPositions> = resolved.valueArgumentMapping.mapNotNull { (argument, parameter) ->
-        val input = parameter.symbol.returnType
-        if (argument in skip && isIdentityProjection(input, template)) {
-            null
-        } else {
-            val isSpread = (argument.parent as? KtValueArgument)?.getSpreadElement() != null
-            projectedArgumentPaths(
-                argument = argument,
-                input = input,
-                expectedInput = parameter.returnType,
-                template = template,
-                isSpread = isSpread,
-            )
-        }
-    }
-
-    private fun KaSession.callReceiverPaths(
-        call: KtCallExpression,
-        resolved: KaFunctionCall<*>,
-        template: KaType,
-        skip: Set<KtExpression>,
-    ): CoveredPositions? {
-        val receiver = call.getQualifiedExpressionForSelector()?.receiverExpression
-        val receiverInput = if (resolved is KaImplicitInvokeCall) null else receiverTemplateType(resolved)
-        if (receiver == null || receiverInput == null) return null
-        return if (receiver in skip && isIdentityProjection(receiverInput, template)) {
-            null
-        } else {
-            projectedArgumentPaths(
-                argument = receiver,
-                input = receiverInput,
-                expectedInput = expectedReceiverType(resolved),
-                template = template,
-            )
-        }
-    }
-
-    private fun isIdentityProjection(input: KaType, template: KaType): Boolean {
-        val inputParam = (types.expand(input.unwrap()) as? KaTypeParameterType)?.symbol
-        val templateParam = (types.expand(template.unwrap()) as? KaTypeParameterType)?.symbol
-        return inputParam != null && inputParam == templateParam
-    }
-
-    private fun callTypeArgumentPaths(
-        call: KtCallExpression,
-        resolved: KaFunctionCall<*>,
-        template: KaType,
-    ): List<CoveredPositions> = buildList {
-        call.typeArguments.forEachIndexed { index, projection ->
-            val variable = resolved.symbol.typeParameters.getOrNull(index)
-            val written = if (variable != null) writtenPaths(projection.typeReference) else CoveredPositions.EMPTY
-            if (variable != null && !written.isEmpty) {
-                types.pathsToBounded(template, variable).paths.forEach { prefix -> add(written.prepend(prefix)) }
-            }
-        }
-    }
-
-    private fun KaSession.receiverTemplateType(resolved: KaFunctionCall<*>): KaType? {
-        val symbol = resolved.symbol
-        return if (symbol is KaConstructorSymbol && resolved.dispatchReceiver != null) {
-            ((symbol.containingDeclaration as? KaClassSymbol)?.containingDeclaration as? KaClassSymbol)?.defaultType
-        } else {
-            declaredReceiverType(symbol)
-        }
-    }
-
-    // Align the argument's coordinate space to the parameter's expected type (including SAM conversions
-    // and subtype widening), then project through the first type parameter into the call's return template.
-    @Suppress("LongParameterList")
-    private fun KaSession.projectedArgumentPaths(
-        argument: KtExpression,
-        input: KaType,
-        expectedInput: KaType?,
-        template: KaType,
-        isSpread: Boolean = false,
-    ): CoveredPositions {
-        if (!containsSite(argument) || !types.canProject(input, template)) return CoveredPositions.EMPTY
-        val parts = branchParts(argument)
-        return if (parts.all { it.covered.isEmpty }) {
-            CoveredPositions.EMPTY
-        } else {
-            val samExpected = (expectedInput?.unwrap() as? KaClassType)?.takeIf { it !is KaFunctionType }
-            val isSam = !isSpread && samExpected != null && isSamConverted(argument, expectedInput)
-            val aligned = if (isSam) {
-                samLambdaPaths(samExpected, argument, coveredPaths(argument))
-            } else {
-                alignArgumentCovered(parts = parts, input = input, expectedInput = expectedInput, isSpread = isSpread)
-            }
-            val base = types.projectCovered(
-                input = input,
-                covered = aligned,
-                template = template,
-                actualInput = expectedInput,
-            )
-            val upper = if (isSam) {
-                CoveredPositions.EMPTY
-            } else {
-                projectCapturedUpperParts(
-                    parts = parts,
-                    input = input,
-                    expectedInput = expectedInput,
-                    template = template,
-                    isSpread = isSpread,
-                )
-            }
-            CoveredPositions.merge(listOf(base, upper))
-        }
-    }
-
-    // When a bare type-parameter slot `v: S` receives a value that is already typed as `Captured(in X)` (and therefore
-    // already carries upper-bound coverage), preserve its upper-bound coordinates into covariant/top-level `S`
-    // positions of `template` without letting concrete lower-bound arguments cover those positions.
-    private fun projectCapturedUpperParts(
-        parts: List<CollectionTypeAlignment.Part>,
-        input: KaType,
-        expectedInput: KaType?,
-        template: KaType,
-        isSpread: Boolean = false,
-    ): CoveredPositions {
-        val aligned = alignCapturedUpperParts(
-            parts = parts,
-            input = input,
-            expectedInput = expectedInput,
-            isSpread = isSpread,
-        )
-        return if (aligned.isEmpty) {
-            CoveredPositions.EMPTY
-        } else {
-            types.projectCovered(
-                input = input,
-                covered = aligned,
-                template = template,
-                actualInput = expectedInput,
-                initialCoord = CollectionCapturedVariance.CapturedCoord.UPPER,
-            )
-        }
-    }
-
-    private fun alignCapturedUpperParts(
-        parts: List<CollectionTypeAlignment.Part>,
-        input: KaType,
-        expectedInput: KaType?,
-        isSpread: Boolean = false,
-    ): CoveredPositions {
-        val isBareCaptured = !isSpread &&
-            types.expand(input.unwrap()) is KaTypeParameterType &&
-            expectedInput?.isCapturedContravariant() == true
-        val capturedParts = if (isBareCaptured) {
-            parts.filter { !it.covered.isEmpty && it.source?.isCapturedContravariant() == true }
-        } else {
-            emptyList()
-        }
-        return if (capturedParts.isEmpty()) {
-            CoveredPositions.EMPTY
-        } else {
-            types.alignParts(parts = capturedParts, target = expectedInput, keepsTargetLower = false)
-        }
-    }
-
-    private fun alignArgumentCovered(
-        parts: List<CollectionTypeAlignment.Part>,
-        input: KaType,
-        expectedInput: KaType?,
-        isSpread: Boolean,
-    ): CoveredPositions {
-        val sources = if (isSpread) {
-            parts.mapNotNull { part ->
-                val elementType = (part.source?.let { types.expand(it.unwrap()) } as? KaClassType)?.argumentType(0)
-                elementType?.let { CollectionTypeAlignment.Part(source = it, covered = part.covered.forChild(0)) }
-            }
-        } else {
-            parts
-        }
-        // A dispatch receiver can be a subtype of the declared receiver. View it as the declared classifier, as
-        // a substituted parameter type already is, so its paths reach the coordinates `input` projects from.
-        val inputClass = types.expand(input.unwrap()) as? KaClassType
-        val expected = if (inputClass != null) {
-            types.supertypeView(expectedInput, inputClass.classId)
-                ?: expectedInput.takeIf { it is KaFlexibleType }
-        } else {
-            expectedInput
-        }
-        return if (inputClass != null && expected == null) {
-            CoveredPositions.EMPTY
-        } else {
-            types.alignParts(sources, expected)
-        }
-    }
-
-    private fun KaSession.isSamConverted(argument: KtExpression, expectedInput: KaType): Boolean {
-        val isSamRef = argument.isCallableReferenceExpression &&
-            argument.expressionType?.isSubtypeOf(expectedInput) != true
-        return argument.isFunctionValueExpression || isSamRef
-    }
-
-    private fun KaSession.samLambdaPaths(
-        samType: KaClassType,
-        argument: KtExpression,
-        raw: CoveredPositions,
-    ): CoveredPositions {
-        val samClass = samType.symbol as? KaClassSymbol
-        val samMethod = samClass?.run {
-            memberScope.callables
-                .filterIsInstance<KaNamedFunctionSymbol>()
-                .singleOrNull { it.modality == KaSymbolModality.ABSTRACT }
-        }
-        if (samClass == null || samMethod == null) return CoveredPositions.EMPTY
-        val samSlots = samMethod.contextParameters.map { it.returnType } +
-            listOfNotNull(samMethod.receiverParameter?.returnType) +
-            samMethod.valueParameters.map { it.returnType } +
-            samMethod.returnType
-        val samTemplate = samClass.defaultType
-        val substitutor = samSubstitutor(samType)
-        val actualFn = effectiveType(argument)?.unwrap() as? KaClassType
-        val lastSlot = samSlots.lastIndex
-        val parts = samSlots.mapIndexedNotNull { slotIndex, slotTemplate ->
-            val slotRaw = raw.forChild(slotIndex)
-            if (slotRaw.isEmpty) {
-                null
-            } else {
-                projectSamSlot(
-                    slotTemplate = slotTemplate,
-                    expectedSlot = substitutor.substitute(slotTemplate),
-                    actualSlot = actualFn?.argumentType(slotIndex),
-                    slotRaw = slotRaw,
-                    samTemplate = samTemplate,
-                    isReturnSlot = slotIndex == lastSlot,
-                )
-            }
-        }
-        return CoveredPositions.merge(parts)
-    }
-
-    @Suppress("LongParameterList")
-    private fun projectSamSlot(
-        slotTemplate: KaType,
-        expectedSlot: KaType,
-        actualSlot: KaType?,
-        slotRaw: CoveredPositions,
-        samTemplate: KaType,
-        isReturnSlot: Boolean,
-    ): CoveredPositions {
-        val polarity = if (isReturnSlot) Variance.OUT_VARIANCE else Variance.IN_VARIANCE
-        val slotAligned = types.alignCovered(
-            source = actualSlot,
-            target = expectedSlot,
-            covered = slotRaw,
-            polarity = polarity,
-        )
-        val base = types.projectCovered(
-            input = slotTemplate,
-            covered = slotAligned,
-            template = samTemplate,
-            actualInput = expectedSlot,
-            initialInputPolarity = polarity,
-        )
-        val isBareCapturedReturn = isReturnSlot &&
-            types.expand(slotTemplate.unwrap()) is KaTypeParameterType &&
-            expectedSlot.isCapturedContravariant()
-        return if (isBareCapturedReturn) {
-            val upperAligned = types.alignCovered(
-                source = actualSlot,
-                target = expectedSlot,
-                covered = slotRaw,
-                keepsTargetLower = false,
-            )
-            val upper = types.projectCovered(
-                input = slotTemplate,
-                covered = upperAligned,
-                template = samTemplate,
-                actualInput = expectedSlot,
-                initialCoord = CollectionCapturedVariance.CapturedCoord.UPPER,
-            )
-            CoveredPositions.merge(listOf(base, upper))
-        } else {
-            base
-        }
-    }
-
-    private fun binaryPaths(binary: KtBinaryExpression): CoveredPositions = with(flow.session) {
-        val resolved = binary.resolveToCall()?.successfulFunctionCallOrNull() ?: return CoveredPositions.EMPTY
-        val template = resolved.symbol.returnType
-        val parts = buildList {
-            val left = binary.left
-            val leftInput = declaredReceiverType(resolved.symbol)
-            val expectedLeft = expectedReceiverType(resolved)
-            if (left != null && leftInput != null) {
-                add(
-                    projectedArgumentPaths(
-                        argument = left,
-                        input = leftInput,
-                        expectedInput = expectedLeft,
-                        template = template,
-                    ),
-                )
-            }
-            resolved.valueArgumentMapping.forEach { (argument, parameter) ->
-                add(
-                    projectedArgumentPaths(
-                        argument = argument,
-                        input = parameter.symbol.returnType,
-                        expectedInput = parameter.returnType,
-                        template = template,
-                    ),
-                )
-            }
-        }
-        CoveredPositions.merge(parts)
-    }
-
-    private fun arrayAccessPaths(access: KtArrayAccessExpression): CoveredPositions =
-        with(flow.session) { resolveArrayAccessPaths(access) }
-
-    private fun KaSession.resolveArrayAccessPaths(access: KtArrayAccessExpression): CoveredPositions {
-        val array = access.arrayExpression
-        val resolved = access.resolveToCall()?.successfulFunctionCallOrNull()
-        val input = resolved?.run { declaredReceiverType(symbol) }
-        val expected = resolved?.let(::expectedReceiverType)
-        return if (array == null || resolved == null || input == null) {
-            CoveredPositions.EMPTY
-        } else {
-            projectedArgumentPaths(
-                argument = array,
-                input = input,
-                expectedInput = expected,
-                template = resolved.symbol.returnType,
-            )
-        }
-    }
-
-    private fun propertyAccessPaths(qualified: KtQualifiedExpression): CoveredPositions =
-        with(flow.session) { resolvePropertyAccessPaths(qualified) }
-
-    private fun KaSession.resolvePropertyAccessPaths(qualified: KtQualifiedExpression): CoveredPositions {
-        val selector = qualified.selectorExpression as? KtNameReferenceExpression
-        val call = selector?.resolveToCall()?.successfulVariableAccessCall()
-        val input = call?.run { declaredReceiverType(symbol) }
-        val expected = call?.let(::expectedReceiverType)
-        return if (call == null || input == null) {
-            CoveredPositions.EMPTY
-        } else {
-            projectedArgumentPaths(
-                argument = qualified.receiverExpression,
-                input = input,
-                expectedInput = expected,
-                template = call.symbol.returnType,
-            )
-        }
-    }
-
-    private fun callableReferencePaths(reference: KtCallableReferenceExpression): CoveredPositions =
-        CallableReferencePaths().resolve(reference)
-
-    private inner class CallableReferencePaths {
-        // Resolve bound vs unbound directly via KaCallableReferenceCall rather than guessing by arity, align the
-        // receiver to the callable's declared receiver classifier, and project into context, parameter, and return.
-        fun resolve(reference: KtCallableReferenceExpression): CoveredPositions =
-            with(flow.session) { resolveReference(reference) }
-
-        private fun KaSession.resolveReference(reference: KtCallableReferenceExpression): CoveredPositions {
-            val receiver = reference.receiverExpression ?: return CoveredPositions.EMPTY
-            val call = reference.resolveCall()
-            val input = call?.let { callableReceiverTemplate(it.symbol) }
-            val refType = reference.expressionType?.unwrap() as? KaClassType
-            return if (call == null || input == null || refType == null) {
-                CoveredPositions.EMPTY
-            } else {
-                project(reference = reference, receiver = receiver, call = call, input = input, refType = refType)
-            }
-        }
-
-        @Suppress("LongParameterList")
-        private fun KaSession.project(
-            reference: KtCallableReferenceExpression,
-            receiver: KtExpression,
-            call: KaCallableReferenceCall<*, *>,
-            input: KaType,
-            refType: KaClassType,
-        ): CoveredPositions {
-            val isUnbound = call.extensionReceiver == null && call.dispatchReceiver == null
-            val contextCount = (refType as? KaFunctionType)?.run { contextParameterTypes.size } ?: 0
-            val paramStart = contextCount + if (isUnbound) 1 else 0
-            val returnSlot = refType.typeArguments.lastIndex
-            if (returnSlot < paramStart) return CoveredPositions.EMPTY
-            val receiverSlotType = if (isUnbound) refType.argumentType(contextCount) else null
-            val actualReceiverType = receiverSlotType
-                ?: (call.extensionReceiver ?: call.dispatchReceiver)?.type
-                ?: effectiveType(receiver)
-            val unboundCovered = if (isUnbound) {
-                writtenReceiverPaths(reference, receiver, receiverSlotType?.unwrap() as? KaClassType)
-            } else {
-                CoveredPositions.EMPTY
-            }
-            val receiverParts = if (isUnbound) {
-                listOf(CollectionTypeAlignment.Part(actualReceiverType, unboundCovered))
-            } else {
-                branchParts(receiver)
-            }
-            val aligned = alignReceiver(
-                call = call,
-                actualReceiverType = actualReceiverType,
-                input = input,
-                parts = receiverParts,
-                isBound = !isUnbound,
-            )
-            val actualInput = call.signature.receiverType ?: actualReceiverType
-            val upperAligned = if (isUnbound) {
-                CoveredPositions.EMPTY
-            } else {
-                alignCapturedUpperParts(parts = receiverParts, input = input, expectedInput = actualInput)
-            }
-            val slots = projectCallableSlots(
-                call = call,
-                refType = refType,
-                input = input,
-                aligned = aligned,
-                upperAligned = upperAligned,
-                actualInput = actualInput,
-                contextCount = contextCount,
-                paramStart = paramStart,
-                returnSlot = returnSlot,
-            )
-            val unbound = if (isUnbound) listOf(unboundCovered.prepend(listOf(contextCount))) else emptyList()
-            return CoveredPositions.merge(unbound + slots)
-        }
-
-        @Suppress("LongParameterList")
-        private fun KaSession.projectCallableSlots(
-            call: KaCallableReferenceCall<*, *>,
-            refType: KaClassType,
-            input: KaType,
-            aligned: CoveredPositions,
-            upperAligned: CoveredPositions,
-            actualInput: KaType?,
-            contextCount: Int,
-            paramStart: Int,
-            returnSlot: Int,
-        ): List<CoveredPositions> = buildList {
-            val contexts = (call.symbol as? KaFunctionSymbol)?.contextParameters.orEmpty()
-            if (contexts.size == contextCount) {
-                contexts.forEachIndexed { index, param ->
-                    add(
-                        projectSlotCovered(
-                            input = input,
-                            aligned = aligned,
-                            upperAligned = upperAligned,
-                            template = param.returnType,
-                            actualInput = actualInput,
-                            initialPolarity = Variance.IN_VARIANCE,
-                        ).prepend(listOf(index)),
-                    )
-                }
-            }
-            val paramTemplates = callableParamTemplates(
-                call = call,
-                refType = refType,
-                paramStart = paramStart,
-                returnSlot = returnSlot,
-            )
-            paramTemplates.forEachIndexed { index, template ->
-                add(
-                    projectSlotCovered(
-                        input = input,
-                        aligned = aligned,
-                        upperAligned = upperAligned,
-                        template = template,
-                        actualInput = actualInput,
-                        initialPolarity = Variance.IN_VARIANCE,
-                    ).prepend(listOf(paramStart + index)),
-                )
-            }
-            add(
-                projectSlotCovered(
-                    input = input,
-                    aligned = aligned,
-                    upperAligned = upperAligned,
-                    template = call.symbol.returnType,
-                    actualInput = actualInput,
-                    initialPolarity = Variance.OUT_VARIANCE,
-                ).prepend(listOf(returnSlot)),
-            )
-        }
-
-        @Suppress("LongParameterList")
-        private fun projectSlotCovered(
-            input: KaType,
-            aligned: CoveredPositions,
-            upperAligned: CoveredPositions,
-            template: KaType,
-            actualInput: KaType?,
-            initialPolarity: Variance,
-        ): CoveredPositions {
-            val base = types.projectCovered(
-                input = input,
-                covered = aligned,
-                template = template,
-                actualInput = actualInput,
-                initialPolarity = initialPolarity,
-            )
-            return if (upperAligned.isEmpty) {
-                base
-            } else {
-                val upper = types.projectCovered(
-                    input = input,
-                    covered = upperAligned,
-                    template = template,
-                    actualInput = actualInput,
-                    initialPolarity = initialPolarity,
-                    initialCoord = CollectionCapturedVariance.CapturedCoord.UPPER,
-                )
-                CoveredPositions.merge(listOf(base, upper))
-            }
-        }
-
-        private fun alignReceiver(
-            call: KaCallableReferenceCall<*, *>,
-            actualReceiverType: KaType?,
-            input: KaType,
-            parts: List<CollectionTypeAlignment.Part>,
-            isBound: Boolean,
-        ): CoveredPositions {
-            val targetReceiver = call.signature.receiverType
-            val inputClass = types.expand(input.unwrap()) as? KaClassType
-            val expected = targetReceiver
-                ?: if (isBound) inputClass?.let { types.supertypeView(actualReceiverType, it.classId) } else null
-            return when {
-                expected != null -> {
-                    types.alignParts(parts, expected)
-                }
-
-                inputClass != null -> {
-                    CoveredPositions.merge(
-                        parts.map { types.alignToClassifier(it.source, inputClass.classId, it.covered) },
-                    )
-                }
-
-                else -> {
-                    CoveredPositions.merge(parts.map { it.covered })
-                }
-            }
-        }
-
-        // The written arguments of the type on the left of an unbound reference, walking inner-to-outer qualifiers and
-        // expanding typealias parameters and sibling star bounds into the expanded type's coordinates.
-        private fun KaSession.writtenReceiverPaths(
-            reference: KtCallableReferenceExpression,
-            receiver: KtExpression,
-            expanded: KaClassType?,
-        ): CoveredPositions {
-            val receiverType = reference.receiverType?.unwrap() as? KaClassType
-            val written = receiverType?.abbreviation ?: receiverType
-            val typeArgs = generateSequence(receiver) { (it as? KtQualifiedExpression)?.receiverExpression }
-                .map { (it as? KtQualifiedExpression)?.selectorExpression ?: it }
-                .flatMap { (it as? KtCallExpression)?.typeArguments.orEmpty() }
-                .toList()
-            val nested = typeArgs.map { writtenPaths(it.typeReference) }
-            val covered = written?.let { types.argumentsCovered(written = it, covered = nested) }
-                ?: CoveredPositions.merge(nested.mapIndexed { index, paths -> paths.prepend(listOf(index)) })
-            return withSiblingStars(expanded, covered)
-        }
     }
 }
 
@@ -1127,124 +525,4 @@ private fun effectiveTypeInner(expression: KtExpression): KtExpression? = when (
     }
 }
 
-// For extension receivers, `signature.receiverType` supplies the substituted declared receiver type (including
-// nested subtype widenings like `List<Sub<A, B>>` -> `List<Super<B>>`), while dispatch receivers fall back to
-// the receiver value's type which `projectedArgumentPaths` views as the declaring class.
-private fun expectedReceiverType(call: KaSimpleCall<*, *>): KaType? = if (call.extensionReceiver != null) {
-    call.signature.receiverType ?: call.extensionReceiver?.type
-} else {
-    call.dispatchReceiver?.type
-}
-
-private fun KaSession.samSubstitutor(samType: KaClassType): KaSubstitutor {
-    val views = listOf(samType) + samType.allSupertypes.filterIsInstance<KaClassType>()
-    return buildSubstitutor {
-        views.forEach { view ->
-            val template = view.symbol.defaultType as? KaClassType
-            if (template != null) {
-                val actualQualifiers = view.qualifiers.associateBy { it.symbol }
-                template.qualifiers.forEach { qualifier ->
-                    val actuals = actualQualifiers[qualifier.symbol]?.typeArguments.orEmpty()
-                    qualifier.typeArguments.zip(actuals).forEach { (paramProjection, actualProjection) ->
-                        val param = (paramProjection.type?.unwrap() as? KaTypeParameterType)?.symbol
-                        val arg = actualProjection.type
-                        if (param != null && arg != null) substitution(param, arg)
-                    }
-                }
-            }
-        }
-    }
-}
-
 private val TUPLE_FQ_NAMES = setOf("kotlin.Pair", "kotlin.Triple")
-
-private val KtExpression.isFunctionValueExpression: Boolean
-    get() = when (val expression = KtPsiUtil.deparenthesize(this)) {
-        is KtLambdaExpression -> true
-        is KtNamedFunction -> expression.name == null
-        else -> false
-    }
-
-private val KtExpression.isCallableReferenceExpression: Boolean
-    get() = KtPsiUtil.deparenthesize(this) is KtCallableReferenceExpression
-
-private fun KaSession.callableParamTemplates(
-    call: KaCallableReferenceCall<*, *>,
-    refType: KaClassType,
-    paramStart: Int,
-    returnSlot: Int,
-): List<KaType> {
-    val valueParams = (call.symbol as? KaFunctionSymbol)?.valueParameters.orEmpty()
-    val slotCount = returnSlot - paramStart
-    val varargCount = valueParams.count { it.isVararg }
-    return when {
-        varargCount == 0 && valueParams.size == slotCount -> {
-            valueParams.map { it.returnType }
-        }
-
-        varargCount == 0 && valueParams.count { !it.hasDefaultValue } == slotCount -> {
-            valueParams.filterNot { it.hasDefaultValue }.map { it.returnType }
-        }
-
-        varargCount == 1 && valueParams.none { it.hasDefaultValue } -> {
-            varargParamTemplates(
-                call = call,
-                valueParams = valueParams,
-                refType = refType,
-                paramStart = paramStart,
-                slotCount = slotCount,
-            )
-        }
-
-        else -> {
-            emptyList()
-        }
-    }
-}
-
-@Suppress("LongParameterList")
-private fun KaSession.varargParamTemplates(
-    call: KaCallableReferenceCall<*, *>,
-    valueParams: List<KaValueParameterSymbol>,
-    refType: KaClassType,
-    paramStart: Int,
-    slotCount: Int,
-): List<KaType> {
-    val fixedCount = valueParams.size - 1
-    val varargIndex = valueParams.indexOfFirst { it.isVararg }
-    val varargParam = if (slotCount < fixedCount) null else valueParams.getOrNull(varargIndex)
-    if (varargParam == null) return emptyList()
-    val isArraySlot = slotCount == valueParams.size && isUnadaptedVararg(
-        call = call,
-        refType = refType,
-        slotIndex = paramStart + varargIndex,
-        varargIndex = varargIndex,
-    )
-    return if (isArraySlot) {
-        val arrayTemplate = varargParam.varargArrayType ?: varargParam.returnType
-        valueParams.mapIndexed { index, param -> if (index == varargIndex) arrayTemplate else param.returnType }
-    } else {
-        val expandedCount = slotCount - fixedCount
-        buildList {
-            valueParams.forEachIndexed { index, param ->
-                if (index == varargIndex) {
-                    repeat(expandedCount) { add(param.returnType) }
-                } else {
-                    add(param.returnType)
-                }
-            }
-        }
-    }
-}
-
-private fun KaSession.isUnadaptedVararg(
-    call: KaCallableReferenceCall<*, *>,
-    refType: KaClassType,
-    slotIndex: Int,
-    varargIndex: Int,
-): Boolean {
-    if ((refType as? KaFunctionType)?.isReflectType == true) return true
-    val slotType = refType.argumentType(slotIndex)
-    val elemType = (call.signature as? KaFunctionSignature<*>)?.valueParameters?.getOrNull(varargIndex)?.returnType
-    return slotType != null && elemType != null && !slotType.isSubtypeOf(elemType)
-}
