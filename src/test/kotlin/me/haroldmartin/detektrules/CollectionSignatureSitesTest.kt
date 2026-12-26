@@ -3654,6 +3654,563 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         }
     }
 
+    // Chained contravariant captures (such as `<A : Pair2<...>, B : A>`) expand recursively through every
+    // intermediate capture and flatten intersection upper bounds without falling back to an inner lower bound.
+    @Test
+    fun `chained contravariant captured upper bounds expand recursively`() {
+        val code = """
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface SubSwapped<out X, out Y> : Pair2<Y, X>
+            interface SubChild<out P, out Q> : SubSwapped<P, Q>
+            interface SubChildSwapped<out P, out Q> : SubSwapped<Q, P>
+            interface Left<out L> { val left: Box<L> }
+            interface Right<out D, out R> { val right: Box<R> }
+            interface Both<out X, out Y> : Left<Y>, Right<Int, X>
+            class Box<out T>
+            class ChainHolder<A : Pair2<$SUPPRESS MutableList<Int>, $SUPPRESS MutableCollection<Int>>, B : A>
+            class Chain3Holder<
+                A : Pair2<$SUPPRESS MutableList<Int>, $SUPPRESS MutableCollection<Int>>,
+                B : A,
+                C : B,
+            >
+            class InterChainHolder<A, B : A> where
+                A : Left<$SUPPRESS MutableList<Int>>,
+                A : Right<Int, $SUPPRESS MutableCollection<Int>>
+            $SUPPRESS typealias CappedTree = $PAST_CAP
+            interface BigStar<S : CappedTree>
+            class ChainBigHolder<A : Pair2<$SUPPRESS MutableSet<Int>, $SUPPRESS BigStar<*>>, B : A>
+            fun <T> make(): T = error("unused")
+            fun <A : Pair2<$SUPPRESS MutableList<Int>, $SUPPRESS MutableCollection<Int>>, B : A> unboxChain(
+                h: ChainHolder<A, B>,
+                b: Box<B>,
+            ): B? = error("unused")
+            fun <A : Pair2<$SUPPRESS MutableList<Int>, $SUPPRESS MutableCollection<Int>>, B : A, C : B> unboxChain3(
+                h: Chain3Holder<A, B, C>,
+                b: Box<C>,
+            ): C? = error("unused")
+            fun <A, B : A> unboxInterChain(
+                h: InterChainHolder<A, B>,
+                b: Box<B>,
+            ): B? where
+                A : Left<$SUPPRESS MutableList<Int>>,
+                A : Right<Int, $SUPPRESS MutableCollection<Int>> = error("unused")
+            fun <A : Pair2<$SUPPRESS MutableSet<Int>, $SUPPRESS BigStar<*>>, B : A> unboxChainBig(
+                h: ChainBigHolder<A, B>,
+                b: Box<B>,
+            ): B? = error("unused")
+
+            val plainChainFirstLeak = unboxChain(
+                make<ChainHolder<
+                    in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                    in SubChild<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                >>(),
+                make<Box<SubChild<MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+            )
+            val elvisChainFirstLeak = unboxChain(
+                make<ChainHolder<
+                    in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                    in SubChild<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                >>(),
+                make<Box<SubChild<MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+            ) ?: error("unused")
+            val runChainFirstLeak = run {
+                unboxChain(
+                    make<ChainHolder<
+                        in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                        in SubChild<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                    >>(),
+                    make<Box<SubChild<MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                )
+            }
+            val plainChainSwappedSecondLeak = unboxChain(
+                make<ChainHolder<
+                    in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                    in SubChildSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                >>(),
+                make<Box<SubChildSwapped<MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+            )
+            val elvisChainSwappedSecondLeak = unboxChain(
+                make<ChainHolder<
+                    in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                    in SubChildSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                >>(),
+                make<Box<SubChildSwapped<MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+            ) ?: error("unused")
+            val elvisChainClean = unboxChain(
+                make<ChainHolder<
+                    in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                    in SubChild<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                >>(),
+                make<Box<SubChild<MutableList<Int>, MutableList<Int>>>>(),
+            ) ?: error("unused")
+            val elvisChain3FirstLeak = unboxChain3(
+                make<Chain3Holder<
+                    in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                    in SubChild<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                    in SubChild<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                >>(),
+                make<Box<SubChild<MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+            ) ?: error("unused")
+            val elvisInterChainLeftLeak = (
+                unboxInterChain(
+                    make<InterChainHolder<
+                        in Both<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                        in Both<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                    >>(),
+                    make<Box<Both<MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                ) ?: error("unused")
+            ).left
+            val elvisInterChainRightClean = (
+                unboxInterChain(
+                    make<InterChainHolder<
+                        in Both<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                        in Both<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                    >>(),
+                    make<Box<Both<MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                ) ?: error("unused")
+            ).right
+            val elvisInterChainLeftClean = (
+                unboxInterChain(
+                    make<InterChainHolder<
+                        in Both<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                        in Both<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                    >>(),
+                    make<Box<Both<$SUPPRESS MutableList<Int>, MutableList<Int>>>>(),
+                ) ?: error("unused")
+            ).left
+            val elvisInterChainRightLeak = (
+                unboxInterChain(
+                    make<InterChainHolder<
+                        in Both<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                        in Both<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+                    >>(),
+                    make<Box<Both<$SUPPRESS MutableList<Int>, MutableList<Int>>>>(),
+                ) ?: error("unused")
+            ).right
+            val elvisChainBigLeak = unboxChainBig(
+                make<ChainBigHolder<
+                    in SubSwapped<$SUPPRESS BigStar<*>, $SUPPRESS MutableSet<Int>>,
+                    in SubChild<$SUPPRESS BigStar<*>, $SUPPRESS MutableSet<Int>>,
+                >>(),
+                make<Box<SubChild<BigStar<*>, $SUPPRESS MutableSet<Int>>>>(),
+            ) ?: error("unused")
+            val elvisChainBigClean = unboxChainBig(
+                make<ChainBigHolder<
+                    in SubSwapped<$SUPPRESS BigStar<*>, $SUPPRESS MutableSet<Int>>,
+                    in SubChild<$SUPPRESS BigStar<*>, $SUPPRESS MutableSet<Int>>,
+                >>(),
+                make<Box<SubChild<BigStar<*>, MutableSet<Int>>>>(),
+            ) ?: error("unused")
+        """
+        exposedSummary(code, allowLocal = false) shouldBe listOf(
+            "plainChainFirstLeak exposes mutable collections at argument 1",
+            "elvisChainFirstLeak exposes mutable collections at argument 1",
+            "runChainFirstLeak exposes mutable collections at argument 1",
+            "plainChainSwappedSecondLeak exposes mutable collections at argument 2",
+            "elvisChainSwappedSecondLeak exposes mutable collections at argument 2",
+            "elvisChain3FirstLeak exposes mutable collections at argument 1",
+            "elvisInterChainLeftLeak exposes mutable collections at argument 1",
+            "elvisInterChainRightLeak exposes mutable collections at argument 1",
+            "elvisChainBigLeak exposes mutable collections at argument 1",
+        )
+        exposedSummary(code, allowLocal = true) shouldBe listOf(
+            "plainChainFirstLeak exposes mutable collections at argument 1",
+            "elvisChainFirstLeak exposes mutable collections at argument 1",
+            "runChainFirstLeak exposes mutable collections at argument 1, argument 2",
+            "plainChainSwappedSecondLeak exposes mutable collections at argument 2",
+            "elvisChainSwappedSecondLeak exposes mutable collections at argument 2",
+            "elvisChain3FirstLeak exposes mutable collections at argument 1",
+            "elvisInterChainLeftLeak exposes mutable collections at argument 1",
+            "elvisInterChainRightLeak exposes mutable collections at argument 1",
+            "elvisChainBigLeak exposes mutable collections at argument 1",
+        )
+    }
+
+    // Expressions typed as a top-level `Captured(in X)` split into their branches for `branchParts` so lower-bound
+    // consumers (`v: S` -> `(S) -> Unit`) align the branches directly to `X` instead of losing coverage through an
+    // upper bound such as `Any?` or a partial supertype.
+    @Test
+    fun `top-level captured branches split for lower-bound consumers`() {
+        val code = """
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface SubSwapped<out X, out Y> : Pair2<Y, X>
+            class FullHolder<S : Pair2<$SUPPRESS MutableList<Int>, $SUPPRESS MutableCollection<Int>>>
+            class PartialHolder<S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>>
+            class AnyHolder<S>
+            fun <T> make(): T = error("unused")
+            fun flag(): Boolean = error("unused")
+            fun <S : Pair2<$SUPPRESS MutableList<Int>, $SUPPRESS MutableCollection<Int>>> feedFull(
+                h: FullHolder<S>,
+                v: S,
+            ): (S) -> Unit = error("unused")
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> feedPartial(
+                h: PartialHolder<S>,
+                v: S,
+            ): (S) -> Unit = error("unused")
+            fun <S> feedAny(h: AnyHolder<S>, v: S): (S) -> Unit = error("unused")
+
+            val feedFullElvisSecondLeak = feedFull(
+                make<FullHolder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                make<SubSwapped<MutableList<Int>, $SUPPRESS MutableList<Int>>?>() ?: make(),
+            )
+            val feedPartialElvisFirstLeak = feedPartial(
+                make<PartialHolder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                make<SubSwapped<$SUPPRESS MutableList<Int>, MutableSet<Int>>?>() ?: make(),
+            )
+            val feedAnyElvisClean = feedAny(
+                make<AnyHolder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                make<SubSwapped<MutableList<Int>, MutableSet<Int>>?>() ?: make(),
+            )
+            val feedAnyElvisSecondLeak = feedAny(
+                make<AnyHolder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                make<SubSwapped<MutableList<Int>, $SUPPRESS MutableSet<Int>>?>() ?: make(),
+            )
+            val feedAnyIfSecondLeak = feedAny(
+                make<AnyHolder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                if (flag()) make<SubSwapped<MutableList<Int>, $SUPPRESS MutableSet<Int>>>() else make(),
+            )
+            val feedAnyRunSecondLeak = feedAny(
+                make<AnyHolder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                run { make<SubSwapped<MutableList<Int>, $SUPPRESS MutableSet<Int>>>() },
+            )
+        """
+        exposedSummary(code, allowLocal = false) shouldBe listOf(
+            "feedFullElvisSecondLeak exposes mutable collections at parameter 1 → argument 2",
+            "feedPartialElvisFirstLeak exposes mutable collections at parameter 1 → argument 1",
+            "feedAnyElvisSecondLeak exposes mutable collections at parameter 1 → argument 2",
+            "feedAnyIfSecondLeak exposes mutable collections at parameter 1 → argument 2",
+            "feedAnyRunSecondLeak exposes mutable collections at parameter 1 → argument 2",
+        )
+        exposedSummary(code, allowLocal = true) shouldBe listOf(
+            "feedFullElvisSecondLeak exposes mutable collections at parameter 1 → argument 2",
+            "feedPartialElvisFirstLeak exposes mutable collections at parameter 1 → argument 1",
+            "feedAnyElvisSecondLeak exposes mutable collections at parameter 1 → argument 2",
+            "feedAnyIfSecondLeak exposes mutable collections at parameter 1 → argument 2",
+            "feedAnyRunSecondLeak exposes mutable collections at parameter 1 → argument 1, parameter 1 → argument 2",
+        )
+    }
+
+    // Forwarding a value already typed as `Captured(in X)` through a bare type-parameter slot (`v: S`) or bound
+    // callable receiver preserves its upper-bound coverage into covariant positions while keeping lower-bound
+    // positions exact and not letting concrete non-captured values bypass lower-bound projection.
+    @Test
+    fun `captured contravariant values forwarded through bare type parameters preserve upper-bound coverage`() {
+        val code = """
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface SubSwapped<out X, out Y> : Pair2<Y, X>
+            class Box<out T>
+            class Cell<T>
+            class UnboxHolder<S : Pair2<$SUPPRESS MutableList<Int>, $SUPPRESS MutableCollection<Int>>> {
+                fun unbox(b: Box<S>): S? = error("unused")
+                fun echo(v: S): S = v
+                fun toList(v: S): List<S> = listOf(v)
+                fun toCell(v: S): Cell<S> = error("unused")
+                fun toCb(v: S): (S) -> Unit = error("unused")
+            }
+            fun <T> T.self(): T = this
+            fun <T> make(): T = error("unused")
+
+            val echoFirstLeak = make<UnboxHolder<
+                in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+            >>().run {
+                echo(unbox(make<Box<SubSwapped<MutableList<Int>, $SUPPRESS MutableList<Int>>>>()) ?: error("unused"))
+            }
+            val echoClean = make<UnboxHolder<
+                in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+            >>().run {
+                echo(unbox(make<Box<SubSwapped<MutableList<Int>, MutableList<Int>>>>()) ?: error("unused"))
+            }
+            val echoConcreteLeak = make<UnboxHolder<
+                in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+            >>().run {
+                echo(make<SubSwapped<MutableList<Int>, MutableList<Int>>>())
+            }
+            val toListFirstLeak = make<UnboxHolder<
+                in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+            >>().run {
+                toList(unbox(make<Box<SubSwapped<MutableList<Int>, $SUPPRESS MutableList<Int>>>>()) ?: error("unused"))
+            }
+            val toCellSecondLeak = make<UnboxHolder<
+                in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+            >>().run {
+                toCell(unbox(make<Box<SubSwapped<MutableList<Int>, $SUPPRESS MutableList<Int>>>>()) ?: error("unused"))
+            }
+            val toCbSecondLeak = make<UnboxHolder<
+                in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+            >>().run {
+                toCb(unbox(make<Box<SubSwapped<MutableList<Int>, $SUPPRESS MutableList<Int>>>>()) ?: error("unused"))
+            }
+            val boundRefFirstLeak = make<UnboxHolder<
+                in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+            >>().run {
+                (unbox(make<Box<SubSwapped<MutableList<Int>, $SUPPRESS MutableList<Int>>>>()) ?: error("unused"))::self
+            }
+            val boundRefClean = make<UnboxHolder<
+                in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>,
+            >>().run {
+                (unbox(make<Box<SubSwapped<MutableList<Int>, MutableList<Int>>>>()) ?: error("unused"))::self
+            }
+        """
+        exposedSummary(code, allowLocal = false) shouldBe listOf(
+            "echoFirstLeak exposes mutable collections at argument 1",
+            "echoConcreteLeak exposes mutable collections at argument 1, argument 2",
+            "toListFirstLeak exposes mutable collections at argument 1 → argument 1",
+            "toCellSecondLeak exposes mutable collections at argument 1 → argument 2",
+            "toCbSecondLeak exposes mutable collections at parameter 1 → argument 2",
+            "boundRefFirstLeak exposes mutable collections at return → argument 1",
+        )
+        exposedSummary(code, allowLocal = true) shouldBe listOf(
+            "echoFirstLeak exposes mutable collections at argument 1, argument 2",
+            "echoClean exposes mutable collections at argument 1, argument 2",
+            "echoConcreteLeak exposes mutable collections at argument 1, argument 2",
+            "toListFirstLeak exposes mutable collections at argument 1 → argument 1, argument 1 → argument 2",
+            "toCellSecondLeak exposes mutable collections at argument 1 → argument 1, argument 1 → argument 2",
+            "toCbSecondLeak exposes mutable collections at parameter 1 → argument 1, parameter 1 → argument 2",
+            "boundRefFirstLeak exposes mutable collections at return → argument 1, return → argument 2",
+            "boundRefClean exposes mutable collections at return → argument 1, return → argument 2",
+        )
+    }
+
+    // Covariant SAM return slots align through the upper bound without leaking into lower-bound consumers, and SAM
+    // parameter slots align and project nested captures under `IN_VARIANCE` polarity.
+    @Test
+    fun `covariant SAM return slots and SAM parameter polarity preserve exact captured coverage`() {
+        val code = """
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface SubSwapped<out X, out Y> : Pair2<Y, X>
+            class Box<out T>
+            interface Sink<in T>
+            class Holder<S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>>
+            class FullHolder<S : Pair2<$SUPPRESS MutableList<Int>, $SUPPRESS MutableCollection<Int>>>
+            class HolderList<S : Pair2<$SUPPRESS MutableList<Int>, Any?>>
+            $SUPPRESS typealias CappedTree = $PAST_CAP
+            interface BigStar<S : CappedTree>
+            class HolderBig<S : Pair2<$SUPPRESS MutableSet<Int>, $SUPPRESS BigStar<*>>>
+            fun interface CovProducer<out T> { fun get(): T }
+            fun interface BoxConsumer<in T> { fun accept(b: Box<T>) }
+            fun interface SinkConsumer<out T> { fun accept(s: Sink<T>) }
+            fun interface CovHandler<out T> { fun handle(f: (T) -> Unit) }
+            fun <T> make(): T = error("unused")
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> feedCovSamReturn(
+                h: Holder<S>,
+                p: CovProducer<S>,
+            ): S = p.get()
+            fun <S : Pair2<$SUPPRESS MutableList<Int>, $SUPPRESS MutableCollection<Int>>> feedCovSamFull(
+                h: FullHolder<S>,
+                p: CovProducer<S>,
+            ): S = p.get()
+            fun <S : Pair2<$SUPPRESS MutableList<Int>, Any?>> feedCovSamReturnList(
+                h: HolderList<S>,
+                p: CovProducer<S>,
+            ): S = p.get()
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> feedCovSamCb(
+                h: Holder<S>,
+                p: CovProducer<S>,
+            ): (S) -> Unit = error("unused")
+            fun <S : Pair2<$SUPPRESS MutableSet<Int>, $SUPPRESS BigStar<*>>> feedCovSamBig(
+                h: HolderBig<S>,
+                p: CovProducer<S>,
+            ): S = p.get()
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> withBoxConsumer(
+                h: Holder<S>,
+                c: BoxConsumer<S>,
+            ): (S) -> Unit = error("unused")
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> withSinkConsumerReturn(
+                h: Holder<S>,
+                c: SinkConsumer<S>,
+            ): S = error("unused")
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> withSinkConsumerCb(
+                h: Holder<S>,
+                c: SinkConsumer<S>,
+            ): (S) -> Unit = error("unused")
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> withCovHandlerReturn(
+                h: Holder<S>,
+                c: CovHandler<S>,
+            ): S = error("unused")
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> withCovHandlerCb(
+                h: Holder<S>,
+                c: CovHandler<S>,
+            ): (S) -> Unit = error("unused")
+
+            val covSamReturnClean = feedCovSamReturn(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, Nothing>>>(),
+                { make<SubSwapped<MutableList<Int>, Nothing>>() },
+            )
+            val covSamReturnLeak = feedCovSamReturn(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, Nothing>>>(),
+                { make<SubSwapped<$SUPPRESS MutableList<Int>, Nothing>>() },
+            )
+            val covSamFullFirstLeak = feedCovSamFull(
+                make<FullHolder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                { make<SubSwapped<MutableList<Int>, $SUPPRESS MutableList<Int>>>() },
+            )
+            val covSamReturnListLeak = feedCovSamReturnList(
+                make<HolderList<in SubSwapped<$SUPPRESS MutableList<Int>, Nothing>>>(),
+                { make<SubSwapped<MutableList<Int>, Nothing>>() },
+            )
+            val covSamCbLeak = feedCovSamCb(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                { make<SubSwapped<MutableList<Int>, $SUPPRESS MutableSet<Int>>>() },
+            )
+            val covSamBigClean = feedCovSamBig(
+                make<HolderBig<in SubSwapped<$SUPPRESS BigStar<*>, $SUPPRESS MutableSet<Int>>>>(),
+                { make<SubSwapped<BigStar<*>, MutableSet<Int>>>() },
+            )
+            val covSamBigLeak = feedCovSamBig(
+                make<HolderBig<in SubSwapped<$SUPPRESS BigStar<*>, $SUPPRESS MutableSet<Int>>>>(),
+                { make<SubSwapped<BigStar<*>, $SUPPRESS MutableSet<Int>>>() },
+            )
+            val boxSamConsumerSecondLeak = withBoxConsumer(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                { _: Box<Pair2<Any?, MutableCollection<Int>>> -> Unit },
+            )
+            val sinkSamConsumerReturnClean = withSinkConsumerReturn(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                { _: Sink<SubSwapped<MutableList<Int>, $SUPPRESS MutableSet<Int>>> -> Unit },
+            )
+            val sinkSamConsumerCbLeak = withSinkConsumerCb(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                { _: Sink<SubSwapped<MutableList<Int>, $SUPPRESS MutableSet<Int>>> -> Unit },
+            )
+            val covHandlerReturnClean = withCovHandlerReturn(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                { _: (SubSwapped<MutableList<Int>, $SUPPRESS MutableSet<Int>>) -> Unit -> Unit },
+            )
+            val covHandlerCbLeak = withCovHandlerCb(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                { _: (SubSwapped<MutableList<Int>, $SUPPRESS MutableSet<Int>>) -> Unit -> Unit },
+            )
+        """
+        exposedSummary(code, allowLocal = false) shouldBe listOf(
+            "covSamReturnLeak exposes mutable collections at argument 2",
+            "covSamFullFirstLeak exposes mutable collections at argument 1",
+            "covSamReturnListLeak exposes mutable collections at argument 1",
+            "covSamCbLeak exposes mutable collections at parameter 1 → argument 1, parameter 1 → argument 2",
+            "covSamBigLeak exposes mutable collections at argument 1",
+            "boxSamConsumerSecondLeak exposes mutable collections at parameter 1 → argument 2",
+            "sinkSamConsumerCbLeak exposes mutable collections at parameter 1 → argument 1, parameter 1 → argument 2",
+            "covHandlerCbLeak exposes mutable collections at parameter 1 → argument 1, parameter 1 → argument 2",
+        )
+        exposedSummary(code, allowLocal = true).map { message ->
+            if (message.startsWith("covSamBig")) message.substringBefore(EXPOSES) else message
+        } shouldBe listOf(
+            "covSamReturnClean exposes mutable collections at argument 2",
+            "covSamReturnLeak exposes mutable collections at argument 2",
+            "covSamFullFirstLeak exposes mutable collections at argument 1, argument 2",
+            "covSamReturnListLeak exposes mutable collections at argument 1",
+            "covSamCbLeak exposes mutable collections at parameter 1 → argument 1, parameter 1 → argument 2",
+            "covSamBigClean",
+            "covSamBigLeak",
+            "boxSamConsumerSecondLeak exposes mutable collections at parameter 1 → argument 1, parameter 1 → argument 2",
+            "sinkSamConsumerReturnClean exposes mutable collections at argument 2",
+            "sinkSamConsumerCbLeak exposes mutable collections at parameter 1 → argument 1, parameter 1 → argument 2",
+            "covHandlerReturnClean exposes mutable collections at argument 2",
+            "covHandlerCbLeak exposes mutable collections at parameter 1 → argument 1, parameter 1 → argument 2",
+        )
+    }
+
+    // Outer-receiver scope functions, `by lazy` delegates, capped `BigStar<*>` elvis expressions, and property /
+    // callable-reference accesses on a top-level `Captured(in X)` all preserve exact upper-bound coverage.
+    @Test
+    fun `captured contravariant results across scope functions delegates properties and capped stars`() {
+        val code = """
+            interface Pair2<out F, out S> {
+                val first: F
+                val second: S
+                val firstBox: Box<F>
+                val secondBox: Box<S>
+            }
+            interface SubSwapped<out X, out Y> : Pair2<Y, X>
+            class Box<out T>
+            class Holder<S : Pair2<$SUPPRESS MutableList<Int>, $SUPPRESS MutableCollection<Int>>>
+            $SUPPRESS typealias CappedTree = $PAST_CAP
+            interface BigStar<S : CappedTree>
+            class HolderBig<S : Pair2<$SUPPRESS MutableSet<Int>, $SUPPRESS BigStar<*>>>
+            fun <T> make(): T = error("unused")
+            fun <S : Pair2<$SUPPRESS MutableList<Int>, $SUPPRESS MutableCollection<Int>>> unbox(
+                h: Holder<S>,
+                b: Box<S>,
+            ): S? = error("unused")
+            fun <S : Pair2<$SUPPRESS MutableSet<Int>, $SUPPRESS BigStar<*>>> unboxBig(
+                h: HolderBig<S>,
+                b: Box<S>,
+            ): S? = error("unused")
+
+            val alsoFirstLeak = (
+                unbox(
+                    make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                    make<Box<SubSwapped<MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                ) ?: error("unused")
+            ).also { }
+            val withFirstLeak = with(
+                unbox(
+                    make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                    make<Box<SubSwapped<MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                ) ?: error("unused"),
+            ) { this }
+            val safeLetFirstLeak = unbox(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                make<Box<SubSwapped<MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+            )?.let { it }
+            val lazyFirstLeak by lazy {
+                unbox(
+                    make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                    make<Box<SubSwapped<MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                ) ?: error("unused")
+            }
+            val elvisBigLeak = unboxBig(
+                make<HolderBig<in SubSwapped<$SUPPRESS BigStar<*>, $SUPPRESS MutableSet<Int>>>>(),
+                make<Box<SubSwapped<BigStar<*>, $SUPPRESS MutableSet<Int>>>>(),
+            ) ?: error("unused")
+            val elvisBigClean = unboxBig(
+                make<HolderBig<in SubSwapped<$SUPPRESS BigStar<*>, $SUPPRESS MutableSet<Int>>>>(),
+                make<Box<SubSwapped<BigStar<*>, MutableSet<Int>>>>(),
+            ) ?: error("unused")
+            val propFirstLeak = (
+                unbox(
+                    make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                    make<Box<SubSwapped<MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                ) ?: error("unused")
+            ).firstBox
+            val propSecondClean = (
+                unbox(
+                    make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                    make<Box<SubSwapped<MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                ) ?: error("unused")
+            ).secondBox
+            val propRefFirstLeak = (
+                unbox(
+                    make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                    make<Box<SubSwapped<MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                ) ?: error("unused")
+            )::first
+            val propRefSecondClean = (
+                unbox(
+                    make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                    make<Box<SubSwapped<MutableList<Int>, $SUPPRESS MutableList<Int>>>>(),
+                ) ?: error("unused")
+            )::second
+        """
+        exposedSummary(code, allowLocal = false) shouldBe listOf(
+            "alsoFirstLeak exposes mutable collections at argument 1",
+            "withFirstLeak exposes mutable collections at argument 1",
+            "safeLetFirstLeak exposes mutable collections at argument 1",
+            "lazyFirstLeak exposes mutable collections at argument 1",
+            "elvisBigLeak exposes mutable collections at argument 1",
+            "propFirstLeak exposes mutable collections at argument 1",
+            "propRefFirstLeak exposes mutable collections at argument 1",
+        )
+        exposedSummary(code, allowLocal = true) shouldBe listOf(
+            "alsoFirstLeak exposes mutable collections at argument 1",
+            "withFirstLeak exposes mutable collections at argument 1",
+            "safeLetFirstLeak exposes mutable collections at argument 1",
+            "lazyFirstLeak exposes mutable collections at argument 1, argument 2",
+            "elvisBigLeak exposes mutable collections at argument 1",
+            "propFirstLeak exposes mutable collections at argument 1",
+            "propRefFirstLeak exposes mutable collections at argument 1",
+        )
+    }
+
     private companion object {
         const val SUPPRESS = "@Suppress(\"AvoidMutableCollections\")"
         const val EXPOSES = " exposes "

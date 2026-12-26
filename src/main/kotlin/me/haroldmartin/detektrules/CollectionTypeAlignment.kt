@@ -37,15 +37,22 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
         target: KaType?,
         covered: CoveredPositions,
         keepsTargetLower: Boolean = true,
+        polarity: Variance = Variance.OUT_VARIANCE,
     ): CoveredPositions = alignParts(
         parts = listOf(Part(source, covered)),
         target = target,
         keepsTargetLower = keepsTargetLower,
+        polarity = polarity,
     )
 
     // Aligns every source of one value together. A conjunct can be covered by one branch or path and missed by another,
     // so its coverage is only complete after all of them have been combined.
-    fun alignParts(parts: List<Part>, target: KaType?, keepsTargetLower: Boolean = true): CoveredPositions {
+    fun alignParts(
+        parts: List<Part>,
+        target: KaType?,
+        keepsTargetLower: Boolean = true,
+        polarity: Variance = Variance.OUT_VARIANCE,
+    ): CoveredPositions {
         val present = parts.filterNot { it.covered.isEmpty }
         if (present.isEmpty() || target == null) return CoveredPositions.merge(present.map { it.covered })
         val sources = present.mapNotNull { part ->
@@ -57,17 +64,22 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
             }
 
             !keepsTargetLower && target.isCapturedContravariant() -> {
-                alignCapturedUpperTarget(sources = sources, target = target)
+                alignCapturedUpperTarget(sources = sources, target = target, polarity = polarity)
             }
 
             else -> {
-                JointAligner().align(sources, target)
+                JointAligner().align(parts = sources, target = target, polarity = polarity)
             }
         }
     }
 
-    private fun alignCapturedUpperTarget(sources: List<AlignedPart>, target: KaType): CoveredPositions {
-        val upperBounds = captured.contravariantCapturedUpper(target)
+    private fun alignCapturedUpperTarget(
+        sources: List<AlignedPart>,
+        target: KaType,
+        polarity: Variance = Variance.OUT_VARIANCE,
+    ): CoveredPositions {
+        val upper = captured.expandContravariantUpper(target)
+        val upperBounds = upper.bounds
         val single = upperBounds.singleOrNull()
         return when {
             upperBounds.isEmpty() -> {
@@ -75,15 +87,15 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
             }
 
             single != null -> {
-                JointAligner().align(sources, single)
+                JointAligner().align(parts = sources, target = single, polarity = polarity)
             }
 
             else -> {
                 val aligner = JointAligner()
                 mergeConjuncts(
                     conjuncts = upperBounds,
-                    aligned = upperBounds.map { aligner.align(sources, it) },
-                    expandedCaptured = setOfNotNull(target.unwrap() as? KaCapturedType),
+                    aligned = upperBounds.map { aligner.align(parts = sources, target = it, polarity = polarity) },
+                    expandedCaptured = upper.expanded,
                 )
             }
         }
@@ -254,12 +266,15 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
         val polarity: Variance,
     )
 
+    @Suppress("LongParameterList")
     fun projectCovered(
         input: KaType,
         covered: CoveredPositions,
         template: KaType,
         actualInput: KaType? = null,
         initialPolarity: Variance = Variance.OUT_VARIANCE,
+        initialCoord: CapturedCoord = CapturedCoord.NONE,
+        initialInputPolarity: Variance = Variance.OUT_VARIANCE,
     ): CoveredPositions {
         if (covered.isEmpty) return CoveredPositions.EMPTY
         val projector = PrefixProjector(template = template, initialPolarity = initialPolarity)
@@ -271,8 +286,8 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
                     actual = actualInput,
                     path = path,
                     template = template,
-                    coord = CapturedCoord.NONE,
-                    inputPolarity = Variance.OUT_VARIANCE,
+                    coord = initialCoord,
+                    inputPolarity = initialInputPolarity,
                     initialPolarity = initialPolarity,
                 ).asSequence()
             }
@@ -284,8 +299,8 @@ internal class CollectionTypeAlignment(private val types: CollectionTypes) {
                 input = input,
                 actual = actualInput,
                 prefix = prefix,
-                coord = CapturedCoord.NONE,
-                inputPolarity = Variance.OUT_VARIANCE,
+                coord = initialCoord,
+                inputPolarity = initialInputPolarity,
             )
         }
         return CoveredPositions.merge(listOf(CoveredPositions(exact = exact), projector.result()))
