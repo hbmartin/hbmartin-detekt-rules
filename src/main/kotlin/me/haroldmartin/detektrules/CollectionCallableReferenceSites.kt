@@ -23,8 +23,17 @@ import org.jetbrains.kotlin.types.Variance
 // aligns the receiver to the callable's declared receiver classifier, and projects into context, parameter, and return
 // slots.
 internal class CollectionCallableReferenceSites(private val sites: CollectionSignatureSites) {
+    private data class ReceiverProjection(
+        val input: KaType,
+        val aligned: CoveredPositions,
+        val upperAligned: CoveredPositions,
+        val actualInput: KaType?,
+    )
+
+    private data class SlotLayout(val contextCount: Int, val paramStart: Int, val returnSlot: Int)
+
     fun resolve(reference: KtCallableReferenceExpression): CoveredPositions =
-        with(sites.flow.session) { resolveReference(reference) }
+        with(sites.types.session) { resolveReference(reference) }
 
     private fun KaSession.resolveReference(reference: KtCallableReferenceExpression): CoveredPositions {
         val receiver = reference.receiverExpression ?: return CoveredPositions.EMPTY
@@ -48,10 +57,13 @@ internal class CollectionCallableReferenceSites(private val sites: CollectionSig
     ): CoveredPositions {
         val isUnbound = call.extensionReceiver == null && call.dispatchReceiver == null
         val contextCount = (refType as? KaFunctionType)?.run { contextParameterTypes.size } ?: 0
-        val paramStart = contextCount + if (isUnbound) 1 else 0
-        val returnSlot = refType.typeArguments.lastIndex
-        if (returnSlot < paramStart) return CoveredPositions.EMPTY
-        val receiverSlotType = if (isUnbound) refType.argumentType(contextCount) else null
+        val layout = SlotLayout(
+            contextCount = contextCount,
+            paramStart = contextCount + if (isUnbound) 1 else 0,
+            returnSlot = refType.typeArguments.lastIndex,
+        )
+        if (layout.returnSlot < layout.paramStart) return CoveredPositions.EMPTY
+        val receiverSlotType = if (isUnbound) refType.argumentType(layout.contextCount) else null
         val actualReceiverType = resolveActualReceiverType(
             call = call,
             receiver = receiver,
@@ -67,32 +79,15 @@ internal class CollectionCallableReferenceSites(private val sites: CollectionSig
         } else {
             sites.branchParts(receiver)
         }
-        val aligned = alignReceiver(
+        val projection = receiverProjection(
             call = call,
             actualReceiverType = actualReceiverType,
             input = input,
             parts = receiverParts,
-            isBound = !isUnbound,
-        )
-        val actualInput = call.signature.receiverType ?: actualReceiverType
-        val upperAligned = alignBoundCapturedUpper(
             isUnbound = isUnbound,
-            parts = receiverParts,
-            input = input,
-            expectedInput = actualInput,
         )
-        val slots = projectCallableSlots(
-            call = call,
-            refType = refType,
-            input = input,
-            aligned = aligned,
-            upperAligned = upperAligned,
-            actualInput = actualInput,
-            contextCount = contextCount,
-            paramStart = paramStart,
-            returnSlot = returnSlot,
-        )
-        val unbound = if (isUnbound) listOf(unboundCovered.prepend(listOf(contextCount))) else emptyList()
+        val slots = projectCallableSlots(call = call, refType = refType, projection = projection, layout = layout)
+        val unbound = if (isUnbound) listOf(unboundCovered.prepend(listOf(layout.contextCount))) else emptyList()
         return CoveredPositions.merge(unbound + slots)
     }
 
@@ -104,98 +99,80 @@ internal class CollectionCallableReferenceSites(private val sites: CollectionSig
         ?: (call.extensionReceiver ?: call.dispatchReceiver)?.type
         ?: sites.effectiveType(receiver)
 
-    private fun alignBoundCapturedUpper(
-        isUnbound: Boolean,
-        parts: List<CollectionTypeAlignment.Part>,
+    private fun receiverProjection(
+        call: KaCallableReferenceCall<*, *>,
+        actualReceiverType: KaType?,
         input: KaType,
-        expectedInput: KaType?,
-    ): CoveredPositions = if (isUnbound) {
-        CoveredPositions.EMPTY
-    } else {
-        sites.calls.alignCapturedUpperParts(parts = parts, input = input, expectedInput = expectedInput)
+        parts: List<CollectionTypeAlignment.Part>,
+        isUnbound: Boolean,
+    ): ReceiverProjection {
+        val actualInput = call.signature.receiverType ?: actualReceiverType
+        val aligned = alignReceiver(
+            call = call,
+            actualReceiverType = actualReceiverType,
+            input = input,
+            parts = parts,
+            isBound = !isUnbound,
+        )
+        val upperAligned = if (isUnbound) {
+            CoveredPositions.EMPTY
+        } else {
+            sites.types.alignCapturedUpperParts(parts = parts, input = input, expectedInput = actualInput)
+        }
+        return ReceiverProjection(
+            input = input,
+            aligned = aligned,
+            upperAligned = upperAligned,
+            actualInput = actualInput,
+        )
     }
 
-    @Suppress("LongParameterList")
     private fun KaSession.projectCallableSlots(
         call: KaCallableReferenceCall<*, *>,
         refType: KaClassType,
-        input: KaType,
-        aligned: CoveredPositions,
-        upperAligned: CoveredPositions,
-        actualInput: KaType?,
-        contextCount: Int,
-        paramStart: Int,
-        returnSlot: Int,
+        projection: ReceiverProjection,
+        layout: SlotLayout,
     ): List<CoveredPositions> = buildList {
         val contexts = (call.symbol as? KaFunctionSymbol)?.contextParameters.orEmpty()
-        if (contexts.size == contextCount) {
+        if (contexts.size == layout.contextCount) {
             contexts.forEachIndexed { index, param ->
-                add(
-                    projectSlotCovered(
-                        input = input,
-                        aligned = aligned,
-                        upperAligned = upperAligned,
-                        template = param.returnType,
-                        actualInput = actualInput,
-                        initialPolarity = Variance.IN_VARIANCE,
-                    ).prepend(listOf(index)),
-                )
+                add(projectSlotCovered(projection, param.returnType, Variance.IN_VARIANCE).prepend(listOf(index)))
             }
         }
         val paramTemplates = callableParamTemplates(
             call = call,
             refType = refType,
-            paramStart = paramStart,
-            returnSlot = returnSlot,
+            paramStart = layout.paramStart,
+            returnSlot = layout.returnSlot,
         )
         paramTemplates.forEachIndexed { index, template ->
-            add(
-                projectSlotCovered(
-                    input = input,
-                    aligned = aligned,
-                    upperAligned = upperAligned,
-                    template = template,
-                    actualInput = actualInput,
-                    initialPolarity = Variance.IN_VARIANCE,
-                ).prepend(listOf(paramStart + index)),
-            )
+            val slot = layout.paramStart + index
+            add(projectSlotCovered(projection, template, Variance.IN_VARIANCE).prepend(listOf(slot)))
         }
-        add(
-            projectSlotCovered(
-                input = input,
-                aligned = aligned,
-                upperAligned = upperAligned,
-                template = call.symbol.returnType,
-                actualInput = actualInput,
-                initialPolarity = Variance.OUT_VARIANCE,
-            ).prepend(listOf(returnSlot)),
-        )
+        val returnCovered = projectSlotCovered(projection, call.symbol.returnType, Variance.OUT_VARIANCE)
+        add(returnCovered.prepend(listOf(layout.returnSlot)))
     }
 
-    @Suppress("LongParameterList")
     private fun projectSlotCovered(
-        input: KaType,
-        aligned: CoveredPositions,
-        upperAligned: CoveredPositions,
+        projection: ReceiverProjection,
         template: KaType,
-        actualInput: KaType?,
         initialPolarity: Variance,
     ): CoveredPositions {
         val base = sites.types.projectCovered(
-            input = input,
-            covered = aligned,
+            input = projection.input,
+            covered = projection.aligned,
             template = template,
-            actualInput = actualInput,
+            actualInput = projection.actualInput,
             initialPolarity = initialPolarity,
         )
-        return if (upperAligned.isEmpty) {
+        return if (projection.upperAligned.isEmpty) {
             base
         } else {
             val upper = sites.types.projectCovered(
-                input = input,
-                covered = upperAligned,
+                input = projection.input,
+                covered = projection.upperAligned,
                 template = template,
-                actualInput = actualInput,
+                actualInput = projection.actualInput,
                 initialPolarity = initialPolarity,
                 initialCoord = CollectionCapturedVariance.CapturedCoord.UPPER,
             )
@@ -247,7 +224,7 @@ internal class CollectionCallableReferenceSites(private val sites: CollectionSig
         val nested = typeArgs.map { sites.writtenPaths(it.typeReference) }
         val covered = written?.let { sites.types.argumentsCovered(written = it, covered = nested) }
             ?: CoveredPositions.merge(nested.mapIndexed { index, paths -> paths.prepend(listOf(index)) })
-        return sites.withSiblingStars(expanded, covered)
+        return sites.types.withSiblingStars(expanded, covered)
     }
 }
 
