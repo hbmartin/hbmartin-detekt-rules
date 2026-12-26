@@ -4109,6 +4109,97 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         )
     }
 
+    // An invariant SAM parameter keeps the lower bound of its captured argument (`InvHandler<in X>`), even where a
+    // parameter slot reads that argument's upper bound (`(T) -> Unit`) or collapses it (`Cell<T>`).
+    @Test
+    fun `invariant SAM type parameters keep lower-bound coverage from parameter slots`() {
+        val code = """
+            interface Pair2<out F, out S> { val first: F; val second: S }
+            interface SubSwapped<out X, out Y> : Pair2<Y, X>
+            class Box<out T>
+            class Cell<T>
+            class Holder<S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>>
+            fun interface InvHandler<T> { fun handle(f: (T) -> Unit) }
+            fun interface InvCellConsumer<T> { fun accept(c: Cell<T>) }
+            fun interface InvInCellConsumer<T> { fun accept(c: Cell<in T>) }
+            fun interface InvBoxConsumer<T> { fun accept(b: Box<T>) }
+            fun interface MixedHandler<out A, B> { fun handle(a: (A) -> Unit, b: (B) -> Unit) }
+            fun <T> make(): T = error("unused")
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> withHandler(
+                h: Holder<S>,
+                c: InvHandler<S>,
+            ): (S) -> Unit = error("unused")
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> withCell(
+                h: Holder<S>,
+                c: InvCellConsumer<S>,
+            ): (S) -> Unit = error("unused")
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> withInCell(
+                h: Holder<S>,
+                c: InvInCellConsumer<S>,
+            ): (S) -> Unit = error("unused")
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> withBox(
+                h: Holder<S>,
+                c: InvBoxConsumer<S>,
+            ): (S) -> Unit = error("unused")
+            fun <S : Pair2<Any?, $SUPPRESS MutableCollection<Int>>> withMixed(
+                h: Holder<S>,
+                c: MixedHandler<S, S>,
+            ): (S) -> Unit = error("unused")
+
+            val handlerClean = withHandler(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                { _: (SubSwapped<MutableList<Int>, MutableSet<Int>>) -> Unit -> Unit },
+            )
+            val handlerSecondLeak = withHandler(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                { _: (SubSwapped<MutableList<Int>, $SUPPRESS MutableSet<Int>>) -> Unit -> Unit },
+            )
+            val cellClean = withCell(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                { _: Cell<in SubSwapped<MutableList<Int>, MutableSet<Int>>> -> Unit },
+            )
+            val cellFirstLeak = withCell(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                { _: Cell<in SubSwapped<$SUPPRESS MutableList<Int>, MutableSet<Int>>> -> Unit },
+            )
+            val inCellClean = withInCell(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                { _: Cell<in SubSwapped<MutableList<Int>, MutableSet<Int>>> -> Unit },
+            )
+            val inCellFirstLeak = withInCell(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                { _: Cell<in SubSwapped<$SUPPRESS MutableList<Int>, MutableSet<Int>>> -> Unit },
+            )
+            val boxSecondLeak = withBox(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                { _: Box<Pair2<Any?, MutableCollection<Int>>> -> Unit },
+            )
+            val mixedClean = withMixed(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                {
+                        _: (SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>) -> Unit,
+                        _: (SubSwapped<MutableList<Int>, MutableSet<Int>>) -> Unit,
+                    ->
+                },
+            )
+            val mixedCovariantLeak = withMixed(
+                make<Holder<in SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>>>(),
+                {
+                        _: (SubSwapped<MutableList<Int>, MutableSet<Int>>) -> Unit,
+                        _: (SubSwapped<$SUPPRESS MutableList<Int>, $SUPPRESS MutableSet<Int>>) -> Unit,
+                    ->
+                },
+            )
+        """
+        exposedSummary(code, allowLocal = false) shouldBe listOf(
+            "handlerSecondLeak exposes mutable collections at parameter 1 → argument 2",
+            "cellFirstLeak exposes mutable collections at parameter 1 → argument 1",
+            "inCellFirstLeak exposes mutable collections at parameter 1 → argument 1",
+            "boxSecondLeak exposes mutable collections at parameter 1 → argument 2",
+            "mixedCovariantLeak exposes mutable collections at parameter 1 → argument 1, parameter 1 → argument 2",
+        )
+    }
+
     // Outer-receiver scope functions, `by lazy` delegates, capped `BigStar<*>` elvis expressions, and property /
     // callable-reference accesses on a top-level `Captured(in X)` all preserve exact upper-bound coverage.
     @Test
