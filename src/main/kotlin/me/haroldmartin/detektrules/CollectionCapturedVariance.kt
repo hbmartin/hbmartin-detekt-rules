@@ -7,6 +7,7 @@ import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.types.KaCapturedType
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
+import org.jetbrains.kotlin.analysis.api.types.KaIntersectionType
 import org.jetbrains.kotlin.analysis.api.types.KaStarTypeProjection
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.analysis.api.types.KaTypeArgumentWithVariance
@@ -19,6 +20,8 @@ internal class CollectionCapturedVariance(private val types: CollectionTypes) {
     enum class CapturedCoord { NONE, LOWER_MUTABLE_ROOT, LOWER_OPAQUE, UPPER, DROPPED }
 
     data class ActualStep(val owner: KaClassType, val projection: KaTypeProjection)
+
+    data class ExpandedUpper(val bounds: List<KaType>, val expanded: Set<KaCapturedType>)
 
     data class CapturedWalkEnd(
         val type: KaType?,
@@ -275,13 +278,46 @@ internal class CollectionCapturedVariance(private val types: CollectionTypes) {
         return if (lower == null || lower == type) type else contravariantCapturedLower(lower)
     }
 
-    fun contravariantCapturedUpper(type: KaType): List<KaType> {
+    fun contravariantCapturedUpper(type: KaType): List<KaType> = expandContravariantUpper(type).bounds
+
+    // Recursively expands chained `Captured(in X)` upper bounds (such as `<A : Pair2<...>, B : A>`) and flattens any
+    // intersection bounds reached along the chain so callers never receive an intermediate capture that would be
+    // unwrapped back to its lower bound.
+    fun expandContravariantUpper(type: KaType): ExpandedUpper {
         val captured = type.unwrap() as? KaCapturedType
         return if (captured?.run { projection.isContravariant } == true) {
-            with(types.session) { captured.directSupertypes.toList() }
+            expandCapturedUpper(type = type, visited = emptySet())
         } else {
-            listOf(type)
+            ExpandedUpper(bounds = listOf(type), expanded = emptySet())
         }
+    }
+
+    private fun expandCapturedUpper(type: KaType, visited: Set<KaCapturedType>): ExpandedUpper =
+        when (val unwrapped = type.unwrap()) {
+            is KaCapturedType -> {
+                if (unwrapped in visited || visited.size >= MAX_COVERAGE_PATHS) {
+                    ExpandedUpper(bounds = emptyList(), expanded = visited)
+                } else {
+                    val supertypes = with(types.session) { unwrapped.directSupertypes.toList() }
+                    combineExpandedUpper(candidates = supertypes, visited = visited + unwrapped)
+                }
+            }
+
+            is KaIntersectionType -> {
+                combineExpandedUpper(candidates = unwrapped.conjuncts, visited = visited)
+            }
+
+            else -> {
+                ExpandedUpper(bounds = listOf(type), expanded = visited)
+            }
+        }
+
+    private fun combineExpandedUpper(candidates: List<KaType>, visited: Set<KaCapturedType>): ExpandedUpper {
+        val combined = candidates.fold(ExpandedUpper(bounds = emptyList(), expanded = visited)) { acc, next ->
+            val part = expandCapturedUpper(type = next, visited = acc.expanded)
+            ExpandedUpper(bounds = acc.bounds + part.bounds, expanded = part.expanded)
+        }
+        return combined.copy(bounds = combined.bounds.distinct())
     }
 
     fun alignedArgumentBounds(owner: KaClassType, index: Int, polarity: Variance): List<KaType> = alignedCapturedBounds(
@@ -298,7 +334,7 @@ internal class CollectionCapturedVariance(private val types: CollectionTypes) {
     fun expandedCapturedFor(bounds: List<KaType>, keepsLower: Boolean): Set<KaCapturedType> = if (keepsLower) {
         emptySet()
     } else {
-        bounds.mapNotNull { (it.unwrap() as? KaCapturedType)?.takeIf { cap -> cap.projection.isContravariant } }.toSet()
+        bounds.flatMap { expandContravariantUpper(it).expanded }.toSet()
     }
 
     // True when the argument at `index` is a captured `in X` or a non-redundant use-site `in X`. A plain `in X` on a

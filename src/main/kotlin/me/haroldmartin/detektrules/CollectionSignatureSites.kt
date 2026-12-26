@@ -91,7 +91,7 @@ internal class CollectionSignatureSites(
         val covered = if (value.isStandardLazyDelegate()) {
             coveredPaths(value)
         } else {
-            types.alignParts(branchParts(value), result)
+            types.alignParts(parts = branchParts(value), target = result, keepsTargetLower = false)
         }
         return uncovered(result, listed, covered)
     }
@@ -105,7 +105,12 @@ internal class CollectionSignatureSites(
         val isTuple = initType?.run { classId.asSingleFqName().asString() } in TUPLE_FQ_NAMES
         if (listed.positions.isEmpty() || initializer == null || !isTuple) return listed.positions
         val raw = coveredPaths(initializer).forChild(index)
-        val covered = types.alignCovered(source = initType?.argumentType(index), target = result, covered = raw)
+        val covered = types.alignCovered(
+            source = initType?.argumentType(index),
+            target = result,
+            covered = raw,
+            keepsTargetLower = false,
+        )
         return uncovered(result, listed, covered)
     }
 
@@ -199,8 +204,9 @@ internal class CollectionSignatureSites(
         branches.getOrPut(value) { computeBranchParts(value) }
 
     // The coverage of a value, split into its branches and identity wrappers when their common type has several
-    // conjuncts. Conjuncts share coordinates, so aligning each branch straight to where the value goes keeps what the
-    // common type would mix up. Links of a callback chain often repeat the same part, and aligning it once is enough.
+    // conjuncts or is a top-level captured `in X`. Conjuncts share coordinates and a top-level capture splits upper vs.
+    // lower coordinates by consumer, so aligning each branch straight to where the value goes preserves precision.
+    // Links of a callback chain often repeat the same part, and aligning it once is enough.
     @Suppress("AvoidMutableCollections")
     private fun computeBranchParts(value: KtExpression): List<CollectionTypeAlignment.Part> = buildList {
         val pending = ArrayDeque(listOf(value))
@@ -225,12 +231,15 @@ internal class CollectionSignatureSites(
         val type = effectiveType(current)
         // The receiver of an extension call sits outside the selector's text range.
         val outer = (current as? KtCallExpression)?.getQualifiedExpressionForSelector() ?: current
-        if (type == null || !containsSite(outer) || !types.hasConjuncts(type)) {
-            parts.add(CollectionTypeAlignment.Part(type, coveredPaths(current)))
-        } else {
+        if (type != null && containsSite(outer) && shouldSplitBranchType(type)) {
             splitBranchPart(current = current, type = type, pending = pending, parts = parts)
+        } else {
+            parts.add(CollectionTypeAlignment.Part(type, coveredPaths(current)))
         }
     }
+
+    private fun shouldSplitBranchType(type: KaType): Boolean =
+        types.hasConjuncts(type) || type.isCapturedContravariant()
 
     private fun splitBranchPart(
         current: KtExpression,
@@ -360,7 +369,12 @@ internal class CollectionSignatureSites(
         is KtBinaryExpressionWithTypeRHS -> {
             val castPaths = writtenPaths(value.right)
             val castType = value.right?.let(writtenType)
-            types.alignCovered(source = castType, target = effectiveType(value), covered = castPaths)
+            types.alignCovered(
+                source = castType,
+                target = effectiveType(value),
+                covered = castPaths,
+                keepsTargetLower = false,
+            )
         }
 
         is KtArrayAccessExpression -> {
@@ -446,12 +460,14 @@ internal class CollectionSignatureSites(
                 if (!written.isEmpty) {
                     val target = exposed?.argumentType(index)
                     val source = reference?.let(writtenType)
+                    val isInput = index < output
                     add(
                         types.alignCovered(
                             source = source,
                             target = target,
                             covered = written,
-                            keepsTargetLower = index < output,
+                            keepsTargetLower = isInput,
+                            polarity = if (isInput) Variance.IN_VARIANCE else Variance.OUT_VARIANCE,
                         ).prepend(listOf(index)),
                     )
                 }
@@ -587,7 +603,74 @@ internal class CollectionSignatureSites(
             } else {
                 alignArgumentCovered(parts = parts, input = input, expectedInput = expectedInput, isSpread = isSpread)
             }
-            types.projectCovered(input = input, covered = aligned, template = template, actualInput = expectedInput)
+            val base = types.projectCovered(
+                input = input,
+                covered = aligned,
+                template = template,
+                actualInput = expectedInput,
+            )
+            val upper = if (isSam) {
+                CoveredPositions.EMPTY
+            } else {
+                projectCapturedUpperParts(
+                    parts = parts,
+                    input = input,
+                    expectedInput = expectedInput,
+                    template = template,
+                    isSpread = isSpread,
+                )
+            }
+            CoveredPositions.merge(listOf(base, upper))
+        }
+    }
+
+    // When a bare type-parameter slot `v: S` receives a value that is already typed as `Captured(in X)` (and therefore
+    // already carries upper-bound coverage), preserve its upper-bound coordinates into covariant/top-level `S`
+    // positions of `template` without letting concrete lower-bound arguments cover those positions.
+    private fun projectCapturedUpperParts(
+        parts: List<CollectionTypeAlignment.Part>,
+        input: KaType,
+        expectedInput: KaType?,
+        template: KaType,
+        isSpread: Boolean = false,
+    ): CoveredPositions {
+        val aligned = alignCapturedUpperParts(
+            parts = parts,
+            input = input,
+            expectedInput = expectedInput,
+            isSpread = isSpread,
+        )
+        return if (aligned.isEmpty) {
+            CoveredPositions.EMPTY
+        } else {
+            types.projectCovered(
+                input = input,
+                covered = aligned,
+                template = template,
+                actualInput = expectedInput,
+                initialCoord = CollectionCapturedVariance.CapturedCoord.UPPER,
+            )
+        }
+    }
+
+    private fun alignCapturedUpperParts(
+        parts: List<CollectionTypeAlignment.Part>,
+        input: KaType,
+        expectedInput: KaType?,
+        isSpread: Boolean = false,
+    ): CoveredPositions {
+        val isBareCaptured = !isSpread &&
+            types.expand(input.unwrap()) is KaTypeParameterType &&
+            expectedInput?.isCapturedContravariant() == true
+        val capturedParts = if (isBareCaptured) {
+            parts.filter { !it.covered.isEmpty && it.source?.isCapturedContravariant() == true }
+        } else {
+            emptyList()
+        }
+        return if (capturedParts.isEmpty()) {
+            CoveredPositions.EMPTY
+        } else {
+            types.alignParts(parts = capturedParts, target = expectedInput, keepsTargetLower = false)
         }
     }
 
@@ -646,23 +729,69 @@ internal class CollectionSignatureSites(
         val samTemplate = samClass.defaultType
         val substitutor = samSubstitutor(samType)
         val actualFn = effectiveType(argument)?.unwrap() as? KaClassType
+        val lastSlot = samSlots.lastIndex
         val parts = samSlots.mapIndexedNotNull { slotIndex, slotTemplate ->
             val slotRaw = raw.forChild(slotIndex)
             if (slotRaw.isEmpty) {
                 null
             } else {
-                val expectedSlot = substitutor.substitute(slotTemplate)
-                val actualSlot = actualFn?.argumentType(slotIndex)
-                val slotAligned = types.alignCovered(source = actualSlot, target = expectedSlot, covered = slotRaw)
-                types.projectCovered(
-                    input = slotTemplate,
-                    covered = slotAligned,
-                    template = samTemplate,
-                    actualInput = expectedSlot,
+                projectSamSlot(
+                    slotTemplate = slotTemplate,
+                    expectedSlot = substitutor.substitute(slotTemplate),
+                    actualSlot = actualFn?.argumentType(slotIndex),
+                    slotRaw = slotRaw,
+                    samTemplate = samTemplate,
+                    isReturnSlot = slotIndex == lastSlot,
                 )
             }
         }
         return CoveredPositions.merge(parts)
+    }
+
+    @Suppress("LongParameterList")
+    private fun projectSamSlot(
+        slotTemplate: KaType,
+        expectedSlot: KaType,
+        actualSlot: KaType?,
+        slotRaw: CoveredPositions,
+        samTemplate: KaType,
+        isReturnSlot: Boolean,
+    ): CoveredPositions {
+        val polarity = if (isReturnSlot) Variance.OUT_VARIANCE else Variance.IN_VARIANCE
+        val slotAligned = types.alignCovered(
+            source = actualSlot,
+            target = expectedSlot,
+            covered = slotRaw,
+            polarity = polarity,
+        )
+        val base = types.projectCovered(
+            input = slotTemplate,
+            covered = slotAligned,
+            template = samTemplate,
+            actualInput = expectedSlot,
+            initialInputPolarity = polarity,
+        )
+        val isBareCapturedReturn = isReturnSlot &&
+            types.expand(slotTemplate.unwrap()) is KaTypeParameterType &&
+            expectedSlot.isCapturedContravariant()
+        return if (isBareCapturedReturn) {
+            val upperAligned = types.alignCovered(
+                source = actualSlot,
+                target = expectedSlot,
+                covered = slotRaw,
+                keepsTargetLower = false,
+            )
+            val upper = types.projectCovered(
+                input = slotTemplate,
+                covered = upperAligned,
+                template = samTemplate,
+                actualInput = expectedSlot,
+                initialCoord = CollectionCapturedVariance.CapturedCoord.UPPER,
+            )
+            CoveredPositions.merge(listOf(base, upper))
+        } else {
+            base
+        }
     }
 
     private fun binaryPaths(binary: KtBinaryExpression): CoveredPositions = with(flow.session) {
@@ -792,11 +921,17 @@ internal class CollectionSignatureSites(
                 isBound = !isUnbound,
             )
             val actualInput = call.signature.receiverType ?: actualReceiverType
+            val upperAligned = if (isUnbound) {
+                CoveredPositions.EMPTY
+            } else {
+                alignCapturedUpperParts(parts = receiverParts, input = input, expectedInput = actualInput)
+            }
             val slots = projectCallableSlots(
                 call = call,
                 refType = refType,
                 input = input,
                 aligned = aligned,
+                upperAligned = upperAligned,
                 actualInput = actualInput,
                 contextCount = contextCount,
                 paramStart = paramStart,
@@ -812,6 +947,7 @@ internal class CollectionSignatureSites(
             refType: KaClassType,
             input: KaType,
             aligned: CoveredPositions,
+            upperAligned: CoveredPositions,
             actualInput: KaType?,
             contextCount: Int,
             paramStart: Int,
@@ -824,6 +960,7 @@ internal class CollectionSignatureSites(
                         projectSlotCovered(
                             input = input,
                             aligned = aligned,
+                            upperAligned = upperAligned,
                             template = param.returnType,
                             actualInput = actualInput,
                             initialPolarity = Variance.IN_VARIANCE,
@@ -842,6 +979,7 @@ internal class CollectionSignatureSites(
                     projectSlotCovered(
                         input = input,
                         aligned = aligned,
+                        upperAligned = upperAligned,
                         template = template,
                         actualInput = actualInput,
                         initialPolarity = Variance.IN_VARIANCE,
@@ -852,6 +990,7 @@ internal class CollectionSignatureSites(
                 projectSlotCovered(
                     input = input,
                     aligned = aligned,
+                    upperAligned = upperAligned,
                     template = call.symbol.returnType,
                     actualInput = actualInput,
                     initialPolarity = Variance.OUT_VARIANCE,
@@ -859,19 +998,36 @@ internal class CollectionSignatureSites(
             )
         }
 
+        @Suppress("LongParameterList")
         private fun projectSlotCovered(
             input: KaType,
             aligned: CoveredPositions,
+            upperAligned: CoveredPositions,
             template: KaType,
             actualInput: KaType?,
             initialPolarity: Variance,
-        ): CoveredPositions = types.projectCovered(
-            input = input,
-            covered = aligned,
-            template = template,
-            actualInput = actualInput,
-            initialPolarity = initialPolarity,
-        )
+        ): CoveredPositions {
+            val base = types.projectCovered(
+                input = input,
+                covered = aligned,
+                template = template,
+                actualInput = actualInput,
+                initialPolarity = initialPolarity,
+            )
+            return if (upperAligned.isEmpty) {
+                base
+            } else {
+                val upper = types.projectCovered(
+                    input = input,
+                    covered = upperAligned,
+                    template = template,
+                    actualInput = actualInput,
+                    initialPolarity = initialPolarity,
+                    initialCoord = CollectionCapturedVariance.CapturedCoord.UPPER,
+                )
+                CoveredPositions.merge(listOf(base, upper))
+            }
+        }
 
         private fun alignReceiver(
             call: KaCallableReferenceCall<*, *>,

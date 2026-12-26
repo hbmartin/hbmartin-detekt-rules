@@ -976,21 +976,25 @@ internal class CollectionTypes(internal val session: KaSession) {
         target: KaType?,
         covered: CoveredPositions,
         keepsTargetLower: Boolean = true,
+        polarity: Variance = Variance.OUT_VARIANCE,
     ): CoveredPositions = alignment.alignCovered(
         source = source,
         target = target,
         covered = covered,
         keepsTargetLower = keepsTargetLower,
+        polarity = polarity,
     )
 
     fun alignParts(
         parts: List<CollectionTypeAlignment.Part>,
         target: KaType?,
         keepsTargetLower: Boolean = true,
+        polarity: Variance = Variance.OUT_VARIANCE,
     ): CoveredPositions = alignment.alignParts(
         parts = parts,
         target = target,
         keepsTargetLower = keepsTargetLower,
+        polarity = polarity,
     )
 
     fun hasConjuncts(type: KaType): Boolean = alignment.hasConjuncts(type)
@@ -1003,18 +1007,23 @@ internal class CollectionTypes(internal val session: KaSession) {
 
     fun canProject(input: KaType, template: KaType): Boolean = alignment.canProject(input = input, template = template)
 
+    @Suppress("LongParameterList")
     fun projectCovered(
         input: KaType,
         covered: CoveredPositions,
         template: KaType,
         actualInput: KaType? = null,
         initialPolarity: Variance = Variance.OUT_VARIANCE,
+        initialCoord: CollectionCapturedVariance.CapturedCoord = CollectionCapturedVariance.CapturedCoord.NONE,
+        initialInputPolarity: Variance = Variance.OUT_VARIANCE,
     ): CoveredPositions = alignment.projectCovered(
         input = input,
         covered = covered,
         template = template,
         actualInput = actualInput,
         initialPolarity = initialPolarity,
+        initialCoord = initialCoord,
+        initialInputPolarity = initialInputPolarity,
     )
 
     // Paths to one or more parameters, plus any star-cutoff paths when excluding uninspected recursive stars.
