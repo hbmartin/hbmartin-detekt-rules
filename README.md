@@ -17,7 +17,7 @@ The published 1.1.0 ruleset works with detekt 1.23.x. Use the [1.x instructions]
 
 ### 2.0 beta
 
-`2.0.0-beta.1` targets detekt `2.0.0-alpha.8` and its `dev.detekt` Gradle plugin. The ruleset is built with JDK 21 and emits Java 17 bytecode.
+`2.0.0-beta.2` targets detekt `2.0.0-alpha.8` and its `dev.detekt` Gradle plugin. The ruleset is built with JDK 21 and emits Java 17 bytecode.
 
 Add the plugin and ruleset dependency to your `build.gradle.kts`. If you declare dependency repositories in `settings.gradle.kts`, add `mavenCentral()` there.
 
@@ -31,7 +31,7 @@ repositories {
 }
 
 dependencies {
-    detektPlugins("me.haroldmartin:hbmartin-detekt-rules:2.0.0-beta.1")
+    detektPlugins("me.haroldmartin:hbmartin-detekt-rules:2.0.0-beta.2")
 }
 ```
 
