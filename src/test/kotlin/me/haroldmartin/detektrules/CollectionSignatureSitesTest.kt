@@ -4200,6 +4200,46 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         )
     }
 
+    // The lower-bound reading above applies only below captured arguments. With a concrete argument, a written `in X`
+    // must not cover the `out Y` it converts to, since the declaration exposes `Y`.
+    @Test
+    fun `invariant SAM type parameters keep concrete projections of parameter slots apart`() {
+        val code = """
+            class Duo<out X>
+            class Cell<T : Duo<$SUPPRESS MutableCollection<Int>>>
+            fun interface InvHandler<A : Duo<$SUPPRESS MutableCollection<Int>>> { fun handle(f: (Cell<out A>) -> Unit) }
+            fun interface MixedHandler<out A : Duo<$SUPPRESS MutableCollection<Int>>, B> {
+                fun handle(f: (Cell<out A>) -> Unit, unused: B)
+            }
+            fun <T> make(): T = error("unused")
+            fun <A : Duo<$SUPPRESS MutableCollection<Int>>> withHandler(a: Cell<A>, h: InvHandler<A>): A =
+                error("unused")
+            fun <A : Duo<$SUPPRESS MutableCollection<Int>>> withMixed(a: Cell<A>, h: MixedHandler<A, Unit>): A =
+                error("unused")
+
+            val handlerLeak = withHandler(
+                make<Cell<Duo<$SUPPRESS MutableCollection<Int>>>>(),
+                { _: (Cell<in Duo<MutableList<Int>>>) -> Unit -> },
+            )
+            val handlerClean = withHandler(
+                make<Cell<Duo<$SUPPRESS MutableCollection<Int>>>>(),
+                { _: (Cell<out Duo<MutableCollection<Int>>>) -> Unit -> },
+            )
+            val mixedLeak = withMixed(
+                make<Cell<Duo<$SUPPRESS MutableCollection<Int>>>>(),
+                { _: (Cell<in Duo<MutableList<Int>>>) -> Unit, _: Unit -> },
+            )
+            val mixedClean = withMixed(
+                make<Cell<Duo<$SUPPRESS MutableCollection<Int>>>>(),
+                { _: (Cell<out Duo<MutableCollection<Int>>>) -> Unit, _: Unit -> },
+            )
+        """
+        exposedSummary(code, allowLocal = false) shouldBe listOf(
+            "handlerLeak exposes mutable collections at argument 1",
+            "mixedLeak exposes mutable collections at argument 1",
+        )
+    }
+
     // Outer-receiver scope functions, `by lazy` delegates, capped `BigStar<*>` elvis expressions, and property /
     // callable-reference accesses on a top-level `Captured(in X)` all preserve exact upper-bound coverage.
     @Test

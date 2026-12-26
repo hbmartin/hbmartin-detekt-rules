@@ -311,7 +311,6 @@ internal class CollectionCallSites(private val sites: CollectionSignatureSites) 
             samMethod.valueParameters.map { it.returnType } +
             samMethod.returnType
         val samTemplate = samClass.defaultType
-        val parameterPolarities = samParameterPolarities(samClass)
         val substitutor = samSubstitutor(samType)
         val actualFn = sites.effectiveType(argument)?.unwrap() as? KaClassType
         val lastSlot = samSlots.lastIndex
@@ -326,7 +325,7 @@ internal class CollectionCallSites(private val sites: CollectionSignatureSites) 
                     actualSlot = actualFn?.argumentType(slotIndex),
                     slotRaw = slotRaw,
                     samTemplate = samTemplate,
-                    parameterPolarities = parameterPolarities,
+                    samType = samType,
                     isReturnSlot = slotIndex == lastSlot,
                 )
             }
@@ -341,27 +340,33 @@ internal class CollectionCallSites(private val sites: CollectionSignatureSites) 
         actualSlot: KaType?,
         slotRaw: CoveredPositions,
         samTemplate: KaType,
-        parameterPolarities: List<Variance>,
+        samType: KaClassType,
         isReturnSlot: Boolean,
     ): CoveredPositions {
-        val polarities = if (isReturnSlot) listOf(Variance.OUT_VARIANCE) else parameterPolarities
-        val base = CoveredPositions.merge(
-            polarities.map { polarity ->
-                val slotAligned = sites.types.alignCovered(
-                    source = actualSlot,
-                    target = expectedSlot,
-                    covered = slotRaw,
-                    polarity = polarity,
-                )
-                sites.types.projectCovered(
-                    input = slotTemplate,
-                    covered = slotAligned,
-                    template = samTemplate,
-                    actualInput = expectedSlot,
-                    initialInputPolarity = polarity,
-                )
-            },
-        )
+        val readAt = { polarity: Variance ->
+            val slotAligned = sites.types.alignCovered(
+                source = actualSlot,
+                target = expectedSlot,
+                covered = slotRaw,
+                polarity = polarity,
+            )
+            sites.types.projectCovered(
+                input = slotTemplate,
+                covered = slotAligned,
+                template = samTemplate,
+                actualInput = expectedSlot,
+                initialInputPolarity = polarity,
+            )
+        }
+        // The SAM type keeps the lower bound of a captured argument to an invariant parameter (`Handler<in X>`), but
+        // `IN_VARIANCE` reads the upper bound of `(T) -> Unit` and collapses `Cell<T>`. Only positions below such an
+        // argument are also read at `OUT_VARIANCE`, which would let a concrete `in X` cover an `out Y` elsewhere.
+        val base = if (isReturnSlot) {
+            readAt(Variance.OUT_VARIANCE)
+        } else {
+            val lower = readAt(Variance.OUT_VARIANCE).belowInvariantCaptures(samType)
+            CoveredPositions.merge(listOf(readAt(Variance.IN_VARIANCE), lower))
+        }
         val isBareCapturedReturn = isReturnSlot &&
             sites.types.expand(slotTemplate.unwrap()) is KaTypeParameterType &&
             expectedSlot.isCapturedContravariant()
@@ -382,6 +387,30 @@ internal class CollectionCallSites(private val sites: CollectionSignatureSites) 
             CoveredPositions.merge(listOf(base, upper))
         } else {
             base
+        }
+    }
+
+    // Only the coverage below a captured argument to an invariant SAM parameter. A prefix that starts above one is
+    // dropped rather than narrowed, so the worst case is a duplicate finding.
+    private fun CoveredPositions.belowInvariantCaptures(samType: KaClassType): CoveredPositions = CoveredPositions(
+        exact = exact.filter { path -> entersInvariantCapture(samType, path) }.toSet(),
+        prefixes = prefixes.filter { prefix -> entersInvariantCapture(samType, prefix.path) },
+    )
+
+    private fun entersInvariantCapture(samType: KaClassType, path: List<Int>): Boolean {
+        val parameter = path.firstOrNull()?.let { index -> sites.types.templateParameter(samType, index) }
+        return parameter?.variance == Variance.INVARIANT && entersCapture(samType, path)
+    }
+
+    // True when `path` leads to or through a captured `in X` argument of `type`.
+    private tailrec fun entersCapture(type: KaType?, path: List<Int>): Boolean {
+        val container = type?.let { sites.types.expand(it.unwrap()) as? KaClassType }
+        val arguments = container?.allTypeArguments.orEmpty()
+        val projection = path.firstOrNull()?.let(arguments::getOrNull)
+        return when {
+            projection == null -> false
+            projection.isCapturedContravariant() -> true
+            else -> entersCapture(projection.type, path.drop(1))
         }
     }
 
@@ -428,17 +457,6 @@ private fun expectedReceiverType(call: KaSimpleCall<*, *>): KaType? = if (call.e
 } else {
     call.dispatchReceiver?.type
 }
-
-// Polarities at which a SAM parameter slot is aligned and projected. A declared `in` or `out` type parameter occurs
-// only where `IN_VARIANCE` selects the bound its argument keeps in the SAM type. An invariant one always keeps the
-// lower bound there (`Handler<in X>`), but `IN_VARIANCE` reads the upper bound of `(T) -> Unit` and collapses
-// `Cell<T>`, so its slots are also read at `OUT_VARIANCE`. `projectCovered` drops the reading with the wrong bound.
-private fun samParameterPolarities(samClass: KaClassSymbol): List<Variance> =
-    if (samClass.typeParameters.any { it.variance == Variance.INVARIANT }) {
-        listOf(Variance.IN_VARIANCE, Variance.OUT_VARIANCE)
-    } else {
-        listOf(Variance.IN_VARIANCE)
-    }
 
 private fun KaSession.samSubstitutor(samType: KaClassType): KaSubstitutor {
     val views = listOf(samType) + samType.allSupertypes.filterIsInstance<KaClassType>()
