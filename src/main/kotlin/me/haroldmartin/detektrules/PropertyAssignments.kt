@@ -23,7 +23,7 @@ import java.util.IdentityHashMap
 internal class PropertyAssignments(private val session: KaSession) {
     // A null value stands for a write whose value isn't visible, such as `+=` or a reference to the property.
     @Suppress("AvoidMutableCollections")
-    private val writesByFile = IdentityHashMap<KtFile, Map<PsiElement?, List<KtExpression?>>>()
+    private val writesByFile = IdentityHashMap<KtFile, Map<PsiElement, List<KtExpression?>>>()
 
     // The values assigned after the initializer, or null if some may be missing: another file can write to a `var` that
     // it can see, and a setter can store something else.
@@ -37,24 +37,24 @@ internal class PropertyAssignments(private val session: KaSession) {
         }
     }
 
-    private fun writes(file: KtFile): Map<PsiElement?, List<KtExpression?>> = writesByFile.getOrPut(file) {
+    private fun writes(file: KtFile): Map<PsiElement, List<KtExpression?>> = writesByFile.getOrPut(file) {
         file.collectDescendantsOfType<KtExpression>()
             .mapNotNull(::writeOf)
             .groupBy(keySelector = { it.first }, valueTransform = { it.second })
     }
 
-    private fun writeOf(expression: KtExpression): Pair<PsiElement?, KtExpression?>? = when (expression) {
+    private fun writeOf(expression: KtExpression): Pair<PsiElement, KtExpression?>? = when (expression) {
         is KtBinaryExpression -> {
             val value = expression.right?.takeIf { expression.operationToken == KtTokens.EQ }
-            expression.takeIf { it.operationToken in KtTokens.ALL_ASSIGNMENTS }?.let { target(it.left) to value }
+            expression.takeIf { it.operationToken in KtTokens.ALL_ASSIGNMENTS }?.let { target(it.left)?.to(value) }
         }
 
         is KtUnaryExpression -> {
-            expression.takeIf { it.operationToken in INCREMENTS }?.let { target(it.baseExpression) to null }
+            expression.takeIf { it.operationToken in INCREMENTS }?.let { target(it.baseExpression)?.to(null) }
         }
 
         is KtCallableReferenceExpression -> {
-            session.resolvedCallable(expression).writtenProperty() to null
+            session.resolvedCallable(expression).writtenProperty()?.to(null)
         }
 
         else -> {

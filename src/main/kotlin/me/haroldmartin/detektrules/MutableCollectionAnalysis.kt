@@ -19,6 +19,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
 import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
@@ -107,6 +108,12 @@ internal class MutableCollectionAnalysis(
 
     @Suppress("AvoidMutableCollections")
     private val exposedFunctionTypes = IdentityHashMap<KtExpression, KaFunctionType?>()
+
+    @Suppress("AvoidMutableCollections")
+    private val readOnlyIteratorProperties = IdentityHashMap<KtProperty, Boolean>()
+
+    @Suppress("AvoidMutableCollections")
+    private val readOnlyIteratorFields = IdentityHashMap<KtProperty, Boolean>()
 
     fun collectSignature(declaration: KtCallableDeclaration) {
         declarations.add(declaration)
@@ -343,7 +350,7 @@ internal class MutableCollectionAnalysis(
     // `MutableIterator`, so one whose reachable origins are all non-mutable Java `Iterable.iterator()` calls isn't
     // mutable either. A Kotlin override that returns a `MutableIterator` chose to.
     private fun isReadOnlySourceIterator(value: KtExpression, type: KaType): Boolean =
-        type.fqNameString == MUTABLE_ITERATOR_FQ_NAME && hasOnlyReadOnlyIteratorOrigins(value, flow, types)
+        type.fqNameString == MUTABLE_ITERATOR_FQ_NAME && hasOnlyReadOnlyIteratorOrigins(listOf(value), flow, types)
 
     private fun isReadOnlyIteratorCall(expression: KtCallExpression): Boolean =
         callType(expression)?.fqNameString == MUTABLE_ITERATOR_FQ_NAME &&
@@ -509,13 +516,7 @@ internal class MutableCollectionAnalysis(
         } else {
             val parameter = variable as? KaValueParameterSymbol
             val origins = parameter?.let(flow::parameterOrigins).orEmpty()
-            val declaration = variable.psi
-            val binding = declaration ?: with(session) { parameter?.containingDeclaration?.psi }
-            val isImplicitBindingCovered = origins.isEmpty() && variable !is KaPropertySymbol &&
-                !isCollectionUseAllowed(reference)
-            val isDeclarationCovered = types.isMutableCollection(variable.returnType) &&
-                binding?.let(suppressions::enclosesBinding) != true &&
-                hasReportableDeclaration(declaration, isImplicitBindingCovered)
+            val isDeclarationCovered = isCoveredVariable(variable, reference, origins)
             val property = flow.propertyForSourceTracing(variable)
                 ?.takeIf { it.containingFile == reference.containingFile }
             val allOrigins = listOfNotNull(property?.let(ValueOrigin::Read)) + origins
@@ -523,32 +524,62 @@ internal class MutableCollectionAnalysis(
         }
     }
 
+    private fun isCoveredVariable(
+        variable: KaVariableSymbol,
+        reference: KtNameReferenceExpression,
+        origins: List<ValueOrigin>,
+    ): Boolean {
+        if (!types.isMutableCollection(variable.returnType)) return false
+        val declaration = variable.psi
+        val isReadOnlyIterator = declaration is KtProperty && isReadOnlyIteratorProperty(declaration)
+        val parameter = variable as? KaValueParameterSymbol
+        val binding = declaration ?: with(session) { parameter?.containingDeclaration?.psi }
+        val isImplicitBindingCovered = origins.isEmpty() && variable !is KaPropertySymbol &&
+            !isCollectionUseAllowed(reference)
+        return if (isReadOnlyIterator) {
+            true
+        } else {
+            binding?.let(suppressions::enclosesBinding) != true &&
+                hasReportableDeclaration(declaration, isImplicitBindingCovered)
+        }
+    }
+
     // A reported initializer covers the property whatever it holds later. An accepted one isn't reported, so it covers
     // only itself: an assignment, an override, or a custom getter can still supply a mutable iterator.
-    private fun isReadOnlyIteratorProperty(property: KtProperty): Boolean {
-        val type = returnTypeOf(property)
-        return type.fqNameString == MUTABLE_ITERATOR_FQ_NAME &&
-            areReadOnlySourceIterators(flow.allReadSources(property), type)
-    }
+    private fun isReadOnlyIteratorProperty(property: KtProperty): Boolean =
+        readOnlyIteratorProperties.getOrPut(property) {
+            property.declaredTypeReference == null &&
+                returnTypeOf(property).fqNameString == MUTABLE_ITERATOR_FQ_NAME &&
+                areReadOnlySourceIterators(flow.allReadSources(property))
+        }
 
     private fun isReadOnlyIteratorField(property: KtProperty, type: KaType): Boolean =
         type.fqNameString == MUTABLE_ITERATOR_FQ_NAME &&
-            areReadOnlySourceIterators(flow.allFieldSources(property), type)
+            readOnlyIteratorFields.getOrPut(property) {
+                property.declaredTypeReference == null &&
+                    property.fieldDeclaration?.typeReference == null &&
+                    areReadOnlySourceIterators(flow.allFieldSources(property))
+            }
 
-    private fun areReadOnlySourceIterators(sources: List<KtExpression>?, type: KaType): Boolean {
+    private fun areReadOnlySourceIterators(sources: List<KtExpression>?): Boolean {
         val values = sources?.filterNot(flow::isNothingExpression).orEmpty()
-        return values.isNotEmpty() && values.all { isReadOnlySourceIterator(it, type) }
+        return values.isNotEmpty() && hasOnlyReadOnlyIteratorOrigins(values, flow, types)
     }
 
     private fun isCoveredBackingField(field: KaBackingFieldSymbol): Boolean {
         val type = field.returnType
         val property = (field.owningProperty.psi as? KtProperty)
-            ?.takeIf { types.isMutableCollection(type) && !suppressions.enclosesBinding(it) }
+            ?.takeIf { types.isMutableCollection(type) }
             ?: return false
+        return isReadOnlyIteratorField(property, type) || hasReportableBackingField(property, type)
+    }
+
+    private fun hasReportableBackingField(property: KtProperty, type: KaType): Boolean {
+        if (suppressions.enclosesBinding(property)) return false
         val initializer = property.fieldDeclaration?.initializer ?: property.initializer
         return flow.backingFieldTypeReference(property)?.let { covers(it, type) } == true ||
             initializer?.takeUnless { suppressions.suppressesPropertyValue(it, property) }
-                ?.let { inferredMutableType(it) != null || isReadOnlyIteratorField(property, type) } == true
+                ?.let(::inferredMutableType) != null
     }
 
     private fun hasReportableDeclaration(declaration: PsiElement?, isImplicitBindingCovered: Boolean): Boolean =
@@ -562,7 +593,7 @@ internal class MutableCollectionAnalysis(
                 } else {
                     valueExpression(declaration)
                         ?.takeUnless { suppressions.suppressesPropertyValue(value = it, property = declaration) }
-                        ?.let { inferredMutableType(it) != null || isReadOnlyIteratorProperty(declaration) } == true
+                        ?.let(::inferredMutableType) != null
                 }
             }
 
@@ -868,11 +899,11 @@ private val KtTypeReference.isNestedInFunctionValueContext: Boolean
 // of an inferred `MutableIterator` is a non-mutable Java `Iterable.iterator()` call.
 @Suppress("AvoidMutableCollections")
 private fun hasOnlyReadOnlyIteratorOrigins(
-    root: KtExpression,
+    roots: List<KtExpression>,
     flow: CollectionValueFlow,
     types: CollectionTypes,
 ): Boolean {
-    val queue = ArrayDeque<ValueOrigin>(listOf(ValueOrigin.Expression(root)))
+    val queue = ArrayDeque<ValueOrigin>(roots.map(ValueOrigin::Expression))
     val seen = mutableSetOf<ValueOrigin>()
     val verified = mutableSetOf<ValueOrigin>()
     while (queue.isNotEmpty()) {
@@ -945,7 +976,7 @@ private fun referenceIteratorOrigins(
         emptyList()
     } else if (variable is KaBackingFieldSymbol) {
         val property = (variable.owningProperty.psi as? KtProperty)
-            ?.takeIf { it.containingFile == reference.containingFile && it.declaredTypeReference == null }
+            ?.takeIf { it.declaredTypeReference == null && it.fieldDeclaration?.typeReference == null }
         property?.let(flow::allFieldSources).orEmpty().map(ValueOrigin::Expression)
     } else {
         val paramOrigins = (variable as? KaValueParameterSymbol)

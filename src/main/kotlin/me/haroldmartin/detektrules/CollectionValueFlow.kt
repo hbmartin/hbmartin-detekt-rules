@@ -284,20 +284,22 @@ internal class CollectionValueFlow(val session: KaSession) {
     fun propertyForSourceTracing(variable: KaVariableSymbol): KtProperty? =
         (variable.psi as? KtProperty)?.takeUnless { it.isVar || variable.isOverridable() }
 
-    // Every value a read of the property can produce, or null if an override or an assignment can supply one that this
-    // file doesn't show. What is assigned gets past a custom getter only where the getter returns `field`, which has
-    // sources of its own.
+    // Every value a read of the property can produce, or null if an override, an unrecognized delegate, or an
+    // assignment can supply one that this file doesn't show. What is assigned gets past a custom getter only where
+    // the getter returns `field`, which has sources of its own.
     fun allReadSources(property: KtProperty): List<KtExpression>? {
         val isOverridable = with(session) { property.symbol }.isOverridable()
+        val isIndirectDelegate = property.delegateExpression != null && standardLazyDelegate(property) == null
+        if (isOverridable || isIndirectDelegate) return null
         val hasCustomGetter = property.getter?.hasBody() == true
         val assigned = if (hasCustomGetter) emptyList() else assignments.valuesOf(property)
-        return if (isOverridable) null else assigned?.plus(propertyReadSources(property))
+        return assigned?.plus(propertyReadSources(property))
     }
 
     // Every value the backing field can hold. An override or a custom getter doesn't change it.
     fun allFieldSources(property: KtProperty): List<KtExpression>? {
-        val initializer = property.fieldDeclaration?.initializer ?: property.initializer
-        return assignments.valuesOf(property)?.plus(listOfNotNull(initializer))
+        val initializer = property.fieldDeclaration?.initializer ?: property.initializer ?: return null
+        return assignments.valuesOf(property)?.plus(initializer)
     }
 
     fun propertyReadSources(property: KtProperty): List<KtExpression> {

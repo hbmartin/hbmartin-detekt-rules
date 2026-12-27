@@ -345,14 +345,26 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
             private fun mutable() = mutableListOf(JavaIteration.Segments()).iterator()
 
             val steady = JavaIteration.Segments().iterator()
+            val lazyIter by lazy { JavaIteration.Segments().iterator() }
+            private val chainedBase = JavaIteration.Segments().iterator()
+            val chained = chainedBase
             var restarted = JavaIteration.Segments().iterator()
                 private set
             var forwarded = JavaIteration.Segments().iterator()
                 get() = field
                 private set
+            var blockGetter = JavaIteration.Segments().iterator()
+                get() { return field }
+                private set
+            var unread = JavaIteration.Segments().iterator()
+                get() = if (field.hasNext()) JavaIteration.Segments().iterator() else error("none")
+            var unreadCustomSetter = JavaIteration.Segments().iterator()
+                get() = if (field.hasNext()) JavaIteration.Segments().iterator() else error("none")
+                private set(value) { field = mutable() }
             fun restart() {
                 restarted = JavaIteration.Segments().iterator()
                 forwarded = JavaIteration.Segments().iterator()
+                blockGetter = JavaIteration.Segments().iterator()
             }
 
             var assignable = JavaIteration.Segments().iterator()
@@ -364,33 +376,205 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
             fun replace() {
                 swapped = mutable()
                 replaced = mutable()
+                unread = mutable()
+            }
+
+            open class Base {
+                open val overridable = JavaIteration.Segments().iterator()
+            }
+
+            class Holder {
+                var iter = JavaIteration.Segments().iterator()
+                    get() = field
+                    private set
+                var customSetter = JavaIteration.Segments().iterator()
+                    get() = field
+                    private set(value) { field = value }
+                var referenced = JavaIteration.Segments().iterator()
+                    get() = field
+                    private set
+                fun expose() = Holder::referenced
             }
         """
         val code = """
             val steadyCheck = declarations.steady.also { println("steady") }.hasNext()
+            val lazyCheck = declarations.lazyIter.also { println("lazy") }.hasNext()
+            val chainedCheck = declarations.chained.also { println("chained") }.hasNext()
             val restartedCheck = declarations.restarted.also { println("restarted") }.hasNext()
             val forwardedCheck = declarations.forwarded.also { println("forwarded") }.hasNext()
+            val blockCheck = declarations.blockGetter.also { println("block") }.hasNext()
+            val unreadCheck = declarations.unread.also { println("unread") }.hasNext()
+            val unreadSetterCheck = declarations.unreadCustomSetter.also { println("unreadSetter") }.hasNext()
             val assignableCheck = declarations.assignable.also { println("assignable") }.hasNext()
             val swappedCheck = declarations.swapped.also { println("swapped") }.hasNext()
             val replacedCheck = declarations.replaced.also { println("replaced") }.hasNext()
+            val base = declarations.Base()
+            val overridableCheck = base.overridable.also { println("overridable") }.hasNext()
+            val holder = declarations.Holder()
+            val memberCheck = holder.iter.also { println("member") }.hasNext()
+            val customSetterCheck = holder.customSetter.also { println("customSetter") }.hasNext()
+            val referencedCheck = holder.referenced.also { println("referenced") }.hasNext()
             private val alias = declarations.steady
             val aliasCheck = alias.also { println("alias") }.hasNext()
+            private var aliasVar = declarations.steady
+            val aliasVarCheck = aliasVar.also { println("aliasVar") }.hasNext()
             val exposed = declarations.steady
+            fun exposedFun() = declarations.steady
         """
+        // The helper prepends a 4-line header (`import` + `open class Removable`).
+        val headerLines = 4
         val replaceable = listOf(
-            "MutableIterable<Int>",
-            "MutableIterator<Int>",
-            "also { println(\"assignable\") }",
-            "also { println(\"swapped\") }",
-            "also { println(\"replaced\") }",
+            2 to "MutableIterable<Int>",
+            3 to "MutableIterator<Int>",
+            (headerLines + 9) to "also { println(\"assignable\") }",
+            (headerLines + 10) to "also { println(\"swapped\") }",
+            (headerLines + 11) to "also { println(\"replaced\") }",
+            (headerLines + 13) to "also { println(\"overridable\") }",
+            (headerLines + 16) to "also { println(\"customSetter\") }",
+            (headerLines + 17) to "also { println(\"referenced\") }",
         )
-        // A property inferred from one in another file is reported at its own initializer.
-        val inferred = listOf("declarations.steady")
+        // Checked declarations inferred from another file report at their own initializer/body.
         lint(AvoidMutableCollections(Config.empty), code, declarations)
-            .map { it.entity.ktElement.text } shouldBe replaceable + inferred + inferred
+            .map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe replaceable + listOf(
+            (headerLines + 18) to "declarations.steady",
+            (headerLines + 20) to "declarations.steady",
+            (headerLines + 22) to "declarations.steady",
+            (headerLines + 23) to "declarations.steady",
+        )
         val allowPrivate = TestConfig("allowPrivateAndLocal" to true)
         lint(AvoidMutableCollections(allowPrivate), code, declarations)
-            .map { it.entity.ktElement.text } shouldBe replaceable + inferred
+            .map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe replaceable + listOf(
+            (headerLines + 21) to "also { println(\"aliasVar\") }",
+            (headerLines + 22) to "declarations.steady",
+            (headerLines + 23) to "declarations.steady",
+        )
+    }
+
+    @Test
+    fun `AvoidMutableCollections keeps read-only iterator coverage independent of unrelated suppressions`() {
+        val declarations = """
+            package declarations
+            import fixture.JavaIteration
+
+            val unreadVal = @Suppress("AvoidMutableCollections") mutableListOf(JavaIteration.Segments()).iterator()
+                get() = JavaIteration.Segments().iterator()
+            var unreadVar = @Suppress("AvoidMutableCollections") mutableListOf(JavaIteration.Segments()).iterator()
+                get() = JavaIteration.Segments().iterator()
+                private set
+        """
+        val code = """
+            private var unreadVar = @Suppress("AvoidMutableCollections") mutableListOf(JavaIteration.Segments()).iterator()
+                get() = if (field.also { println("unread field") }.hasNext()) JavaIteration.Segments().iterator() else error("none")
+            val unreadVarCheck = unreadVar.also { println("unreadVar") }.hasNext()
+
+            private var redundant = @Suppress("AvoidMutableCollections") JavaIteration.Segments().iterator()
+                get() = field
+            val redundantCheck = redundant.also { println("redundant") }.hasNext()
+
+            private val holder = @Suppress("AvoidMutableCollections") object {
+                var iter = JavaIteration.Segments().iterator()
+                    get() = field.also { println("holder field") }
+                    private set
+                var typed: MutableIterator<JavaIteration.Segments> = JavaIteration.Segments().iterator()
+                    get() = field.also { println("typed field") }
+                    private set
+            }
+            val holderCheck = holder.iter.also { println("holder") }.hasNext()
+            val typedCheck = holder.typed.also { println("typed") }.hasNext()
+
+            val crossUnreadValCheck = declarations.unreadVal.also { println("crossUnreadVal") }.hasNext()
+            val crossUnreadVarCheck = declarations.unreadVar.also { println("crossUnreadVar") }.hasNext()
+        """
+        val shared = listOf(
+            "MutableIterable<Int>",
+            "MutableIterator<Int>",
+        )
+        // `visitFile` returns findings before detekt's `@Suppress` filter, so the suppressed initializer and type appear
+        // in default mode while the unsuppressed `also` sites show which bindings are covered.
+        lint(AvoidMutableCollections(Config.empty), code, declarations).map { it.entity.ktElement.text } shouldBe shared + listOf(
+            "mutableListOf(JavaIteration.Segments()).iterator()",
+            "also { println(\"unread field\") }",
+            "MutableIterator<JavaIteration.Segments>",
+            "also { println(\"typed field\") }",
+            "also { println(\"typed\") }",
+        )
+        val allowPrivate = TestConfig("allowPrivateAndLocal" to true)
+        lint(AvoidMutableCollections(allowPrivate), code, declarations).map { it.entity.ktElement.text } shouldBe shared + listOf(
+            "also { println(\"typed\") }",
+        )
+    }
+
+    @Test
+    fun `AvoidMutableCollections checks custom-getter vars in default mode and handles repeated field writes`() {
+        val updates = (1..50).joinToString("\n") { index ->
+            "private fun step$index() { many = many.also { println($index) } }"
+        }
+        val fieldLoops = (1..50).joinToString("\n") { index ->
+            "if (flag == $index) field = field.also { println($index) }"
+        }
+        val reads = (1..20).joinToString("\n") { index ->
+            "val read$index = loopedMany.also { println($index) }.hasNext()"
+        }
+        val code = """
+            private fun mutable() = mutableListOf(JavaIteration.Segments()).iterator()
+
+            private var forwarded = JavaIteration.Segments().iterator()
+                get() = field
+            private fun rewind() { forwarded = JavaIteration.Segments().iterator() }
+            val forwardedCheck = forwarded.also { println("forwarded") }.hasNext()
+
+            private var blockForwarded = JavaIteration.Segments().iterator()
+                get() { return field }
+            private fun rewindBlock() { blockForwarded = JavaIteration.Segments().iterator() }
+            val blockCheck = blockForwarded.also { println("block") }.hasNext()
+
+            private var replaced = JavaIteration.Segments().iterator()
+                get() = field
+            private fun replace() { replaced = mutable() }
+            val replacedCheck = replaced.also { println("replaced") }.hasNext()
+
+            private var mutatedInGetter = JavaIteration.Segments().iterator()
+                get() {
+                    field = mutable()
+                    return field
+                }
+            val mutatedInGetterCheck = mutatedInGetter.also { println("mutatedInGetter") }.hasNext()
+
+            private var unread = JavaIteration.Segments().iterator()
+                get() = if (field.also { println("unread field") }.hasNext()) JavaIteration.Segments().iterator() else error("none")
+                set(value) { field = mutable() }
+            val unreadCheck = unread.also { println("unread") }.hasNext()
+
+            private var looped = JavaIteration.Segments().iterator()
+                get() {
+                    field = field.also { println("again") }
+                    return field
+                }
+            val loopedCheck = looped.also { println("looped") }.hasNext()
+
+            private var flag = 0
+            private var loopedMany = JavaIteration.Segments().iterator()
+                get() {
+                    $fieldLoops
+                    return field
+                }
+            $reads
+
+            private var many = JavaIteration.Segments().iterator()
+            $updates
+            val manyCheck = many.also { println("many") }.hasNext()
+        """
+        lint(AvoidMutableCollections(Config.empty), code).map { it.entity.ktElement.text } shouldBe listOf(
+            "MutableIterable<Int>",
+            "MutableIterator<Int>",
+            "mutableListOf(JavaIteration.Segments()).iterator()",
+            "mutable()",
+            "also { println(\"replaced\") }",
+            "mutable()",
+            "also { println(\"mutatedInGetter\") }",
+            "also { println(\"unread field\") }",
+            "mutable()",
+        ) + (1..50).map { "also { println($it) }" } + listOf("also { println(\"many\") }")
     }
 
     @Test
