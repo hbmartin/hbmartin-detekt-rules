@@ -1,0 +1,752 @@
+commonMain/AbstractCoroutine.kt:92:31 DontForceCast: `state as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/Await.kt:96:9 AvoidVarsExceptWithDelegate: Property handle is a `var`iable, please make it a val.
+commonMain/Await.kt:96:9 NoLateinitVar: Property handle is a lateinit var, prefer a constructor parameter, a nullable val, or lazy initialization.
+commonMain/Await.kt:99:9 AvoidVarsExceptWithDelegate: Property disposer is a `var`iable, please make it a val.
+commonMain/Builders.common.kt:215:1 NoDeferredResultInPublicApi: async should return the awaited value from a suspend function instead of a Deferred.
+commonMain/Builders.common.kt:303:61 DontForceCast: `getCompletedInternal() as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/Builders.common.kt:304:55 DontForceCast: `awaitInternal() as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/Builders.common.kt:305:68 DontForceCast: `onAwaitInternal as SelectClause1<T>` uses an unsafe cast, safely cast with as? instead.
+commonMain/Builders.common.kt:597:22 DontForceCast: `state as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/CancellableContinuation.kt:323:1 NoCallbacksInFunctions: suspendCancellableCoroutine should not have callbacks: (CancellableContinuation<T>) -> Unit
+commonMain/CancellableContinuation.kt:446:1 NoCallbacksInFunctions: suspendCancellableCoroutineReusable should not have callbacks: (CancellableContinuationImpl<T>) -> Unit
+commonMain/CancellableContinuationImpl.kt:138:80 DontForceCast: `delegate as DispatchedContinuation<*>` uses an unsafe cast, safely cast with as? instead.
+commonMain/CancellableContinuationImpl.kt:197:35 DontForceCast: `delegate as DispatchedContinuation<*>` uses an unsafe cast, safely cast with as? instead.
+commonMain/CancellableContinuationImpl.kt:226:5 NoCallbacksInFunctions: callCancelHandlerSafely should not have callbacks: () -> Unit
+commonMain/CancellableContinuationImpl.kt:247:5 NoCallbacksInFunctions: callOnCancellation should not have callbacks: (cause: Throwable, value: R, context: CoroutineContext) -> Unit
+commonMain/CancellableContinuationImpl.kt:425:51 DontForceCast: `handler as Segment<*>` uses an unsafe cast, safely cast with as? instead.
+commonMain/CancellableContinuationImpl.kt:439:29 DontForceCast: `handler as CancelHandler` uses an unsafe cast, safely cast with as? instead.
+commonMain/CancellableContinuationImpl.kt:455:29 DontForceCast: `handler as CancelHandler` uses an unsafe cast, safely cast with as? instead.
+commonMain/CancellableContinuationImpl.kt:486:9 WhenBranchSingleLineOrBraces: When branch `onCancellation != null || state is CancelHandler || idempotent != null -> // mark as CompletedContinuation if special cases are present: // Cancellation handlers that shall be called after resume or idempotent resume CompletedContinuation(proposedUpdate, state as? CancelHandler, onCancellation, idempotent)` should either be on the same line or use braces.
+commonMain/CancellableContinuationImpl.kt:607:57 DontForceCast: `state.result as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/CancellableContinuationImpl.kt:608:27 DontForceCast: `state as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/CompletableDeferred.kt:72:1 NoDeferredResultInPublicApi: asDeferred should return the awaited value from a suspend function instead of a Deferred.
+commonMain/CompletableDeferred.kt:113:61 DontForceCast: `getCompletedInternal() as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/CompletableDeferred.kt:114:55 DontForceCast: `awaitInternal() as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/CompletableDeferred.kt:115:68 DontForceCast: `onAwaitInternal as SelectClause1<T>` uses an unsafe cast, safely cast with as? instead.
+commonMain/CompletionState.kt:18:30 DontForceCast: `state as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/CoroutineContext.common.kt:32:1 NoCallbacksInFunctions: withCoroutineContext should not have callbacks: () -> T
+commonMain/CoroutineContext.common.kt:34:1 NoCallbacksInFunctions: withContinuationContext should not have callbacks: () -> T
+commonMain/CoroutineDispatcher.kt:289:39 DontForceCast: `continuation as DispatchedContinuation<*>` uses an unsafe cast, safely cast with as? instead.
+commonMain/CoroutineExceptionHandler.kt:41:1 NoCallbacksInFunctions: CoroutineExceptionHandler should not have callbacks: (CoroutineContext, Throwable) -> Unit
+commonMain/Debug.common.kt:6:1 NoCallbacksInFunctions: assert should not have callbacks: () -> Boolean
+commonMain/EventLoop.common.kt:20:5 AvoidVarsExceptWithDelegate: Property useCount is a `var`iable, please make it a val.
+commonMain/EventLoop.common.kt:25:5 AvoidVarsExceptWithDelegate: Property shared is a `var`iable, please make it a val.
+commonMain/EventLoop.common.kt:32:5 AvoidVarsExceptWithDelegate: Property unconfinedQueue is a `var`iable, please make it a val.
+commonMain/EventLoop.common.kt:36:34 AvoidMutableCollections: Mutable collection type ArrayDeque<DispatchedTask<*>>? used in ArrayDeque<DispatchedTask<*>>?
+commonMain/EventLoop.common.kt:58:25 AvoidMutableCollections: Mutable collection type ArrayDeque<DispatchedTask<*>> used in unconfinedQueue ?: return Long.MAX_VALUE
+commonMain/EventLoop.common.kt:63:21 AvoidMutableCollections: Mutable collection type ArrayDeque<DispatchedTask<*>> used in unconfinedQueue ?: return false
+commonMain/EventLoop.common.kt:74:21 AvoidMutableCollections: Mutable collection type ArrayDeque<DispatchedTask<*>> used in unconfinedQueue ?: ArrayDeque<DispatchedTask<*>>().also { unconfinedQueue = it }
+commonMain/EventLoop.common.kt:178:5 AvoidVarsExceptWithDelegate: Property isCompleted is a `var`iable, please make it a val.
+commonMain/EventLoop.common.kt:282:34 DontForceCast: `queue as Queue<Runnable>` uses an unsafe cast, safely cast with as? instead.
+commonMain/EventLoop.common.kt:293:48 DontForceCast: `queue as Runnable` uses an unsafe cast, safely cast with as? instead.
+commonMain/EventLoop.common.kt:308:41 DontForceCast: `queue as Queue<Runnable>` uses an unsafe cast, safely cast with as? instead.
+commonMain/EventLoop.common.kt:309:71 DontForceCast: `result as Runnable?` uses an unsafe cast, safely cast with as? instead.
+commonMain/EventLoop.common.kt:314:81 DontForceCast: `queue as Runnable` uses an unsafe cast, safely cast with as? instead.
+commonMain/EventLoop.common.kt:353:48 DontForceCast: `queue as Runnable` uses an unsafe cast, safely cast with as? instead.
+commonMain/EventLoop.common.kt:377:13 NoNotNullOperator: Disallowed use of !! operator in expression _delayed.value!!
+commonMain/EventLoop.common.kt:404:40 NoVarsInConstructor: Disallowed `var` parameter /** * This field can be only modified in [scheduleTask] before putting this DelayedTask * into heap to avoid overflow and corruption of heap data structure. */ @JvmField var nanoTime: Long in constructor for DelayedTask, please make it a val.
+commonMain/EventLoop.common.kt:411:9 AvoidVarsExceptWithDelegate: Property _heap is a `var`iable, please make it a val.
+commonMain/EventLoop.common.kt:414:9 AvoidVarsExceptWithDelegate: Property heap is a `var`iable, please make it a val.
+commonMain/EventLoop.common.kt:421:9 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
+commonMain/EventLoop.common.kt:517:36 NoVarsInConstructor: Disallowed `var` parameter @JvmField var timeNow: Long in constructor for DelayedTaskQueue, please make it a val.
+commonMain/EventLoop.common.kt:530:1 NoCallbacksInFunctions: platformAutoreleasePool should not have callbacks: () -> Unit
+commonMain/Guidance.kt:188:25 DontForceCast: `context as CoroutineContext` uses an unsafe cast, safely cast with as? instead.
+commonMain/Guidance.kt:255:25 DontForceCast: `context as CoroutineContext` uses an unsafe cast, safely cast with as? instead.
+commonMain/Guidance.kt:257:1 NoDeferredResultInPublicApi: async should return the awaited value from a suspend function instead of a Deferred.
+commonMain/Guidance.kt:274:1 NoDeferredResultInPublicApi: async should return the awaited value from a suspend function instead of a Deferred.
+commonMain/Guidance.kt:439:32 DontForceCast: `context as CoroutineContext` uses an unsafe cast, safely cast with as? instead.
+commonMain/Guidance.kt:441:1 NoDeferredResultInPublicApi: async should return the awaited value from a suspend function instead of a Deferred.
+commonMain/Guidance.kt:505:32 DontForceCast: `context as CoroutineContext` uses an unsafe cast, safely cast with as? instead.
+commonMain/JobSupport.kt:128:5 AvoidVarsExceptWithDelegate: Property parentHandle is a `var`iable, please make it a val.
+commonMain/JobSupport.kt:165:5 NoCallbacksInFunctions: loopOnState should not have callbacks: (Any?) -> Unit
+commonMain/JobSupport.kt:223:38 DontForceCast: `finalState as CompletedExceptionally` uses an unsafe cast, safely cast with as? instead.
+commonMain/JobSupport.kt:254:21 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `exceptions[0]`
+commonMain/JobSupport.kt:360:5 NoCallbacksInFunctions: notifyHandlers should not have callbacks: (JobNode) -> Boolean
+commonMain/JobSupport.kt:361:9 AvoidVarsExceptWithDelegate: Property exception is a `var`iable, please make it a val.
+commonMain/JobSupport.kt:521:5 NoCallbacksInFunctions: tryPutNodeIntoList should not have callbacks: (Incomplete, NodeList) -> Boolean
+commonMain/JobSupport.kt:546:59 DontForceCast: `state as JobNode` uses an unsafe cast, safely cast with as? instead.
+commonMain/JobSupport.kt:594:59 DontForceCast: `JobSupport::registerSelectForOnJoin as RegistrationFunction` uses an unsafe cast, safely cast with as? instead.
+commonMain/JobSupport.kt:694:9 AvoidVarsExceptWithDelegate: Property finalState is a `var`iable, please make it a val.
+commonMain/JobSupport.kt:751:24 DontForceCast: `cause as ParentJob` uses an unsafe cast, safely cast with as? instead.
+commonMain/JobSupport.kt:762:9 AvoidVarsExceptWithDelegate: Property causeExceptionCache is a `var`iable, please make it a val.
+commonMain/JobSupport.kt:861:17 WhenBranchSingleLineOrBraces: When branch `finalState === COMPLETING_ALREADY -> throw IllegalStateException( "Job $this is already complete or completing, " + "but is being completed with $proposedUpdate", proposedUpdate.exceptionOrNull )` should either be on the same line or use braces.
+commonMain/JobSupport.kt:991:9 AvoidVarsExceptWithDelegate: Property cur is a `var`iable, please make it a val.
+commonMain/JobSupport.kt:1192:9 AvoidVarsExceptWithDelegate: Property isCompleting is a `var`iable, please make it a val.
+commonMain/JobSupport.kt:1197:9 AvoidVarsExceptWithDelegate: Property rootCause is a `var`iable, please make it a val.
+commonMain/JobSupport.kt:1202:9 AvoidVarsExceptWithDelegate: Property exceptionsHolder is a `var`iable, please make it a val.
+commonMain/JobSupport.kt:1214:24 AvoidMutableCollections: Mutable collection type ArrayList<Throwable> used in when(val eh = exceptionsHolder) { // volatile read null -> allocateList() is Throwable -> allocateList().also { it.add(eh) } is ArrayList<*> -> eh as ArrayList<Throwable> else -> error("State is $eh") // already sealed -- cannot happen }
+commonMain/JobSupport.kt:1217:20 AvoidMutableCollections: Mutable collection type ArrayList<*> used in ArrayList<*>
+commonMain/JobSupport.kt:1217:39 DontForceCast: `eh as ArrayList<Throwable>` uses an unsafe cast, safely cast with as? instead.
+commonMain/JobSupport.kt:1217:42 AvoidMutableCollections: Mutable collection type ArrayList<Throwable> used in ArrayList<Throwable>
+commonMain/JobSupport.kt:1239:40 AvoidMutableCollections: Mutable collection type ArrayList<Throwable> used in allocateList()
+commonMain/JobSupport.kt:1245:20 AvoidMutableCollections: Mutable collection type ArrayList<*> used in ArrayList<*>
+commonMain/JobSupport.kt:1245:40 DontForceCast: `eh as ArrayList<Throwable>` uses an unsafe cast, safely cast with as? instead.
+commonMain/JobSupport.kt:1245:43 AvoidMutableCollections: Mutable collection type ArrayList<Throwable> used in ArrayList<Throwable>
+commonMain/JobSupport.kt:1250:38 AvoidMutableCollections: Mutable collection type ArrayList<Throwable> used in ArrayList<Throwable>(4)
+commonMain/JobSupport.kt:1353:54 DontForceCast: `JobSupport::onAwaitInternalRegFunc as RegistrationFunction` uses an unsafe cast, safely cast with as? instead.
+commonMain/JobSupport.kt:1354:68 DontForceCast: `JobSupport::onAwaitInternalProcessResFunc as ProcessResultFunction` uses an unsafe cast, safely cast with as? instead.
+commonMain/JobSupport.kt:1445:9 AvoidVarsExceptWithDelegate: Property parentJob is a `var`iable, please make it a val.
+commonMain/JobSupport.kt:1461:5 AvoidVarsExceptWithDelegate: Property job is a `var`iable, please make it a val.
+commonMain/JobSupport.kt:1461:5 NoLateinitVar: Property job is a lateinit var, prefer a constructor parameter, a nullable val, or lazy initialization.
+commonMain/JobSupport.kt:1509:9 AvoidVarsExceptWithDelegate: Property first is a `var`iable, please make it a val.
+commonMain/JobSupport.kt:1557:52 DontForceCast: `state.unboxState() as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/Timeout.kt:154:5 AvoidVarsExceptWithDelegate: Property coroutine is a `var`iable, please make it a val.
+commonMain/Unconfined.kt:40:5 AvoidVarsExceptWithDelegate: Property dispatcherWasUnconfined is a `var`iable, please make it a val.
+commonMain/channels/Broadcast.kt:21:17 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
+commonMain/channels/BroadcastChannel.kt:104:5 AvoidVarsExceptWithDelegate: Property subscribers is a `var`iable, please make it a val.
+commonMain/channels/BroadcastChannel.kt:107:5 AvoidVarsExceptWithDelegate: Property lastConflatedElement is a `var`iable, please make it a val.
+commonMain/channels/BroadcastChannel.kt:225:17 DontForceCast: `element as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BroadcastChannel.kt:259:24 DontForceCast: `select as SelectImplementation<*>` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BroadcastChannel.kt:274:40 AvoidMutableCollections: Mutable collection type HashMap<SelectInstance<*>, Any?> used in HashMap<SelectInstance<*>, Any?>()
+commonMain/channels/BroadcastChannel.kt:339:30 DontForceCast: `lastConflatedElement as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BroadcastChannel.kt:349:35 DontForceCast: `lastConflatedElement as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:102:78 DontForceCast: `NULL_SEGMENT as ChannelSegment<E>` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:236:24 DontForceCast: `cont as CancellableContinuationImpl<Boolean>` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:238:5 NoCallbacksInFunctions: sendImpl should not have callbacks: () -> R, (segm: ChannelSegment<E>, i: Int) -> R, () -> R, ( segm: ChannelSegment<E>, i: Int, element: E, s: Long ) -> R
+commonMain/channels/BufferedChannel.kt:270:9 AvoidVarsExceptWithDelegate: Property segment is a `var`iable, please make it a val.
+commonMain/channels/BufferedChannel.kt:350:5 NoCallbacksInFunctions: sendImplOnNoWaiter should not have callbacks: () -> Unit, () -> Unit
+commonMain/channels/BufferedChannel.kt:634:18 DontForceCast: `this as ReceiveCatching<E>` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:638:18 DontForceCast: `this as BufferedChannel<E>.BufferedChannelIterator` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:642:18 DontForceCast: `this as CancellableContinuation<E>` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:744:43 DontForceCast: `cont as CancellableContinuationImpl<ChannelResult<E>>` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:807:9 AvoidVarsExceptWithDelegate: Property segment is a `var`iable, please make it a val.
+commonMain/channels/BufferedChannel.kt:818:40 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `(r % SEGMENT_SIZE).toInt()`
+commonMain/channels/BufferedChannel.kt:846:97 DontForceCast: `updCellResult as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:852:5 NoCallbacksInFunctions: receiveImpl should not have callbacks: (element: E) -> R, (segm: ChannelSegment<E>, i: Int, r: Long) -> R, () -> R, ( segm: ChannelSegment<E>, i: Int, r: Long ) -> R
+commonMain/channels/BufferedChannel.kt:883:9 AvoidVarsExceptWithDelegate: Property segment is a `var`iable, please make it a val.
+commonMain/channels/BufferedChannel.kt:893:40 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `(r % SEGMENT_SIZE).toInt()`
+commonMain/channels/BufferedChannel.kt:934:54 DontForceCast: `updCellResult as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:940:5 NoCallbacksInFunctions: receiveImplOnNoWaiter should not have callbacks: (element: E) -> Unit, () -> Unit
+commonMain/channels/BufferedChannel.kt:978:50 DontForceCast: `updCellResult as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:1147:18 DontForceCast: `this as CancellableContinuation<Unit>` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:1151:18 DontForceCast: `this as SelectImplementation<*>` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:1173:9 AvoidVarsExceptWithDelegate: Property segment is a `var`iable, please make it a val.
+commonMain/channels/BufferedChannel.kt:1210:40 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `(b % SEGMENT_SIZE).toInt()`
+commonMain/channels/BufferedChannel.kt:1455:65 DontForceCast: `BufferedChannel<*>::registerSelectForSend as RegistrationFunction` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:1456:74 DontForceCast: `BufferedChannel<*>::processResultSelectSend as ProcessResultFunction` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:1462:31 DontForceCast: `element as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:1484:68 DontForceCast: `BufferedChannel<*>::registerSelectForReceive as RegistrationFunction` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:1485:77 DontForceCast: `BufferedChannel<*>::processResultSelectReceive as ProcessResultFunction` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:1493:68 DontForceCast: `BufferedChannel<*>::registerSelectForReceive as RegistrationFunction` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:1494:85 DontForceCast: `BufferedChannel<*>::processResultSelectReceiveCatching as ProcessResultFunction` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:1502:68 DontForceCast: `BufferedChannel<*>::registerSelectForReceive as RegistrationFunction` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:1503:83 DontForceCast: `BufferedChannel<*>::processResultSelectReceiveOrNull as ProcessResultFunction` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:1535:35 DontForceCast: `selectResult as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:1541:101 DontForceCast: `element as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:1573:9 AvoidVarsExceptWithDelegate: Property receiveResult is a `var`iable, please make it a val.
+commonMain/channels/BufferedChannel.kt:1580:9 AvoidVarsExceptWithDelegate: Property continuation is a `var`iable, please make it a val.
+commonMain/channels/BufferedChannel.kt:1659:24 NoNotNullOperator: Disallowed use of !! operator in expression this.continuation!!
+commonMain/channels/BufferedChannel.kt:1683:27 DontForceCast: `result as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:1689:24 NoNotNullOperator: Disallowed use of !! operator in expression this.continuation!!
+commonMain/channels/BufferedChannel.kt:1705:24 NoNotNullOperator: Disallowed use of !! operator in expression this.continuation!!
+commonMain/channels/BufferedChannel.kt:1733:56 DontForceCast: `_closeCause.value as Throwable?` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:1832:22 DontForceCast: `closeHandler as (cause: Throwable?) -> Unit` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:1836:5 NoCallbacksInFunctions: invokeOnClose should not have callbacks: (cause: Throwable?) -> Unit
+commonMain/channels/BufferedChannel.kt:1963:9 AvoidVarsExceptWithDelegate: Property lastSegment is a `var`iable, please make it a val.
+commonMain/channels/BufferedChannel.kt:1982:9 AvoidVarsExceptWithDelegate: Property segment is a `var`iable, please make it a val.
+commonMain/channels/BufferedChannel.kt:2024:9 AvoidVarsExceptWithDelegate: Property undeliveredElementException is a `var`iable, please make it a val.
+commonMain/channels/BufferedChannel.kt:2031:9 AvoidVarsExceptWithDelegate: Property suspendedSenders is a `var`iable, please make it a val.
+commonMain/channels/BufferedChannel.kt:2032:9 AvoidVarsExceptWithDelegate: Property segment is a `var`iable, please make it a val.
+commonMain/channels/BufferedChannel.kt:2077:61 DontForceCast: `state as Waiter` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:2125:9 AvoidVarsExceptWithDelegate: Property suspendedReceivers is a `var`iable, please make it a val.
+commonMain/channels/BufferedChannel.kt:2126:9 AvoidVarsExceptWithDelegate: Property segment is a `var`iable, please make it a val.
+commonMain/channels/BufferedChannel.kt:2259:13 AvoidVarsExceptWithDelegate: Property segment is a `var`iable, please make it a val.
+commonMain/channels/BufferedChannel.kt:2522:9 AvoidVarsExceptWithDelegate: Property segment is a `var`iable, please make it a val.
+commonMain/channels/BufferedChannel.kt:2588:9 AvoidVarsExceptWithDelegate: Property segment is a `var`iable, please make it a val.
+commonMain/channels/BufferedChannel.kt:2626:16 AvoidFirstOrLastOnList: Use .lastOrNull() instead of .last() in `sb.last()`
+commonMain/channels/BufferedChannel.kt:2651:9 AvoidVarsExceptWithDelegate: Property segment is a `var`iable, please make it a val.
+commonMain/channels/BufferedChannel.kt:2698:9 AvoidVarsExceptWithDelegate: Property segment is a `var`iable, please make it a val.
+commonMain/channels/BufferedChannel.kt:2701:19 NoNotNullOperator: Disallowed use of !! operator in expression segment.next!!
+commonMain/channels/BufferedChannel.kt:2701:50 NoNotNullOperator: Disallowed use of !! operator in expression segment.next!!
+commonMain/channels/BufferedChannel.kt:2707:13 AvoidVarsExceptWithDelegate: Property interruptedOrClosedCells is a `var`iable, please make it a val.
+commonMain/channels/BufferedChannel.kt:2739:23 NoNotNullOperator: Disallowed use of !! operator in expression segment.next!!
+commonMain/channels/BufferedChannel.kt:2753:9 NoNotNullOperator: Disallowed use of !! operator in expression onUndeliveredElement!!
+commonMain/channels/BufferedChannel.kt:2753:55 NoNotNullOperator: Disallowed use of !! operator in expression element.getOrNull()!!
+commonMain/channels/BufferedChannel.kt:2768:9 NoNotNullOperator: Disallowed use of !! operator in expression onUndeliveredElement!!
+commonMain/channels/BufferedChannel.kt:2780:25 NoNotNullOperator: Disallowed use of !! operator in expression _channel!!
+commonMain/channels/BufferedChannel.kt:2794:65 DontForceCast: `data[index * 2].value as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/Channel.kt:265:5 NoCallbacksInFunctions: invokeOnClose should not have callbacks: (cause: Throwable?) -> Unit
+commonMain/channels/Channel.kt:785:65 DontForceCast: `this as BufferedChannel<E>` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/Channel.kt:897:64 DontForceCast: `holder as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/Channel.kt:914:46 DontForceCast: `holder as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/Channel.kt:996:89 DontForceCast: `holder as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/Channel.kt:1011:56 DontForceCast: `holder as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/Channels.common.kt:39:18 DontForceCast: `this as ReceiveChannel<E?>` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/Channels.common.kt:51:18 DontForceCast: `this as ReceiveChannel<E?>` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/Channels.common.kt:97:5 AvoidVarsExceptWithDelegate: Property cause is a `var`iable, please make it a val.
+commonMain/channels/Channels.common.kt:261:27 AvoidMutableCollections: Mutable collection type MutableCollection<E> used in MutableCollection<E>
+commonMain/channels/Channels.common.kt:261:89 AvoidMutableCollections: Mutable collection type C used in C
+commonMain/channels/Channels.common.kt:261:93 AvoidMutableCollections: Mutable collection type C used in C
+commonMain/channels/ConflatedBufferedChannel.kt:98:25 DontForceCast: `element as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/Deprecated.kt:48:9 AvoidVarsExceptWithDelegate: Property exception is a `var`iable, please make it a val.
+commonMain/channels/Deprecated.kt:67:5 AvoidVarsExceptWithDelegate: Property count is a `var`iable, please make it a val.
+commonMain/channels/Deprecated.kt:82:9 AvoidVarsExceptWithDelegate: Property count is a `var`iable, please make it a val.
+commonMain/channels/Deprecated.kt:113:5 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
+commonMain/channels/Deprecated.kt:129:9 AvoidVarsExceptWithDelegate: Property last is a `var`iable, please make it a val.
+commonMain/channels/Deprecated.kt:138:5 AvoidVarsExceptWithDelegate: Property lastIndex is a `var`iable, please make it a val.
+commonMain/channels/Deprecated.kt:139:5 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
+commonMain/channels/Deprecated.kt:155:9 AvoidVarsExceptWithDelegate: Property last is a `var`iable, please make it a val.
+commonMain/channels/Deprecated.kt:190:5 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
+commonMain/channels/Deprecated.kt:192:9 AvoidVarsExceptWithDelegate: Property remaining is a `var`iable, please make it a val.
+commonMain/channels/Deprecated.kt:210:5 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
+commonMain/channels/Deprecated.kt:227:5 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
+commonMain/channels/Deprecated.kt:239:5 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
+commonMain/channels/Deprecated.kt:240:9 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
+commonMain/channels/Deprecated.kt:257:27 DontForceCast: `filter { it != null } as ReceiveChannel<E>` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/Deprecated.kt:261:34 AvoidMutableCollections: Mutable collection type MutableCollection<in E> used in MutableCollection<in E>
+commonMain/channels/Deprecated.kt:261:107 AvoidMutableCollections: Mutable collection type C used in C
+commonMain/channels/Deprecated.kt:261:111 AvoidMutableCollections: Mutable collection type C used in C
+commonMain/channels/Deprecated.kt:280:5 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
+commonMain/channels/Deprecated.kt:283:9 AvoidVarsExceptWithDelegate: Property remaining is a `var`iable, please make it a val.
+commonMain/channels/Deprecated.kt:298:5 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
+commonMain/channels/Deprecated.kt:314:30 AvoidMutableCollections: Mutable collection type MutableCollection<in E> used in MutableCollection<in E>
+commonMain/channels/Deprecated.kt:314:99 AvoidMutableCollections: Mutable collection type C used in C
+commonMain/channels/Deprecated.kt:314:103 AvoidMutableCollections: Mutable collection type C used in C
+commonMain/channels/Deprecated.kt:324:5 AvoidMutableCollections: Mutable collection type LinkedHashMap<K, V> used in toMap(LinkedHashMap())
+commonMain/channels/Deprecated.kt:324:11 AvoidMutableCollections: Mutable collection type LinkedHashMap<K, V> used in LinkedHashMap()
+commonMain/channels/Deprecated.kt:327:33 AvoidMutableCollections: Mutable collection type MutableMap<in K, in V> used in MutableMap<in K, in V>
+commonMain/channels/Deprecated.kt:327:103 AvoidMutableCollections: Mutable collection type M used in M
+commonMain/channels/Deprecated.kt:327:107 AvoidMutableCollections: Mutable collection type M used in M
+commonMain/channels/Deprecated.kt:336:59 AvoidMutableCollections: Mutable collection type MutableList<E> used in MutableList<E>
+commonMain/channels/Deprecated.kt:337:18 AvoidMutableCollections: Mutable collection type ArrayList<E> used in ArrayList()
+commonMain/channels/Deprecated.kt:342:10 AvoidMutableCollections: Mutable collection type MutableSet<E> used in toMutableSet()
+commonMain/channels/Deprecated.kt:350:5 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
+commonMain/channels/Deprecated.kt:361:5 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
+commonMain/channels/Deprecated.kt:372:5 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
+commonMain/channels/Deprecated.kt:373:9 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
+commonMain/channels/Deprecated.kt:398:5 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
+commonMain/channels/Deprecated.kt:399:9 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
+commonMain/channels/Deprecated.kt:415:5 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
+commonMain/channels/Deprecated.kt:416:20 AvoidMutableCollections: Mutable collection type HashSet<K> used in HashSet<K>()
+commonMain/channels/Deprecated.kt:427:60 AvoidMutableCollections: Mutable collection type MutableSet<E> used in MutableSet<E>
+commonMain/channels/Deprecated.kt:428:18 AvoidMutableCollections: Mutable collection type LinkedHashSet<E> used in LinkedHashSet()
+commonMain/channels/Deprecated.kt:440:5 AvoidVarsExceptWithDelegate: Property count is a `var`iable, please make it a val.
+commonMain/channels/Deprecated.kt:451:9 AvoidVarsExceptWithDelegate: Property max is a `var`iable, please make it a val.
+commonMain/channels/Deprecated.kt:465:9 AvoidVarsExceptWithDelegate: Property min is a `var`iable, please make it a val.
+commonMain/channels/Deprecated.kt:496:5 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
+commonMain/channels/Deprecated.kt:661:21 DontForceCast: `context as CoroutineContext` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/Channels.kt:30:5 AvoidVarsExceptWithDelegate: Property cause is a `var`iable, please make it a val.
+commonMain/flow/SharedFlow.kt:295:5 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
+commonMain/flow/SharedFlow.kt:298:5 AvoidVarsExceptWithDelegate: Property cont is a `var`iable, please make it a val.
+commonMain/flow/SharedFlow.kt:351:5 AvoidVarsExceptWithDelegate: Property buffer is a `var`iable, please make it a val.
+commonMain/flow/SharedFlow.kt:353:5 AvoidVarsExceptWithDelegate: Property replayIndex is a `var`iable, please make it a val.
+commonMain/flow/SharedFlow.kt:354:5 AvoidVarsExceptWithDelegate: Property minCollectorIndex is a `var`iable, please make it a val.
+commonMain/flow/SharedFlow.kt:355:5 AvoidVarsExceptWithDelegate: Property bufferSize is a `var`iable, please make it a val.
+commonMain/flow/SharedFlow.kt:356:5 AvoidVarsExceptWithDelegate: Property queueSize is a `var`iable, please make it a val.
+commonMain/flow/SharedFlow.kt:366:17 AvoidMutableCollections: Mutable collection type ArrayList<T> used in synchronized(this) { val replaySize = this.replaySize if (replaySize == 0) return emptyList() val result = ArrayList<T>(replaySize) val buffer = buffer!! // must be allocated, because replaySize > 0 @Suppress("UNCHECKED_CAST") for (i in 0 until replaySize) result += buffer.getBufferAt(replayIndex + i) as T result }
+commonMain/flow/SharedFlow.kt:369:26 AvoidMutableCollections: Mutable collection type ArrayList<T> used in ArrayList<T>(replaySize)
+commonMain/flow/SharedFlow.kt:370:26 NoNotNullOperator: Disallowed use of !! operator in expression buffer!!
+commonMain/flow/SharedFlow.kt:372:89 DontForceCast: `buffer.getBufferAt(replayIndex + i) as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/SharedFlow.kt:381:17 NoNotNullOperator: Disallowed use of !! operator in expression buffer!!
+commonMain/flow/SharedFlow.kt:381:68 DontForceCast: `buffer!!.getBufferAt(replayIndex + replaySize - 1) as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/SharedFlow.kt:390:17 AvoidVarsExceptWithDelegate: Property newValue is a `var`iable, please make it a val.
+commonMain/flow/SharedFlow.kt:397:41 DontForceCast: `newValue as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/SharedFlow.kt:405:9 AvoidVarsExceptWithDelegate: Property resumes is a `var`iable, please make it a val.
+commonMain/flow/SharedFlow.kt:459:9 NoNotNullOperator: Disallowed use of !! operator in expression buffer!!
+commonMain/flow/SharedFlow.kt:498:9 AvoidVarsExceptWithDelegate: Property resumes is a `var`iable, please make it a val.
+commonMain/flow/SharedFlow.kt:522:22 NoNotNullOperator: Disallowed use of !! operator in expression buffer!!
+commonMain/flow/SharedFlow.kt:540:9 AvoidVarsExceptWithDelegate: Property newMinCollectorIndex is a `var`iable, please make it a val.
+commonMain/flow/SharedFlow.kt:550:9 AvoidVarsExceptWithDelegate: Property newBufferEndIndex is a `var`iable, please make it a val.
+commonMain/flow/SharedFlow.kt:561:9 AvoidVarsExceptWithDelegate: Property resumes is a `var`iable, please make it a val.
+commonMain/flow/SharedFlow.kt:565:13 AvoidVarsExceptWithDelegate: Property resumeCount is a `var`iable, please make it a val.
+commonMain/flow/SharedFlow.kt:566:26 NoNotNullOperator: Disallowed use of !! operator in expression buffer!!
+commonMain/flow/SharedFlow.kt:570:29 DontForceCast: `emitter as Emitter` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/SharedFlow.kt:580:9 AvoidVarsExceptWithDelegate: Property newReplayIndex is a `var`iable, please make it a val.
+commonMain/flow/SharedFlow.kt:582:73 NoNotNullOperator: Disallowed use of !! operator in expression buffer!!
+commonMain/flow/SharedFlow.kt:609:43 NoNotNullOperator: Disallowed use of !! operator in expression buffer!!
+commonMain/flow/SharedFlow.kt:626:22 NoNotNullOperator: Disallowed use of !! operator in expression buffer!!
+commonMain/flow/SharedFlow.kt:635:9 AvoidVarsExceptWithDelegate: Property resumes is a `var`iable, please make it a val.
+commonMain/flow/SharedFlow.kt:665:26 NoNotNullOperator: Disallowed use of !! operator in expression buffer!!
+commonMain/flow/SharedFlow.kt:684:9 AvoidVarsExceptWithDelegate: Property resumes is a `var`iable, please make it a val.
+commonMain/flow/SharedFlow.kt:685:9 AvoidVarsExceptWithDelegate: Property resumeCount is a `var`iable, please make it a val.
+commonMain/flow/SharedFlow.kt:712:26 NoVarsInConstructor: Disallowed `var` parameter @JvmField var index: Long in constructor for Emitter, please make it a val.
+commonMain/flow/SharingStarted.kt:151:9 AvoidVarsExceptWithDelegate: Property started is a `var`iable, please make it a val.
+commonMain/flow/StateFlow.kt:159:5 AvoidVarsExceptWithDelegate: Property value is a `var`iable, please make it a val.
+commonMain/flow/StateFlow.kt:290:32 DontForceCast: `state as CancellableContinuationImpl<Unit>` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/StateFlow.kt:298:34 NoNotNullOperator: Disallowed use of !! operator in expression _state.getAndSet(NONE)!!
+commonMain/flow/StateFlow.kt:317:5 AvoidVarsExceptWithDelegate: Property sequence is a `var`iable, please make it a val.
+commonMain/flow/StateFlow.kt:319:5 AvoidVarsExceptWithDelegate: Property value is a `var`iable, please make it a val.
+commonMain/flow/StateFlow.kt:327:9 AvoidVarsExceptWithDelegate: Property curSequence is a `var`iable, please make it a val.
+commonMain/flow/StateFlow.kt:328:9 AvoidVarsExceptWithDelegate: Property curSlots is a `var`iable, please make it a val.
+commonMain/flow/StateFlow.kt:391:13 AvoidVarsExceptWithDelegate: Property oldState is a `var`iable, please make it a val.
+commonMain/flow/internal/AbstractSharedFlow.kt:19:5 AvoidVarsExceptWithDelegate: Property slots is a `var`iable, please make it a val.
+commonMain/flow/internal/AbstractSharedFlow.kt:21:5 AvoidVarsExceptWithDelegate: Property nCollectors is a `var`iable, please make it a val.
+commonMain/flow/internal/AbstractSharedFlow.kt:23:5 AvoidVarsExceptWithDelegate: Property nextIndex is a `var`iable, please make it a val.
+commonMain/flow/internal/AbstractSharedFlow.kt:24:5 AvoidVarsExceptWithDelegate: Property _subscriptionCount is a `var`iable, please make it a val.
+commonMain/flow/internal/AbstractSharedFlow.kt:51:13 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
+commonMain/flow/internal/AbstractSharedFlow.kt:52:13 AvoidVarsExceptWithDelegate: Property slot is a `var`iable, please make it a val.
+commonMain/flow/internal/AbstractSharedFlow.kt:57:27 DontForceCast: `slot as AbstractSharedFlowSlot<Any>` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/internal/AbstractSharedFlow.kt:78:19 DontForceCast: `slot as AbstractSharedFlowSlot<Any>` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/internal/AbstractSharedFlow.kt:90:5 NoCallbacksInFunctions: forEachSlotLocked should not have callbacks: (S) -> Unit
+commonMain/flow/internal/ChannelFlow.kt:126:21 AvoidMutableCollections: Mutable collection type ArrayList<String> used in ArrayList<String>(4)
+commonMain/flow/internal/ChannelFlow.kt:214:1 NoCallbacksInFunctions: withContextUndispatched should not have callbacks: suspend (V) -> T
+commonMain/flow/internal/Combine.kt:23:5 AvoidVarsExceptWithDelegate: Property remainingAbsentValues is a `var`iable, please make it a val.
+commonMain/flow/internal/Combine.kt:46:5 AvoidVarsExceptWithDelegate: Property currentEpoch is a `var`iable, please make it a val.
+commonMain/flow/internal/Combine.kt:51:9 AvoidVarsExceptWithDelegate: Property element is a `var`iable, please make it a val.
+commonMain/flow/internal/Combine.kt:73:40 DontForceCast: `latestValues as Array<T>` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/internal/Combine.kt:75:31 DontForceCast: `latestValues as Array<T?>` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/internal/Combine.kt:76:35 DontForceCast: `results as Array<T>` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/internal/Combine.kt:82:1 NoCallbacksInFunctions: zipImpl should not have callbacks: suspend (T1, T2) -> R
+commonMain/flow/internal/Combine.kt:103:21 DontForceCast: `second as SendChannel<*>` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/internal/Merge.kt:22:13 AvoidVarsExceptWithDelegate: Property previousFlow is a `var`iable, please make it a val.
+commonMain/flow/internal/SafeCollector.common.kt:32:41 DontForceCast: `collectElement as Job?` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/internal/SafeCollector.common.kt:33:42 DontForceCast: `element as Job` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Context.kt:129:5 AvoidVarsExceptWithDelegate: Property capacity is a `var`iable, please make it a val.
+commonMain/flow/operators/Context.kt:130:5 AvoidVarsExceptWithDelegate: Property onBufferOverflow is a `var`iable, please make it a val.
+commonMain/flow/operators/Delay.kt:207:9 AvoidVarsExceptWithDelegate: Property lastValue is a `var`iable, please make it a val.
+commonMain/flow/operators/Delay.kt:209:13 AvoidVarsExceptWithDelegate: Property timeoutMillis is a `var`iable, please make it a val.
+commonMain/flow/operators/Delay.kt:275:9 AvoidVarsExceptWithDelegate: Property lastValue is a `var`iable, please make it a val.
+commonMain/flow/operators/Distinct.kt:31:92 DontForceCast: `areEquivalent as (Any?, Any?) -> Boolean` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Distinct.kt:67:9 AvoidVarsExceptWithDelegate: Property previousKey is a `var`iable, please make it a val.
+commonMain/flow/operators/Emitters.kt:176:5 AvoidVarsExceptWithDelegate: Property isEmpty is a `var`iable, please make it a val.
+commonMain/flow/operators/Errors.kt:129:9 AvoidVarsExceptWithDelegate: Property attempt is a `var`iable, please make it a val.
+commonMain/flow/operators/Errors.kt:130:9 AvoidVarsExceptWithDelegate: Property shallRetry is a `var`iable, please make it a val.
+commonMain/flow/operators/Errors.kt:150:5 AvoidVarsExceptWithDelegate: Property fromDownstream is a `var`iable, please make it a val.
+commonMain/flow/operators/Limit.kt:20:9 AvoidVarsExceptWithDelegate: Property skipped is a `var`iable, please make it a val.
+commonMain/flow/operators/Limit.kt:31:5 AvoidVarsExceptWithDelegate: Property matched is a `var`iable, please make it a val.
+commonMain/flow/operators/Limit.kt:51:9 AvoidVarsExceptWithDelegate: Property consumed is a `var`iable, please make it a val.
+commonMain/flow/operators/Lint.kt:105:11 DontForceCast: `this as Flow<T>` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Lint.kt:120:11 DontForceCast: `this as Flow<T>` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Lint.kt:132:11 DontForceCast: `this as Flow<T>` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Lint.kt:143:11 DontForceCast: `this as Flow<T>` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Lint.kt:150:65 AvoidMutableCollections: Mutable collection type MutableList<T> used in MutableList<T>
+commonMain/flow/operators/Lint.kt:151:11 DontForceCast: `this as Flow<T>` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Lint.kt:164:11 DontForceCast: `this as Flow<T>` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Lint.kt:171:64 AvoidMutableCollections: Mutable collection type MutableSet<T> used in MutableSet<T>
+commonMain/flow/operators/Lint.kt:172:11 DontForceCast: `this as Flow<T>` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Lint.kt:185:11 DontForceCast: `this as Flow<T>` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Lint.kt:197:11 DontForceCast: `this as Flow<T>` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Share.kt:143:94 DontForceCast: `NO_VALUE as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Share.kt:336:13 AvoidVarsExceptWithDelegate: Property state is a `var`iable, please make it a val.
+commonMain/flow/operators/Transform.kt:32:88 DontForceCast: `filter { it is R } as Flow<R>` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Transform.kt:37:108 DontForceCast: `filter { klass.isInstance(it) } as Flow<R>` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Transform.kt:65:5 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
+commonMain/flow/operators/Transform.kt:102:5 AvoidVarsExceptWithDelegate: Property accumulator is a `var`iable, please make it a val.
+commonMain/flow/operators/Transform.kt:122:5 AvoidVarsExceptWithDelegate: Property accumulator is a `var`iable, please make it a val.
+commonMain/flow/operators/Transform.kt:127:35 DontForceCast: `accumulator as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Transform.kt:129:26 DontForceCast: `accumulator as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Transform.kt:153:9 AvoidVarsExceptWithDelegate: Property result is a `var`iable, please make it a val.
+commonMain/flow/operators/Transform.kt:153:21 AvoidMutableCollections: Mutable collection type ArrayList<T>? used in ArrayList<T>?
+commonMain/flow/operators/Transform.kt:156:23 AvoidMutableCollections: Mutable collection type ArrayList<T> used in result ?: ArrayList<T>(size).also { result = it }
+commonMain/flow/operators/Zip.kt:29:87 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `it[0]`
+commonMain/flow/operators/Zip.kt:29:93 DontForceCast: `it[0] as T1` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:29:100 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `it[1]`
+commonMain/flow/operators/Zip.kt:29:106 DontForceCast: `it[1] as T2` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:32:1 NoCallbacksInFunctions: combine should not have callbacks: suspend (a: T1, b: T2) -> R
+commonMain/flow/operators/Zip.kt:73:9 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `args[0]`
+commonMain/flow/operators/Zip.kt:73:17 DontForceCast: `args[0] as T1` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:74:9 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `args[1]`
+commonMain/flow/operators/Zip.kt:74:17 DontForceCast: `args[1] as T2` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:101:9 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `args[0]`
+commonMain/flow/operators/Zip.kt:101:17 DontForceCast: `args[0] as T1` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:102:9 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `args[1]`
+commonMain/flow/operators/Zip.kt:102:17 DontForceCast: `args[1] as T2` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:106:1 NoCallbacksInFunctions: combine should not have callbacks: suspend (T1, T2, T3) -> R
+commonMain/flow/operators/Zip.kt:117:9 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `args[0]`
+commonMain/flow/operators/Zip.kt:117:17 DontForceCast: `args[0] as T1` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:118:9 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `args[1]`
+commonMain/flow/operators/Zip.kt:118:17 DontForceCast: `args[1] as T2` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:119:9 NoUncheckedIndexing: Use .getOrNull(2) instead of [2] in `args[2]`
+commonMain/flow/operators/Zip.kt:119:17 DontForceCast: `args[2] as T3` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:136:9 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `args[0]`
+commonMain/flow/operators/Zip.kt:136:17 DontForceCast: `args[0] as T1` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:137:9 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `args[1]`
+commonMain/flow/operators/Zip.kt:137:17 DontForceCast: `args[1] as T2` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:138:9 NoUncheckedIndexing: Use .getOrNull(2) instead of [2] in `args[2]`
+commonMain/flow/operators/Zip.kt:138:17 DontForceCast: `args[2] as T3` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:142:1 NoCallbacksInFunctions: combine should not have callbacks: suspend (T1, T2, T3, T4) -> R
+commonMain/flow/operators/Zip.kt:154:9 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `args[0]`
+commonMain/flow/operators/Zip.kt:154:17 DontForceCast: `args[0] as T1` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:155:9 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `args[1]`
+commonMain/flow/operators/Zip.kt:155:17 DontForceCast: `args[1] as T2` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:156:9 NoUncheckedIndexing: Use .getOrNull(2) instead of [2] in `args[2]`
+commonMain/flow/operators/Zip.kt:156:17 DontForceCast: `args[2] as T3` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:157:9 NoUncheckedIndexing: Use .getOrNull(3) instead of [3] in `args[3]`
+commonMain/flow/operators/Zip.kt:157:17 DontForceCast: `args[3] as T4` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:175:9 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `args[0]`
+commonMain/flow/operators/Zip.kt:175:17 DontForceCast: `args[0] as T1` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:176:9 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `args[1]`
+commonMain/flow/operators/Zip.kt:176:17 DontForceCast: `args[1] as T2` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:177:9 NoUncheckedIndexing: Use .getOrNull(2) instead of [2] in `args[2]`
+commonMain/flow/operators/Zip.kt:177:17 DontForceCast: `args[2] as T3` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:178:9 NoUncheckedIndexing: Use .getOrNull(3) instead of [3] in `args[3]`
+commonMain/flow/operators/Zip.kt:178:17 DontForceCast: `args[3] as T4` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:182:1 NoCallbacksInFunctions: combine should not have callbacks: suspend (T1, T2, T3, T4, T5) -> R
+commonMain/flow/operators/Zip.kt:195:9 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `args[0]`
+commonMain/flow/operators/Zip.kt:195:17 DontForceCast: `args[0] as T1` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:196:9 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `args[1]`
+commonMain/flow/operators/Zip.kt:196:17 DontForceCast: `args[1] as T2` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:197:9 NoUncheckedIndexing: Use .getOrNull(2) instead of [2] in `args[2]`
+commonMain/flow/operators/Zip.kt:197:17 DontForceCast: `args[2] as T3` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:198:9 NoUncheckedIndexing: Use .getOrNull(3) instead of [3] in `args[3]`
+commonMain/flow/operators/Zip.kt:198:17 DontForceCast: `args[3] as T4` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:199:9 NoUncheckedIndexing: Use .getOrNull(4) instead of [4] in `args[4]`
+commonMain/flow/operators/Zip.kt:199:17 DontForceCast: `args[4] as T5` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:218:9 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `args[0]`
+commonMain/flow/operators/Zip.kt:218:17 DontForceCast: `args[0] as T1` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:219:9 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `args[1]`
+commonMain/flow/operators/Zip.kt:219:17 DontForceCast: `args[1] as T2` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:220:9 NoUncheckedIndexing: Use .getOrNull(2) instead of [2] in `args[2]`
+commonMain/flow/operators/Zip.kt:220:17 DontForceCast: `args[2] as T3` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:221:9 NoUncheckedIndexing: Use .getOrNull(3) instead of [3] in `args[3]`
+commonMain/flow/operators/Zip.kt:221:17 DontForceCast: `args[3] as T4` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:222:9 NoUncheckedIndexing: Use .getOrNull(4) instead of [4] in `args[4]`
+commonMain/flow/operators/Zip.kt:222:17 DontForceCast: `args[4] as T5` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:226:1 NoCallbacksInFunctions: combine should not have callbacks: suspend (Array<T>) -> R
+commonMain/flow/operators/Zip.kt:250:1 NoCallbacksInFunctions: combineUnsafe should not have callbacks: suspend (Array<T>) -> R
+commonMain/flow/operators/Zip.kt:275:1 NoCallbacksInFunctions: combine should not have callbacks: suspend (Array<T>) -> R
+commonMain/flow/terminal/Collect.kt:57:9 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
+commonMain/flow/terminal/Collect.kt:129:11 DontForceCast: `this as Flow<T>` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/terminal/Collection.kt:10:52 AvoidMutableCollections: Mutable collection type MutableList<T> used in MutableList<T>
+commonMain/flow/terminal/Collection.kt:10:93 AvoidMutableCollections: Mutable collection type MutableList<T> used in toCollection(destination)
+commonMain/flow/terminal/Collection.kt:15:51 AvoidMutableCollections: Mutable collection type MutableSet<T> used in MutableSet<T>
+commonMain/flow/terminal/Collection.kt:15:94 AvoidMutableCollections: Mutable collection type MutableSet<T> used in toCollection(destination)
+commonMain/flow/terminal/Collection.kt:20:28 AvoidMutableCollections: Mutable collection type MutableCollection<in T> used in MutableCollection<in T>
+commonMain/flow/terminal/Collection.kt:20:87 AvoidMutableCollections: Mutable collection type C used in C
+commonMain/flow/terminal/Collection.kt:20:91 AvoidMutableCollections: Mutable collection type C used in C
+commonMain/flow/terminal/Collection.kt:47:5 AvoidMutableCollections: Mutable collection type LinkedHashMap<K, V> used in associateTo(LinkedHashMap(), transform)
+commonMain/flow/terminal/Collection.kt:47:17 AvoidMutableCollections: Mutable collection type LinkedHashMap<K, V> used in LinkedHashMap()
+commonMain/flow/terminal/Collection.kt:73:5 AvoidMutableCollections: Mutable collection type LinkedHashMap<K, T> used in associateByTo(LinkedHashMap(), keySelector)
+commonMain/flow/terminal/Collection.kt:73:19 AvoidMutableCollections: Mutable collection type LinkedHashMap<K, T> used in LinkedHashMap()
+commonMain/flow/terminal/Collection.kt:98:16 AvoidMutableCollections: Mutable collection type LinkedHashMap<K, V> used in associateByTo(LinkedHashMap(), keySelector, valueTransform)
+commonMain/flow/terminal/Collection.kt:98:30 AvoidMutableCollections: Mutable collection type LinkedHashMap<K, V> used in LinkedHashMap()
+commonMain/flow/terminal/Collection.kt:126:38 AvoidMutableCollections: Mutable collection type MutableMap<in K, in T> used in MutableMap<in K, in T>
+commonMain/flow/terminal/Collection.kt:127:18 AvoidMutableCollections: Mutable collection type M used in M
+commonMain/flow/terminal/Collection.kt:128:4 AvoidMutableCollections: Mutable collection type M used in M
+commonMain/flow/terminal/Collection.kt:159:41 AvoidMutableCollections: Mutable collection type MutableMap<in K, in V> used in MutableMap<in K, in V>
+commonMain/flow/terminal/Collection.kt:160:18 AvoidMutableCollections: Mutable collection type M used in M
+commonMain/flow/terminal/Collection.kt:161:4 AvoidMutableCollections: Mutable collection type M used in M
+commonMain/flow/terminal/Collection.kt:192:41 AvoidMutableCollections: Mutable collection type MutableMap<in K, in V> used in MutableMap<in K, in V>
+commonMain/flow/terminal/Collection.kt:193:18 AvoidMutableCollections: Mutable collection type M used in M
+commonMain/flow/terminal/Collection.kt:194:4 AvoidMutableCollections: Mutable collection type M used in M
+commonMain/flow/terminal/Collection.kt:219:5 AvoidMutableCollections: Mutable collection type LinkedHashMap<K, V> used in associateWithTo(LinkedHashMap(), valueSelector)
+commonMain/flow/terminal/Collection.kt:219:21 AvoidMutableCollections: Mutable collection type LinkedHashMap<K, V> used in LinkedHashMap()
+commonMain/flow/terminal/Collection.kt:246:38 AvoidMutableCollections: Mutable collection type MutableMap<in K, in V> used in MutableMap<in K, in V>
+commonMain/flow/terminal/Collection.kt:247:18 AvoidMutableCollections: Mutable collection type M used in M
+commonMain/flow/terminal/Collection.kt:248:4 AvoidMutableCollections: Mutable collection type M used in M
+commonMain/flow/terminal/Collection.kt:277:5 AvoidMutableCollections: Mutable collection type LinkedHashMap<K, MutableList<T>> used in groupByTo(LinkedHashMap<K, MutableList<T>>(), keySelector)
+commonMain/flow/terminal/Collection.kt:277:15 AvoidMutableCollections: Mutable collection type LinkedHashMap<K, MutableList<T>> used in LinkedHashMap<K, MutableList<T>>()
+commonMain/flow/terminal/Collection.kt:277:32 AvoidMutableCollections: Mutable collection type MutableList<T> used in MutableList<T>
+commonMain/flow/terminal/Collection.kt:301:22 AvoidMutableCollections: Mutable collection type LinkedHashMap<K, MutableList<V>> used in groupByTo(LinkedHashMap<K, MutableList<V>>(), keySelector, valueTransform)
+commonMain/flow/terminal/Collection.kt:301:32 AvoidMutableCollections: Mutable collection type LinkedHashMap<K, MutableList<V>> used in LinkedHashMap<K, MutableList<V>>()
+commonMain/flow/terminal/Collection.kt:301:49 AvoidMutableCollections: Mutable collection type MutableList<V> used in MutableList<V>
+commonMain/flow/terminal/Collection.kt:324:38 AvoidMutableCollections: Mutable collection type MutableMap<in K, MutableList<T>> used in MutableMap<in K, MutableList<T>>
+commonMain/flow/terminal/Collection.kt:324:55 AvoidMutableCollections: Mutable collection type MutableList<T> used in MutableList<T>
+commonMain/flow/terminal/Collection.kt:325:18 AvoidMutableCollections: Mutable collection type M used in M
+commonMain/flow/terminal/Collection.kt:326:4 AvoidMutableCollections: Mutable collection type M used in M
+commonMain/flow/terminal/Collection.kt:329:20 AvoidMutableCollections: Mutable collection type MutableList<T> used in destination.getOrPut(key) { ArrayList() }
+commonMain/flow/terminal/Collection.kt:354:41 AvoidMutableCollections: Mutable collection type MutableMap<in K, MutableList<V>> used in MutableMap<in K, MutableList<V>>
+commonMain/flow/terminal/Collection.kt:354:58 AvoidMutableCollections: Mutable collection type MutableList<V> used in MutableList<V>
+commonMain/flow/terminal/Collection.kt:355:18 AvoidMutableCollections: Mutable collection type M used in M
+commonMain/flow/terminal/Collection.kt:356:4 AvoidMutableCollections: Mutable collection type M used in M
+commonMain/flow/terminal/Collection.kt:359:20 AvoidMutableCollections: Mutable collection type MutableList<V> used in destination.getOrPut(key) { ArrayList() }
+commonMain/flow/terminal/Count.kt:12:5 AvoidVarsExceptWithDelegate: Property i is a `var`iable, please make it a val.
+commonMain/flow/terminal/Count.kt:24:5 AvoidVarsExceptWithDelegate: Property i is a `var`iable, please make it a val.
+commonMain/flow/terminal/Logic.kt:35:5 AvoidVarsExceptWithDelegate: Property found is a `var`iable, please make it a val.
+commonMain/flow/terminal/Logic.kt:72:5 AvoidVarsExceptWithDelegate: Property foundCounterExample is a `var`iable, please make it a val.
+commonMain/flow/terminal/Reduce.kt:16:5 AvoidVarsExceptWithDelegate: Property accumulator is a `var`iable, please make it a val.
+commonMain/flow/terminal/Reduce.kt:21:35 DontForceCast: `accumulator as S` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/terminal/Reduce.kt:29:24 DontForceCast: `accumulator as S` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/terminal/Reduce.kt:39:5 AvoidVarsExceptWithDelegate: Property accumulator is a `var`iable, please make it a val.
+commonMain/flow/terminal/Reduce.kt:52:5 AvoidVarsExceptWithDelegate: Property result is a `var`iable, please make it a val.
+commonMain/flow/terminal/Reduce.kt:59:19 DontForceCast: `result as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/terminal/Reduce.kt:67:5 AvoidVarsExceptWithDelegate: Property result is a `var`iable, please make it a val.
+commonMain/flow/terminal/Reduce.kt:79:50 DontForceCast: `result as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/terminal/Reduce.kt:87:5 AvoidVarsExceptWithDelegate: Property result is a `var`iable, please make it a val.
+commonMain/flow/terminal/Reduce.kt:93:19 DontForceCast: `result as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/terminal/Reduce.kt:101:5 AvoidVarsExceptWithDelegate: Property result is a `var`iable, please make it a val.
+commonMain/flow/terminal/Reduce.kt:111:19 DontForceCast: `result as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/terminal/Reduce.kt:119:5 AvoidVarsExceptWithDelegate: Property result is a `var`iable, please make it a val.
+commonMain/flow/terminal/Reduce.kt:132:5 AvoidVarsExceptWithDelegate: Property result is a `var`iable, please make it a val.
+commonMain/flow/terminal/Reduce.kt:150:5 AvoidVarsExceptWithDelegate: Property result is a `var`iable, please make it a val.
+commonMain/flow/terminal/Reduce.kt:155:19 DontForceCast: `result as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/terminal/Reduce.kt:162:5 AvoidVarsExceptWithDelegate: Property result is a `var`iable, please make it a val.
+commonMain/internal/Concurrent.common.kt:7:57 AvoidMutableCollections: Mutable collection type MutableSet<E> used in MutableSet<E>
+commonMain/internal/Concurrent.common.kt:28:1 AvoidVarsExceptWithDelegate: Property value is a `var`iable, please make it a val.
+commonMain/internal/ConcurrentLinkedList.kt:21:5 AvoidVarsExceptWithDelegate: Property cur is a `var`iable, please make it a val.
+commonMain/internal/ConcurrentLinkedList.kt:79:5 AvoidVarsExceptWithDelegate: Property cur is a `var`iable, please make it a val.
+commonMain/internal/ConcurrentLinkedList.kt:98:5 NoCallbacksInFunctions: nextOrIfClosed should not have callbacks: () -> Nothing
+commonMain/internal/ConcurrentLinkedList.kt:107:16 DontForceCast: `it as N?` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/ConcurrentLinkedList.kt:169:9 AvoidVarsExceptWithDelegate: Property cur is a `var`iable, please make it a val.
+commonMain/internal/ConcurrentLinkedList.kt:177:9 AvoidVarsExceptWithDelegate: Property cur is a `var`iable, please make it a val.
+commonMain/internal/ConcurrentLinkedList.kt:177:19 NoNotNullOperator: Disallowed use of !! operator in expression next!!
+commonMain/internal/ConcurrentLinkedList.kt:259:95 DontForceCast: `value as S` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/DispatchedContinuation.kt:16:5 AvoidVarsExceptWithDelegate: Property _state is a `var`iable, please make it a val.
+commonMain/internal/DispatchedContinuation.kt:111:38 DontForceCast: `state as CancellableContinuationImpl<T>` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/DispatchedTask.kt:46:46 NoVarsInConstructor: Disallowed `var` parameter @JvmField var resumeMode: Int in constructor for DispatchedTask, please make it a val.
+commonMain/internal/DispatchedTask.kt:65:15 DontForceCast: `state as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/DispatchedTask.kt:80:37 DontForceCast: `delegate as DispatchedContinuation<T>` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/DispatchedTask.kt:162:35 DontForceCast: `delegate as DispatchedContinuation` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/InlineList.kt:19:16 AvoidMutableCollections: Mutable collection type ArrayList<*> used in ArrayList<*>
+commonMain/internal/InlineList.kt:20:25 DontForceCast: `holder as ArrayList<E>` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/InlineList.kt:20:28 AvoidMutableCollections: Mutable collection type ArrayList<E> used in ArrayList<E>
+commonMain/internal/InlineList.kt:24:28 AvoidMutableCollections: Mutable collection type ArrayList<E> used in ArrayList<E>(4)
+commonMain/internal/InlineList.kt:25:33 DontForceCast: `holder as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/InlineList.kt:32:5 NoCallbacksInFunctions: forEachReversed should not have callbacks: (E) -> Unit
+commonMain/internal/InlineList.kt:35:17 AvoidMutableCollections: Mutable collection type ArrayList<*> used in ArrayList<*>
+commonMain/internal/InlineList.kt:35:47 DontForceCast: `holder as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/InlineList.kt:37:28 AvoidMutableCollections: Mutable collection type ArrayList<E> used in holder as ArrayList<E>
+commonMain/internal/InlineList.kt:37:35 DontForceCast: `holder as ArrayList<E>` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/InlineList.kt:37:38 AvoidMutableCollections: Mutable collection type ArrayList<E> used in ArrayList<E>
+commonMain/internal/LimitedDispatcher.kt:56:5 NoCallbacksInFunctions: dispatchInternal should not have callbacks: (Worker) -> Unit
+commonMain/internal/LimitedDispatcher.kt:118:31 NoVarsInConstructor: Disallowed `var` parameter private var currentTask: Runnable in constructor for Worker, please make it a val.
+commonMain/internal/LimitedDispatcher.kt:121:17 AvoidVarsExceptWithDelegate: Property fairnessCounter is a `var`iable, please make it a val.
+commonMain/internal/LockFreeLinkedList.common.kt:21:5 NoCallbacksInFunctions: forEach should not have callbacks: (LockFreeLinkedListNode) -> Unit
+commonMain/internal/LockFreeTaskQueue.kt:56:62 DontForceCast: `result as E?` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/LockFreeTaskQueue.kt:61:5 NoCallbacksInFunctions: map should not have callbacks: (E) -> R
+commonMain/internal/LockFreeTaskQueue.kt:127:21 AvoidVarsExceptWithDelegate: Property cur is a `var`iable, please make it a val.
+commonMain/internal/LockFreeTaskQueue.kt:185:17 AvoidVarsExceptWithDelegate: Property cur is a `var`iable, please make it a val.
+commonMain/internal/LockFreeTaskQueue.kt:228:13 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
+commonMain/internal/LockFreeTaskQueue.kt:240:5 NoCallbacksInFunctions: map should not have callbacks: (E) -> R
+commonMain/internal/LockFreeTaskQueue.kt:242:19 AvoidMutableCollections: Mutable collection type ArrayList<R> used in ArrayList<R>(capacity)
+commonMain/internal/LockFreeTaskQueue.kt:244:13 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
+commonMain/internal/LockFreeTaskQueue.kt:249:91 DontForceCast: `element as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/Symbol.kt:14:69 DontForceCast: `null as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/Symbol.kt:14:85 DontForceCast: `value as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/Synchronized.common.kt:14:1 NoCallbacksInFunctions: synchronizedImpl should not have callbacks: () -> T
+commonMain/internal/Synchronized.common.kt:17:1 NoCallbacksInFunctions: synchronized should not have callbacks: () -> T
+commonMain/internal/ThreadSafeHeap.kt:11:5 AvoidVarsExceptWithDelegate: Property heap is a `var`iable, please make it a val.
+commonMain/internal/ThreadSafeHeap.kt:12:5 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
+commonMain/internal/ThreadSafeHeap.kt:21:5 AvoidVarsExceptWithDelegate: Property a is a `var`iable, please make it a val.
+commonMain/internal/ThreadSafeHeap.kt:25:5 AvoidVarsExceptWithDelegate: Property size is a `var`iable, please make it a val.
+commonMain/internal/ThreadSafeHeap.kt:31:5 NoCallbacksInFunctions: find should not have callbacks: (value: T) -> Boolean
+commonMain/internal/ThreadSafeHeap.kt:35:25 NoNotNullOperator: Disallowed use of !! operator in expression a?.get(i)!!
+commonMain/internal/ThreadSafeHeap.kt:51:5 NoCallbacksInFunctions: removeFirstIf should not have callbacks: (T) -> Boolean
+commonMain/internal/ThreadSafeHeap.kt:62:5 NoCallbacksInFunctions: addLastIf should not have callbacks: (T?) -> Boolean
+commonMain/internal/ThreadSafeHeap.kt:89:17 NoNotNullOperator: Disallowed use of !! operator in expression this.a!!
+commonMain/internal/ThreadSafeHeap.kt:94:30 NoNotNullOperator: Disallowed use of !! operator in expression a[index]!!
+commonMain/internal/ThreadSafeHeap.kt:94:43 NoNotNullOperator: Disallowed use of !! operator in expression a[j]!!
+commonMain/internal/ThreadSafeHeap.kt:101:22 NoNotNullOperator: Disallowed use of !! operator in expression a[size]!!
+commonMain/internal/ThreadSafeHeap.kt:122:17 NoNotNullOperator: Disallowed use of !! operator in expression a!!
+commonMain/internal/ThreadSafeHeap.kt:124:13 NoNotNullOperator: Disallowed use of !! operator in expression a[j]!!
+commonMain/internal/ThreadSafeHeap.kt:124:23 NoNotNullOperator: Disallowed use of !! operator in expression a[i]!!
+commonMain/internal/ThreadSafeHeap.kt:130:9 AvoidVarsExceptWithDelegate: Property j is a `var`iable, please make it a val.
+commonMain/internal/ThreadSafeHeap.kt:132:17 NoNotNullOperator: Disallowed use of !! operator in expression a!!
+commonMain/internal/ThreadSafeHeap.kt:133:29 NoNotNullOperator: Disallowed use of !! operator in expression a[j + 1]!!
+commonMain/internal/ThreadSafeHeap.kt:133:42 NoNotNullOperator: Disallowed use of !! operator in expression a[j]!!
+commonMain/internal/ThreadSafeHeap.kt:134:13 NoNotNullOperator: Disallowed use of !! operator in expression a[i]!!
+commonMain/internal/ThreadSafeHeap.kt:134:23 NoNotNullOperator: Disallowed use of !! operator in expression a[j]!!
+commonMain/internal/ThreadSafeHeap.kt:143:63 DontForceCast: `arrayOfNulls<ThreadSafeHeapNode>(4) as Array<T?>` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/ThreadSafeHeap.kt:150:17 NoNotNullOperator: Disallowed use of !! operator in expression a!!
+commonMain/internal/ThreadSafeHeap.kt:151:18 NoNotNullOperator: Disallowed use of !! operator in expression a[j]!!
+commonMain/internal/ThreadSafeHeap.kt:152:18 NoNotNullOperator: Disallowed use of !! operator in expression a[i]!!
+commonMain/intrinsics/Cancellable.kt:38:1 NoCallbacksInFunctions: runSafely should not have callbacks: () -> Unit
+commonMain/intrinsics/Undispatched.kt:29:39 DontForceCast: `value as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/selects/OnTimeout.kt:41:43 DontForceCast: `OnTimeout::register as RegistrationFunction` uses an unsafe cast, safely cast with as? instead.
+commonMain/selects/OnTimeout.kt:55:16 DontForceCast: `select as SelectImplementation<*>` uses an unsafe cast, safely cast with as? instead.
+commonMain/selects/Select.kt:95:5 NoCallbacksInFunctions: onTimeout should not have callbacks: suspend () -> R
+commonMain/selects/Select.kt:381:5 AvoidVarsExceptWithDelegate: Property clauses is a `var`iable, please make it a val.
+commonMain/selects/Select.kt:389:26 AvoidMutableCollections: Mutable collection type MutableList<SelectImplementation<R>.ClauseData>? used in MutableList<ClauseData>?
+commonMain/selects/Select.kt:391:5 AvoidVarsExceptWithDelegate: Property disposableHandleOrSegment is a `var`iable, please make it a val.
+commonMain/selects/Select.kt:403:5 AvoidVarsExceptWithDelegate: Property indexInSegment is a `var`iable, please make it a val.
+commonMain/selects/Select.kt:411:5 AvoidVarsExceptWithDelegate: Property internalResult is a `var`iable, please make it a val.
+commonMain/selects/Select.kt:505:30 NoNotNullOperator: Disallowed use of !! operator in expression clauses!!
+commonMain/selects/Select.kt:524:23 AvoidMutableCollections: Mutable collection type MutableList<SelectImplementation<R>.ClauseData> used in clauses!!
+commonMain/selects/Select.kt:524:23 NoNotNullOperator: Disallowed use of !! operator in expression clauses!!
+commonMain/selects/Select.kt:589:30 DontForceCast: `curState as List<Any>` uses an unsafe cast, safely cast with as? instead.
+commonMain/selects/Select.kt:610:22 NoNotNullOperator: Disallowed use of !! operator in expression findClause(clauseObject)!!
+commonMain/selects/Select.kt:640:45 DontForceCast: `curState as CancellableContinuation<Unit>` uses an unsafe cast, safely cast with as? instead.
+commonMain/selects/Select.kt:676:23 AvoidMutableCollections: Mutable collection type MutableList<SelectImplementation<R>.ClauseData> used in this.clauses ?: return null
+commonMain/selects/Select.kt:701:42 DontForceCast: `state.value as SelectImplementation<R>.ClauseData` uses an unsafe cast, safely cast with as? instead.
+commonMain/selects/Select.kt:743:23 AvoidMutableCollections: Mutable collection type MutableList<SelectImplementation<R>.ClauseData> used in this.clauses ?: return
+commonMain/selects/Select.kt:769:23 AvoidMutableCollections: Mutable collection type MutableList<SelectImplementation<R>.ClauseData> used in this.clauses ?: return
+commonMain/selects/Select.kt:788:9 AvoidVarsExceptWithDelegate: Property disposableHandleOrSegment is a `var`iable, please make it a val.
+commonMain/selects/Select.kt:790:9 AvoidVarsExceptWithDelegate: Property indexInSegment is a `var`iable, please make it a val.
+commonMain/selects/Select.kt:839:23 DontForceCast: `block as suspend () -> R` uses an unsafe cast, safely cast with as? instead.
+commonMain/selects/Select.kt:842:23 DontForceCast: `block as suspend (Any?) -> R` uses an unsafe cast, safely cast with as? instead.
+commonMain/selects/SelectUnbiased.kt:38:36 AvoidMutableCollections: Mutable collection type MutableList<SelectImplementation<R>.ClauseData> used in MutableList<ClauseData>
+commonMain/sync/Mutex.kt:226:48 DontForceCast: `MutexImpl::onLockRegFunction as RegistrationFunction` uses an unsafe cast, safely cast with as? instead.
+commonMain/sync/Mutex.kt:227:57 DontForceCast: `MutexImpl::onLockProcessResult as ProcessResultFunction` uses an unsafe cast, safely cast with as? instead.
+commonMain/sync/Mutex.kt:235:65 DontForceCast: `select as SelectInstanceInternal<*>` uses an unsafe cast, safely cast with as? instead.
+commonMain/sync/Semaphore.kt:194:52 DontForceCast: `cont as Waiter` uses an unsafe cast, safely cast with as? instead.
+commonMain/sync/Semaphore.kt:198:5 NoCallbacksInFunctions: acquire should not have callbacks: (waiter: W) -> Boolean, (waiter: W) -> Unit
+commonMain/sync/Semaphore.kt:218:50 DontForceCast: `s as Waiter` uses an unsafe cast, safely cast with as? instead.
+commonMain/sync/Semaphore.kt:286:41 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `(enqIdx % SEGMENT_SIZE).toInt()`
+commonMain/sync/Semaphore.kt:298:28 DontForceCast: `waiter as CancellableContinuation<Unit>` uses an unsafe cast, safely cast with as? instead.
+commonMain/sync/Semaphore.kt:322:41 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `(deqIdx % SEGMENT_SIZE).toInt()`
+commonMain/sync/Semaphore.kt:341:18 DontForceCast: `this as CancellableContinuation<Unit>` uses an unsafe cast, safely cast with as? instead.
+concurrentMain/Builders.concurrent.kt:167:22 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
+concurrentMain/Builders.concurrent.kt:170:22 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
+concurrentMain/channels/Channels.kt:38:12 NoRunBlocking: Avoid runBlocking, prefer suspend functions and structured concurrency.
+concurrentMain/channels/Channels.kt:57:5 NoRunBlocking: Avoid runBlocking, prefer suspend functions and structured concurrency.
+concurrentMain/internal/LockFreeLinkedList.kt:45:48 DontForceCast: `it as Node` uses an unsafe cast, safely cast with as? instead.
+concurrentMain/internal/LockFreeLinkedList.kt:85:17 WhenBranchSingleLineOrBraces: When branch `currentPrev is ListClosed -> currentPrev.forbiddenElementsBitmask and permissionsBitmask == 0 && currentPrev.addLast(node, permissionsBitmask)` should either be on the same line or use braces.
+concurrentMain/internal/LockFreeLinkedList.kt:153:33 DontForceCast: `next as Node` uses an unsafe cast, safely cast with as? instead.
+concurrentMain/internal/LockFreeLinkedList.kt:214:9 AvoidVarsExceptWithDelegate: Property prev is a `var`iable, please make it a val.
+concurrentMain/internal/LockFreeLinkedList.kt:215:9 AvoidVarsExceptWithDelegate: Property last is a `var`iable, please make it a val.
+concurrentMain/internal/LockFreeLinkedList.kt:245:37 DontForceCast: `prevNext as Node` uses an unsafe cast, safely cast with as? instead.
+concurrentMain/internal/LockFreeLinkedList.kt:269:5 NoCallbacksInFunctions: forEach should not have callbacks: (Node) -> Unit
+concurrentMain/internal/LockFreeLinkedList.kt:273:9 AvoidVarsExceptWithDelegate: Property cur is a `var`iable, please make it a val.
+concurrentMain/internal/LockFreeLinkedList.kt:273:30 DontForceCast: `next as Node` uses an unsafe cast, safely cast with as? instead.
+concurrentMain/internal/OnDemandAllocatingPool.kt:95:1 NoCallbacksInFunctions: loop should not have callbacks: () -> Unit
+jvmMain/AbstractTimeSource.kt:21:1 AvoidVarsExceptWithDelegate: Property timeSource is a `var`iable, please make it a val.
+jvmMain/Builders.kt:22:8 NoRunBlocking: Avoid runBlocking, prefer suspend functions and structured concurrency.
+jvmMain/Builders.kt:69:22 DontForceCast: `state as T` uses an unsafe cast, safely cast with as? instead.
+jvmMain/CoroutineContext.kt:70:5 AvoidVarsExceptWithDelegate: Property leftoverContext is a `var`iable, please make it a val.
+jvmMain/CoroutineContext.kt:84:39 DontForceCast: `element as CopyableThreadContextElement<Any?>` uses an unsafe cast, safely cast with as? instead.
+jvmMain/CoroutineContext.kt:99:1 NoCallbacksInFunctions: withCoroutineContext should not have callbacks: () -> T
+jvmMain/CoroutineContext.kt:111:1 NoCallbacksInFunctions: withContinuationContext should not have callbacks: () -> T
+jvmMain/CoroutineContext.kt:212:5 AvoidVarsExceptWithDelegate: Property threadLocalIsSet is a `var`iable, please make it a val.
+jvmMain/CoroutineContext.kt:315:9 AvoidVarsExceptWithDelegate: Property lastIndex is a `var`iable, please make it a val.
+jvmMain/Debug.kt:89:1 NoCallbacksInFunctions: assert should not have callbacks: () -> Boolean
+jvmMain/DefaultExecutor.kt:41:5 AvoidVarsExceptWithDelegate: Property _thread is a `var`iable, please make it a val.
+jvmMain/DefaultExecutor.kt:54:5 AvoidVarsExceptWithDelegate: Property debugStatus is a `var`iable, please make it a val.
+jvmMain/DefaultExecutor.kt:101:13 AvoidVarsExceptWithDelegate: Property shutdownNanos is a `var`iable, please make it a val.
+jvmMain/DefaultExecutor.kt:105:17 AvoidVarsExceptWithDelegate: Property parkNanos is a `var`iable, please make it a val.
+jvmMain/DefaultExecutor.kt:153:44 DontForceCast: `this as Object` uses an unsafe cast, safely cast with as? instead.
+jvmMain/DefaultExecutor.kt:160:15 DontForceCast: `this as Object` uses an unsafe cast, safely cast with as? instead.
+jvmMain/DefaultExecutor.kt:173:19 DontForceCast: `this as Object` uses an unsafe cast, safely cast with as? instead.
+jvmMain/DefaultExecutor.kt:184:15 DontForceCast: `this as Object` uses an unsafe cast, safely cast with as? instead.
+jvmMain/EventLoop.kt:24:1 NoCallbacksInFunctions: platformAutoreleasePool should not have callbacks: () -> Unit
+jvmMain/Exceptions.kt:56:45 NoNotNullOperator: Disallowed use of !! operator in expression message!!
+jvmMain/Exceptions.kt:72:10 NoNotNullOperator: Disallowed use of !! operator in expression message!!
+jvmMain/GuidanceJvm.kt:5:1 NoCallbacksInFunctions: runInterruptible should not have callbacks: () -> T
+jvmMain/GuidanceJvm.kt:23:33 DontForceCast: `context as CoroutineContext` uses an unsafe cast, safely cast with as? instead.
+jvmMain/Interruptible.kt:6:1 NoCallbacksInFunctions: runInterruptible should not have callbacks: () -> T
+jvmMain/Interruptible.kt:43:1 NoCallbacksInFunctions: runInterruptibleInExpectedContext should not have callbacks: () -> T
+jvmMain/Interruptible.kt:95:5 AvoidVarsExceptWithDelegate: Property cancelHandle is a `var`iable, please make it a val.
+jvmMain/channels/Actor.kt:151:5 AvoidVarsExceptWithDelegate: Property continuation is a `var`iable, please make it a val.
+jvmMain/channels/Actor.kt:190:60 DontForceCast: `LazyActorCoroutine<*>::onSendRegFunction as RegistrationFunction` uses an unsafe cast, safely cast with as? instead.
+jvmMain/channels/TickerChannels.kt:66:12 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
+jvmMain/channels/TickerChannels.kt:79:5 AvoidVarsExceptWithDelegate: Property deadline is a `var`iable, please make it a val.
+jvmMain/debug/CoroutineDebugging.kt:61:10 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `stackTrace[0]`
+jvmMain/debug/internal/AgentInstallationType.kt:17:5 AvoidVarsExceptWithDelegate: Property isInstalledStatically is a `var`iable, please make it a val.
+jvmMain/debug/internal/AgentPremain.kt:19:9 NoNotNullOperator: Disallowed use of !! operator in expression System.getProperty("kotlinx.coroutines.debug.enable.creation.stack.trace")?.toBoolean()!!
+jvmMain/debug/internal/ConcurrentWeakMap.kt:17:5 AvoidMutableCollections: Mutable collection type AbstractMap<K, V> used in AbstractMap<K, V>
+jvmMain/debug/internal/ConcurrentWeakMap.kt:30:9 AvoidVarsExceptWithDelegate: Property oldValue is a `var`iable, please make it a val.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:33:25 DontForceCast: `oldValue as V?` uses an unsafe cast, safely cast with as? instead.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:37:9 AvoidVarsExceptWithDelegate: Property oldValue is a `var`iable, please make it a val.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:40:25 DontForceCast: `oldValue as V?` uses an unsafe cast, safely cast with as? instead.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:46:9 AvoidVarsExceptWithDelegate: Property curCore is a `var`iable, please make it a val.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:49:54 DontForceCast: `oldValue as V?` uses an unsafe cast, safely cast with as? instead.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:55:24 AvoidMutableCollections: Mutable collection type MutableSet<K> used in MutableSet<K>
+jvmMain/debug/internal/ConcurrentWeakMap.kt:58:27 AvoidMutableCollections: Mutable collection type MutableSet<MutableMap.MutableEntry<K, V>> used in MutableSet<MutableMap.MutableEntry<K, V>>
+jvmMain/debug/internal/ConcurrentWeakMap.kt:58:38 AvoidMutableCollections: Mutable collection type MutableMap.MutableEntry<K, V> used in MutableMap.MutableEntry<K, V>
+jvmMain/debug/internal/ConcurrentWeakMap.kt:59:39 AvoidMutableCollections: Mutable collection type ConcurrentWeakMap.Entry<K, V> used in Entry(k, v)
+jvmMain/debug/internal/ConcurrentWeakMap.kt:70:52 DontForceCast: `weakRefQueue.remove() as HashedWeakRef<*>` uses an unsafe cast, safely cast with as? instead.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:93:13 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:99:72 DontForceCast: `(if (value is Marked) value.ref else value) as V?` uses an unsafe cast, safely cast with as? instead.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:120:13 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:121:13 AvoidVarsExceptWithDelegate: Property loadIncremented is a `var`iable, please make it a val.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:122:13 AvoidVarsExceptWithDelegate: Property weakKey is a `var`iable, please make it a val.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:149:13 AvoidVarsExceptWithDelegate: Property oldValue is a `var`iable, please make it a val.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:155:29 DontForceCast: `oldValue as V?` uses an unsafe cast, safely cast with as? instead.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:171:21 AvoidVarsExceptWithDelegate: Property value is a `var`iable, please make it a val.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:182:65 DontForceCast: `value as V` uses an unsafe cast, safely cast with as? instead.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:192:13 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:204:9 NoCallbacksInFunctions: keyValueIterator should not have callbacks: (K, V) -> E
+jvmMain/debug/internal/ConcurrentWeakMap.kt:204:57 AvoidMutableCollections: Mutable collection type MutableIterator<E> used in MutableIterator<E>
+jvmMain/debug/internal/ConcurrentWeakMap.kt:206:85 AvoidMutableCollections: Mutable collection type MutableIterator<E> used in MutableIterator<E>
+jvmMain/debug/internal/ConcurrentWeakMap.kt:207:13 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:208:13 AvoidVarsExceptWithDelegate: Property key is a `var`iable, please make it a val.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:208:13 NoLateinitVar: Property key is a lateinit var, prefer a constructor parameter, a nullable val, or lazy initialization.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:209:13 AvoidVarsExceptWithDelegate: Property value is a `var`iable, please make it a val.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:209:13 NoLateinitVar: Property value is a lateinit var, prefer a constructor parameter, a nullable val, or lazy initialization.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:216:21 AvoidVarsExceptWithDelegate: Property value is a `var`iable, please make it a val.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:219:44 DontForceCast: `value as V` uses an unsafe cast, safely cast with as? instead.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:236:77 AvoidMutableCollections: Mutable collection type MutableMap.MutableEntry<K, V> used in MutableMap.MutableEntry<K, V>
+jvmMain/debug/internal/ConcurrentWeakMap.kt:242:9 AvoidMutableCollections: Mutable collection type AbstractMutableSet<E> used in AbstractMutableSet<E>
+jvmMain/debug/internal/ConcurrentWeakMap.kt:245:34 AvoidMutableCollections: Mutable collection type MutableIterator<E> used in MutableIterator<E>
+jvmMain/debug/internal/DebugCoroutineInfoImpl.kt:46:5 AvoidVarsExceptWithDelegate: Property _state is a `var`iable, please make it a val.
+jvmMain/debug/internal/DebugCoroutineInfoImpl.kt:51:5 AvoidVarsExceptWithDelegate: Property unmatchedResume is a `var`iable, please make it a val.
+jvmMain/debug/internal/DebugCoroutineInfoImpl.kt:127:5 AvoidVarsExceptWithDelegate: Property lastObservedThread is a `var`iable, please make it a val.
+jvmMain/debug/internal/DebugCoroutineInfoImpl.kt:132:5 AvoidVarsExceptWithDelegate: Property _lastObservedFrame is a `var`iable, please make it a val.
+jvmMain/debug/internal/DebugCoroutineInfoImpl.kt:141:5 AvoidVarsExceptWithDelegate: Property lastObservedFrame is a `var`iable, please make it a val.
+jvmMain/debug/internal/DebugCoroutineInfoImpl.kt:153:9 AvoidVarsExceptWithDelegate: Property frame is a `var`iable, please make it a val.
+jvmMain/debug/internal/DebugCoroutineInfoImpl.kt:154:22 AvoidMutableCollections: Mutable collection type ArrayList<StackTraceElement> used in ArrayList<StackTraceElement>()
+jvmMain/debug/internal/DebugProbesImpl.kt:22:5 AvoidVarsExceptWithDelegate: Property weakRefCleanerThread is a `var`iable, please make it a val.
+jvmMain/debug/internal/DebugProbesImpl.kt:25:41 AvoidMutableCollections: Mutable collection type ConcurrentWeakMap<DebugProbesImpl.CoroutineOwner<*>, Boolean> used in ConcurrentWeakMap<CoroutineOwner<*>, Boolean>()
+jvmMain/debug/internal/DebugProbesImpl.kt:42:5 AvoidVarsExceptWithDelegate: Property sanitizeStackTraces is a `var`iable, please make it a val.
+jvmMain/debug/internal/DebugProbesImpl.kt:43:5 AvoidVarsExceptWithDelegate: Property enableCreationStackTraces is a `var`iable, please make it a val.
+jvmMain/debug/internal/DebugProbesImpl.kt:44:5 AvoidVarsExceptWithDelegate: Property ignoreCoroutinesWithEmptyContext is a `var`iable, please make it a val.
+jvmMain/debug/internal/DebugProbesImpl.kt:55:20 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `clz.constructors[0]`
+jvmMain/debug/internal/DebugProbesImpl.kt:56:28 DontForceCast: `ctor.newInstance() as Function1<Boolean, Unit>` uses an unsafe cast, safely cast with as? instead.
+jvmMain/debug/internal/DebugProbesImpl.kt:73:35 AvoidMutableCollections: Mutable collection type ConcurrentWeakMap<CoroutineStackFrame, DebugCoroutineInfoImpl> used in ConcurrentWeakMap<CoroutineStackFrame, DebugCoroutineInfoImpl>(weakRefQueue = true)
+jvmMain/debug/internal/DebugProbesImpl.kt:149:5 NoCallbacksInFunctions: dumpCoroutinesInfoImpl should not have callbacks: (CoroutineOwner<*>, CoroutineContext) -> R
+jvmMain/debug/internal/DebugProbesImpl.kt:190:35 AvoidMutableCollections: Mutable collection type ArrayList<Thread?> used in ArrayList<Thread?>(size)
+jvmMain/debug/internal/DebugProbesImpl.kt:191:34 AvoidMutableCollections: Mutable collection type ArrayList<CoroutineStackFrame?> used in ArrayList<CoroutineStackFrame?>(size)
+jvmMain/debug/internal/DebugProbesImpl.kt:192:36 AvoidMutableCollections: Mutable collection type ArrayList<String> used in ArrayList<String>(size)
+jvmMain/debug/internal/DebugProbesImpl.kt:225:44 AvoidMutableCollections: Mutable collection type MutableList<String> used in mutableListOf<String>()
+jvmMain/debug/internal/DebugProbesImpl.kt:373:22 AvoidMutableCollections: Mutable collection type ArrayList<StackTraceElement> used in ArrayList<StackTraceElement>(expectedSize)
+jvmMain/debug/internal/DebugProbesImpl.kt:461:39 DontForceCast: `frame as Continuation<*>` uses an unsafe cast, safely cast with as? instead.
+jvmMain/debug/internal/DebugProbesImpl.kt:575:22 AvoidMutableCollections: Mutable collection type ArrayList<StackTraceElement> used in ArrayList<StackTraceElement>(size - traceStart + 1)
+jvmMain/debug/internal/DebugProbesImpl.kt:576:9 AvoidVarsExceptWithDelegate: Property i is a `var`iable, please make it a val.
+jvmMain/debug/internal/DebugProbesImpl.kt:581:17 AvoidVarsExceptWithDelegate: Property j is a `var`iable, please make it a val.
+jvmMain/debug/internal/DebugProbesImpl.kt:586:17 AvoidVarsExceptWithDelegate: Property k is a `var`iable, please make it a val.
+jvmMain/flow/internal/SafeCollector.kt:11:31 DontForceCast: `FlowCollector<Any?>::emit as Function3<FlowCollector<Any?>, Any?, Continuation<Unit>, Any?>` uses an unsafe cast, safely cast with as? instead.
+jvmMain/flow/internal/SafeCollector.kt:45:5 AvoidVarsExceptWithDelegate: Property lastEmissionContext is a `var`iable, please make it a val.
+jvmMain/flow/internal/SafeCollector.kt:47:5 AvoidVarsExceptWithDelegate: Property completion_ is a `var`iable, please make it a val.
+jvmMain/flow/internal/SafeCollector.kt:60:40 DontForceCast: `result as Result<Unit>` uses an unsafe cast, safely cast with as? instead.
+jvmMain/flow/internal/SafeCollector.kt:113:40 DontForceCast: `collector as FlowCollector<Any?>` uses an unsafe cast, safely cast with as? instead.
+jvmMain/flow/internal/SafeCollector.kt:113:76 DontForceCast: `this as Continuation<Unit>` uses an unsafe cast, safely cast with as? instead.
+jvmMain/future/Future.kt:82:42 DontForceCast: `context as CoroutineContext` uses an unsafe cast, safely cast with as? instead.
+jvmMain/future/Future.kt:145:1 NoDeferredResultInPublicApi: asDeferred should return the awaited value from a suspend function instead of a Deferred.
+jvmMain/future/Future.kt:158:46 DontForceCast: `future.get() as T` uses an unsafe cast, safely cast with as? instead.
+jvmMain/future/Future.kt:202:33 DontForceCast: `future.get() as T` uses an unsafe cast, safely cast with as? instead.
+jvmMain/future/Future.kt:218:37 NoVarsInConstructor: Disallowed `var` parameter @Volatile @JvmField var cont: Continuation<T>? in constructor for ContinuationHandler, please make it a val.
+jvmMain/future/Future.kt:226:32 DontForceCast: `result as T` uses an unsafe cast, safely cast with as? instead.
+jvmMain/internal/Concurrent.kt:22:64 AvoidMutableCollections: Mutable collection type MutableSet<E> used in MutableSet<E>
+jvmMain/internal/Concurrent.kt:23:31 AvoidMutableCollections: Mutable collection type IdentityHashMap<(E & Any..E?), Boolean!> used in IdentityHashMap(expectedSize)
+jvmMain/internal/ExceptionsConstructor.kt:24:53 DontForceCast: `exception.createCopy() as E?` uses an unsafe cast, safely cast with as? instead.
+jvmMain/internal/ExceptionsConstructor.kt:26:65 DontForceCast: `ctorCache.get(exception.javaClass).invoke(exception) as E?` uses an unsafe cast, safely cast with as? instead.
+jvmMain/internal/ExceptionsConstructor.kt:45:54 DontForceCast: `copyForStackTraceRecovery.invoke(e) as Throwable?` uses an unsafe cast, safely cast with as? instead.
+jvmMain/internal/ExceptionsConstructor.kt:67:17 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `p[0]`
+jvmMain/internal/ExceptionsConstructor.kt:67:17 WhenBranchSingleLineOrBraces: When branch `p[0] == String::class.java && p[1] == Throwable::class.java -> safeCtor { e -> constructor.newInstance(e.message, e) as Throwable } to 3` should either be on the same line or use braces.
+jvmMain/internal/ExceptionsConstructor.kt:67:47 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `p[1]`
+jvmMain/internal/ExceptionsConstructor.kt:68:75 DontForceCast: `constructor.newInstance(e.message, e) as Throwable` uses an unsafe cast, safely cast with as? instead.
+jvmMain/internal/ExceptionsConstructor.kt:71:24 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `p[0]`
+jvmMain/internal/ExceptionsConstructor.kt:72:17 WhenBranchSingleLineOrBraces: When branch `String::class.java -> safeCtor { e -> (constructor.newInstance(e.message) as Throwable).also { it.initCause(e) } } to 2` should either be on the same line or use braces.
+jvmMain/internal/ExceptionsConstructor.kt:73:73 DontForceCast: `constructor.newInstance(e.message) as Throwable` uses an unsafe cast, safely cast with as? instead.
+jvmMain/internal/ExceptionsConstructor.kt:74:17 WhenBranchSingleLineOrBraces: When branch `Throwable::class.java -> safeCtor { e -> constructor.newInstance(e) as Throwable } to 1` should either be on the same line or use braces.
+jvmMain/internal/ExceptionsConstructor.kt:75:64 DontForceCast: `constructor.newInstance(e) as Throwable` uses an unsafe cast, safely cast with as? instead.
+jvmMain/internal/ExceptionsConstructor.kt:78:61 DontForceCast: `constructor.newInstance() as Throwable` uses an unsafe cast, safely cast with as? instead.
+jvmMain/internal/ExceptionsConstructor.kt:84:1 NoCallbacksInFunctions: safeCtor should not have callbacks: (Throwable) -> Throwable
+jvmMain/internal/ExceptionsConstructor.kt:112:33 AvoidMutableCollections: Mutable collection type WeakHashMap<Class<out Throwable>, Ctor> used in WeakHashMap<Class<out Throwable>, Ctor>
+jvmMain/internal/ExceptionsConstructor.kt:128:43 DontForceCast: `type as Class<out Throwable>` uses an unsafe cast, safely cast with as? instead.
+jvmMain/internal/FastServiceLoader.kt:61:26 AvoidMutableCollections: Mutable collection type ArrayList<MainDispatcherFactory> used in ArrayList<MainDispatcherFactory>(2)
+jvmMain/internal/FastServiceLoader.kt:139:9 AvoidVarsExceptWithDelegate: Property cause is a `var`iable, please make it a val.
+jvmMain/internal/FastServiceLoader.kt:157:21 AvoidMutableCollections: Mutable collection type MutableSet<String> used in mutableSetOf<String>()
+jvmMain/internal/ResizableAtomicArray.kt:10:5 AvoidVarsExceptWithDelegate: Property array is a `var`iable, please make it a val.
+jvmMain/internal/StackTraceRecovery.kt:71:22 AvoidMutableCollections: Mutable collection type ArrayDeque<StackTraceElement> used in createStackTrace(continuation)
+jvmMain/internal/StackTraceRecovery.kt:97:89 AvoidMutableCollections: Mutable collection type ArrayDeque<StackTraceElement> used in ArrayDeque<StackTraceElement>
+jvmMain/internal/StackTraceRecovery.kt:128:19 DontForceCast: `cause as E` uses an unsafe cast, safely cast with as? instead.
+jvmMain/internal/StackTraceRecovery.kt:135:89 AvoidMutableCollections: Mutable collection type ArrayDeque<StackTraceElement> used in ArrayDeque<StackTraceElement>
+jvmMain/internal/StackTraceRecovery.kt:171:22 DontForceCast: `cause as E` uses an unsafe cast, safely cast with as? instead.
+jvmMain/internal/StackTraceRecovery.kt:177:66 AvoidMutableCollections: Mutable collection type ArrayDeque<StackTraceElement> used in ArrayDeque<StackTraceElement>
+jvmMain/internal/StackTraceRecovery.kt:178:17 AvoidMutableCollections: Mutable collection type ArrayDeque<StackTraceElement> used in ArrayDeque<StackTraceElement>()
+jvmMain/internal/StackTraceRecovery.kt:181:5 AvoidVarsExceptWithDelegate: Property last is a `var`iable, please make it a val.
+jvmMain/internal/Synchronized.kt:11:1 NoCallbacksInFunctions: synchronizedImpl should not have callbacks: () -> T
+jvmMain/internal/ThreadContext.kt:14:5 AvoidVarsExceptWithDelegate: Property i is a `var`iable, please make it a val.
+jvmMain/internal/ThreadContext.kt:18:33 DontForceCast: `element as ThreadContextElement<Any?>` uses an unsafe cast, safely cast with as? instead.
+jvmMain/internal/ThreadContext.kt:23:13 NoNotNullOperator: Disallowed use of !! operator in expression elements[i]!!
+jvmMain/internal/ThreadContext.kt:55:77 NoNotNullOperator: Disallowed use of !! operator in expression context.fold(0, countAll)!!
+jvmMain/internal/ThreadContext.kt:73:42 DontForceCast: `countOrElement as ThreadContextElement<Any?>` uses an unsafe cast, safely cast with as? instead.
+jvmMain/internal/ThreadContext.kt:89:55 DontForceCast: `context.fold(null, findOne) as ThreadContextElement<Any?>` uses an unsafe cast, safely cast with as? instead.
+jvmMain/internal/ThreadContext.kt:124:35 DontForceCast: `this as E` uses an unsafe cast, safely cast with as? instead.
+jvmMain/scheduling/CoroutineScheduler.kt:238:9 AvoidVarsExceptWithDelegate: Property next is a `var`iable, please make it a val.
+jvmMain/scheduling/CoroutineScheduler.kt:244:43 DontForceCast: `next as Worker` uses an unsafe cast, safely cast with as? instead.
+jvmMain/scheduling/CoroutineScheduler.kt:351:26 NoNotNullOperator: Disallowed use of !! operator in expression workers[i]!!
+jvmMain/scheduling/CoroutineScheduler.kt:534:9 AvoidVarsExceptWithDelegate: Property parkedWorkers is a `var`iable, please make it a val.
+jvmMain/scheduling/CoroutineScheduler.kt:535:9 AvoidVarsExceptWithDelegate: Property blockingWorkers is a `var`iable, please make it a val.
+jvmMain/scheduling/CoroutineScheduler.kt:536:9 AvoidVarsExceptWithDelegate: Property cpuWorkers is a `var`iable, please make it a val.
+jvmMain/scheduling/CoroutineScheduler.kt:537:9 AvoidVarsExceptWithDelegate: Property dormant is a `var`iable, please make it a val.
+jvmMain/scheduling/CoroutineScheduler.kt:538:9 AvoidVarsExceptWithDelegate: Property terminated is a `var`iable, please make it a val.
+jvmMain/scheduling/CoroutineScheduler.kt:539:26 AvoidMutableCollections: Mutable collection type ArrayList<String> used in arrayListOf<String>()
+jvmMain/scheduling/CoroutineScheduler.kt:607:9 AvoidVarsExceptWithDelegate: Property indexInArray is a `var`iable, please make it a val.
+jvmMain/scheduling/CoroutineScheduler.kt:630:9 AvoidVarsExceptWithDelegate: Property state is a `var`iable, please make it a val.
+jvmMain/scheduling/CoroutineScheduler.kt:647:9 AvoidVarsExceptWithDelegate: Property terminationDeadline is a `var`iable, please make it a val.
+jvmMain/scheduling/CoroutineScheduler.kt:653:9 AvoidVarsExceptWithDelegate: Property nextParkedWorker is a `var`iable, please make it a val.
+jvmMain/scheduling/CoroutineScheduler.kt:661:9 AvoidVarsExceptWithDelegate: Property minDelayUntilStealableTaskNs is a `var`iable, please make it a val.
+jvmMain/scheduling/CoroutineScheduler.kt:666:9 AvoidVarsExceptWithDelegate: Property rngState is a `var`iable, please make it a val.
+jvmMain/scheduling/CoroutineScheduler.kt:706:9 AvoidVarsExceptWithDelegate: Property mayHaveLocalTasks is a `var`iable, please make it a val.
+jvmMain/scheduling/CoroutineScheduler.kt:710:13 AvoidVarsExceptWithDelegate: Property rescanned is a `var`iable, please make it a val.
+jvmMain/scheduling/CoroutineScheduler.kt:816:13 AvoidVarsExceptWithDelegate: Property r is a `var`iable, please make it a val.
+jvmMain/scheduling/CoroutineScheduler.kt:878:38 NoNotNullOperator: Disallowed use of !! operator in expression workers[lastIndex]!!
+jvmMain/scheduling/CoroutineScheduler.kt:947:13 AvoidVarsExceptWithDelegate: Property currentIndex is a `var`iable, please make it a val.
+jvmMain/scheduling/CoroutineScheduler.kt:948:13 AvoidVarsExceptWithDelegate: Property minDelay is a `var`iable, please make it a val.
+jvmMain/scheduling/Dispatcher.kt:108:5 AvoidVarsExceptWithDelegate: Property coroutineScheduler is a `var`iable, please make it a val.
+jvmMain/scheduling/Tasks.kt:48:1 AvoidVarsExceptWithDelegate: Property schedulerTimeSource is a `var`iable, please make it a val.
+jvmMain/scheduling/Tasks.kt:70:29 NoVarsInConstructor: Disallowed `var` parameter @JvmField var submissionTime: Long in constructor for Task, please make it a val.
+jvmMain/scheduling/Tasks.kt:70:29 NoVarsInConstructor: Disallowed `var` parameter @JvmField var taskContext: TaskContext in constructor for Task, please make it a val.
+jvmMain/scheduling/WorkQueue.kt:135:9 AvoidVarsExceptWithDelegate: Property start is a `var`iable, please make it a val.
+jvmMain/scheduling/WorkQueue.kt:161:9 AvoidVarsExceptWithDelegate: Property end is a `var`iable, please make it a val.

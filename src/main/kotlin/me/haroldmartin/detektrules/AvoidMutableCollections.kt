@@ -27,7 +27,8 @@ import org.jetbrains.kotlin.psi.KtTypeReference
  * checking exposed signatures. Both modes exempt the lambda bodies of resolved standard-library
  * builders (`buildList`, `buildSet`, and `buildMap`) and kotlinx.collections.immutable's `mutate`,
  * while checking other arguments and the enclosing API normally. Java platform types qualify only
- * when both bounds are definitely mutable.
+ * when both bounds are definitely mutable. Java classes that are only `Iterable` or `Iterator`, such
+ * as `java.nio.file.Path`, do not qualify.
  *
  * Both modes inspect written and inferred signatures, including constructor properties, receivers,
  * context and value parameters, nested type arguments, callback inputs and results, aliases,

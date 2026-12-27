@@ -39,3 +39,19 @@ jobs:
           format: jacoco
           # JaCoCo reports paths relative to the source root, not the repo root.
           base-path: src/main/kotlin
+
+  real-code:
+    name: Compare findings on real code
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      # On a mismatch the log lists the new and missing findings.
+      - name: Lint pinned libraries and compare with the recorded findings
+        run: ./gradlew realCodeTest
