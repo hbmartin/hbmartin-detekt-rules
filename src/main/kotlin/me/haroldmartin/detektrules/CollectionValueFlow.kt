@@ -77,6 +77,8 @@ internal class CollectionValueFlow(val session: KaSession) {
         data object Unknown : ValueOrigin
     }
 
+    private val assignments = PropertyAssignments(session)
+
     // Private memo caches for one file visit, the one place rule code may hold mutable collections.
     @Suppress("AvoidMutableCollections")
     private val receiverSharing = IdentityHashMap<KtExpression, Boolean>()
@@ -279,9 +281,20 @@ internal class CollectionValueFlow(val session: KaSession) {
         property.initializer ?: standardLazyDelegate(property) ?: property.getter?.bodyExpression
 
     // Assignments and overrides can replace the value read from a property.
-    fun propertyForSourceTracing(variable: KaVariableSymbol): KtProperty? {
-        val isOverridable = variable is KaPropertySymbol && variable.modality != KaSymbolModality.FINAL
-        return (variable.psi as? KtProperty)?.takeUnless { it.isVar || isOverridable }
+    fun propertyForSourceTracing(variable: KaVariableSymbol): KtProperty? =
+        (variable.psi as? KtProperty)?.takeUnless { it.isVar || variable.isOverridable() }
+
+    // Every value a read of the property can produce, or null if an override or an assignment can supply one that this
+    // file doesn't show.
+    fun allReadSources(property: KtProperty): List<KtExpression>? {
+        val isOverridable = with(session) { property.symbol }.isOverridable()
+        return if (isOverridable) null else assignments.valuesOf(property)?.plus(propertyReadSources(property))
+    }
+
+    // Every value the backing field can hold. An override or a custom getter doesn't change it.
+    fun allFieldSources(property: KtProperty): List<KtExpression>? {
+        val initializer = property.fieldDeclaration?.initializer ?: property.initializer
+        return assignments.valuesOf(property)?.plus(listOfNotNull(initializer))
     }
 
     fun propertyReadSources(property: KtProperty): List<KtExpression> {
@@ -533,6 +546,8 @@ internal class CollectionValueFlow(val session: KaSession) {
         return call.takeIf { yieldsResultOf(it, argument) }
     }
 }
+
+private fun KaVariableSymbol.isOverridable(): Boolean = this is KaPropertySymbol && modality != KaSymbolModality.FINAL
 
 private fun KaSession.computeIdentitySelector(expression: KtExpression, flow: CollectionValueFlow): Boolean {
     val callable = resolvedCallableOf(expression)
