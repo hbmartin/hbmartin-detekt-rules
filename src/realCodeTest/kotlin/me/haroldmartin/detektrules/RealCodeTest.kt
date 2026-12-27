@@ -2,10 +2,12 @@ package me.haroldmartin.detektrules
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
 import org.w3c.dom.Element
+import org.w3c.dom.NodeList
 import java.io.File
 import java.util.Properties
 import java.util.concurrent.TimeUnit
@@ -13,36 +15,51 @@ import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
 
 /**
- * Lints pinned open-source libraries with the built rules jar and the shipped config, and compares the findings with the
- * ones recorded in `src/realCodeTest/resources/findings`. Unit test snippets show that a rule does what its author had in
- * mind. This shows what a change does to code nobody wrote for the test, so review a changed finding as a user would.
+ * Lints pinned open-source libraries with the built rules jar and the shipped config, and compares
+ * the findings with the ones recorded in `src/realCodeTest/resources/findings`. Unit test snippets
+ * show that a rule does what its author had in mind. This shows what a change does to code nobody
+ * wrote for the test, so review a changed finding as a user would.
  *
  * A recorded finding isn't necessarily a good one. The files hold what the rules report today.
  */
 internal class RealCodeTest {
+    @Test
+    fun `recorded findings files match the pinned libraries`() {
+        if (property("realCode.update").toBoolean()) return
+        val expected = libraries().map { "$it.txt" }.toSet()
+        val actual = File(property("realCode.findings")).listFiles()
+            ?.run { filter { it.isFile && it.extension == "txt" }.map { it.name }.toSet() }
+            .orEmpty()
+        assertEquals(expected, actual) {
+            "Recorded findings files do not match libraries.properties"
+        }
+    }
+
     @ParameterizedTest(name = "{0}")
     @MethodSource("libraries")
     fun `findings match the recorded ones`(library: String, @TempDir directory: File) {
         val sources = directory.resolve("sources")
-        unzipKotlin(File(property("realCode.sources.$library")), sources)
+        unzipKotlin(jar = File(property("realCode.sources.$library")), target = sources)
         val report = directory.resolve("report.xml")
         runDetekt(sources, property("realCode.classpath.$library"), report)
         val actual = readFindings(report, sources)
 
         val recorded = File(property("realCode.findings"), "$library.txt")
         if (property("realCode.update").toBoolean()) {
-            recorded.writeText(actual.joinToString("\n", postfix = "\n"))
+            recorded.parentFile.mkdirs()
+            recorded.writeText(if (actual.isEmpty()) "" else actual.joinToString("\n", postfix = "\n"))
             return
         }
-        val expected = recorded.readLines()
+        val expected = if (recorded.isFile) recorded.readLines() else emptyList()
         // Counted, since one position can hold several identical findings.
         val added = actual.minusEach(expected)
         val removed = expected.minusEach(actual)
         assertTrue(added.isEmpty() && removed.isEmpty()) {
+            val diff = (added.map { "+ $it" } + removed.map { "- $it" }).joinToString("\n")
             """
-            |$library: ${added.size} new and ${removed.size} missing findings.
-            |${(added.map { "+ $it" } + removed.map { "- $it" }).joinToString("\n")}
-            |If these changes are intended, run ./gradlew realCodeTest -Pupdate-real-code-findings and commit the result.
+                |$library: ${added.size} new and ${removed.size} missing findings.
+                |$diff
+                |If these changes are intended, run ./gradlew realCodeTest -Pupdate-real-code-findings and commit the result.
             """.trimMargin()
         }
     }
@@ -86,9 +103,10 @@ internal class RealCodeTest {
         fun File.tail(): String = readLines().takeLast(LOG_TAIL_LINES).joinToString("\n")
 
         fun unzipKotlin(jar: File, target: File) = ZipFile(jar).use { zip ->
-            zip.entries().asSequence().filter { it.name.endsWith(".kt") }.forEach { entry ->
-                val file = target.resolve(entry.name).normalize()
-                check(file.startsWith(target)) { "${entry.name} is outside of the archive" }
+            val base = target.normalize()
+            zip.entries().asSequence().filter { !it.isDirectory && it.name.endsWith(".kt") }.forEach { entry ->
+                val file = base.resolve(entry.name).normalize()
+                check(file.startsWith(base)) { "${entry.name} is outside of the archive" }
                 file.parentFile.mkdirs()
                 zip.getInputStream(entry).use { input -> file.outputStream().use(input::copyTo) }
             }
@@ -103,8 +121,8 @@ internal class RealCodeTest {
             }.sortedWith(
                 compareBy(
                     { (path, _) -> path },
-                    { (_, error) -> error.getAttribute("line").toInt() },
-                    { (_, error) -> error.getAttribute("column").toInt() },
+                    { (_, error) -> error.getAttribute("line").toIntOrNull() ?: 0 },
+                    { (_, error) -> error.getAttribute("column").toIntOrNull() ?: 0 },
                     { (_, error) -> error.getAttribute("source") },
                     { (_, error) -> error.getAttribute("message") },
                 ),
@@ -115,7 +133,7 @@ internal class RealCodeTest {
             }.toList()
         }
 
-        fun org.w3c.dom.NodeList.elements(): Sequence<Element> =
+        fun NodeList.elements(): Sequence<Element> =
             (0 until length).asSequence().map(::item).filterIsInstance<Element>()
 
         fun List<String>.minusEach(others: List<String>): List<String> {

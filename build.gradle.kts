@@ -1,3 +1,4 @@
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 import org.jetbrains.kotlin.gradle.plugin.getKotlinPluginVersion
@@ -118,10 +119,18 @@ testing {
                                 classpaths.map { (name, jars) -> "-DrealCode.classpath.$name=${jars.asPath}" }
                         },
                     )
+                    // Print full assertion messages so CI logs list added/missing findings on mismatch.
+                    testLogging {
+                        exceptionFormat = TestExceptionFormat.FULL
+                    }
                     systemProperty("junit.jupiter.execution.parallel.enabled", true)
                     systemProperty("junit.jupiter.execution.parallel.mode.default", "concurrent")
                     systemProperty("junit.jupiter.execution.parallel.config.strategy", "fixed")
-                    systemProperty("junit.jupiter.execution.parallel.config.fixed.parallelism", libraries.size)
+                    // Cap concurrent 2 GB detekt JVMs if more libraries are added.
+                    systemProperty(
+                        "junit.jupiter.execution.parallel.config.fixed.parallelism",
+                        libraries.size.coerceIn(1, 3),
+                    )
                     shouldRunAfter(tasks.test)
                 }
             }
