@@ -3,11 +3,13 @@ package me.haroldmartin.detektrules
 import dev.detekt.api.Config
 import dev.detekt.api.Finding
 import dev.detekt.api.Rule
+import dev.detekt.test.TestConfig
 import dev.detekt.test.junit.KotlinCoreEnvironmentTest
 import dev.detekt.test.utils.KotlinAnalysisApiEngine
 import dev.detekt.test.utils.KotlinEnvironmentContainer
 import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.config.LanguageVersionSettingsImpl
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -17,8 +19,42 @@ import java.nio.file.Path
 // JDK running the test.
 @KotlinCoreEnvironmentTest
 internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContainer) {
-    @TempDir
-    private lateinit var directory: Path
+    private lateinit var fixtureJar: Path
+
+    @BeforeAll
+    fun compileFixtures(@TempDir directory: Path) {
+        fixtureJar = compileJavaFixture(
+            env = env,
+            directory = directory,
+            className = "JavaIteration",
+            source = """
+                package fixture;
+                import java.util.AbstractList;
+                import java.util.ArrayList;
+                import java.util.Iterator;
+                public final class JavaIteration {
+                    public static class Segments implements Iterable<Segments> {
+                        public Iterator<Segments> iterator() { throw new UnsupportedOperationException(); }
+                    }
+                    public interface Undeclared extends Iterable<String> {}
+                    public static final class Tokens implements Iterator<String> {
+                        public boolean hasNext() { return false; }
+                        public String next() { throw new UnsupportedOperationException(); }
+                    }
+                    public static final class Bag extends AbstractList<String> {
+                        public String get(int index) { throw new UnsupportedOperationException(); }
+                        public int size() { return 0; }
+                    }
+                    public static final class BagHolder implements Iterable<ArrayList<String>> {
+                        public Iterator<ArrayList<String>> iterator() { throw new UnsupportedOperationException(); }
+                    }
+                    public static final class IterBox<T extends Iterable<String>> {
+                        public T value;
+                    }
+                }
+            """.trimIndent(),
+        )
+    }
 
     @Test
     fun `AvoidMutableCollections accepts Java classes that are only iterable`() {
@@ -30,9 +66,14 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
             fun route(value: Route): JavaIteration.Segments = value
             fun <T : JavaIteration.Segments> bounded(value: T): List<T> = listOf(value)
             fun nullable(value: JavaIteration.Segments?) = value?.also { it.hashCode() }
+            val iterBox: JavaIteration.IterBox<*>? = null
 
             val bag = JavaIteration.Bag()
             fun removable(value: Removable) = value.hashCode()
+            class SubRemovable : Removable()
+            fun subRemovable(value: SubRemovable) = value.hashCode()
+            class MutableRoute : JavaIteration.Segments(), MutableIterable<JavaIteration.Segments>
+            fun mutableRoute(value: MutableRoute) = value.hashCode()
             fun inherited(value: JavaIteration.Bag?): List<JavaIteration.Bag> = listOfNotNull(value)
         """
         lint(AvoidMutableCollections(Config.empty), code).map { it.entity.ktElement.text } shouldBe listOf(
@@ -40,6 +81,10 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
             "MutableIterator<Int>",
             "JavaIteration.Bag()",
             "Removable",
+            "Removable",
+            "SubRemovable",
+            "MutableIterable<JavaIteration.Segments>",
+            "MutableRoute",
             "JavaIteration.Bag?",
             "JavaIteration.Bag",
         )
@@ -83,56 +128,119 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
     }
 
     @Test
+    fun `AvoidMutableCollections follows forwarding, aliases, branches, lazy, and vars for read-only iterators`() {
+        val code = """
+            fun accepted(a: JavaIteration.Segments, b: JavaIteration.Segments, cond: Boolean) {
+                val direct = a.iterator()
+                val copy = direct
+                val viaAlso = a.iterator().also { it.hasNext() }
+                val viaRun = run { a.iterator() }
+                val viaLet = a.iterator().let { it }
+                val viaTakeIf = a.iterator().takeIf { it.hasNext() }
+                val viaIf = if (cond) a.iterator() else b.iterator()
+                val viaElvis = (if (cond) a else null)?.iterator() ?: b.iterator()
+                val viaThrow = if (cond) a.iterator() else error("none")
+                val viaWith = with(a) { iterator() }
+                val viaLabel = label@ a.iterator()
+                var mutableVar = a.iterator()
+                mutableVar.also { it.hasNext() }.hasNext()
+            }
+            val lazyIter by lazy { JavaIteration.Segments().iterator() }
+            fun exprAlso(a: JavaIteration.Segments) = a.iterator().also { it.hasNext() }
+            val holderIter = JavaIteration.BagHolder().iterator()
+
+            fun bag(): JavaIteration.Bag = JavaIteration.Bag()
+            fun rejected(a: JavaIteration.Segments, cond: Boolean) {
+                val mixed = if (cond) a.iterator() else bag().iterator()
+                val explicit: MutableIterator<JavaIteration.Segments> = a.iterator()
+                val aliasExplicit = explicit
+                val typedLet = a.iterator().let { it: MutableIterator<JavaIteration.Segments> -> it }
+            }
+            class Overriding : JavaIteration.Segments() {
+                override fun iterator(): MutableIterator<JavaIteration.Segments> = error("unused")
+            }
+            val overriddenAlso = Overriding().iterator().also { it.hasNext() }
+        """
+        val findings = lint(AvoidMutableCollections(Config.empty), code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "MutableIterable<Int>",
+            "MutableIterator<Int>",
+            "val holderIter = JavaIteration.BagHolder().iterator()",
+            "JavaIteration.Bag",
+            "if (cond) a.iterator() else bag().iterator()",
+            "MutableIterator<JavaIteration.Segments>",
+            "explicit",
+            "a.iterator().let { it: MutableIterator<JavaIteration.Segments> -> it }",
+            "MutableIterator<JavaIteration.Segments>",
+            "MutableIterator<JavaIteration.Segments>",
+            "Overriding().iterator().also { it.hasNext() }",
+        )
+        findings[2].message shouldBe "holderIter exposes mutable collections at argument 1 (ArrayList<String!>!)"
+    }
+
+    @Test
+    fun `AvoidMutableCollections respects read-only iterators with allowPrivateAndLocal`() {
+        val code = """
+            private val privateSegmentsIter = JavaIteration.Segments().iterator()
+            val publicFromPrivateSegments = privateSegmentsIter.also { it.hasNext() }.hasNext()
+
+            private val privateBagIter = JavaIteration.Bag().iterator()
+            val publicFromPrivateBag = privateBagIter.also { it.hasNext() }.hasNext()
+
+            fun exposedSegments() = JavaIteration.Segments()
+            fun exposedBag() = JavaIteration.Bag()
+        """
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        lint(AvoidMutableCollections(config), code).map { it.entity.ktElement.text } shouldBe listOf(
+            "MutableIterable<Int>",
+            "MutableIterator<Int>",
+            "also { it.hasNext() }",
+            "JavaIteration.Bag()",
+        )
+    }
+
+    @Test
     fun `MutableTypeShouldBePrivate accepts Java classes that are only iterable`() {
         val code = """
             val segments = JavaIteration.Segments()
             val tokens: JavaIteration.Tokens? = null
             class Route(val segments: JavaIteration.Segments) : JavaIteration.Segments()
             val route = Route(segments)
+            val iterBox: JavaIteration.IterBox<*>? = null
+            val iterBoxValue = iterBox?.value
+            val readOnlyIter: Iterator<JavaIteration.Segments> = JavaIteration.Segments().iterator()
 
+            val inferredMutableIter = JavaIteration.Segments().iterator()
             val bag = JavaIteration.Bag()
             val removable: Removable = error("unused")
+            class SubRemovable : Removable()
+            val subRemovable: SubRemovable = error("unused")
         """
         lint(MutableTypeShouldBePrivate(Config.empty), code).map { it.message } shouldBe listOf(
+            "inferredMutableIter should be private since it is a mutable type.",
             "bag should be private since it is a mutable type.",
             "removable should be private since it is a mutable type.",
+            "subRemovable should be private since it is a mutable type.",
+        )
+
+        val allowList = TestConfig("allowedTypes" to listOf("MutableList"))
+        lint(MutableTypeShouldBePrivate(allowList), code).map { it.message } shouldBe listOf(
+            "inferredMutableIter should be private since it is a mutable type.",
+            "removable should be private since it is a mutable type.",
+            "subRemovable should be private since it is a mutable type.",
         )
     }
 
     private fun lint(rule: Rule, code: String): List<Finding> {
-        val jar = compileJavaFixture(
-            env = env,
-            directory = directory,
-            className = "JavaIteration",
-            source = """
-                package fixture;
-                import java.util.AbstractList;
-                import java.util.Iterator;
-                public final class JavaIteration {
-                    public static class Segments implements Iterable<Segments> {
-                        public Iterator<Segments> iterator() { throw new UnsupportedOperationException(); }
-                    }
-                    public interface Undeclared extends Iterable<String> {}
-                    public static final class Tokens implements Iterator<String> {
-                        public boolean hasNext() { return false; }
-                        public String next() { throw new UnsupportedOperationException(); }
-                    }
-                    public static final class Bag extends AbstractList<String> {
-                        public String get(int index) { throw new UnsupportedOperationException(); }
-                        public int size() { return 0; }
-                    }
-                }
-            """.trimIndent(),
-        )
         val source = """
             import fixture.JavaIteration
-            class Removable : MutableIterable<Int> {
+            open class Removable : MutableIterable<Int> {
                 override fun iterator(): MutableIterator<Int> = error("unused")
             }
         """.trimIndent() + "\n${code.trimIndent()}"
         val settings = LanguageVersionSettingsImpl.DEFAULT
         return KotlinAnalysisApiEngine().use { engine ->
-            val classpath = env.jvmClasspathRoots + listOf(jar)
+            val classpath = env.jvmClasspathRoots + listOf(fixtureJar)
             rule.visitFile(
                 engine.compile(source, emptyList(), env.javaSourceRoots, classpath, false, settings),
                 settings,

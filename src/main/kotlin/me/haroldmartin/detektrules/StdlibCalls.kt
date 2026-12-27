@@ -18,6 +18,7 @@ import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
 import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
 import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtElement
@@ -101,11 +102,18 @@ private val JAVA_ITERATION_VIEWS = setOf("kotlin.collections.MutableIterable", "
 // The supertypes that say something about mutability. Java has one `Iterable` and one `Iterator`, which Kotlin reads
 // as `MutableIterable` and `MutableIterator` supertypes of every Java class implementing them, e.g.
 // `java.nio.file.Path`. Those two count only when a Kotlin declaration names them as a direct supertype.
-internal fun KaSession.mutabilitySupertypes(type: KaType): Sequence<KaType> = type.allSupertypes.filter { supertype ->
-    val name = supertype.fqNameString
-    name !in JAVA_ITERATION_VIEWS || (sequenceOf(type) + type.allSupertypes).any { subtype ->
-        subtype.lowerBoundIfFlexible().expandedSymbol?.origin !in JAVA_ORIGINS &&
-            subtype.directSupertypes.any { it.fqNameString == name }
+internal fun KaSession.mutabilitySupertypes(type: KaType): Sequence<KaType> {
+    val subtypes by lazy(LazyThreadSafetyMode.NONE) { (sequenceOf(type) + type.allSupertypes).toList() }
+    return type.allSupertypes.filter { supertype ->
+        val name = supertype.fqNameString
+        name !in JAVA_ITERATION_VIEWS || subtypes.any { subtype ->
+            val unwrapped = subtype.unwrap()
+            val origin = (unwrapped as? KaTypeParameterType)?.run { symbol.origin } ?: unwrapped.expandedSymbol?.origin
+            origin !in JAVA_ORIGINS && subtype.directSupertypes.any { direct ->
+                val isUpperMatched = direct !is KaFlexibleType || direct.upperBound.fqNameString == name
+                direct.fqNameString == name && isUpperMatched
+            }
+        }
     }
 }
 

@@ -28,7 +28,8 @@ import org.jetbrains.kotlin.psi.KtTypeReference
  * builders (`buildList`, `buildSet`, and `buildMap`) and kotlinx.collections.immutable's `mutate`,
  * while checking other arguments and the enclosing API normally. Java platform types qualify only
  * when both bounds are definitely mutable. Java classes that are only `Iterable` or `Iterator`, such
- * as `java.nio.file.Path`, do not qualify.
+ * as `java.nio.file.Path`, do not qualify; neither does a Java `Iterable.iterator()` call taken from
+ * a source that does not qualify (unless overridden in Kotlin).
  *
  * Both modes inspect written and inferred signatures, including constructor properties, receivers,
  * context and value parameters, nested type arguments, callback inputs and results, aliases,

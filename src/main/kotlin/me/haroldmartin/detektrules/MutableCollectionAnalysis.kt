@@ -340,18 +340,14 @@ internal class MutableCollectionAnalysis(
     }
 
     // An iterator can only change what it iterates over. Java's `Iterable.iterator()` always returns a
-    // `MutableIterator`, so one taken from a class that isn't itself mutable, e.g. `ServiceLoader`, isn't either.
-    // A Kotlin override that returns a `MutableIterator` chose to.
-    private fun isReadOnlySourceIterator(value: KtExpression, type: KaType): Boolean {
-        if (type.fqNameString != "kotlin.collections.MutableIterator") return false
-        val source = with(session) {
-            KtPsiUtil.safeDeparenthesize(value).resolveToCall()?.successfulFunctionCallOrNull()
-                ?.takeIf { isJavaIterator(it.symbol) }
-                ?.dispatchReceiver
-                ?.type
-        }
-        return source != null && !types.isMutableCollection(source)
-    }
+    // `MutableIterator`, so one whose reachable origins are all non-mutable Java `Iterable.iterator()` calls isn't
+    // mutable either. A Kotlin override that returns a `MutableIterator` chose to.
+    private fun isReadOnlySourceIterator(value: KtExpression, type: KaType): Boolean =
+        type.fqNameString == MUTABLE_ITERATOR_FQ_NAME && hasOnlyReadOnlyIteratorOrigins(value, flow, types)
+
+    private fun isReadOnlyIteratorCall(expression: KtCallExpression): Boolean =
+        callType(expression)?.fqNameString == MUTABLE_ITERATOR_FQ_NAME &&
+            isDirectReadOnlySourceIterator(expression, types)
 
     private fun isCollectionUseAllowed(element: KtElement): Boolean {
         val isAllowedScope = isPrivateAndLocalAllowed && isInPrivateOrLocalScope(element)
@@ -450,7 +446,8 @@ internal class MutableCollectionAnalysis(
     ): Node<ValueOrigin> {
         val isCastCovered = expression is KtBinaryExpressionWithTypeRHS && isReportedCast(expression)
         val isCallCovered = expression is KtCallExpression && expression in coveredCalls
-        val isCovered = isCastCovered || isCallCovered
+        val isReadOnlyCall = expression is KtCallExpression && isReadOnlyIteratorCall(expression)
+        val isCovered = isCastCovered || isCallCovered || isReadOnlyCall
         val res = if (isCovered) null else flow.result(expression)
         return if (isCovered || res?.kind == CollectionValueFlow.Kind.NO_VALUE) {
             Node(Kind.COVERED)
@@ -526,6 +523,9 @@ internal class MutableCollectionAnalysis(
         }
     }
 
+    private fun isCoveredInferredValue(value: KtExpression, type: KaType): Boolean =
+        inferredMutableType(value) != null || isReadOnlySourceIterator(value, type)
+
     private fun isCoveredBackingField(field: KaBackingFieldSymbol): Boolean {
         val type = field.returnType
         val property = (field.owningProperty.psi as? KtProperty)
@@ -534,7 +534,7 @@ internal class MutableCollectionAnalysis(
         val initializer = property.fieldDeclaration?.initializer ?: property.initializer
         return flow.backingFieldTypeReference(property)?.let { covers(it, type) } == true ||
             initializer?.takeUnless { suppressions.suppressesPropertyValue(it, property) }
-                ?.let(::inferredMutableType) != null
+                ?.let { isCoveredInferredValue(it, type) } == true
     }
 
     private fun hasReportableDeclaration(declaration: PsiElement?, isImplicitBindingCovered: Boolean): Boolean =
@@ -548,7 +548,7 @@ internal class MutableCollectionAnalysis(
                 } else {
                     valueExpression(declaration)
                         ?.takeUnless { suppressions.suppressesPropertyValue(value = it, property = declaration) }
-                        ?.let(::inferredMutableType) != null
+                        ?.let { isCoveredInferredValue(it, returnTypeOf(declaration)) } == true
                 }
             }
 
@@ -849,6 +849,122 @@ private val KtTypeReference.isNestedInFunctionValueContext: Boolean
             parameter.typeReference?.isAncestor(this, strict = true) == true &&
             parameter.getStrictParentOfType<KtFunction>()?.isFunctionValue == true
     }
+
+// Follow forwarding calls, branches, `by lazy`, and inferred `val` reads to verify that every reachable origin
+// of an inferred `MutableIterator` is a non-mutable Java `Iterable.iterator()` call.
+@Suppress("AvoidMutableCollections")
+private fun hasOnlyReadOnlyIteratorOrigins(
+    root: KtExpression,
+    flow: CollectionValueFlow,
+    types: CollectionTypes,
+): Boolean {
+    val queue = ArrayDeque<ValueOrigin>(listOf(ValueOrigin.Expression(root)))
+    val seen = mutableSetOf<ValueOrigin>()
+    val verified = mutableSetOf<ValueOrigin>()
+    while (queue.isNotEmpty()) {
+        val origin = queue.removeFirst()
+        if (!seen.add(origin)) continue
+        if (origin is ValueOrigin.Expression && isDirectReadOnlySourceIterator(origin.expression, types)) {
+            verified.add(origin)
+        } else {
+            val next = nextIteratorOrigins(origin, flow) ?: return false
+            queue.addAll(next)
+        }
+    }
+    return verified.isNotEmpty()
+}
+
+private fun isDirectReadOnlySourceIterator(expression: KtExpression, types: CollectionTypes): Boolean {
+    val source = with(types.session) {
+        KtPsiUtil.deparenthesize(expression)?.resolveToCall()?.successfulFunctionCallOrNull()
+            ?.takeIf { isJavaIterator(it.symbol) }
+            ?.dispatchReceiver
+            ?.type
+    }
+    return source != null && !types.isMutableCollection(source)
+}
+
+private fun nextIteratorOrigins(origin: ValueOrigin, flow: CollectionValueFlow): List<ValueOrigin>? = when (origin) {
+    ValueOrigin.Unknown -> null
+    is ValueOrigin.ImplicitReceiver -> flow.receiverOrigin(origin.owner)?.let(::listOf)
+    is ValueOrigin.Read -> readPropertyIteratorOrigins(origin.property, flow)
+    is ValueOrigin.Expression -> expressionIteratorOrigins(origin.expression, flow)
+}
+
+private fun readPropertyIteratorOrigins(property: KtProperty, flow: CollectionValueFlow): List<ValueOrigin>? {
+    if (property.declaredTypeReference != null) return null
+    val rawSources = flow.propertyReadSources(property)
+    val sources = rawSources.filterNot(flow::isNothingExpression)
+    return when {
+        sources.isNotEmpty() -> sources.map(ValueOrigin::Expression)
+        rawSources.isNotEmpty() -> emptyList()
+        else -> null
+    }
+}
+
+private fun expressionIteratorOrigins(expression: KtExpression, flow: CollectionValueFlow): List<ValueOrigin>? = when {
+    flow.isNothingExpression(expression) -> {
+        emptyList()
+    }
+
+    expression is KtNameReferenceExpression -> {
+        referenceIteratorOrigins(expression, flow)
+    }
+
+    expression is KtThisExpression -> {
+        with(flow.session) { thisReceiverOwner(expression) }?.let { listOf(ValueOrigin.ImplicitReceiver(it)) }
+    }
+
+    else -> {
+        compositeIteratorOrigins(expression, flow)
+    }
+}
+
+private fun referenceIteratorOrigins(
+    reference: KtNameReferenceExpression,
+    flow: CollectionValueFlow,
+): List<ValueOrigin>? {
+    val sharedReceiver = flow.sharedImplicitReceiver(reference)
+    if (sharedReceiver != null) return listOf(ValueOrigin.ImplicitReceiver(sharedReceiver))
+    val variable = with(flow.session) { reference.resolveToCall()?.successfulVariableAccessCall()?.symbol }
+    val next = if (variable == null) {
+        emptyList()
+    } else if (variable is KaBackingFieldSymbol) {
+        val property = flow.propertyForSourceTracing(variable.owningProperty)
+            ?.takeIf { it.containingFile == reference.containingFile && it.declaredTypeReference == null }
+        val initializer = property?.run { fieldDeclaration?.initializer ?: initializer }
+        listOfNotNull(initializer?.let(ValueOrigin::Expression))
+    } else {
+        val paramOrigins = (variable as? KaValueParameterSymbol)
+            ?.takeIf { (it.psi as? KtParameter)?.typeReference == null }
+            ?.let(flow::parameterOrigins)
+            .orEmpty()
+        val property = flow.propertyForSourceTracing(variable)
+            ?.takeIf { it.containingFile == reference.containingFile }
+        listOfNotNull(property?.let(ValueOrigin::Read)) + paramOrigins
+    }
+    return next.takeIf { it.isNotEmpty() }
+}
+
+private fun compositeIteratorOrigins(expression: KtExpression, flow: CollectionValueFlow): List<ValueOrigin>? {
+    val result = flow.result(expression)
+    val isIdentityView = result.kind == CollectionValueFlow.Kind.VIEW && flow.isIdentityReceiverSelector(expression)
+    val isForwarding = result.kind in ITERATOR_FORWARDING_KINDS || isIdentityView
+    return when {
+        result.kind == CollectionValueFlow.Kind.NO_VALUE -> emptyList()
+        isForwarding && result.sources.isNotEmpty() -> result.sources
+        else -> null
+    }
+}
+
+private const val MUTABLE_ITERATOR_FQ_NAME = "kotlin.collections.MutableIterator"
+
+private val ITERATOR_FORWARDING_KINDS = setOf(
+    CollectionValueFlow.Kind.WRAPPER,
+    CollectionValueFlow.Kind.BRANCHES,
+    CollectionValueFlow.Kind.SELECTOR,
+    CollectionValueFlow.Kind.CALLBACK,
+)
 
 private val BUILDER_FUNCTION_FQ_NAMES = setOf(
     "kotlin.collections.buildList",
