@@ -56,10 +56,16 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
             fun safe(value: JavaIteration.Segments?) = value?.iterator()
             fun scoped(value: JavaIteration.Segments) = with(value) { iterator() }.hasNext()
             fun loop(value: JavaIteration.Segments) { for (segment in value) segment.hashCode() }
+            class Route : JavaIteration.Segments()
+            val inherited = Route().iterator()
 
             fun bag(): JavaIteration.Bag = JavaIteration.Bag()
             val bagNames = bag().iterator()
             fun removableNames(value: Removable) = value.iterator()
+            class Overriding : JavaIteration.Segments() {
+                override fun iterator(): MutableIterator<JavaIteration.Segments> = error("unused")
+            }
+            val overridden = Overriding().iterator()
             val written: MutableIterator<JavaIteration.Segments> = JavaIteration.Segments().iterator()
         """
         lint(AvoidMutableCollections(Config.empty), code).map { it.entity.ktElement.text } shouldBe listOf(
@@ -69,6 +75,8 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
             "bag().iterator()",
             "Removable",
             "value.iterator()",
+            "MutableIterator<JavaIteration.Segments>",
+            "Overriding().iterator()",
             "MutableIterator<JavaIteration.Segments>",
         )
     }

@@ -86,6 +86,9 @@ internal fun KaSession.isOrExtendsAnyOf(type: KaType, fqNames: Set<String>): Boo
 
 private val JAVA_ORIGINS = setOf(KaSymbolOrigin.JAVA_SOURCE, KaSymbolOrigin.JAVA_LIBRARY)
 
+internal fun KaSession.isDeclaredInJava(callable: KaCallableSymbol): Boolean =
+    callable.fakeOverrideOriginal.origin in JAVA_ORIGINS
+
 private val JAVA_ITERATION_VIEWS = setOf("kotlin.collections.MutableIterable", "kotlin.collections.MutableIterator")
 
 // The supertypes that say something about mutability. Java has one `Iterable` and one `Iterator`, which Kotlin reads

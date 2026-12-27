@@ -341,11 +341,12 @@ internal class MutableCollectionAnalysis(
 
     // An iterator can only change what it iterates over. Java's `Iterable.iterator()` always returns a
     // `MutableIterator`, so one taken from a class that isn't itself mutable, e.g. `ServiceLoader`, isn't either.
+    // A Kotlin override that returns a `MutableIterator` chose to.
     private fun isReadOnlySourceIterator(value: KtExpression, type: KaType): Boolean {
         if (type.fqNameString != "kotlin.collections.MutableIterator") return false
         val source = with(session) {
             KtPsiUtil.safeDeparenthesize(value).resolveToCall()?.successfulFunctionCallOrNull()
-                ?.takeIf { matchesOrOverrides(it.symbol, ITERATOR_FUNCTION_FQ_NAMES) }
+                ?.takeIf { isDeclaredInJava(it.symbol) && matchesOrOverrides(it.symbol, ITERATOR_FUNCTION_FQ_NAMES) }
                 ?.dispatchReceiver
                 ?.type
         }
@@ -366,9 +367,10 @@ internal class MutableCollectionAnalysis(
             ?.takeUnless { isInsideCollectionBuilder(expression) }
             ?: return null
         val covering = coveringResult(expression, type)
-        // Accept a read-only iterator, so that its later uses aren't reported in its place.
         val isReadOnly = isReadOnlySourceIterator(expression, type)
-        if (isReadOnly || covering != null && isResultCoverageActive(covering, type)) coveredCalls[expression] = true
+        val isCovered = covering != null && isResultCoverageActive(covering, type)
+        // Accept a read-only iterator, so that its later uses aren't reported in its place.
+        if (isReadOnly || isCovered) coveredCalls[expression] = true
         return type.takeIf { covering == null && !isReadOnly }
     }
 
