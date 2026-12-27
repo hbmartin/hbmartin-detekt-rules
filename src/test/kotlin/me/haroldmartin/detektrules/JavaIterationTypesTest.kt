@@ -337,6 +337,63 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
     }
 
     @Test
+    fun `AvoidMutableCollections accepts uses of read-only iterators declared in another file`() {
+        val declarations = """
+            package declarations
+            import fixture.JavaIteration
+
+            private fun mutable() = mutableListOf(JavaIteration.Segments()).iterator()
+
+            val steady = JavaIteration.Segments().iterator()
+            var restarted = JavaIteration.Segments().iterator()
+                private set
+            var forwarded = JavaIteration.Segments().iterator()
+                get() = field
+                private set
+            fun restart() {
+                restarted = JavaIteration.Segments().iterator()
+                forwarded = JavaIteration.Segments().iterator()
+            }
+
+            var assignable = JavaIteration.Segments().iterator()
+            var swapped = JavaIteration.Segments().iterator()
+                private set
+            var replaced = JavaIteration.Segments().iterator()
+                get() = field
+                private set
+            fun replace() {
+                swapped = mutable()
+                replaced = mutable()
+            }
+        """
+        val code = """
+            val steadyCheck = declarations.steady.also { println("steady") }.hasNext()
+            val restartedCheck = declarations.restarted.also { println("restarted") }.hasNext()
+            val forwardedCheck = declarations.forwarded.also { println("forwarded") }.hasNext()
+            val assignableCheck = declarations.assignable.also { println("assignable") }.hasNext()
+            val swappedCheck = declarations.swapped.also { println("swapped") }.hasNext()
+            val replacedCheck = declarations.replaced.also { println("replaced") }.hasNext()
+            private val alias = declarations.steady
+            val aliasCheck = alias.also { println("alias") }.hasNext()
+            val exposed = declarations.steady
+        """
+        val replaceable = listOf(
+            "MutableIterable<Int>",
+            "MutableIterator<Int>",
+            "also { println(\"assignable\") }",
+            "also { println(\"swapped\") }",
+            "also { println(\"replaced\") }",
+        )
+        // A property inferred from one in another file is reported at its own initializer.
+        val inferred = listOf("declarations.steady")
+        lint(AvoidMutableCollections(Config.empty), code, declarations)
+            .map { it.entity.ktElement.text } shouldBe replaceable + inferred + inferred
+        val allowPrivate = TestConfig("allowPrivateAndLocal" to true)
+        lint(AvoidMutableCollections(allowPrivate), code, declarations)
+            .map { it.entity.ktElement.text } shouldBe replaceable + inferred
+    }
+
+    @Test
     fun `MutableTypeShouldBePrivate accepts Java classes that are only iterable`() {
         val code = """
             val segments = JavaIteration.Segments()
@@ -368,7 +425,7 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
         )
     }
 
-    private fun lint(rule: Rule, code: String): List<Finding> {
+    private fun lint(rule: Rule, code: String, vararg otherFiles: String): List<Finding> {
         val source = """
             import fixture.JavaIteration
             open class Removable : MutableIterable<Int> {
@@ -379,7 +436,7 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
         return KotlinAnalysisApiEngine().use { engine ->
             val classpath = env.jvmClasspathRoots + listOf(fixtureJar)
             rule.visitFile(
-                engine.compile(source, emptyList(), env.javaSourceRoots, classpath, false, settings),
+                engine.compile(source, otherFiles.map(String::trimIndent), env.javaSourceRoots, classpath, false, settings),
                 settings,
             )
         }
