@@ -215,6 +215,65 @@ internal class AvoidMutableCollectionsContractTest(private val env: KotlinEnviro
             listOf(1 to 14, 2 to 5, 3 to 22)
     }
 
+    @Test
+    fun `returns that leave a function or getter cover only the calls on their own value`() {
+        val code = """
+            fun guarded(isDone: Boolean) {
+                if (isDone) return
+                run { mutableListOf(1) }.also { println(it.size) }
+            }
+            fun named(): List<Int> {
+                return mutableListOf(2).also { println(it.size) }
+            }
+            val fromGetter: List<Int>
+                get() {
+                    return mutableListOf(3).also { println(it.size) }
+                }
+            val labeled = run {
+                return@run mutableListOf(4)
+            }.also { println(it.size) }.size
+        """.trimIndent()
+
+        sites(code) shouldBe List(4) { "mutableListOf(${it + 1})" }
+    }
+
+    @Test
+    fun `a delegated property lists only the mutable positions inside its read-only type`() {
+        val code = """
+            class Source<T> {
+                operator fun getValue(owner: Any?, p: kotlin.reflect.KProperty<*>): T = error("unused")
+            }
+            private val nestedSource = Source<List<MutableSet<Int>>>()
+            private val readOnlySource = Source<List<Set<Int>>>()
+            val nested by nestedSource
+            val readOnly by readOnlySource
+        """.trimIndent()
+
+        AvoidMutableCollections(allowLocal).lintWithContext(env, code).map { it.message } shouldBe listOf(
+            "nested exposes mutable collections at argument 1 (MutableSet<Int>)",
+        )
+    }
+
+    @Test
+    fun `a library property cannot cover a later use`() {
+        val code = """
+            fun first(entry: Map.Entry<MutableList<Int>, Int>) = with(entry) { key.also { println(it.size) }.size }
+        """.trimIndent()
+
+        sites(code) shouldBe listOf("MutableList<Int>", "also { println(it.size) }")
+    }
+
+    @Test
+    fun `a private constructor hides the default value of a public property but not its type`() {
+        val code = """
+            class Typed private constructor(val items: MutableList<Int> = mutableListOf(1))
+            class Erased private constructor(val items: Any = mutableSetOf(2))
+            class Open(val items: Any = mutableMapOf(3 to 4))
+        """.trimIndent()
+
+        sites(code, allowLocal) shouldBe listOf("MutableList<Int>", "mutableMapOf(3 to 4)")
+    }
+
     private fun sites(code: String, config: Config = Config.empty): List<String> =
         AvoidMutableCollections(config).lintWithContext(env, code).map { it.entity.ktElement.text }
 }

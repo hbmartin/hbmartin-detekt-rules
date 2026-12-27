@@ -216,7 +216,7 @@ To try the beta, first migrate your build to detekt `2.0.0-alpha.8` and the `dev
 
 ## Contributing
 
-For the `AvoidMutableCollections` refactor, see the [implementation plan](docs/avoid-mutable-collections-plan.md), [behavioral spec](docs/avoid-mutable-collections.md) and [disabled test decisions](docs/avoid-mutable-collections-tests.md).
+For the `AvoidMutableCollections` refactor, see the [implementation plan](docs/avoid-mutable-collections-plan.md), [behavioral spec](docs/avoid-mutable-collections.md) and [retired test decisions](docs/avoid-mutable-collections-tests.md).
 
 * Jump in and modify this project! Start by cloning it with `git clone git@github.com:hbmartin/hbmartin-detekt-rules.git`, then open it in IntelliJ and run the tests.
 * Read the [detekt documentation](https://detekt.dev/docs/introduction/extensions/) to learn more about how to write rules.
