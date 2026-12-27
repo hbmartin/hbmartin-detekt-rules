@@ -1,5 +1,9 @@
 name-template: '$RESOLVED_VERSION'
 tag-template: '$RESOLVED_VERSION'
+# Draft the next beta, counting up from the latest prerelease instead of the latest stable release.
+# Remove both lines once 2.0.0 is out, or the draft after it will be 2.0.1-beta.0.
+prerelease: true
+prerelease-identifier: 'beta'
 categories:
   - title: '🚀 Features'
     when:
