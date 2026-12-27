@@ -42,6 +42,8 @@ Follow parentheses, labels, casts, block results, branches and Elvis alternative
 
 Across files, a mutable declaration can cover a use, but an initializer in another file cannot. For example, moving `val shared: List<Int> = mutableListOf(1)` to another file can add a finding on the first visible `also` after a suppressed cast to `MutableList<Int>`. The current file sees only the read-only declaration.
 
+A property accepted as a read-only iterator is the exception. Its own file shows every value that a read can return, so under the conditions above it also covers uses in other files, such as `other.iter.also { ... }`. Origins are still not traced into another file, so a checked property inferred from it there, such as `val copy = other.iter`, is reported.
+
 Recognize calls by resolved symbol and argument role. `also` and `apply` return their receiver. Views such as `keys` and `subList` share its source. `toMutableList` creates a copy. Follow known callback results such as `let`, `run`, `with`, `use` and `withContext`. Include paths that skip a callback, such as an empty `fold` returning its seed. With opaque helpers, even inline ones, check the callback body and the call result independently.
 
 ### Decide coverage independently of visit order
