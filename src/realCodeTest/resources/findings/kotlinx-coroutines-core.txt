@@ -687,7 +687,6 @@ jvmMain/future/Future.kt:218:37 NoVarsInConstructor: Disallowed `var` parameter 
 jvmMain/future/Future.kt:226:32 DontForceCast: `result as T` uses an unsafe cast, safely cast with as? instead.
 jvmMain/internal/Concurrent.kt:22:64 AvoidMutableCollections: Mutable collection type MutableSet<E> used in MutableSet<E>
 jvmMain/internal/Concurrent.kt:23:31 AvoidMutableCollections: Mutable collection type IdentityHashMap<(E & Any..E?), Boolean!> used in IdentityHashMap(expectedSize)
-jvmMain/internal/CoroutineExceptionHandlerImpl.kt:17:102 AvoidMutableCollections: Mutable collection type ServiceLoader<CoroutineExceptionHandler!>! used in load( CoroutineExceptionHandler::class.java, CoroutineExceptionHandler::class.java.classLoader )
 jvmMain/internal/ExceptionsConstructor.kt:24:53 DontForceCast: `exception.createCopy() as E?` uses an unsafe cast, safely cast with as? instead.
 jvmMain/internal/ExceptionsConstructor.kt:26:65 DontForceCast: `ctorCache.get(exception.javaClass).invoke(exception) as E?` uses an unsafe cast, safely cast with as? instead.
 jvmMain/internal/ExceptionsConstructor.kt:45:54 DontForceCast: `copyForStackTraceRecovery.invoke(e) as Throwable?` uses an unsafe cast, safely cast with as? instead.
@@ -705,10 +704,8 @@ jvmMain/internal/ExceptionsConstructor.kt:84:1 NoCallbacksInFunctions: safeCtor 
 jvmMain/internal/ExceptionsConstructor.kt:112:33 AvoidMutableCollections: Mutable collection type WeakHashMap<Class<out Throwable>, Ctor> used in WeakHashMap<Class<out Throwable>, Ctor>
 jvmMain/internal/ExceptionsConstructor.kt:128:43 DontForceCast: `type as Class<out Throwable>` uses an unsafe cast, safely cast with as? instead.
 jvmMain/internal/FastServiceLoader.kt:61:26 AvoidMutableCollections: Mutable collection type ArrayList<MainDispatcherFactory> used in ArrayList<MainDispatcherFactory>(2)
-jvmMain/internal/FastServiceLoader.kt:98:27 AvoidMutableCollections: Mutable collection type ServiceLoader<S!>! used in load(service, loader)
 jvmMain/internal/FastServiceLoader.kt:139:9 AvoidVarsExceptWithDelegate: Property cause is a `var`iable, please make it a val.
 jvmMain/internal/FastServiceLoader.kt:157:21 AvoidMutableCollections: Mutable collection type MutableSet<String> used in mutableSetOf<String>()
-jvmMain/internal/MainDispatchers.kt:28:31 AvoidMutableCollections: Mutable collection type ServiceLoader<MainDispatcherFactory!>! used in load( MainDispatcherFactory::class.java, MainDispatcherFactory::class.java.classLoader )
 jvmMain/internal/ResizableAtomicArray.kt:10:5 AvoidVarsExceptWithDelegate: Property array is a `var`iable, please make it a val.
 jvmMain/internal/StackTraceRecovery.kt:71:22 AvoidMutableCollections: Mutable collection type ArrayDeque<StackTraceElement> used in createStackTrace(continuation)
 jvmMain/internal/StackTraceRecovery.kt:97:89 AvoidMutableCollections: Mutable collection type ArrayDeque<StackTraceElement> used in ArrayDeque<StackTraceElement>

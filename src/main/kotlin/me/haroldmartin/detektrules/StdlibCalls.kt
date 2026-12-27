@@ -13,6 +13,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaJavaFieldSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
 import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
@@ -82,6 +83,21 @@ internal val KaCallableSymbol.fqNameString: String?
 
 internal fun KaSession.isOrExtendsAnyOf(type: KaType, fqNames: Set<String>): Boolean =
     type.fqNameString in fqNames || type.allSupertypes.any { it.fqNameString in fqNames }
+
+private val JAVA_ORIGINS = setOf(KaSymbolOrigin.JAVA_SOURCE, KaSymbolOrigin.JAVA_LIBRARY)
+
+private val JAVA_ITERATION_VIEWS = setOf("kotlin.collections.MutableIterable", "kotlin.collections.MutableIterator")
+
+// The supertypes that say something about mutability. Java has one `Iterable` and one `Iterator`, which Kotlin reads
+// as `MutableIterable` and `MutableIterator` supertypes of every Java class implementing them, e.g.
+// `java.nio.file.Path`. Those two count only when a Kotlin declaration names them as a direct supertype.
+internal fun KaSession.mutabilitySupertypes(type: KaType): Sequence<KaType> = type.allSupertypes.filter { supertype ->
+    val name = supertype.fqNameString
+    name !in JAVA_ITERATION_VIEWS || (sequenceOf(type) + type.allSupertypes).any { subtype ->
+        subtype.lowerBoundIfFlexible().expandedSymbol?.origin !in JAVA_ORIGINS &&
+            subtype.directSupertypes.any { it.fqNameString == name }
+    }
+}
 
 internal val KaType.fqNameString: String?
     get() = when (this) {

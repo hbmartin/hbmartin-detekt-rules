@@ -299,14 +299,6 @@ jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:291:24 AvoidMutableCollection
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:328:28 AvoidMutableCollections: Mutable collection type MutableList<T> used in mutableListOf()
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:333:13 NoRunBlocking: Avoid runBlocking, prefer suspend functions and structured concurrency.
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:344:21 AvoidMutableCollections: Mutable collection type HashSet<Path> used in HashSet<Path>()
-jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:344:29 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:348:26 AvoidMutableCollections: Mutable collection type Path used in runCatching { File(decodedPath).toPath() }.getOrNull() ?: continue
-jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:348:58 AvoidMutableCollections: Mutable collection type Path! used in toPath()
-jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:354:54 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:355:53 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:360:46 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:361:31 AvoidMutableCollections: Mutable collection type Path! used in file.parent
-jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:371:23 AvoidMutableCollections: Mutable collection type Path! used in walkFileTree(folder, visitor)
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:458:13 NoNotNullOperator: Disallowed use of !! operator in expression applicationInstance!!
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:552:5 NoCallbacksInFunctions: avoidingDoubleStartup should not have callbacks: suspend () -> Unit
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:554:13 NoRunBlocking: Avoid runBlocking, prefer suspend functions and structured concurrency.
@@ -331,21 +323,7 @@ jvmMain/io/ktor/server/engine/internal/AutoReloadUtils.kt:35:55 NoUncheckedIndex
 jvmMain/io/ktor/server/engine/internal/CallableUtils.kt:59:54 DontForceCast: `constructor.newInstance() as Function1<Application, Unit>` uses an unsafe cast, safely cast with as? instead.
 jvmMain/io/ktor/server/http/HttpDateJvm.kt:26:48 NoNotNullOperator: Disallowed use of !! operator in expression DateTimeFormatter .ofPattern("EEE, dd MMM yyyy HH:mm:ss z") .withLocale(Locale.US) .withZone(GreenwichMeanTime)!!
 jvmMain/io/ktor/server/http/content/ETagProvider.kt:52:34 AvoidMutableCollections: Mutable collection type ConcurrentHashMap<String, EntityTagVersion> used in lazy { ConcurrentHashMap<String, EntityTagVersion>() }
-jvmMain/io/ktor/server/http/content/ETagProvider.kt:101:8 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/ETagProvider.kt:102:20 AvoidMutableCollections: Mutable collection type Path! used in resource.toAbsolutePath()
 jvmMain/io/ktor/server/http/content/ETagProvider.kt:124:5 AvoidVarsExceptWithDelegate: Property n is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/http/content/JarFileContent.kt:47:37 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/LocalFileContent.kt:70:14 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/LocalFileContent.kt:71:19 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/LocalFileContent.kt:73:48 AvoidMutableCollections: Mutable collection type Path used in combineSafe(relativePath)
-jvmMain/io/ktor/server/http/content/LocalFileContent.kt:81:14 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/LocalFileContent.kt:82:19 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/LocalFileContent.kt:84:48 AvoidMutableCollections: Mutable collection type Path used in combineSafe(relativePath)
-jvmMain/io/ktor/server/http/content/LocalFileContent.kt:87:5 MutableTypeShouldBePrivate: path should be private since it is a mutable type.
-jvmMain/io/ktor/server/http/content/LocalFileContent.kt:87:22 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/PreCompressed.kt:114:11 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/PreCompressed.kt:117:9 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/PreCompressed.kt:120:46 AvoidMutableCollections: Mutable collection type Path used in getPath("${path.pathString}.${compressedType.extension}")
 jvmMain/io/ktor/server/http/content/PreCompressed.kt:124:1 NoCallbacksInFunctions: bestCompressionFit should not have callbacks: (CompressedFileType) -> T, (T) -> Long?
 jvmMain/io/ktor/server/http/content/PreCompressed.kt:136:5 AvoidVarsExceptWithDelegate: Property bestResource is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/http/content/PreCompressed.kt:137:5 AvoidVarsExceptWithDelegate: Property bestType is a `var`iable, please make it a val.
@@ -353,13 +331,6 @@ jvmMain/io/ktor/server/http/content/PreCompressed.kt:138:5 AvoidVarsExceptWithDe
 jvmMain/io/ktor/server/http/content/PreCompressed.kt:173:5 AvoidVarsExceptWithDelegate: Property smallest is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/http/content/PreCompressed.kt:174:5 AvoidVarsExceptWithDelegate: Property smallestSize is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/http/content/PreCompressed.kt:201:1 NoCallbacksInFunctions: bestCompressionFit should not have callbacks: (URL) -> ContentType
-jvmMain/io/ktor/server/http/content/PreCompressed.kt:280:20 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/PreCompressed.kt:283:19 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/PreCompressed.kt:284:20 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/PreCompressed.kt:285:22 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/PreCompressed.kt:286:20 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/PreCompressed.kt:289:9 AvoidMutableCollections: bestCompressionFit exposes mutable collections at argument 1 (Path)
-jvmMain/io/ktor/server/http/content/PreCompressed.kt:316:14 AvoidMutableCollections: Mutable collection type Path used in compressedPath
 jvmMain/io/ktor/server/http/content/PreCompressed.kt:419:23 AvoidMutableCollections: Mutable collection type MutableList<Version> used in versions.toMutableList()
 jvmMain/io/ktor/server/http/content/SinglePageApplication.kt:61:23 NoVarsInConstructor: Disallowed `var` parameter /** * Specifies if static content is a resource package with `true` or folder with `false` */ public var useResources: Boolean = false in constructor for SPAConfig, please make it a val.
 jvmMain/io/ktor/server/http/content/SinglePageApplication.kt:61:23 NoVarsInConstructor: Disallowed `var` parameter /** * The URL path under which the content should be served */ public var applicationRoute: String = "/" in constructor for SPAConfig, please make it a val.
@@ -367,7 +338,6 @@ jvmMain/io/ktor/server/http/content/SinglePageApplication.kt:61:23 NoVarsInConst
 jvmMain/io/ktor/server/http/content/SinglePageApplication.kt:61:23 NoVarsInConstructor: Disallowed `var` parameter /** * The path under which the static content is located. * Corresponds to the folder path if the [useResources] is false, a resource path otherwise */ public var filesPath: String = "" in constructor for SPAConfig, please make it a val.
 jvmMain/io/ktor/server/http/content/SinglePageApplication.kt:83:5 MutableTypeShouldBePrivate: ignoredFiles should be private since it is a mutable type.
 jvmMain/io/ktor/server/http/content/SinglePageApplication.kt:87:32 AvoidMutableCollections: Mutable collection type MutableList<(String) -> Boolean> used in MutableList<(String) -> Boolean>
-jvmMain/io/ktor/server/http/content/StaticContent.kt:76:16 AvoidMutableCollections: Mutable collection type Path used in Path
 jvmMain/io/ktor/server/http/content/StaticContent.kt:78:13 WhenBranchSingleLineOrBraces: When branch `else -> throw IllegalArgumentException("Argument can be only of type File, Path or URL, but was ${it::class}")` should either be on the same line or use braces.
 jvmMain/io/ktor/server/http/content/StaticContent.kt:82:5 AvoidVarsExceptWithDelegate: Property contentType is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/http/content/StaticContent.kt:83:5 AvoidVarsExceptWithDelegate: Property cacheControl is a `var`iable, please make it a val.
@@ -394,73 +364,19 @@ jvmMain/io/ktor/server/http/content/StaticContent.kt:225:5 NoCallbacksInFunction
 jvmMain/io/ktor/server/http/content/StaticContent.kt:240:5 NoCallbacksInFunctions: filter should not have callbacks: (call: ApplicationCall) -> Boolean
 jvmMain/io/ktor/server/http/content/StaticContent.kt:327:5 AvoidVarsExceptWithDelegate: Property defaultFile is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/http/content/StaticContent.kt:328:5 AvoidVarsExceptWithDelegate: Property defaultCompressedFiles is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/http/content/StaticContent.kt:331:48 AvoidMutableCollections: Mutable collection type Path! used in toPath()
-jvmMain/io/ktor/server/http/content/StaticContent.kt:514:10 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/StaticContent.kt:516:32 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/StaticContent.kt:529:32 AvoidMutableCollections: Mutable collection type Path used in Path
 jvmMain/io/ktor/server/http/content/StaticContent.kt:535:37 NoVarsInConstructor: Disallowed `var` parameter private var delegate: FileSystemPaths in constructor for ReloadingZipFileSystem, please make it a val.
-jvmMain/io/ktor/server/http/content/StaticContent.kt:536:22 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/StaticContent.kt:552:63 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/StaticContent.kt:579:10 AvoidMutableCollections: Mutable collection type Path? used in Path?
-jvmMain/io/ktor/server/http/content/StaticContent.kt:580:12 AvoidMutableCollections: Mutable collection type Path? used in Path?
-jvmMain/io/ktor/server/http/content/StaticContent.kt:582:32 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/StaticContent.kt:604:32 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/StaticContent.kt:608:42 AvoidMutableCollections: Mutable collection type Path used in getPath(basePath)
-jvmMain/io/ktor/server/http/content/StaticContent.kt:609:39 AvoidMutableCollections: Mutable collection type Path used in getPath(index)
-jvmMain/io/ktor/server/http/content/StaticContent.kt:629:10 AvoidMutableCollections: Mutable collection type Path? used in Path?
-jvmMain/io/ktor/server/http/content/StaticContent.kt:630:12 AvoidMutableCollections: Mutable collection type Path? used in Path?
-jvmMain/io/ktor/server/http/content/StaticContent.kt:632:32 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/StaticContent.kt:634:43 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/StaticContent.kt:637:9 AvoidMutableCollections: contentType exposes mutable collections at parameter 1 (Path)
-jvmMain/io/ktor/server/http/content/StaticContent.kt:638:9 AvoidMutableCollections: cacheControl exposes mutable collections at parameter 1 (Path)
-jvmMain/io/ktor/server/http/content/StaticContent.kt:640:9 AvoidMutableCollections: modify exposes mutable collections at parameter 1 (Path)
-jvmMain/io/ktor/server/http/content/StaticContent.kt:641:9 AvoidMutableCollections: exclude exposes mutable collections at parameter 1 (Path)
-jvmMain/io/ktor/server/http/content/StaticContent.kt:645:9 AvoidMutableCollections: lastModified exposes mutable collections at parameter 1 (Path)
-jvmMain/io/ktor/server/http/content/StaticContent.kt:648:23 AvoidMutableCollections: Mutable collection type Path? used in defaultPathString?.let { dir?.resolve(defaultPathString) ?: fileSystem.getPath(defaultPathString) }
 jvmMain/io/ktor/server/http/content/StaticContent.kt:651:5 AvoidVarsExceptWithDelegate: Property defaultFile is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/http/content/StaticContent.kt:651:39 AvoidMutableCollections: Mutable collection type Path used in Path
 jvmMain/io/ktor/server/http/content/StaticContent.kt:652:5 AvoidVarsExceptWithDelegate: Property defaultCompressedFiles is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/http/content/StaticContent.kt:652:61 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/StaticContent.kt:720:17 AvoidMutableCollections: cachedFile exposes mutable collections at argument 1 (Path)
-jvmMain/io/ktor/server/http/content/StaticContent.kt:721:17 AvoidMutableCollections: cachedCompressedFiles exposes mutable collections at argument 1 → argument 1 → argument 1 (Path)
-jvmMain/io/ktor/server/http/content/StaticContent.kt:747:18 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/StaticContent.kt:768:25 AvoidMutableCollections: Mutable collection type Path! used in resolveSibling("${defaultPath.pathString}.${type.extension}")
 jvmMain/io/ktor/server/http/content/StaticContent.kt:780:17 NoRunBlocking: Avoid runBlocking, prefer suspend functions and structured concurrency.
-jvmMain/io/ktor/server/http/content/StaticContent.kt:795:13 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/StaticContent.kt:795:45 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/StaticContent.kt:795:74 AvoidMutableCollections: Mutable collection type Path used in Path
 jvmMain/io/ktor/server/http/content/StaticContent.kt:800:1 NoCallbacksInFunctions: watchForUpdates should not have callbacks: (Path) -> Boolean, () -> Unit
-jvmMain/io/ktor/server/http/content/StaticContent.kt:803:19 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/StaticContent.kt:804:16 AvoidMutableCollections: Mutable collection type Path used in Path
 jvmMain/io/ktor/server/http/content/StaticContent.kt:806:10 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
 jvmMain/io/ktor/server/http/content/StaticContent.kt:821:19 DontForceCast: `event as WatchEvent<Path>` uses an unsafe cast, safely cast with as? instead.
-jvmMain/io/ktor/server/http/content/StaticContent.kt:821:33 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/StaticContent.kt:828:79 AvoidMutableCollections: Mutable collection type Path! used in resolve(event.context())
-jvmMain/io/ktor/server/http/content/StaticContent.kt:828:93 AvoidMutableCollections: Mutable collection type Path! used in context()
-jvmMain/io/ktor/server/http/content/StaticContent.kt:844:13 AvoidMutableCollections: Mutable collection type Path used in Path
 jvmMain/io/ktor/server/http/content/StaticContent.kt:856:34 AvoidFirstOrLastOnList: Use .firstOrNull() instead of .first() in `this.first()`
 jvmMain/io/ktor/server/http/content/StaticContent.kt:897:1 AvoidVarsExceptWithDelegate: Property staticRootFolder is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/http/content/StaticContent.kt:1036:1 AvoidVarsExceptWithDelegate: Property staticBasePackage is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/http/content/StaticContent.kt:1216:9 AvoidVarsExceptWithDelegate: Property forbiddenPath is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/http/content/StaticContent.kt:1250:12 AvoidMutableCollections: Mutable collection type Path? used in Path?
-jvmMain/io/ktor/server/http/content/StaticContent.kt:1251:10 AvoidMutableCollections: Mutable collection type Path? used in Path?
-jvmMain/io/ktor/server/http/content/StaticContent.kt:1254:19 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/StaticContent.kt:1255:20 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/StaticContent.kt:1256:20 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/StaticContent.kt:1258:22 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/StaticContent.kt:1259:15 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/StaticContent.kt:1262:25 AvoidMutableCollections: Mutable collection type Path used in (dir ?: fileSystem.getPath("")).combineSafe(fileSystem.getPath(relativePath))
-jvmMain/io/ktor/server/http/content/StaticContent.kt:1262:44 AvoidMutableCollections: Mutable collection type Path used in getPath("")
-jvmMain/io/ktor/server/http/content/StaticContent.kt:1262:80 AvoidMutableCollections: Mutable collection type Path used in getPath(relativePath)
-jvmMain/io/ktor/server/http/content/StaticContent.kt:1270:25 AvoidMutableCollections: Mutable collection type Path! used in requestedPath.resolve(index)
 jvmMain/io/ktor/server/http/content/StaticContent.kt:1302:9 AvoidVarsExceptWithDelegate: Property forbiddenPath is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/http/content/StaticContent.kt:1306:37 AvoidMutableCollections: Mutable collection type Path used in fileSystem.getPath("$basePath.$extension")
 jvmMain/io/ktor/server/http/content/StaticContent.kt:1369:9 AvoidVarsExceptWithDelegate: Property forbiddenPath is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/http/content/StaticContent.kt:1426:5 AvoidVarsExceptWithDelegate: Property pathLength is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/http/content/StaticContent.kt:1458:71 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/http/content/StaticContent.kt:1468:61 AvoidMutableCollections: Mutable collection type Path used in Path
 jvmMain/io/ktor/server/http/content/StaticContentResolution.kt:46:30 AvoidMutableCollections: Mutable collection type ConcurrentHashMap<String, URL> used in lazy { ConcurrentHashMap<String, URL>() }
 jvmMain/io/ktor/server/http/content/StaticContentResolution.kt:87:1 NoCallbacksInFunctions: resourceClasspathResource should not have callbacks: (URL) -> ContentType
-jvmMain/io/ktor/server/response/ApplicationResponseFunctionsJvm.kt:68:14 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/response/ApplicationResponseFunctionsJvm.kt:69:19 AvoidMutableCollections: Mutable collection type Path used in Path
-jvmMain/io/ktor/server/response/ApplicationResponseFunctionsJvm.kt:91:54 AvoidMutableCollections: Mutable collection type Path used in Path

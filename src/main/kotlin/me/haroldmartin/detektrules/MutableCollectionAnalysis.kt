@@ -11,6 +11,7 @@ import me.haroldmartin.detektrules.CollectionValueFlow.ValueOrigin
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.renderer.types.impl.KaTypeRendererForSource
+import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
 import org.jetbrains.kotlin.analysis.api.resolution.successfulVariableAccessCall
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaBackingFieldSymbol
@@ -335,7 +336,20 @@ internal class MutableCollectionAnalysis(
         return declaration.takeUnless { isAllowedScope }
             ?.let(::returnTypeOf)
             ?.takeIf(types::isMutableCollection)
-            ?.takeUnless { isInsideCollectionBuilder(value) }
+            ?.takeUnless { isInsideCollectionBuilder(value) || isReadOnlySourceIterator(value, it) }
+    }
+
+    // An iterator can only change what it iterates over. Java's `Iterable.iterator()` always returns a
+    // `MutableIterator`, so one taken from a class that isn't itself mutable, e.g. `ServiceLoader`, isn't either.
+    private fun isReadOnlySourceIterator(value: KtExpression, type: KaType): Boolean {
+        if (type.fqNameString != "kotlin.collections.MutableIterator") return false
+        val source = with(session) {
+            KtPsiUtil.safeDeparenthesize(value).resolveToCall()?.successfulFunctionCallOrNull()
+                ?.takeIf { matchesOrOverrides(it.symbol, ITERATOR_FUNCTION_FQ_NAMES) }
+                ?.dispatchReceiver
+                ?.type
+        }
+        return source != null && !types.isMutableCollection(source)
     }
 
     private fun isCollectionUseAllowed(element: KtElement): Boolean {
@@ -352,8 +366,10 @@ internal class MutableCollectionAnalysis(
             ?.takeUnless { isInsideCollectionBuilder(expression) }
             ?: return null
         val covering = coveringResult(expression, type)
-        if (covering != null && isResultCoverageActive(covering, type)) coveredCalls[expression] = true
-        return type.takeIf { covering == null }
+        // Accept a read-only iterator, so that its later uses aren't reported in its place.
+        val isReadOnly = isReadOnlySourceIterator(expression, type)
+        if (isReadOnly || covering != null && isResultCoverageActive(covering, type)) coveredCalls[expression] = true
+        return type.takeIf { covering == null && !isReadOnly }
     }
 
     private fun coveringResult(expression: KtExpression, type: KaType): KtExpression? {
@@ -831,6 +847,8 @@ private val KtTypeReference.isNestedInFunctionValueContext: Boolean
             parameter.typeReference?.isAncestor(this, strict = true) == true &&
             parameter.getStrictParentOfType<KtFunction>()?.isFunctionValue == true
     }
+
+private val ITERATOR_FUNCTION_FQ_NAMES = setOf("kotlin.collections.MutableIterable.iterator")
 
 private val BUILDER_FUNCTION_FQ_NAMES = setOf(
     "kotlin.collections.buildList",

@@ -83,7 +83,7 @@ internal class CollectionTypes(internal val session: KaSession) {
     }
 
     private fun hasMutableCollectionSupertype(type: KaType): Boolean = with(session) {
-        type.allSupertypes.any(::isDefinitelyMutableClassifier)
+        mutabilitySupertypes(type).any(::isDefinitelyMutableClassifier)
     }
 
     private fun isDefinitelyMutableClassifier(type: KaType): Boolean = when (type) {

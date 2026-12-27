@@ -8,7 +8,7 @@ Flag definitely mutable collections where code declares, produces or exposes the
 
 ### Scope and type evidence
 
-Match Kotlin's mutable collection, map, entry, iterable and iterator interfaces and their subtypes by resolved type. Include aliases, nullable forms and intersections with a mutable bound. A flexible Java type qualifies only if both bounds are mutable. Skip unresolved types and continue checking the file.
+Match Kotlin's mutable collection, map, entry, iterable and iterator interfaces and their subtypes by resolved type. Include aliases, nullable forms and intersections with a mutable bound. A flexible Java type qualifies only if both bounds are mutable. Java has a single `Iterable` and a single `Iterator`, which Kotlin reads as `MutableIterable` and `MutableIterator` supertypes. A type that only inherits those two from a Java class, such as `java.nio.file.Path` or `java.util.ServiceLoader`, does not qualify. A Kotlin declaration that names one as a direct supertype does. An iterator taken from a source that does not qualify, such as `ServiceLoader.load(type).iterator()`, does not qualify either. Skip unresolved types and continue checking the file.
 
 - **Default** (`allowPrivateAndLocal = false`). Check all scopes, including private declarations, local variables and lambda bodies.
 - **With the option enabled**, allow private declarations and local work in function, accessor, lambda and `init` bodies. Still check exposed signatures. Public, protected and internal declarations qualify unless an enclosing declaration is private or local. A public property in a private constructor still qualifies.
