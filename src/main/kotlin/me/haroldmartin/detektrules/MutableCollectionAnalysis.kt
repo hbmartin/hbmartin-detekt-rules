@@ -944,10 +944,9 @@ private fun referenceIteratorOrigins(
     val next = if (variable == null) {
         emptyList()
     } else if (variable is KaBackingFieldSymbol) {
-        val property = flow.propertyForSourceTracing(variable.owningProperty)
+        val property = (variable.owningProperty.psi as? KtProperty)
             ?.takeIf { it.containingFile == reference.containingFile && it.declaredTypeReference == null }
-        val initializer = property?.run { fieldDeclaration?.initializer ?: initializer }
-        listOfNotNull(initializer?.let(ValueOrigin::Expression))
+        property?.let(flow::allFieldSources).orEmpty().map(ValueOrigin::Expression)
     } else {
         val paramOrigins = (variable as? KaValueParameterSymbol)
             ?.takeIf { (it.psi as? KtParameter)?.typeReference == null }

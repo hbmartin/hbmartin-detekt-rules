@@ -213,6 +213,28 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
             private fun swap() { swapped = mutable() }
             val swappedCheck = swapped.also { println("swapped") }.hasNext()
 
+            private var forwarded = JavaIteration.Segments().iterator()
+                get() = field
+            private fun rewind() { forwarded = JavaIteration.Segments().iterator() }
+            val forwardedCheck = forwarded.also { println("forwarded") }.hasNext()
+
+            private var replaced = JavaIteration.Segments().iterator()
+                get() = field
+            private fun replace() { replaced = mutable() }
+            val replacedCheck = replaced.also { println("replaced") }.hasNext()
+
+            private var unread = JavaIteration.Segments().iterator()
+                get() = if (field.hasNext()) JavaIteration.Segments().iterator() else error("none")
+            private fun store() { unread = mutable() }
+            val unreadCheck = unread.also { println("unread") }.hasNext()
+
+            private var looped = JavaIteration.Segments().iterator()
+                get() {
+                    field = field.also { println("again") }
+                    return field
+                }
+            val loopedCheck = looped.also { println("looped") }.hasNext()
+
             private operator fun <T> T.inc() = this
             private operator fun <T> T.plus(count: Int) = this
             private var stepped = JavaIteration.Segments().iterator()
@@ -248,6 +270,7 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
             "MutableIterable<Int>",
             "MutableIterator<Int>",
             "also { println(\"swapped\") }",
+            "also { println(\"replaced\") }",
             "also { println(\"stepped\") }",
             "also { println(\"added\") }",
             "also { println(\"member\") }",
