@@ -577,6 +577,42 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
         ) + (1..50).map { "also { println($it) }" } + listOf("also { println(\"many\") }")
     }
 
+    // A type written on the getter is the backing field's only where the getter returns `field`.
+    @Test
+    fun `AvoidMutableCollections ignores a getter type that does not cover the backing field`() {
+        val code = """
+            private fun mutable() = mutableListOf(JavaIteration.Segments()).iterator()
+
+            private var steady = run<MutableIterator<JavaIteration.Segments>> { JavaIteration.Segments().iterator() }
+                get(): MutableIterator<JavaIteration.Segments> {
+                    field.also { println("steady field") }.hasNext()
+                    return JavaIteration.Segments().iterator()
+                }
+
+            private var looped = run<MutableIterator<JavaIteration.Segments>> { JavaIteration.Segments().iterator() }
+                get(): MutableIterator<JavaIteration.Segments> {
+                    field = field.also { println("looped field") }
+                    return JavaIteration.Segments().iterator()
+                }
+
+            private var swapped = run<MutableIterator<JavaIteration.Segments>> { JavaIteration.Segments().iterator() }
+                get(): MutableIterator<JavaIteration.Segments> {
+                    field.also { println("swapped field") }.hasNext()
+                    return JavaIteration.Segments().iterator()
+                }
+            private fun swap() { swapped = mutable() }
+
+            private var returned = run<MutableIterator<JavaIteration.Segments>> { JavaIteration.Segments().iterator() }
+                get(): MutableIterator<JavaIteration.Segments> {
+                    field.also { println("returned field") }.hasNext()
+                    return field
+                }
+        """
+        lint(AvoidMutableCollections(Config.empty), code)
+            .map { it.entity.ktElement.text }
+            .filter { it.startsWith("also") } shouldBe listOf("also { println(\"swapped field\") }")
+    }
+
     @Test
     fun `MutableTypeShouldBePrivate accepts Java classes that are only iterable`() {
         val code = """

@@ -556,8 +556,7 @@ internal class MutableCollectionAnalysis(
     private fun isReadOnlyIteratorField(property: KtProperty, type: KaType): Boolean =
         type.fqNameString == MUTABLE_ITERATOR_FQ_NAME &&
             readOnlyIteratorFields.getOrPut(property) {
-                property.declaredTypeReference == null &&
-                    property.fieldDeclaration?.typeReference == null &&
+                flow.backingFieldTypeReference(property) == null &&
                     areReadOnlySourceIterators(flow.allFieldSources(property))
             }
 
@@ -976,7 +975,7 @@ private fun referenceIteratorOrigins(
         emptyList()
     } else if (variable is KaBackingFieldSymbol) {
         val property = (variable.owningProperty.psi as? KtProperty)
-            ?.takeIf { it.declaredTypeReference == null && it.fieldDeclaration?.typeReference == null }
+            ?.takeIf { flow.backingFieldTypeReference(it) == null }
         property?.let(flow::allFieldSources).orEmpty().map(ValueOrigin::Expression)
     } else {
         val paramOrigins = (variable as? KaValueParameterSymbol)
