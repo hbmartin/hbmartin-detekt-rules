@@ -6,8 +6,9 @@ A third-party detekt rule set (`HbmartinRuleSet`) published to Maven Central as 
 
 - `./gradlew test` — unit tests. Add `-Pcompile-test-snippets` (as CI does) to also compile every test snippet.
 - `./gradlew functionalTest` — TestKit test that runs `detektMain` in a throwaway consumer project against the built jar. Needs network (Gradle Plugin Portal, Maven Central) and takes about a minute.
+- `./gradlew realCodeTest` — runs the detekt CLI with the built jar over the open-source libraries pinned in `src/realCodeTest/resources/libraries.properties` and compares the findings with the recorded ones in `findings/`. Takes about a minute. When a change is meant to alter findings, add `-Pupdate-real-code-findings`, then read the diff as a user of those libraries would before committing it.
 - `./gradlew detektMain` — lints this repo with detekt `allRules = true`, the ruleauthors set, and these rules themselves. Must report zero issues.
-- CI (`.github/workflows/pre-merge.yml`) runs `assemble test functionalTest detektMain jacocoTestReport dokkaGenerate -Pcompile-test-snippets` on Ubuntu and Windows.
+- CI (`.github/workflows/pre-merge.yml`) runs `assemble test functionalTest detektMain jacocoTestReport dokkaGenerate -Pcompile-test-snippets` on Ubuntu and Windows, and `realCodeTest` in a separate Ubuntu job.
 
 ## Version constraints
 
