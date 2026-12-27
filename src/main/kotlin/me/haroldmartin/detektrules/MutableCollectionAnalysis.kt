@@ -346,7 +346,7 @@ internal class MutableCollectionAnalysis(
         if (type.fqNameString != "kotlin.collections.MutableIterator") return false
         val source = with(session) {
             KtPsiUtil.safeDeparenthesize(value).resolveToCall()?.successfulFunctionCallOrNull()
-                ?.takeIf { isDeclaredInJava(it.symbol) && matchesOrOverrides(it.symbol, ITERATOR_FUNCTION_FQ_NAMES) }
+                ?.takeIf { isJavaIterator(it.symbol) }
                 ?.dispatchReceiver
                 ?.type
         }
@@ -849,8 +849,6 @@ private val KtTypeReference.isNestedInFunctionValueContext: Boolean
             parameter.typeReference?.isAncestor(this, strict = true) == true &&
             parameter.getStrictParentOfType<KtFunction>()?.isFunctionValue == true
     }
-
-private val ITERATOR_FUNCTION_FQ_NAMES = setOf("kotlin.collections.MutableIterable.iterator")
 
 private val BUILDER_FUNCTION_FQ_NAMES = setOf(
     "kotlin.collections.buildList",

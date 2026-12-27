@@ -86,8 +86,15 @@ internal fun KaSession.isOrExtendsAnyOf(type: KaType, fqNames: Set<String>): Boo
 
 private val JAVA_ORIGINS = setOf(KaSymbolOrigin.JAVA_SOURCE, KaSymbolOrigin.JAVA_LIBRARY)
 
-internal fun KaSession.isDeclaredInJava(callable: KaCallableSymbol): Boolean =
-    callable.fakeOverrideOriginal.origin in JAVA_ORIGINS
+// `Iterable.iterator()` with no Kotlin override. A Java type that doesn't redeclare it inherits the member that
+// Kotlin maps it to.
+internal fun KaSession.isJavaIterator(callable: KaCallableSymbol): Boolean {
+    val original = callable.fakeOverrideOriginal
+    val isFromJava = original.origin in JAVA_ORIGINS || original.fqNameString in ITERATOR_FUNCTION_FQ_NAMES
+    return isFromJava && matchesOrOverrides(callable, ITERATOR_FUNCTION_FQ_NAMES)
+}
+
+private val ITERATOR_FUNCTION_FQ_NAMES = setOf("kotlin.collections.MutableIterable.iterator")
 
 private val JAVA_ITERATION_VIEWS = setOf("kotlin.collections.MutableIterable", "kotlin.collections.MutableIterator")
 

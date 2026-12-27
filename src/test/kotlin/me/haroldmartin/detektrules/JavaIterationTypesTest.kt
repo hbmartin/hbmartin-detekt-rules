@@ -58,6 +58,7 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
             fun loop(value: JavaIteration.Segments) { for (segment in value) segment.hashCode() }
             class Route : JavaIteration.Segments()
             val inherited = Route().iterator()
+            fun undeclared(value: JavaIteration.Undeclared) = value.iterator()
 
             fun bag(): JavaIteration.Bag = JavaIteration.Bag()
             val bagNames = bag().iterator()
@@ -111,6 +112,7 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
                     public static class Segments implements Iterable<Segments> {
                         public Iterator<Segments> iterator() { throw new UnsupportedOperationException(); }
                     }
+                    public interface Undeclared extends Iterable<String> {}
                     public static final class Tokens implements Iterator<String> {
                         public boolean hasNext() { return false; }
                         public String next() { throw new UnsupportedOperationException(); }
