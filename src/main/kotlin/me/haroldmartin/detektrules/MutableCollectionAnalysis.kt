@@ -523,8 +523,22 @@ internal class MutableCollectionAnalysis(
         }
     }
 
-    private fun isCoveredInferredValue(value: KtExpression, type: KaType): Boolean =
-        inferredMutableType(value) != null || isReadOnlySourceIterator(value, type)
+    // A reported initializer covers the property whatever it holds later. An accepted one isn't reported, so it covers
+    // only itself: an assignment, an override, or a custom getter can still supply a mutable iterator.
+    private fun isReadOnlyIteratorProperty(property: KtProperty): Boolean {
+        val type = returnTypeOf(property)
+        return type.fqNameString == MUTABLE_ITERATOR_FQ_NAME &&
+            areReadOnlySourceIterators(flow.allReadSources(property), type)
+    }
+
+    private fun isReadOnlyIteratorField(property: KtProperty, type: KaType): Boolean =
+        type.fqNameString == MUTABLE_ITERATOR_FQ_NAME &&
+            areReadOnlySourceIterators(flow.allFieldSources(property), type)
+
+    private fun areReadOnlySourceIterators(sources: List<KtExpression>?, type: KaType): Boolean {
+        val values = sources?.filterNot(flow::isNothingExpression).orEmpty()
+        return values.isNotEmpty() && values.all { isReadOnlySourceIterator(it, type) }
+    }
 
     private fun isCoveredBackingField(field: KaBackingFieldSymbol): Boolean {
         val type = field.returnType
@@ -534,7 +548,7 @@ internal class MutableCollectionAnalysis(
         val initializer = property.fieldDeclaration?.initializer ?: property.initializer
         return flow.backingFieldTypeReference(property)?.let { covers(it, type) } == true ||
             initializer?.takeUnless { suppressions.suppressesPropertyValue(it, property) }
-                ?.let { isCoveredInferredValue(it, type) } == true
+                ?.let { inferredMutableType(it) != null || isReadOnlyIteratorField(property, type) } == true
     }
 
     private fun hasReportableDeclaration(declaration: PsiElement?, isImplicitBindingCovered: Boolean): Boolean =
@@ -548,7 +562,7 @@ internal class MutableCollectionAnalysis(
                 } else {
                     valueExpression(declaration)
                         ?.takeUnless { suppressions.suppressesPropertyValue(value = it, property = declaration) }
-                        ?.let { isCoveredInferredValue(it, returnTypeOf(declaration)) } == true
+                        ?.let { inferredMutableType(it) != null || isReadOnlyIteratorProperty(declaration) } == true
                 }
             }
 

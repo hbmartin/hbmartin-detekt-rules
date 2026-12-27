@@ -199,6 +199,120 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
         )
     }
 
+    // With local use allowed, the first visible use is the only place left to report what a private `var` holds.
+    @Test
+    fun `AvoidMutableCollections reports a var that a mutable iterator can replace`() {
+        val code = """
+            private fun mutable() = mutableListOf(JavaIteration.Segments()).iterator()
+
+            private var steady = JavaIteration.Segments().iterator()
+            private fun restart() { steady = JavaIteration.Segments().iterator() }
+            val steadyCheck = steady.also { println("steady") }.hasNext()
+
+            private var swapped = JavaIteration.Segments().iterator()
+            private fun swap() { swapped = mutable() }
+            val swappedCheck = swapped.also { println("swapped") }.hasNext()
+
+            private operator fun <T> T.inc() = this
+            private operator fun <T> T.plus(count: Int) = this
+            private var stepped = JavaIteration.Segments().iterator()
+            private fun step() { stepped++ }
+            val steppedCheck = stepped.also { println("stepped") }.hasNext()
+            private var added = JavaIteration.Segments().iterator()
+            private fun add() { added += 1 }
+            val addedCheck = added.also { println("added") }.hasNext()
+
+            class Holder {
+                private var member = JavaIteration.Segments().iterator()
+                fun reset(other: Holder) { other.member = mutable() }
+                val memberCheck = member.also { println("member") }.hasNext()
+
+                var guarded = JavaIteration.Segments().iterator()
+                    private set
+                val guardedCheck = guarded.also { println("guarded") }.hasNext()
+
+                var visible = JavaIteration.Segments().iterator()
+                val visibleCheck = visible.also { println("visible") }.hasNext()
+
+                private var referenced = JavaIteration.Segments().iterator()
+                private fun expose() = ::referenced
+                val referencedCheck = referenced.also { println("referenced") }.hasNext()
+
+                private var stored = JavaIteration.Segments().iterator()
+                    set(value) { field = if (value.hasNext()) value else mutable() }
+                val storedCheck = stored.also { println("stored") }.hasNext()
+            }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        lint(AvoidMutableCollections(config), code).map { it.entity.ktElement.text } shouldBe listOf(
+            "MutableIterable<Int>",
+            "MutableIterator<Int>",
+            "also { println(\"swapped\") }",
+            "also { println(\"stepped\") }",
+            "also { println(\"added\") }",
+            "also { println(\"member\") }",
+            "also { println(\"visible\") }",
+            "also { println(\"referenced\") }",
+            "also { println(\"stored\") }",
+        )
+    }
+
+    @Test
+    fun `AvoidMutableCollections reports a getter or override that can supply a mutable iterator`() {
+        val code = """
+            private fun mutable() = mutableListOf(JavaIteration.Segments()).iterator()
+
+            open class Holder {
+                val steady = JavaIteration.Segments().iterator()
+                    get() = field.also { it.hasNext() }
+                val steadyCheck = steady.also { println("steady") }.hasNext()
+
+                val swapped = JavaIteration.Segments().iterator()
+                    get() = if (field.hasNext()) field else mutable()
+                val swappedCheck = swapped.also { println("swapped") }.hasNext()
+
+                open val overridable = JavaIteration.Segments().iterator()
+                val overridableCheck = overridable.also { println("overridable") }.hasNext()
+            }
+        """
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        lint(AvoidMutableCollections(config), code).map { it.entity.ktElement.text } shouldBe listOf(
+            "MutableIterable<Int>",
+            "MutableIterator<Int>",
+            "also { println(\"swapped\") }",
+            "also { println(\"overridable\") }",
+        )
+    }
+
+    @Test
+    fun `AvoidMutableCollections checks what is assigned to local vars and backing fields`() {
+        val code = """
+            fun local(a: JavaIteration.Segments) {
+                var steady = a.iterator()
+                steady = a.iterator()
+                steady.also { println("steady") }.hasNext()
+                var swapped = a.iterator()
+                (swapped) = mutableListOf(a).iterator()
+                swapped.also { println("swapped") }.hasNext()
+            }
+            class Fields(a: JavaIteration.Segments) {
+                private var steady = JavaIteration.Segments().iterator()
+                    get() = field.also { println("steady field") }
+                private var swapped = JavaIteration.Segments().iterator()
+                    get() = field.also { println("swapped field") }
+                init { this.swapped = setOf(a).toMutableSet().iterator() }
+            }
+        """
+        lint(AvoidMutableCollections(Config.empty), code).map { it.entity.ktElement.text } shouldBe listOf(
+            "MutableIterable<Int>",
+            "MutableIterator<Int>",
+            "mutableListOf(a)",
+            "also { println(\"swapped\") }",
+            "also { println(\"swapped field\") }",
+            "toMutableSet()",
+        )
+    }
+
     @Test
     fun `MutableTypeShouldBePrivate accepts Java classes that are only iterable`() {
         val code = """
