@@ -383,6 +383,185 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
+    fun `finds the types that a class inherits before the file's typealiases`() {
+        val code = """
+        typealias Tapped = () -> Unit
+        typealias BaseAlias = Base
+
+        object Screen {
+            typealias Tapped = () -> Unit
+        }
+
+        interface Contract {
+            class Tapped
+        }
+
+        open class Base {
+            open class Row {
+                class Tapped(val row: Int)
+            }
+
+            object Screen {
+                class Tapped(val screen: Int)
+            }
+
+            class Tapped(val base: Int)
+            typealias Done = () -> Unit
+        }
+
+        open class Middle : Base()
+
+        open class Hidden {
+            private class Tapped
+        }
+
+        class Direct : Base() {
+            fun inherited(tapped: Tapped) = tapped.base
+            fun inheritedAlias(done: Done) = done()
+
+            class Nested {
+                fun fromOuterSuperclass(tapped: Tapped) = tapped.base
+            }
+
+            class Cell : Row() {
+                fun fromInheritedSuperclass(tapped: Tapped) = tapped.row
+            }
+        }
+
+        class Indirect : Middle() {
+            fun fromGrandparent(tapped: Tapped) = tapped.base
+        }
+
+        class Aliased : BaseAlias() {
+            fun fromAliasedSuperclass(tapped: Tapped) = tapped.base
+        }
+
+        class SecondaryConstructor : Contract, Base {
+            constructor() : super()
+
+            fun fromSuperclassWithoutCall(tapped: Tapped) = tapped.base
+        }
+
+        class Qualified : Base() {
+            class Screen
+            fun pastNestedClass(tapped: Screen.Tapped) = tapped.screen
+        }
+
+        val literal = object : Base() {
+            fun inLiteral(tapped: Tapped) = tapped.base
+        }
+
+        class FromInterface : Contract {
+            fun notInheritedFromInterface(tapped: Tapped) = tapped()
+        }
+
+        class FromPrivate : Hidden() {
+            fun notInheritedFromPrivate(tapped: Tapped) = tapped()
+        }
+
+        class FromElsewhere : Exception() {
+            fun superclassInAnotherFile(tapped: Tapped) = tapped()
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "inheritedAlias should not have callbacks: Done",
+            "notInheritedFromInterface should not have callbacks: Tapped",
+            "notInheritedFromPrivate should not have callbacks: Tapped",
+            "superclassInAnotherFile should not have callbacks: Tapped",
+        )
+    }
+
+    @Test
+    fun `does not follow a typealias hidden by an import from another file`() {
+        val code = """
+        import kotlin.collections.List as Handler
+        import kotlin.collections.Map as Screen
+
+        typealias Handler<T> = (T) -> Unit
+        typealias Done = () -> Unit
+
+        object Screen {
+            typealias Entry<K, V> = (K) -> V
+        }
+
+        fun imported(handler: Handler<String>) = handler.size
+        fun importedQualifier(entry: Screen.Entry<String, Int>) = entry.key
+        fun notImported(done: Done) = done()
+
+        class Host {
+            class Screen
+            fun pastNestedClass(entry: Screen.Entry<String, Int>) = entry.key
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf("notImported should not have callbacks: Done")
+    }
+
+    @Test
+    fun `follows imports of types in the same file`() {
+        val code = """
+        package com.example
+
+        import com.example.Done
+        import com.example.Handler as Callback
+        import com.example.Ui.Clicked
+        import com.example.Ui.Tapped
+
+        typealias Done = () -> Unit
+        typealias Handler = () -> Unit
+        typealias Tapped = () -> Unit
+
+        object Ui {
+            typealias Clicked = () -> Unit
+            class Tapped(val id: Int)
+        }
+
+        fun redundantImport(done: Done) = done()
+        fun importAlias(callback: Callback) = callback()
+        fun nestedAlias(clicked: Clicked) = clicked()
+        fun nestedClass(tapped: Tapped) = tapped.id
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "redundantImport should not have callbacks: Done",
+            "importAlias should not have callbacks: Callback",
+            "nestedAlias should not have callbacks: Clicked",
+        )
+    }
+
+    @Test
+    fun `stops at circular superclasses and typealiases`() {
+        val code = """
+        typealias Tapped = () -> Unit
+        typealias First = Second
+        typealias Second = First
+
+        open class A : B()
+        open class B : A()
+        class Self : Self()
+        class Aliased : First()
+        open class Outer : Other.Nested() {
+            open class Nested : Missing()
+        }
+        open class Other : Outer.Nested() {
+            open class Nested : Missing() {
+                fun nested(tapped: Tapped) = tapped()
+            }
+        }
+
+        class Host : A() {
+            fun host(tapped: Tapped) = tapped()
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf(
+            "nested should not have callbacks: Tapped",
+            "host should not have callbacks: Tapped",
+        )
+    }
+
+    @Test
     fun `reports callbacks behind a typealias in a script`() {
         val code = """
         typealias Handler = () -> Unit

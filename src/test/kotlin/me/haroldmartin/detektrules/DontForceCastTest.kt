@@ -124,6 +124,30 @@ internal class DontForceCastTest {
     }
 
     @Test
+    fun `suggests a safe cast when an inner class inherits a class with the type parameter's name`() {
+        val code = """
+        open class Base {
+            class T(val id: Int)
+        }
+
+        class Outer<T> {
+            inner class Inheriting : Base() {
+                fun read(value: Any): Int = (value as T).id
+            }
+
+            inner class Plain {
+                fun read(value: Any?): T = value as T
+            }
+        }
+        """
+        val messages = DontForceCast(Config.empty).lint(code).map { it.message }
+        messages shouldBe listOf(
+            unsafeMessage("value as T"),
+            erasedMessage(cast = "value as T", typeParameter = "T"),
+        )
+    }
+
+    @Test
     fun `treats a type parameter as erased when a class in its scope has the same name`() {
         val code = """
         class WithNested<T> {
