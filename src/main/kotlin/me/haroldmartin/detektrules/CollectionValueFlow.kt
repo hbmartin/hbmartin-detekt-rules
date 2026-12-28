@@ -873,7 +873,7 @@ private fun factoryEmptiness(
     return when {
         !isKnown -> CollectionValueFlow.ReceiverEmptiness.UNKNOWN
         args.isEmpty() -> CollectionValueFlow.ReceiverEmptiness.EMPTY
-        args.any(resolved::isPlainElementArgument) -> CollectionValueFlow.ReceiverEmptiness.NON_EMPTY
+        resolved.plainElementArguments(factory).isNotEmpty() -> CollectionValueFlow.ReceiverEmptiness.NON_EMPTY
         else -> CollectionValueFlow.ReceiverEmptiness.UNKNOWN
     }
 }
@@ -899,7 +899,8 @@ private fun KaSession.fixedSizeReceiverElements(call: KtCallExpression): List<Kt
         val isSet = fqName in SET_COLLECTION_FACTORIES
         val isKnown = isSet || fqName in FIXED_SIZE_COLLECTION_FACTORIES
         val args = factory.valueArguments
-        val isFixedCount = isKnown && (!isSet || args.size <= 1) && args.all(resolved::isPlainElementArgument)
+        val isFixedCount = isKnown && (!isSet || args.size <= 1) &&
+            resolved.plainElementArguments(factory).size == args.size
         args.takeIf { isFixedCount }
     }
 
@@ -910,13 +911,18 @@ private fun KaSession.resolvedReceiverFactory(call: KtCallExpression): Pair<KtCa
     return if (factory != null && resolved != null) factory to resolved else null
 }
 
-// A spread (`*xs`) or named vararg argument (`elements = xs`) supplies an array of unknown size, not one element.
-private fun KaFunctionCall<*>.isPlainElementArgument(argument: KtValueArgument): Boolean {
-    val mapped = argument.takeIf { it.getSpreadElement() == null }
-        ?.getArgumentExpression()
-        ?.let(valueArgumentMapping::get)
-        ?.symbol
-    return mapped != null && !(argument.isNamed() && mapped.isVararg)
+// The arguments that each supply exactly one element. A spread (`*xs`) or named vararg argument (`elements = xs`)
+// supplies an array of unknown size instead. Every read of `valueArgumentMapping` builds a new map of all the
+// arguments, so read it once for the whole call rather than once per argument.
+private fun KaFunctionCall<*>.plainElementArguments(factory: KtCallExpression): List<KtValueArgument> {
+    val mapping = valueArgumentMapping
+    return factory.valueArguments.filter { argument ->
+        val mapped = argument.takeIf { it.getSpreadElement() == null }
+            ?.getArgumentExpression()
+            ?.let(mapping::get)
+            ?.symbol
+        mapped != null && !(argument.isNamed() && mapped.isVararg)
+    }
 }
 
 private fun KaSession.callReceiverOrigin(call: KtCallExpression): CollectionValueFlow.ValueOrigin? {
