@@ -78,8 +78,8 @@ testing {
             }
         }
 
-        // Lints pinned open-source libraries with the built jar and compares the findings with the recorded ones, so
-        // that a change shows what it does to real code. See src/realCodeTest. Slow, so not part of `check`.
+        // Lints pinned open-source libraries and apps with the built jar and compares the findings with the recorded
+        // ones, so that a change shows what it does to real code. See src/realCodeTest. Slow, so not part of `check`.
         register<JvmTestSuite>("realCodeTest") {
             useJUnitJupiter(libs.versions.junit)
             dependencies {
@@ -90,7 +90,7 @@ testing {
                     val resources = layout.projectDirectory.dir("src/realCodeTest/resources")
                     val libraries = Properties()
                         .apply { resources.file("libraries.properties").asFile.inputStream().use(::load) }
-                        .map { (name, coordinates) -> "$name" to "$coordinates" }
+                        .map { (name, coordinates) -> "$name" to "$coordinates".split(' ') }
                         .toMap()
                     val config = layout.projectDirectory.file("src/main/resources/config/config.yml")
                     val pluginJar = tasks.jar.flatMap { it.archiveFile }
@@ -98,10 +98,12 @@ testing {
                         project.dependencies.create("dev.detekt:detekt-cli:${libs.versions.detekt.get()}:all@jar"),
                     )
                     val sources = libraries.mapValues { (_, coordinates) ->
-                        configurations.detachedConfiguration(project.dependencies.create("$coordinates:sources@jar"))
+                        val sourcesJar = project.dependencies.create("${coordinates.first()}:sources@jar")
+                        configurations.detachedConfiguration(sourcesJar)
                     }
                     val classpaths = libraries.mapValues { (_, coordinates) ->
-                        configurations.detachedConfiguration(project.dependencies.create(coordinates)).apply {
+                        val dependencies = coordinates.map(project.dependencies::create).toTypedArray()
+                        configurations.detachedConfiguration(*dependencies).apply {
                             attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
                         }
                     }
