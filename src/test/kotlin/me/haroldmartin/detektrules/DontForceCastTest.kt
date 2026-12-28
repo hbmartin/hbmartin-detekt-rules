@@ -3,6 +3,7 @@ package me.haroldmartin.detektrules
 import dev.detekt.api.Config
 import dev.detekt.test.lint
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 
 internal class DontForceCastTest {
@@ -39,4 +40,59 @@ internal class DontForceCastTest {
         val findings = DontForceCast(Config.empty).lint(code)
         findings shouldHaveSize 1
     }
+
+    @Test
+    fun `explains that as doesn't check an erased type parameter`() {
+        val code = """
+        class Box<T>(private val value: Any?) {
+            fun get(): T = value as T
+            fun getOrNull(): T? = value as T?
+            inner class Reader {
+                fun read(): T = value as T
+            }
+        }
+
+        fun <R> convert(value: Any?): R {
+            val reader = object {
+                fun read(): R = value as R
+            }
+            return reader.read()
+        }
+
+        val <E> List<E>.head: E
+            get() = get(0) as E
+        """
+        val messages = DontForceCast(Config.empty).lint(code).map { it.message }
+        messages shouldBe listOf(
+            erasedMessage(cast = "value as T", typeParameter = "T"),
+            erasedMessage(cast = "value as T?", typeParameter = "T"),
+            erasedMessage(cast = "value as T", typeParameter = "T"),
+            erasedMessage(cast = "value as R", typeParameter = "R"),
+            erasedMessage(cast = "get(0) as E", typeParameter = "E"),
+        )
+    }
+
+    @Test
+    fun `suggests a safe cast where as checks the type`() {
+        val code = """
+        class T
+
+        class Outer<T>(val item: T) {
+            class Nested {
+                fun read(value: Any): Any = value as T
+            }
+        }
+
+        inline fun <reified R> convert(value: Any): R = value as R
+        fun <E> elements(value: Any): List<E> = value as List<E>
+        """
+        val messages = DontForceCast(Config.empty).lint(code).map { it.message }
+        messages shouldBe listOf("value as T", "value as R", "value as List<E>").map(::unsafeMessage)
+    }
 }
+
+private fun unsafeMessage(cast: String) = "`$cast` uses an unsafe cast, safely cast with as? instead."
+
+private fun erasedMessage(cast: String, typeParameter: String) =
+    "`$cast` is an unchecked cast: $typeParameter is erased at runtime, so as? can't check it either. " +
+        "Use a reified type parameter or KClass.safeCast instead."
