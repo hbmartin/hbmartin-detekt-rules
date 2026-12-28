@@ -22,8 +22,8 @@ import org.jetbrains.kotlin.psi.psiUtil.isExtensionDeclaration
  * lambdas, extension functions, and inline functions can be permitted with the `allowReceivers`,
  * `allowExtensions`, and `allowInline` options, and `ignoreAnnotated: ['Composable']` permits
  * callbacks in composables. Nullable callbacks and typealiases declared in the same file (including
- * nested and companion-object typealiases) count too. Package-qualified references and typealiases
- * declared in other files don't, so that the rule works without type resolution.
+ * nested, inherited, and companion-object typealiases) count too. Package-qualified references and
+ * typealiases declared in other files don't, so that the rule works without type resolution.
  *
  * <noncompliant>
  * fun fetchThing(callback: (Thing) -> Unit) { }
