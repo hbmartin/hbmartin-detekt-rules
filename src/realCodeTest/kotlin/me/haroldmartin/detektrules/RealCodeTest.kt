@@ -15,10 +15,10 @@ import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
 
 /**
- * Lints pinned open-source libraries with the built rules jar and the shipped config, and compares
- * the findings with the ones recorded in `src/realCodeTest/resources/findings`. Unit test snippets
- * show that a rule does what its author had in mind. This shows what a change does to code nobody
- * wrote for the test, so review a changed finding as a user would.
+ * Lints pinned open-source libraries and apps with the built rules jar and the shipped config, and
+ * compares the findings with the ones recorded in `src/realCodeTest/resources/findings`. Unit test
+ * snippets show that a rule does what its author had in mind. This shows what a change does to code
+ * nobody wrote for the test, so review a changed finding as a user would.
  *
  * A recorded finding isn't necessarily a good one. The files hold what the rules report today.
  */
@@ -41,7 +41,11 @@ internal class RealCodeTest {
         val sources = directory.resolve("sources")
         unzipKotlin(jar = File(property("realCode.sources.$library")), target = sources)
         val report = directory.resolve("report.xml")
-        runDetekt(sources, property("realCode.classpath.$library"), report)
+        val classpath = property("realCode.classpath.$library").split(File.pathSeparator).map(::File)
+            .mapIndexedNotNull { index, file ->
+                if (file.extension == "aar") unzipClasses(file, directory.resolve("classes/$index.jar")) else file
+            }
+        runDetekt(sources, classpath.joinToString(File.pathSeparator), report)
         val actual = readFindings(report, sources)
 
         val recorded = File(property("realCode.findings"), "$library.txt")
@@ -109,6 +113,15 @@ internal class RealCodeTest {
                 check(file.startsWith(base)) { "${entry.name} is outside of the archive" }
                 file.parentFile.mkdirs()
                 zip.getInputStream(entry).use { input -> file.outputStream().use(input::copyTo) }
+            }
+        }
+
+        // An Android library packs its classes, if it has any, into an AAR, which detekt can't read.
+        fun unzipClasses(aar: File, jar: File): File? = ZipFile(aar).use { zip ->
+            zip.getEntry("classes.jar")?.let { classes ->
+                jar.parentFile.mkdirs()
+                zip.getInputStream(classes).use { input -> jar.outputStream().use(input::copyTo) }
+                jar
             }
         }
 

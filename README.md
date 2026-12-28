@@ -223,7 +223,7 @@ For the `AvoidMutableCollections` refactor, see the [implementation plan](docs/a
 
 * Jump in and modify this project! Start by cloning it with `git clone git@github.com:hbmartin/hbmartin-detekt-rules.git`, then open it in IntelliJ and run the tests.
 * Read the [detekt documentation](https://detekt.dev/docs/introduction/extensions/) to learn more about how to write rules.
-* `./gradlew realCodeTest` lints a few open-source libraries and compares the findings with the [recorded ones](src/realCodeTest/resources/findings). If your change is meant to alter them, run it again with `-Pupdate-real-code-findings` and include the diff in your PR.
+* `./gradlew realCodeTest` lints a few open-source libraries and apps and compares the findings with the [recorded ones](src/realCodeTest/resources/findings). If your change is meant to alter them, run it again with `-Pupdate-real-code-findings` and include the diff in your PR.
 * Each rule class carries KDoc with `<noncompliant>`/`<compliant>` examples — treat that KDoc as the canonical description when updating this README or the default `config.yml`.
 * [PRs](https://github.com/hbmartin/hbmartin-detekt-rules/pulls) and [bug reports / feature requests](https://github.com/hbmartin/hbmartin-detekt-rules/issues) are all welcome!
 * Checked with detekt, including the ruleauthors set and, of course, [running these rules on itself](build.gradle.kts) 😏
