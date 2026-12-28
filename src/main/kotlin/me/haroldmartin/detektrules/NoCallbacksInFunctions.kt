@@ -1,5 +1,6 @@
 package me.haroldmartin.detektrules
 
+import com.intellij.psi.PsiElement
 import dev.detekt.api.Config
 import dev.detekt.api.Configuration
 import dev.detekt.api.Entity
@@ -7,14 +8,17 @@ import dev.detekt.api.Finding
 import dev.detekt.api.Rule
 import dev.detekt.api.config
 import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtFunctionType
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtNullableType
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtTypeAlias
 import org.jetbrains.kotlin.psi.KtTypeElement
+import org.jetbrains.kotlin.psi.KtTypeParameterListOwner
 import org.jetbrains.kotlin.psi.KtUserType
 import org.jetbrains.kotlin.psi.psiUtil.isExtensionDeclaration
+import org.jetbrains.kotlin.psi.psiUtil.parents
 
 /**
  * Reports function-type (callback) parameters in functions. Callbacks mix concurrency paradigms
@@ -93,6 +97,13 @@ private tailrec fun KtTypeElement?.functionType(followed: Set<KtTypeAlias> = emp
         }
     }
 
-private fun KtUserType.typeAliasInFile(): KtTypeAlias? = referencedName?.takeIf { qualifier == null }?.let { name ->
-    containingKtFile.declarations.filterIsInstance<KtTypeAlias>().firstOrNull { it.name == name }
+private fun KtUserType.typeAliasInFile(): KtTypeAlias? = referencedName
+    ?.takeIf { name -> qualifier == null && parents.none { it.declaresNestedType(name) } }
+    ?.let { name -> containingKtFile.declarations.filterIsInstance<KtTypeAlias>().firstOrNull { it.name == name } }
+
+// A type parameter or nested class hides a typealias with the same name.
+private fun PsiElement.declaresNestedType(name: String): Boolean {
+    val typeParameters = (this as? KtTypeParameterListOwner)?.typeParameters.orEmpty()
+    val nestedClasses = (this as? KtClassOrObject)?.declarations.orEmpty().filterIsInstance<KtClassOrObject>()
+    return (typeParameters + nestedClasses).any { it.name == name }
 }

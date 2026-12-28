@@ -175,4 +175,25 @@ inline fun myinline(function: () -> Unit) {
             "generic should not have callbacks: Handler<Int>",
         )
     }
+
+    @Test
+    fun `does not follow a typealias hidden by a type parameter or nested class`() {
+        val code = """
+        typealias Handler = () -> Unit
+
+        fun aliased(handler: Handler) = handler()
+        fun <Handler> typeParameter(handler: Handler) = handler
+
+        class Generic<Handler> {
+            fun classTypeParameter(handler: Handler) = handler
+        }
+
+        class Outer {
+            class Handler
+            fun nestedClass(handler: Handler) = handler
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf("aliased should not have callbacks: Handler")
+    }
 }
