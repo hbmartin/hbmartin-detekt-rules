@@ -118,6 +118,9 @@ internal class CollectionBackingFieldTest(private val env: KotlinEnvironmentCont
                 get(): MutableList<Int> = listOf(field).reduce { _, _ -> other }
             private var unused = mutableListOf(6)
                 get(): MutableList<Int> = listOf(other).reduce { _, _ -> field }
+            private var empty = mutableListOf(7)
+                get(): MutableList<Int> =
+                    emptyList<MutableList<Int>>().reduceOrNull { _, _ -> field } ?: other
         """.trimIndent()
         sites(code) shouldBe listOf(
             1 to "mutableListOf(0)",
@@ -131,6 +134,9 @@ internal class CollectionBackingFieldTest(private val env: KotlinEnvironmentCont
             11 to "MutableList<Int>",
             12 to "mutableListOf(6)",
             13 to "MutableList<Int>",
+            14 to "mutableListOf(7)",
+            15 to "MutableList<Int>",
+            16 to "MutableList<Int>",
         )
     }
 

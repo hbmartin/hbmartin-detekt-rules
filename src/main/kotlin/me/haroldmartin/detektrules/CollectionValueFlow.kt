@@ -215,7 +215,8 @@ internal class CollectionValueFlow(val session: KaSession) {
             }
 
             results.isNotEmpty() -> {
-                Result(Kind.CALLBACK, children, callbackSources(call, results))
+                val sources = callbackSources(call, results)
+                Result(if (sources.isEmpty()) Kind.NO_VALUE else Kind.CALLBACK, children, sources)
             }
 
             isShared -> {
@@ -564,8 +565,8 @@ internal class CollectionValueFlow(val session: KaSession) {
 
     internal data class ForwardedInput(val origins: List<ValueOrigin>, val hasFeedback: Boolean = false)
 
-    // A known empty fold or singleton reduction skips its callback. Keep the callback as a result child,
-    // but only the seed or sole element can supply the returned value.
+    // An empty fold or a reduction with fewer than two elements skips its callback. Keep the callback
+    // as a result child, but only the seed or sole element can supply a collection value.
     private fun callbackSources(call: KtCallExpression, results: List<KtExpression>): List<ValueOrigin> =
         with(session) {
             val resolved = call.resolveToCall()?.successfulFunctionCallOrNull() ?: return listOf(ValueOrigin.Unknown)
@@ -593,7 +594,11 @@ internal class CollectionValueFlow(val session: KaSession) {
     private fun KaSession.reductionSources(call: KtCallExpression, sources: List<ValueOrigin>): List<ValueOrigin> {
         val elements = fixedSizeReceiverElements(call) ?: return sources + ValueOrigin.Unknown
         val single = elements.singleOrNull()?.getArgumentExpression()
-        return if (single == null) sources else listOf(ValueOrigin.Expression(single))
+        return when {
+            elements.isEmpty() -> emptyList()
+            single != null -> listOf(ValueOrigin.Expression(single))
+            else -> sources
+        }
     }
 
     private fun hasOpaqueResultCallback(call: KtCallExpression): Boolean =
