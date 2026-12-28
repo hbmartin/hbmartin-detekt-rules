@@ -7,16 +7,12 @@ import dev.detekt.api.Finding
 import dev.detekt.api.Rule
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
-import org.jetbrains.kotlin.psi.KtClass
-import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtIntersectionType
 import org.jetbrains.kotlin.psi.KtNullableType
 import org.jetbrains.kotlin.psi.KtReferenceExpression
 import org.jetbrains.kotlin.psi.KtTypeElement
 import org.jetbrains.kotlin.psi.KtTypeParameter
-import org.jetbrains.kotlin.psi.KtTypeParameterListOwner
 import org.jetbrains.kotlin.psi.KtUserType
-import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 
 /**
  * Reports unsafe casts with `as`, which throw `ClassCastException` when the value has an
@@ -60,23 +56,13 @@ class DontForceCast(config: Config) :
 
 private fun KtBinaryExpressionWithTypeRHS.erasedTypeParameterName(): String? =
     right?.typeElement.unqualifiedName()?.takeIf { name ->
-        val typeParameter = getStrictParentOfType<KtTypeParameterListOwner>().findTypeParameter(name)
+        val typeParameter = resolveUnqualifiedTypeInFile(name) as? KtTypeParameter
         typeParameter?.hasModifier(KtTokens.REIFIED_KEYWORD) == false
     }
 
 private tailrec fun KtTypeElement?.unqualifiedName(): String? = when (this) {
     is KtNullableType -> innerType.unqualifiedName()
     is KtIntersectionType -> getLeftTypeRef()?.typeElement.unqualifiedName()
-    is KtUserType -> referencedName.takeIf { qualifier == null }
+    is KtUserType -> referencedName.takeIf { qualifier == null && typeArgumentList == null }
     else -> null
 }
-
-// The nearest type parameter in scope with this name. Matching source keeps the rule working without type resolution.
-private tailrec fun KtTypeParameterListOwner?.findTypeParameter(name: String): KtTypeParameter? {
-    val declared = this?.run { typeParameters.firstOrNull { it.name == name } }
-    val outer = this?.takeIf { it.hasOuterTypeParameters }?.getStrictParentOfType<KtTypeParameterListOwner>()
-    return if (declared != null || outer == null) declared else outer.findTypeParameter(name)
-}
-
-private val KtTypeParameterListOwner.hasOuterTypeParameters: Boolean
-    get() = this !is KtClassOrObject || isLocal || (this as? KtClass)?.isInner() == true
