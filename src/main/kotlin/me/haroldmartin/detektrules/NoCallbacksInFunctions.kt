@@ -9,7 +9,9 @@ import dev.detekt.api.Rule
 import dev.detekt.api.config
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtClassOrObject
+import org.jetbrains.kotlin.psi.KtDeclarationContainer
 import org.jetbrains.kotlin.psi.KtFunctionType
+import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtNullableType
 import org.jetbrains.kotlin.psi.KtParameter
@@ -98,12 +100,13 @@ private tailrec fun KtTypeElement?.functionType(followed: Set<KtTypeAlias> = emp
     }
 
 private fun KtUserType.typeAliasInFile(): KtTypeAlias? = referencedName
-    ?.takeIf { name -> qualifier == null && parents.none { it.declaresNestedType(name) } }
-    ?.let { name -> containingKtFile.declarations.filterIsInstance<KtTypeAlias>().firstOrNull { it.name == name } }
+    ?.takeIf { qualifier == null }
+    ?.let { name -> parents.firstNotNullOfOrNull { it.declaredType(name) } } as? KtTypeAlias
 
-// A type parameter or nested class hides a typealias with the same name.
-private fun PsiElement.declaresNestedType(name: String): Boolean {
+// The type parameter, class, or typealias that this element declares directly under this name.
+private fun PsiElement.declaredType(name: String): KtNamedDeclaration? {
     val typeParameters = (this as? KtTypeParameterListOwner)?.typeParameters.orEmpty()
-    val nestedClasses = (this as? KtClassOrObject)?.declarations.orEmpty().filterIsInstance<KtClassOrObject>()
-    return (typeParameters + nestedClasses).any { it.name == name }
+    val members = (this as? KtDeclarationContainer)?.declarations.orEmpty()
+        .filter { it is KtClassOrObject || it is KtTypeAlias }
+    return (typeParameters + members).filterIsInstance<KtNamedDeclaration>().firstOrNull { it.name == name }
 }

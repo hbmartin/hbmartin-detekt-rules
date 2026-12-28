@@ -9,6 +9,7 @@ import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassOrObject
+import org.jetbrains.kotlin.psi.KtIntersectionType
 import org.jetbrains.kotlin.psi.KtNullableType
 import org.jetbrains.kotlin.psi.KtReferenceExpression
 import org.jetbrains.kotlin.psi.KtTypeElement
@@ -65,6 +66,7 @@ private fun KtBinaryExpressionWithTypeRHS.erasedTypeParameterName(): String? =
 
 private tailrec fun KtTypeElement?.unqualifiedName(): String? = when (this) {
     is KtNullableType -> innerType.unqualifiedName()
+    is KtIntersectionType -> getLeftTypeRef()?.typeElement.unqualifiedName()
     is KtUserType -> referencedName.takeIf { qualifier == null }
     else -> null
 }

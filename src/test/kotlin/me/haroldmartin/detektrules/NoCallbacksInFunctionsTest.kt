@@ -167,12 +167,18 @@ inline fun myinline(function: () -> Unit) {
         fun generic(callback: Handler<Int>) = callback(1)
         fun receiver(block: Block) = "".block()
         fun notACallback(name: Name) = name
+
+        class Screen {
+            typealias Tapped = () -> Unit
+            fun nested(callback: Tapped) = callback()
+        }
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings.map { it.message } shouldBe listOf(
             "aliased should not have callbacks: Done",
             "chained should not have callbacks: MaybeDone",
             "generic should not have callbacks: Handler<Int>",
+            "nested should not have callbacks: Tapped",
         )
     }
 

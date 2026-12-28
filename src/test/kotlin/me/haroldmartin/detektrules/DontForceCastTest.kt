@@ -47,6 +47,7 @@ internal class DontForceCastTest {
         class Box<T>(private val value: Any?) {
             fun get(): T = value as T
             fun getOrNull(): T? = value as T?
+            fun getNotNull(): T & Any = value as (T & Any)
             inner class Reader {
                 fun read(): T = value as T
             }
@@ -66,6 +67,7 @@ internal class DontForceCastTest {
         messages shouldBe listOf(
             erasedMessage(cast = "value as T", typeParameter = "T"),
             erasedMessage(cast = "value as T?", typeParameter = "T"),
+            erasedMessage(cast = "value as (T & Any)", typeParameter = "T"),
             erasedMessage(cast = "value as T", typeParameter = "T"),
             erasedMessage(cast = "value as R", typeParameter = "R"),
             erasedMessage(cast = "get(0) as E", typeParameter = "E"),
