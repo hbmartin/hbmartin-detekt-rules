@@ -122,6 +122,49 @@ internal class DontForceCastTest {
         val messages = DontForceCast(Config.empty).lint(code).map { it.message }
         messages shouldBe listOf("value as T", "other as T", "value as T").map(::unsafeMessage)
     }
+
+    @Test
+    fun `treats a type parameter as erased when a class in its scope has the same name`() {
+        val code = """
+        class WithNested<T> {
+            class T
+            fun read(value: Any?): T = value as T
+        }
+
+        class WithCompanion<T> {
+            companion object {
+                class T
+            }
+            fun read(value: Any?): T = value as T
+        }
+
+        class Outer<T> {
+            inner class T {
+                fun read(value: Any?): T = value as T
+            }
+
+            val reader = this.T()
+        }
+
+        class NotGeneric {
+            class T {
+                fun read(value: Any?): T = value as T
+            }
+        }
+
+        // Each compiles only if T is the type parameter.
+        val nested: String = WithNested<String>().read("x")
+        val companion: String = WithCompanion<String>().read("x")
+        val inner: String = Outer<String>().reader.read("x")
+        """
+        val messages = DontForceCast(Config.empty).lint(code).map { it.message }
+        messages shouldBe listOf(
+            erasedMessage(cast = "value as T", typeParameter = "T"),
+            erasedMessage(cast = "value as T", typeParameter = "T"),
+            erasedMessage(cast = "value as T", typeParameter = "T"),
+            unsafeMessage("value as T"),
+        )
+    }
 }
 
 private fun unsafeMessage(cast: String) = "`$cast` uses an unsafe cast, safely cast with as? instead."

@@ -3,6 +3,7 @@ package me.haroldmartin.detektrules
 import dev.detekt.api.Config
 import dev.detekt.test.TestConfig
 import dev.detekt.test.lint
+import dev.detekt.test.utils.compileContentForTest
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
@@ -283,6 +284,88 @@ inline fun myinline(function: () -> Unit) {
             "inNested should not have callbacks: Handler",
             "inCompanion should not have callbacks: Handler",
             "beforeLocal should not have callbacks: Handler",
+        )
+    }
+
+    @Test
+    fun `prefers a class's own type parameter over its nested typealias`() {
+        val code = """
+        class Generic<Handler> {
+            typealias Handler = () -> Unit
+            fun typeParameter(handler: Handler): Handler = handler
+        }
+
+        class Plain {
+            typealias Handler = () -> Unit
+            fun nestedAlias(handler: Handler) = handler()
+        }
+
+        // Compiles only if Handler is the type parameter inside Generic.
+        val name: String = Generic<String>().typeParameter("name")
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf("nestedAlias should not have callbacks: Handler")
+    }
+
+    @Test
+    fun `looks past nearer declarations that can't resolve the whole qualified name`() {
+        val code = """
+        object Screen {
+            typealias Tapped = () -> Unit
+        }
+
+        class Host {
+            class Screen
+            fun pastNestedClass(callback: Screen.Tapped) = callback()
+        }
+
+        class HostWithCompanion {
+            class Screen
+            companion object {
+                object Screen {
+                    typealias Tapped = (Int) -> Unit
+                }
+            }
+            fun pastNestedClassToCompanion(callback: Screen.Tapped) = callback(1)
+        }
+
+        class NearerMatch {
+            object Screen {
+                typealias Tapped = String
+            }
+            fun nearerAlias(name: Screen.Tapped) = name.length
+        }
+
+        fun <Screen> pastTypeParameter(callback: Screen.Tapped) = callback()
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "pastNestedClass should not have callbacks: Screen.Tapped",
+            "pastNestedClassToCompanion should not have callbacks: Screen.Tapped",
+            "pastTypeParameter should not have callbacks: Screen.Tapped",
+        )
+    }
+
+    @Test
+    fun `reports callbacks behind a typealias in a script`() {
+        val code = """
+        typealias Handler = () -> Unit
+        typealias Name = String
+
+        fun aliased(handler: Handler) = handler()
+        fun declaredLater(onTap: Ui.Tapped) = onTap()
+        fun notACallback(name: Name) = name
+        fun <Handler> typeParameter(handler: Handler) = handler
+
+        object Ui {
+            typealias Tapped = () -> Unit
+        }
+        """
+        val script = compileContentForTest(code, "dummy.kts")
+        val findings = NoCallbacksInFunctions(Config.empty).lint(script)
+        findings.map { it.message } shouldBe listOf(
+            "aliased should not have callbacks: Handler",
+            "declaredLater should not have callbacks: Ui.Tapped",
         )
     }
 
