@@ -198,7 +198,17 @@ internal class MutableCollectionAnalysis(
         ValueOrigin.Unknown -> Node(Kind.UNKNOWN)
     }
 
+    // A stable read can see the narrower field even when the property exposes a read-only type.
+    // Suppressing only the factory leaves the read dependent on its actual sources.
+    private fun isExplicitFieldCovered(property: KtProperty): Boolean {
+        val field = property.fieldDeclaration ?: return false
+        val type = field.typeReference
+        return !suppressions.enclosesBinding(property) &&
+            (suppressions.appliesTo(type ?: field) || type?.let(::typeOf) != null)
+    }
+
     private fun propertyNode(property: KtProperty): Node<ValueOrigin> {
+        if (isExplicitFieldCovered(property)) return Node(Kind.COVERED)
         val rawSources = flow.propertyReadSources(property)
         val sources = rawSources.filterNot(flow::isNothingExpression)
         val kind = if (property.isLocal) Kind.ALL else Kind.READ
