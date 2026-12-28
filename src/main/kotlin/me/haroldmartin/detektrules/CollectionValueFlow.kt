@@ -35,12 +35,14 @@ import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtContainerNode
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
+import org.jetbrains.kotlin.psi.KtEscapeStringTemplateEntry
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtLabeledExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
+import org.jetbrains.kotlin.psi.KtLiteralStringTemplateEntry
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParenthesizedExpression
@@ -51,6 +53,7 @@ import org.jetbrains.kotlin.psi.KtPropertyDelegate
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtReturnExpression
+import org.jetbrains.kotlin.psi.KtStringTemplateExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtTryExpression
 import org.jetbrains.kotlin.psi.KtTypeReference
@@ -214,7 +217,7 @@ internal class CollectionValueFlow(val session: KaSession) {
                 Result(Kind.OPAQUE, children, listOf(ValueOrigin.Unknown))
             }
 
-            results.isNotEmpty() -> {
+            results.isNotEmpty() || hasResultCallback(call) -> {
                 val sources = callbackSources(call, results)
                 Result(if (sources.isEmpty()) Kind.NO_VALUE else Kind.CALLBACK, children, sources)
             }
@@ -368,7 +371,8 @@ internal class CollectionValueFlow(val session: KaSession) {
             if (expression is KtThisExpression) {
                 inputs.sources(with(session) { thisReceiverOwner(expression) }?.let(::receiverInput))
             } else {
-                result(expression).sources + skippedCallbackSources(expression)
+                val res = result(expression)
+                if (res.kind == Kind.OPAQUE) skippedCallbackSources(expression) else res.sources
             }
         }
 
@@ -642,15 +646,16 @@ internal class CollectionValueFlow(val session: KaSession) {
             }
         }
 
+    internal enum class ReceiverEmptiness { EMPTY, NON_EMPTY, UNKNOWN }
+
     private fun KaSession.foldSources(
         call: KtCallExpression,
         resolved: KaFunctionCall<*>,
         sources: List<ValueOrigin>,
-    ): List<ValueOrigin> {
-        val elements = fixedSizeReceiverElements(call)
-        if (elements?.isNotEmpty() == true) return sources
-        val seed = firstParameterOrigin(resolved) ?: ValueOrigin.Unknown
-        return if (elements == null) sources + seed else listOf(seed)
+    ): List<ValueOrigin> = when (foldReceiverEmptiness(call)) {
+        ReceiverEmptiness.NON_EMPTY -> sources
+        ReceiverEmptiness.EMPTY -> listOf(firstParameterOrigin(resolved) ?: ValueOrigin.Unknown)
+        ReceiverEmptiness.UNKNOWN -> sources + (firstParameterOrigin(resolved) ?: ValueOrigin.Unknown)
     }
 
     private fun KaSession.reductionSources(call: KtCallExpression, sources: List<ValueOrigin>): List<ValueOrigin> {
@@ -662,6 +667,9 @@ internal class CollectionValueFlow(val session: KaSession) {
             else -> sources
         }
     }
+
+    private fun hasResultCallback(call: KtCallExpression): Boolean =
+        call.valueArguments.any { yieldsResultOf(call, it) }
 
     private fun hasOpaqueResultCallback(call: KtCallExpression): Boolean =
         call.valueArguments.any { yieldsResultOf(call, it) && it.functionValue() == null }
@@ -842,10 +850,73 @@ private fun KaSession.firstParameterArgument(resolved: KaFunctionCall<*>): KtExp
     return resolved.valueArgumentMapping.entries.firstOrNull { (_, param) -> param.symbol == firstParameter }?.key
 }
 
-private fun KaSession.fixedSizeReceiverElements(call: KtCallExpression): List<KtValueArgument>? {
+// Whether a fold receiver is statically known empty or non-empty. Kept separate from exact size
+// inference because multi-element set factories and mixed spread arguments still guarantee at least
+// one element, and string literals have no collection factory call.
+private fun KaSession.foldReceiverEmptiness(call: KtCallExpression): CollectionValueFlow.ReceiverEmptiness {
+    val receiver = call.getQualifiedExpressionForSelector()?.run { KtPsiUtil.deparenthesize(receiverExpression) }
+    return if (receiver is KtStringTemplateExpression) {
+        stringTemplateEmptiness(receiver)
+    } else {
+        resolvedReceiverFactory(call)?.let { (factory, resolved) -> factoryEmptiness(factory, resolved) }
+            ?: CollectionValueFlow.ReceiverEmptiness.UNKNOWN
+    }
+}
+
+private fun factoryEmptiness(
+    factory: KtCallExpression,
+    resolved: KaFunctionCall<*>,
+): CollectionValueFlow.ReceiverEmptiness {
+    val fqName = resolved.symbol.fqNameString
+    val isKnown = fqName in FIXED_SIZE_COLLECTION_FACTORIES || fqName in SET_COLLECTION_FACTORIES
+    val args = factory.valueArguments
+    return when {
+        !isKnown -> CollectionValueFlow.ReceiverEmptiness.UNKNOWN
+        args.isEmpty() -> CollectionValueFlow.ReceiverEmptiness.EMPTY
+        args.any(resolved::isPlainElementArgument) -> CollectionValueFlow.ReceiverEmptiness.NON_EMPTY
+        else -> CollectionValueFlow.ReceiverEmptiness.UNKNOWN
+    }
+}
+
+private fun stringTemplateEmptiness(template: KtStringTemplateExpression): CollectionValueFlow.ReceiverEmptiness =
+    when {
+        template.entries.isEmpty() -> CollectionValueFlow.ReceiverEmptiness.EMPTY
+        template.entries.any(::hasNonEmptyText) -> CollectionValueFlow.ReceiverEmptiness.NON_EMPTY
+        else -> CollectionValueFlow.ReceiverEmptiness.UNKNOWN
+    }
+
+private fun hasNonEmptyText(entry: PsiElement): Boolean = when (entry) {
+    is KtEscapeStringTemplateEntry -> true
+    is KtLiteralStringTemplateEntry -> entry.text.isNotEmpty()
+    else -> false
+}
+
+// Exact elements in iteration order when the receiver's size and element positions are statically fixed.
+// Multi-element set factories are excluded because duplicate elements can reduce the runtime size.
+private fun KaSession.fixedSizeReceiverElements(call: KtCallExpression): List<KtValueArgument>? =
+    resolvedReceiverFactory(call)?.let { (factory, resolved) ->
+        val fqName = resolved.symbol.fqNameString
+        val isSet = fqName in SET_COLLECTION_FACTORIES
+        val isKnown = isSet || fqName in FIXED_SIZE_COLLECTION_FACTORIES
+        val args = factory.valueArguments
+        val isFixedCount = isKnown && (!isSet || args.size <= 1) && args.all(resolved::isPlainElementArgument)
+        args.takeIf { isFixedCount }
+    }
+
+private fun KaSession.resolvedReceiverFactory(call: KtCallExpression): Pair<KtCallExpression, KaFunctionCall<*>>? {
     val factory = call.getQualifiedExpressionForSelector()?.run { receiverExpression.valueCall() }
-    if (factory == null || resolvedFunction(factory)?.fqNameString !in FIXED_SIZE_COLLECTION_FACTORIES) return null
-    return factory.valueArguments.takeIf { elements -> elements.all { it.getSpreadElement() == null } }
+    val resolved = factory?.resolveToCall()?.successfulFunctionCallOrNull()
+        ?.takeIf { it.symbol.valueParameters.size <= 1 }
+    return if (factory != null && resolved != null) factory to resolved else null
+}
+
+// A spread (`*xs`) or named vararg argument (`elements = xs`) supplies an array of unknown size, not one element.
+private fun KaFunctionCall<*>.isPlainElementArgument(argument: KtValueArgument): Boolean {
+    val mapped = argument.takeIf { it.getSpreadElement() == null }
+        ?.getArgumentExpression()
+        ?.let(valueArgumentMapping::get)
+        ?.symbol
+    return mapped != null && !(argument.isNamed() && mapped.isVararg)
 }
 
 private fun KaSession.callReceiverOrigin(call: KtCallExpression): CollectionValueFlow.ValueOrigin? {
@@ -974,10 +1045,34 @@ private val LOOKUP_FQ_NAMES = setOf(
 
 private val FIXED_SIZE_COLLECTION_FACTORIES = setOf(
     "kotlin.arrayOf",
+    "kotlin.booleanArrayOf",
+    "kotlin.byteArrayOf",
+    "kotlin.charArrayOf",
+    "kotlin.doubleArrayOf",
+    "kotlin.emptyArray",
+    "kotlin.floatArrayOf",
+    "kotlin.intArrayOf",
+    "kotlin.longArrayOf",
+    "kotlin.shortArrayOf",
+    "kotlin.ubyteArrayOf",
+    "kotlin.uintArrayOf",
+    "kotlin.ulongArrayOf",
+    "kotlin.ushortArrayOf",
+    "kotlin.collections.arrayListOf",
     "kotlin.collections.emptyList",
+    "kotlin.collections.emptySet",
     "kotlin.collections.listOf",
     "kotlin.collections.mutableListOf",
+    "kotlin.sequences.emptySequence",
     "kotlin.sequences.sequenceOf",
+)
+
+private val SET_COLLECTION_FACTORIES = setOf(
+    "kotlin.collections.hashSetOf",
+    "kotlin.collections.linkedSetOf",
+    "kotlin.collections.mutableSetOf",
+    "kotlin.collections.setOf",
+    "kotlin.collections.sortedSetOf",
 )
 
 private val RESULT_FORWARDING_FQ_NAMES = SCOPE_FUNCTION_FQ_NAMES + RECEIVER_OR_LAMBDA_FQ_NAMES +

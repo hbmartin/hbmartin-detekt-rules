@@ -2430,6 +2430,33 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
+    fun `keeps opaque callbacks uncovered while recognizing nonempty and singleton receivers in coverage`() {
+        val code = """
+        private fun <T> fallback(): T = TODO()
+        private fun <T> recover(error: Throwable): T = TODO()
+        private val hidden = mutableListOf(1)
+        val visible = mutableListOf(2)
+        val opaqueIfEmpty = visible.ifEmpty(::fallback).size
+        val opaqueSibling = runCatching { 1 }.fold({ visible }, ::recover).size
+        val namedEmptyFold = visible.let { covered -> listOf(elements = emptyArray<Int>()).fold(hidden) { _, _ -> covered } }.size
+        val hiddenSetReduce = visible.let { covered -> setOf(hidden).reduce { _, _ -> covered } }.size
+        val nonEmptySetFold = visible.let { covered -> setOf(1).fold(hidden) { _, _ -> covered } }.size
+        val nonEmptyTextFold = visible.let { covered -> "x".fold(hidden) { _, _ -> covered } }.size
+        val nonEmptyArrayFold = visible.let { covered -> intArrayOf(1).fold(hidden) { _, _ -> covered } }.size
+        val coveredSetReduce = visible.let { covered -> setOf(visible).reduce { _, _ -> hidden } }.size
+        """.trimIndent()
+        val config = TestConfig("allowPrivateAndLocal" to true)
+        val findings = AvoidMutableCollections(config).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe listOf(
+            4 to "mutableListOf(2)",
+            5 to "ifEmpty(::fallback)",
+            6 to "fold({ visible }, ::recover)",
+            7 to "let { covered -> listOf(elements = emptyArray<Int>()).fold(hidden) { _, _ -> covered } }",
+            8 to "let { covered -> setOf(hidden).reduce { _, _ -> covered } }",
+        )
+    }
+
+    @Test
     fun `counts an explicitly typed scope parameter as reported even when its origin is not`() {
         val code = """
         fun typed(items: List<Int>, init: List<Int>) {
