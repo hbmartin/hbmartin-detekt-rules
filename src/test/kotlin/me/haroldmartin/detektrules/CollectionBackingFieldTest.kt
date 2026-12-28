@@ -228,6 +228,39 @@ internal class CollectionBackingFieldTest(private val env: KotlinEnvironmentCont
     }
 
     @Test
+    fun `a callback that is not a lambda hides only its own result`() {
+        val code = """
+            private fun <T> fallback(): T = TODO()
+            private fun <T> recover(error: Throwable): T = TODO()
+            private fun <T> step(acc: T, item: Int): T = acc
+            private fun <T> pick(acc: T, item: T): T = acc
+            private fun <T> same(value: T): T = value
+            private var shared = mutableListOf(1)
+                get(): MutableList<Int> = field.ifEmpty(::fallback)
+            private var sibling = mutableListOf(2)
+                get(): MutableList<Int> = runCatching { 1 }.fold({ field }, ::recover)
+            private var seeded = mutableListOf(3)
+                get(): MutableList<Int> = emptyList<Int>().fold(field, ::step)
+            private var sole = mutableListOf(4)
+                get(): MutableList<Int> = listOf(field).reduce(::pick)
+            private var stepped = mutableListOf(5)
+                get(): MutableList<Int> = listOf(1).fold(field, ::step)
+            private var passed = mutableListOf(6)
+                get(): MutableList<Int> = field.let(::same)
+        """.trimIndent()
+        sites(code) shouldBe listOf(
+            7 to "MutableList<Int>",
+            9 to "MutableList<Int>",
+            11 to "MutableList<Int>",
+            13 to "MutableList<Int>",
+            14 to "mutableListOf(5)",
+            15 to "MutableList<Int>",
+            16 to "mutableListOf(6)",
+            17 to "MutableList<Int>",
+        )
+    }
+
+    @Test
     fun `copies, opaque helpers and mutable aliases do not cover the backing field`() {
         val code = """
             private fun <T> opaque(x: T): T = x

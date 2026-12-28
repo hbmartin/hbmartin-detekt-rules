@@ -368,7 +368,7 @@ internal class CollectionValueFlow(val session: KaSession) {
             if (expression is KtThisExpression) {
                 inputs.sources(with(session) { thisReceiverOwner(expression) }?.let(::receiverInput))
             } else {
-                result(expression).sources
+                result(expression).sources + skippedCallbackSources(expression)
             }
         }
 
@@ -384,6 +384,14 @@ internal class CollectionValueFlow(val session: KaSession) {
             emptyList()
         }
     }
+
+    // A callback that isn't a lambda, such as a function reference, hides only its own result. The call
+    // can still return what it does without that callback: its receiver, a seed, a sole element, or a
+    // sibling lambda's result. Coverage needs every source, so only this any-path trace follows them.
+    private fun skippedCallbackSources(expression: KtExpression): List<ValueOrigin> =
+        (expression as? KtCallExpression)?.takeIf(::hasOpaqueResultCallback)
+            ?.let { callbackSources(it, returnedLambdaResults(it)) }
+            .orEmpty()
 
     // A completed reduction can return its last element directly. Earlier elements need a path
     // through the accumulator. Either parameter can be reached first, including through an alias.
