@@ -314,15 +314,24 @@ internal class CollectionValueFlow(val session: KaSession) {
         }
     }
 
-    private fun returnsField(getter: KtPropertyAccessor): Boolean =
-        getterReturnsField.getOrPut(getter) { hasFieldSource(getter) }
+    private fun returnsField(getter: KtPropertyAccessor): Boolean = getterReturnsField.getOrPut(getter) {
+        // A non-local return can leave a callback on any invocation. Keep those paths separate from
+        // paths that consume the result of the completed call, even if they share a local alias.
+        resultExpressions(getter).groupBy { expression ->
+            expression.parentsWithSelf.takeWhile { it != getter }.filterIsInstance<KtFunctionLiteral>().firstOrNull()
+        }.any { (exit, results) -> hasFieldSource(getter, results, GetterInputs(exit)) }
+    }
 
     // Any return path can establish that the getter's type covers its field. Follow sources (including
     // callback inputs and stable aliases), keeping result ownership and the alias's own finding separate.
     @Suppress("AvoidMutableCollections")
-    private fun hasFieldSource(getter: KtPropertyAccessor): Boolean {
+    private fun hasFieldSource(
+        getter: KtPropertyAccessor,
+        results: List<KtExpression>,
+        inputs: GetterInputs,
+    ): Boolean {
         val queue = ArrayDeque<ValueOrigin>()
-        resultExpressions(getter).mapTo(queue, ValueOrigin::Expression)
+        results.mapTo(queue, ValueOrigin::Expression)
         val seen = mutableSetOf<ValueOrigin>()
         while (queue.isNotEmpty()) {
             val origin = queue.removeFirst()
@@ -331,9 +340,9 @@ internal class CollectionValueFlow(val session: KaSession) {
             if (expression is KtNameReferenceExpression) {
                 val symbol = with(session) { expression.resolveToCall()?.successfulVariableAccessCall()?.symbol }
                 if (symbol is KaBackingFieldSymbol && symbol.owningProperty.psi == getter.property) return true
-                queue.addAll(getterReferenceSources(expression, symbol))
+                queue.addAll(getterReferenceSources(expression, symbol, inputs))
             } else {
-                queue.addAll(getterSources(origin))
+                queue.addAll(getterSources(origin, inputs))
             }
         }
         return false
@@ -342,8 +351,9 @@ internal class CollectionValueFlow(val session: KaSession) {
     private fun getterReferenceSources(
         reference: KtNameReferenceExpression,
         symbol: KaVariableSymbol?,
+        inputs: GetterInputs,
     ): List<ValueOrigin> {
-        if (symbol is KaValueParameterSymbol) return parameterOrigins(symbol)
+        if (symbol is KaValueParameterSymbol) return inputs.sources(parameterInput(symbol))
         val local = symbol?.let(::propertyForSourceTracing)?.takeIf { it.isLocal }
         return if (local != null) {
             listOf(ValueOrigin.Read(local))
@@ -352,11 +362,11 @@ internal class CollectionValueFlow(val session: KaSession) {
         }
     }
 
-    private fun getterSources(origin: ValueOrigin): List<ValueOrigin> = when (origin) {
+    private fun getterSources(origin: ValueOrigin, inputs: GetterInputs): List<ValueOrigin> = when (origin) {
         is ValueOrigin.Expression -> {
             val expression = origin.expression
             if (expression is KtThisExpression) {
-                listOfNotNull(with(session) { thisReceiverOwner(expression) }?.let(::receiverOrigin))
+                inputs.sources(with(session) { thisReceiverOwner(expression) }?.let(::receiverInput))
             } else {
                 result(expression).sources
             }
@@ -367,11 +377,51 @@ internal class CollectionValueFlow(val session: KaSession) {
         }
 
         is ValueOrigin.ImplicitReceiver -> {
-            listOfNotNull(receiverOrigin(origin.owner))
+            inputs.sources(receiverInput(origin.owner))
         }
 
         ValueOrigin.Unknown -> {
             emptyList()
+        }
+    }
+
+    // A completed reduction can return its last element directly. Earlier elements need a path
+    // through the accumulator. Either parameter can be reached first, including through an alias.
+    private inner class GetterInputs(private val exit: KtFunctionLiteral?) {
+        @Suppress("AvoidMutableCollections")
+        private val accumulators = mutableSetOf<KtFunction>()
+
+        @Suppress("AvoidMutableCollections")
+        private val pending = mutableMapOf<KtFunction, List<ValueOrigin>>()
+
+        fun sources(input: CallbackInput?): List<ValueOrigin> {
+            val (function, forwarded) = input ?: return emptyList()
+            val origins = forwarded.origins
+            return when {
+                exit != null && function.isAncestor(exit, strict = false) -> {
+                    // An early exit bypasses the call result. Its accumulator can still come from
+                    // a previous invocation, and its current element can be any callback input.
+                    if (forwarded.hasFeedback) {
+                        origins + resultExpressions(function).map(ValueOrigin::Expression)
+                    } else {
+                        origins
+                    }
+                }
+
+                forwarded.hasFeedback -> {
+                    accumulators.add(function)
+                    origins + pending.remove(function).orEmpty()
+                }
+
+                origins.size > 1 && function !in accumulators -> {
+                    pending[function] = origins
+                    origins.takeLast(1)
+                }
+
+                else -> {
+                    origins
+                }
+            }
         }
     }
 
@@ -452,26 +502,30 @@ internal class CollectionValueFlow(val session: KaSession) {
     }
 
     // Kotlin can adapt a function value between an extension receiver and a first positional parameter.
-    fun receiverOrigin(owner: KaSymbol): ValueOrigin? =
-        (owner as? KaFunctionSymbol)?.takeIf { it.receiverParameter != null }
-            ?.let { inputOrigins(it, 0, null).singleOrNull() }
+    fun receiverOrigin(owner: KaSymbol): ValueOrigin? = receiverInput(owner)?.run { forwarded.origins.singleOrNull() }
 
-    fun parameterOrigins(parameter: KaValueParameterSymbol): List<ValueOrigin> {
-        val owner = with(session) { parameter.containingDeclaration } as? KaFunctionSymbol ?: return emptyList()
+    private fun receiverInput(owner: KaSymbol): CallbackInput? =
+        (owner as? KaFunctionSymbol)?.takeIf { it.receiverParameter != null }
+            ?.let { callbackInput(it, 0) }
+
+    private fun parameterInput(parameter: KaValueParameterSymbol): CallbackInput? {
+        val owner = with(session) { parameter.containingDeclaration } as? KaFunctionSymbol ?: return null
         val index = owner.valueParameters.indexOf(parameter)
         val receiverSlots = if (owner.receiverParameter != null) 1 else 0
-        return if (index >= 0) inputOrigins(owner, index + receiverSlots, parameter) else emptyList()
+        return if (index >= 0) callbackInput(owner, index + receiverSlots) else null
     }
 
-    private fun inputOrigins(
-        owner: KaFunctionSymbol,
-        index: Int,
-        parameter: KaValueParameterSymbol?,
-    ): List<ValueOrigin> {
+    private data class CallbackInput(val function: KtFunction, val forwarded: ForwardedInput)
+
+    private fun callbackInput(owner: KaFunctionSymbol, index: Int): CallbackInput? {
         val function = (owner.psi as? KtFunction)?.takeIf { it.isFunctionValue }
-        val (call, argument) = function?.run { valueExpression.argumentCall() } ?: return emptyList()
-        val forwarded = with(session) { forwardedInputOrigins(call, argument, index) }
-        val feedback = if (parameter != null && forwarded.hasFeedback) {
+        val (call, argument) = function?.run { valueExpression.argumentCall() } ?: return null
+        return CallbackInput(function, with(session) { forwardedInputOrigins(call, argument, index) })
+    }
+
+    fun parameterOrigins(parameter: KaValueParameterSymbol): List<ValueOrigin> {
+        val (function, forwarded) = parameterInput(parameter) ?: return emptyList()
+        val feedback = if (forwarded.hasFeedback) {
             AccumulatorTracer(function, parameter).trace()
         } else {
             emptyList()
@@ -754,16 +808,21 @@ private fun KaSession.reductionInputOrigins(
     name: String?,
     inputIndex: Int,
 ): CollectionValueFlow.ForwardedInput {
-    val role = REDUCTION_PARAMETER_ROLES[name]
-    val isRoleSlot = role != null && inputIndex in setOf(role.first, role.second)
-    if (!isRoleSlot) {
-        return CollectionValueFlow.ForwardedInput(emptyList())
+    val (accumulator, element) = REDUCTION_PARAMETER_ROLES[name]
+        ?: return CollectionValueFlow.ForwardedInput(emptyList())
+    val elements = fixedSizeReceiverElements(call).orEmpty()
+    // Left reductions start with the first value, right reductions with the last. Only subsequent
+    // invocations can receive a previous callback result as their accumulator.
+    val ordered = if (accumulator < element) elements else elements.asReversed()
+    val inputs = when (inputIndex) {
+        accumulator -> ordered.take(1)
+        element -> ordered.drop(1)
+        else -> emptyList()
     }
-    val elements = fixedSizeReceiverElements(call)?.takeIf { it.isNotEmpty() }
-    val origins = elements.orEmpty().mapNotNull {
+    val origins = inputs.mapNotNull {
         it.getArgumentExpression()?.let(CollectionValueFlow.ValueOrigin::Expression)
     }
-    val isMultiStep = inputIndex == role.first && elements != null && elements.size > 1
+    val isMultiStep = inputIndex == accumulator && elements.size > 2
     return CollectionValueFlow.ForwardedInput(origins, hasFeedback = isMultiStep)
 }
 

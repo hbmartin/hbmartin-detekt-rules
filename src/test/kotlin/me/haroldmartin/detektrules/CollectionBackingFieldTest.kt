@@ -141,6 +141,93 @@ internal class CollectionBackingFieldTest(private val env: KotlinEnvironmentCont
     }
 
     @Test
+    fun `reductions distinguish the initial accumulator from elements in both directions`() {
+        val code = """
+            private var flag = false
+            private val other = mutableListOf(0)
+            private var left = mutableListOf(1)
+                get(): MutableList<Int> = listOf(other, field).reduce { acc, _ -> acc }
+            private var leftElement = mutableListOf(2)
+                get(): MutableList<Int> = listOf(field, other).reduce { _, item -> item }
+            private var right = mutableListOf(3)
+                get(): MutableList<Int> = listOf(field, other).reduceRight { _, acc -> acc }
+            private var rightElement = mutableListOf(4)
+                get(): MutableList<Int> = listOf(other, field).reduceRight { item, _ -> item }
+            private var initial = mutableListOf(5)
+                get(): MutableList<Int> = listOf(other, field).reduceRightIndexed { _, _, acc -> acc }
+            private var item = mutableListOf(6)
+                get(): MutableList<Int> = listOf(other, field).reduceIndexed { _, _, value -> value }
+            private var feedback = mutableListOf(7)
+                get(): MutableList<Int> = listOf(other, field, other).reduce { acc, x -> if (flag) x else acc }
+            private var middle = mutableListOf(8)
+                get(): MutableList<Int> = listOf(other, field, other).reduce { _, x -> x }
+            private var lastRight = mutableListOf(9)
+                get(): MutableList<Int> = listOf(field, other, other).reduceRight { x, _ -> x }
+            private var carriedRight = mutableListOf(10)
+                get(): MutableList<Int> = listOf(other, field, other).reduceRight { x, acc ->
+                    val alias = x
+                    if (flag) acc else alias
+                }
+        """.trimIndent()
+        sites(code) shouldBe listOf(
+            2 to "mutableListOf(0)",
+            3 to "mutableListOf(1)",
+            4 to "MutableList<Int>",
+            5 to "mutableListOf(2)",
+            6 to "MutableList<Int>",
+            7 to "mutableListOf(3)",
+            8 to "MutableList<Int>",
+            9 to "mutableListOf(4)",
+            10 to "MutableList<Int>",
+            12 to "MutableList<Int>",
+            14 to "MutableList<Int>",
+            16 to "MutableList<Int>",
+            17 to "mutableListOf(8)",
+            18 to "MutableList<Int>",
+            20 to "MutableList<Int>",
+            22 to "MutableList<Int>",
+            23 to "x",
+        )
+    }
+
+    @Test
+    fun `non-local getter returns can read earlier callback inputs`() {
+        val code = """
+            private val other = mutableListOf(0)
+            private var folded = mutableListOf(1)
+                get(): MutableList<Int> {
+                    listOf(1, 2).fold(other) { acc, i ->
+                        if (i == 2) return acc
+                        field
+                    }
+                    return other
+                }
+            private var reduced = mutableListOf(2)
+                get(): MutableList<Int> {
+                    listOf(other, field, other).reduceIndexed { i, _, item ->
+                        if (i == 1) return item
+                        other
+                    }
+                    return other
+                }
+            private var ignored = mutableListOf(3)
+                get(): MutableList<Int> {
+                    return listOf(other, field, other).reduceIndexed { i, _, item ->
+                        if (i == 1) return other
+                        item
+                    }
+                }
+        """.trimIndent()
+        sites(code) shouldBe listOf(
+            1 to "mutableListOf(0)",
+            3 to "MutableList<Int>",
+            11 to "MutableList<Int>",
+            18 to "mutableListOf(3)",
+            19 to "MutableList<Int>",
+        )
+    }
+
+    @Test
     fun `copies, opaque helpers and mutable aliases do not cover the backing field`() {
         val code = """
             private fun <T> opaque(x: T): T = x
