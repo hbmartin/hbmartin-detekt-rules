@@ -107,6 +107,9 @@ internal class CollectionValueFlow(val session: KaSession) {
     @Suppress("AvoidMutableCollections")
     private val returnedTargets = IdentityHashMap<KtExpression, Set<KaSymbol>>()
 
+    @Suppress("AvoidMutableCollections")
+    private val getterReturnsField = IdentityHashMap<KtPropertyAccessor, Boolean>()
+
     enum class Kind { LEAF, WRAPPER, CAST, BRANCHES, SELECTOR, VIEW, COPY, CALLBACK, OPAQUE, NO_VALUE }
 
     // Children give result ownership in the PSI. Sources give the possible values for coverage.
@@ -311,16 +314,24 @@ internal class CollectionValueFlow(val session: KaSession) {
         }
     }
 
-    fun backingFieldTypeReference(property: KtProperty): KtTypeReference? = property.fieldDeclaration?.typeReference
-        ?: property.typeReference
-        ?: property.getter?.takeIf(::returnsField)?.typeReference
-
-    private fun returnsField(getter: KtPropertyAccessor): Boolean = resultExpressions(getter).asSequence()
-        .flatMap(::valueSources)
-        .filterIsInstance<KtNameReferenceExpression>()
-        .any { reference ->
-            with(session) { reference.resolveToCall()?.successfulVariableAccessCall()?.symbol } is KaBackingFieldSymbol
+    fun backingFieldTypeReference(property: KtProperty): KtTypeReference? {
+        val explicitField = property.fieldDeclaration
+        return if (explicitField != null) {
+            explicitField.typeReference
+        } else {
+            property.typeReference ?: property.getter?.takeIf(::returnsField)?.typeReference
         }
+    }
+
+    private fun returnsField(getter: KtPropertyAccessor): Boolean = getterReturnsField.getOrPut(getter) {
+        resultExpressions(getter).asSequence()
+            .flatMap(::valueSources)
+            .filterIsInstance<KtNameReferenceExpression>()
+            .any { reference ->
+                val symbol = with(session) { reference.resolveToCall()?.successfulVariableAccessCall()?.symbol }
+                symbol is KaBackingFieldSymbol && symbol.owningProperty.psi == getter.property
+            }
+    }
 
     // The value of this call, or of the property it delegates, is the result of the lambda passed as this argument.
     fun yieldsResultOf(call: KtCallExpression, argument: ValueArgument): Boolean =

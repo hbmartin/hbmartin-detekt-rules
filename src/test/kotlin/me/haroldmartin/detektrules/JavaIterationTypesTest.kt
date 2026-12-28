@@ -582,9 +582,13 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
     fun `AvoidMutableCollections ignores a getter type that does not cover the backing field`() {
         val code = """
             private fun mutable() = mutableListOf(JavaIteration.Segments()).iterator()
+            private var flag = false
+            private val reported: MutableIterator<JavaIteration.Segments> = mutable()
 
             private var steady = run<MutableIterator<JavaIteration.Segments>> { JavaIteration.Segments().iterator() }
                 get(): MutableIterator<JavaIteration.Segments> {
+                    val steadyAlias = field
+                    steadyAlias.hasNext()
                     field.also { println("steady field") }.hasNext()
                     return JavaIteration.Segments().iterator()
                 }
@@ -592,6 +596,12 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
             private var looped = run<MutableIterator<JavaIteration.Segments>> { JavaIteration.Segments().iterator() }
                 get(): MutableIterator<JavaIteration.Segments> {
                     field = field.also { println("looped field") }
+                    return JavaIteration.Segments().iterator()
+                }
+
+            private var mixed = run<MutableIterator<JavaIteration.Segments>> { JavaIteration.Segments().iterator() }
+                get(): MutableIterator<JavaIteration.Segments> {
+                    (if (flag) field else reported).also { println("mixed field") }.hasNext()
                     return JavaIteration.Segments().iterator()
                 }
 
@@ -607,10 +617,44 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
                     field.also { println("returned field") }.hasNext()
                     return field
                 }
+            private fun mutateReturned() { returned = mutable() }
+
+            private var returnedReadOnly = run<MutableIterator<JavaIteration.Segments>> { JavaIteration.Segments().iterator() }
+                get(): MutableIterator<JavaIteration.Segments> {
+                    val returnedAlias = field
+                    returnedAlias.hasNext()
+                    return field
+                }
         """
-        lint(AvoidMutableCollections(Config.empty), code)
-            .map { it.entity.ktElement.text }
-            .filter { it.startsWith("also") } shouldBe listOf("also { println(\"swapped field\") }")
+        val iterType = "MutableIterator<JavaIteration.Segments>"
+        lint(AvoidMutableCollections(Config.empty), code).map { it.entity.ktElement.text } shouldBe listOf(
+            "MutableIterable<Int>",
+            "MutableIterator<Int>",
+            "mutableListOf(JavaIteration.Segments()).iterator()",
+            iterType,
+            // steady
+            iterType,
+            iterType,
+            // looped
+            iterType,
+            iterType,
+            // mixed
+            iterType,
+            iterType,
+            // swapped
+            iterType,
+            iterType,
+            "also { println(\"swapped field\") }",
+            "mutable()",
+            // returned
+            iterType,
+            iterType,
+            "mutable()",
+            // returnedReadOnly
+            iterType,
+            iterType,
+            "field",
+        )
     }
 
     @Test
