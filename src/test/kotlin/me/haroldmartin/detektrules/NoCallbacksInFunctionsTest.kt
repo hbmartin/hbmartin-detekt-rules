@@ -347,6 +347,42 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
+    fun `looks past a private typealias that a qualified name can't see`() {
+        val code = """
+        object Screen {
+            class Tapped {
+                val id = 1
+            }
+        }
+
+        class Outer {
+            object Screen {
+                private typealias Tapped = () -> Unit
+                private fun insideOwner(callback: Screen.Tapped) = callback()
+            }
+
+            class Host {
+                class Screen
+                fun pastPrivateAlias(tapped: Screen.Tapped) = tapped.id
+            }
+        }
+
+        class Tasks {
+            companion object {
+                private typealias Done = () -> Unit
+            }
+
+            private fun aroundCompanion(done: Tasks.Companion.Done) = done()
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "insideOwner should not have callbacks: Screen.Tapped",
+            "aroundCompanion should not have callbacks: Tasks.Companion.Done",
+        )
+    }
+
+    @Test
     fun `reports callbacks behind a typealias in a script`() {
         val code = """
         typealias Handler = () -> Unit

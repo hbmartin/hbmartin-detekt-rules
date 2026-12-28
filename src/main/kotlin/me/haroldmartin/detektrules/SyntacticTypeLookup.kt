@@ -13,6 +13,9 @@ import org.jetbrains.kotlin.psi.KtTypeAlias
 import org.jetbrains.kotlin.psi.KtTypeParameter
 import org.jetbrains.kotlin.psi.KtTypeParameterListOwner
 import org.jetbrains.kotlin.psi.KtUserType
+import org.jetbrains.kotlin.psi.psiUtil.containingClassOrObject
+import org.jetbrains.kotlin.psi.psiUtil.isAncestor
+import org.jetbrains.kotlin.psi.psiUtil.isPrivate
 
 /**
  * Resolves a [KtUserType] syntactically within the same file without type resolution.
@@ -26,13 +29,13 @@ import org.jetbrains.kotlin.psi.KtUserType
  * Qualified names (such as `Screen.Tapped` or `Ui.Screen.Tapped`) look up the outermost qualifier
  * the same way and then step through nested classes, objects, companion objects, and typealiases
  * declared in the same file. Like Kotlin, the lookup skips a nearer declaration that has no such
- * nested type. Package-qualified references remain unresolved.
+ * nested type visible from here. Package-qualified references remain unresolved.
  */
 internal fun KtUserType.resolveTypeInFile(): KtNamedDeclaration? {
     val segments = qualifierSegments().orEmpty()
     val nestedNames = segments.drop(1)
     return segments.firstOrNull()?.let { name ->
-        typesInScope(name).firstNotNullOfOrNull { it.nestedType(nestedNames) }
+        typesInScope(name).firstNotNullOfOrNull { it.nestedType(nestedNames, reference = this) }
     }
 }
 
@@ -44,10 +47,18 @@ private fun KtUserType.qualifierSegments(): List<String>? {
     return if (reversed.any { it == null }) null else reversed.filterNotNull().asReversed()
 }
 
-private fun KtNamedDeclaration.nestedType(names: List<String>): KtNamedDeclaration? =
+private fun KtNamedDeclaration.nestedType(names: List<String>, reference: PsiElement): KtNamedDeclaration? =
     names.fold<String, KtNamedDeclaration?>(this) { current, name ->
-        (current as? KtClassOrObject)?.run { declarations.types().firstOrNull { it.typeLookupName == name } }
+        (current as? KtClassOrObject)?.visibleMemberType(name, reference)
     }
+
+private fun KtClassOrObject.visibleMemberType(name: String, reference: PsiElement): KtNamedDeclaration? {
+    // The class around a companion object can see its private members.
+    val privateScope = if ((this as? KtObjectDeclaration)?.isCompanion() == true) containingClassOrObject else this
+    return declarations.types().firstOrNull {
+        it.typeLookupName == name && (!it.isPrivate() || privateScope?.isAncestor(reference) == true)
+    }
+}
 
 // Every type declared under this name in an enclosing scope, nearest first.
 private fun PsiElement.typesInScope(name: String): Sequence<KtNamedDeclaration> =

@@ -139,7 +139,7 @@ private fun KtExpression.results(): List<KtExpression> = when (this) {
     is KtLabeledExpression -> listOfNotNull(baseExpression)
     is KtBinaryExpressionWithTypeRHS -> listOf(left)
     is KtBinaryExpression -> if (operationToken == KtTokens.ELVIS) listOfNotNull(left, right) else emptyList()
-    is KtQualifiedExpression -> listOf(receiverExpression).filter { isReceiverReturningScopeCall() }
+    is KtQualifiedExpression -> listOf(receiverExpression).filter { canReturnReceiver() }
     is KtBlockExpression -> listOfNotNull(statements.lastOrNull())
     is KtIfExpression -> listOfNotNull(then, `else`)
     is KtWhenExpression -> entries.mapNotNull { it.expression }
@@ -147,5 +147,5 @@ private fun KtExpression.results(): List<KtExpression> = when (this) {
     else -> emptyList()
 }
 
-private fun KtQualifiedExpression.isReceiverReturningScopeCall(): Boolean =
-    (selectorExpression as? KtCallExpression)?.calleeExpression?.text in setOf("also", "apply")
+private fun KtQualifiedExpression.canReturnReceiver(): Boolean =
+    (selectorExpression as? KtCallExpression)?.calleeExpression?.text in setOf("also", "apply", "takeIf", "takeUnless")
