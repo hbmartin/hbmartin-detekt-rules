@@ -116,6 +116,7 @@ internal class AvoidVarsExceptWithDelegateTest {
             object : Label { override var text: String = "catch" }
         }
         val configured: Label = object : Label { override var text: String = "configured" }.apply { text += "!" }
+        val escaped: Label = object : Label { override var text: String = "escaped" }.`also` { println(it.text) }
         val filtered: Label? = object : Label { override var text: String = "takeIf" }.takeIf { flag }
         val fallback: Label =
             object : Label { override var text: String = "takeUnless" }.takeUnless { flag } ?: configured
@@ -137,6 +138,7 @@ internal class AvoidVarsExceptWithDelegateTest {
             "try",
             "catch",
             "configured",
+            "escaped",
             "takeIf",
             "takeUnless",
             "backing field",

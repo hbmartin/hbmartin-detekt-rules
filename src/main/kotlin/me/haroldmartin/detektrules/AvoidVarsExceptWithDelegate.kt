@@ -147,5 +147,7 @@ private fun KtExpression.results(): List<KtExpression> = when (this) {
     else -> emptyList()
 }
 
-private fun KtQualifiedExpression.canReturnReceiver(): Boolean =
-    (selectorExpression as? KtCallExpression)?.calleeExpression?.text in setOf("also", "apply", "takeIf", "takeUnless")
+private fun KtQualifiedExpression.canReturnReceiver(): Boolean {
+    val callee = (selectorExpression as? KtCallExpression)?.calleeExpression as? KtNameReferenceExpression
+    return callee?.getReferencedName() in setOf("also", "apply", "takeIf", "takeUnless")
+}
