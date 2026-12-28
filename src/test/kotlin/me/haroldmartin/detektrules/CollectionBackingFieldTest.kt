@@ -191,6 +191,43 @@ internal class CollectionBackingFieldTest(private val env: KotlinEnvironmentCont
     }
 
     @Test
+    fun `non-local getter returns can read earlier callback inputs`() {
+        val code = """
+            private val other = mutableListOf(0)
+            private var folded = mutableListOf(1)
+                get(): MutableList<Int> {
+                    listOf(1, 2).fold(other) { acc, i ->
+                        if (i == 2) return acc
+                        field
+                    }
+                    return other
+                }
+            private var reduced = mutableListOf(2)
+                get(): MutableList<Int> {
+                    listOf(other, field, other).reduceIndexed { i, _, item ->
+                        if (i == 1) return item
+                        other
+                    }
+                    return other
+                }
+            private var ignored = mutableListOf(3)
+                get(): MutableList<Int> {
+                    return listOf(other, field, other).reduceIndexed { i, _, item ->
+                        if (i == 1) return other
+                        item
+                    }
+                }
+        """.trimIndent()
+        sites(code) shouldBe listOf(
+            1 to "mutableListOf(0)",
+            3 to "MutableList<Int>",
+            11 to "MutableList<Int>",
+            18 to "mutableListOf(3)",
+            19 to "MutableList<Int>",
+        )
+    }
+
+    @Test
     fun `copies, opaque helpers and mutable aliases do not cover the backing field`() {
         val code = """
             private fun <T> opaque(x: T): T = x

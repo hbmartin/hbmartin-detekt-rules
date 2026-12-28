@@ -314,17 +314,25 @@ internal class CollectionValueFlow(val session: KaSession) {
         }
     }
 
-    private fun returnsField(getter: KtPropertyAccessor): Boolean =
-        getterReturnsField.getOrPut(getter) { hasFieldSource(getter) }
+    private fun returnsField(getter: KtPropertyAccessor): Boolean = getterReturnsField.getOrPut(getter) {
+        // A non-local return can leave a callback on any invocation. Keep those paths separate from
+        // paths that consume the result of the completed call, even if they share a local alias.
+        resultExpressions(getter).groupBy { expression ->
+            expression.parentsWithSelf.takeWhile { it != getter }.filterIsInstance<KtFunctionLiteral>().firstOrNull()
+        }.any { (exit, results) -> hasFieldSource(getter, results, GetterInputs(exit)) }
+    }
 
     // Any return path can establish that the getter's type covers its field. Follow sources (including
     // callback inputs and stable aliases), keeping result ownership and the alias's own finding separate.
     @Suppress("AvoidMutableCollections")
-    private fun hasFieldSource(getter: KtPropertyAccessor): Boolean {
+    private fun hasFieldSource(
+        getter: KtPropertyAccessor,
+        results: List<KtExpression>,
+        inputs: GetterInputs,
+    ): Boolean {
         val queue = ArrayDeque<ValueOrigin>()
-        resultExpressions(getter).mapTo(queue, ValueOrigin::Expression)
+        results.mapTo(queue, ValueOrigin::Expression)
         val seen = mutableSetOf<ValueOrigin>()
-        val inputs = GetterInputs()
         while (queue.isNotEmpty()) {
             val origin = queue.removeFirst()
             if (!seen.add(origin)) continue
@@ -377,10 +385,9 @@ internal class CollectionValueFlow(val session: KaSession) {
         }
     }
 
-    // The getter walk already visits every possible callback result. A reduction's last invocation
-    // can return its current element directly. Earlier elements need a path through the accumulator.
-    // Either parameter can be reached first, including through an alias.
-    private class GetterInputs {
+    // A completed reduction can return its last element directly. Earlier elements need a path
+    // through the accumulator. Either parameter can be reached first, including through an alias.
+    private inner class GetterInputs(private val exit: KtFunctionLiteral?) {
         @Suppress("AvoidMutableCollections")
         private val accumulators = mutableSetOf<KtFunction>()
 
@@ -391,6 +398,16 @@ internal class CollectionValueFlow(val session: KaSession) {
             val (function, forwarded) = input ?: return emptyList()
             val origins = forwarded.origins
             return when {
+                exit != null && function.isAncestor(exit, strict = false) -> {
+                    // An early exit bypasses the call result. Its accumulator can still come from
+                    // a previous invocation, and its current element can be any callback input.
+                    if (forwarded.hasFeedback) {
+                        origins + resultExpressions(function).map(ValueOrigin::Expression)
+                    } else {
+                        origins
+                    }
+                }
+
                 forwarded.hasFeedback -> {
                     accumulators.add(function)
                     origins + pending.remove(function).orEmpty()
