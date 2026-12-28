@@ -26,6 +26,7 @@ import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtObjectLiteralExpression
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtParenthesizedExpression
+import org.jetbrains.kotlin.psi.KtPostfixExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtTryExpression
@@ -137,8 +138,9 @@ private fun KtExpression.results(): List<KtExpression> = when (this) {
     is KtParenthesizedExpression -> listOfNotNull(expression)
     is KtAnnotatedExpression -> listOfNotNull(baseExpression)
     is KtLabeledExpression -> listOfNotNull(baseExpression)
+    is KtPostfixExpression -> listOfNotNull(baseExpression.takeIf { operationToken == KtTokens.EXCLEXCL })
     is KtBinaryExpressionWithTypeRHS -> listOf(left)
-    is KtBinaryExpression -> if (operationToken == KtTokens.ELVIS) listOfNotNull(left, right) else emptyList()
+    is KtBinaryExpression -> listOfNotNull(left, right).takeIf { operationToken == KtTokens.ELVIS }.orEmpty()
     is KtQualifiedExpression -> listOf(receiverExpression).filter { canReturnReceiver() }
     is KtBlockExpression -> listOfNotNull(statements.lastOrNull())
     is KtIfExpression -> listOfNotNull(then, `else`)
@@ -148,6 +150,9 @@ private fun KtExpression.results(): List<KtExpression> = when (this) {
 }
 
 private fun KtQualifiedExpression.canReturnReceiver(): Boolean {
-    val callee = (selectorExpression as? KtCallExpression)?.calleeExpression as? KtNameReferenceExpression
-    return callee?.getReferencedName() in setOf("also", "apply", "takeIf", "takeUnless")
+    val call = selectorExpression as? KtCallExpression ?: return false
+    val callee = call.calleeExpression as? KtNameReferenceExpression
+    return call.valueArguments.size == 1 && callee?.getReferencedName() in RECEIVER_RETURNING_CALLS
 }
+
+private val RECEIVER_RETURNING_CALLS = setOf("also", "apply", "takeIf", "takeUnless")

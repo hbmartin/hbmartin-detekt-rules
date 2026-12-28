@@ -4,9 +4,15 @@ import com.intellij.psi.PsiElement
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
+import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtSuperTypeCallEntry
 import org.jetbrains.kotlin.psi.KtTypeAlias
 import org.jetbrains.kotlin.psi.KtUserType
+import org.jetbrains.kotlin.psi.psiUtil.containingClassOrObject
+import org.jetbrains.kotlin.psi.psiUtil.isAncestor
+import org.jetbrains.kotlin.psi.psiUtil.isPrivate
+import org.jetbrains.kotlin.psi.psiUtil.isProtected
+import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 
 /**
  * Resolves a [KtUserType] syntactically within the same file without type resolution.
@@ -39,22 +45,55 @@ private class TypeLookup {
         val segments = type.qualifierSegments().orEmpty()
         val nestedNames = segments.drop(1)
         return segments.firstOrNull()?.let { name ->
-            typesNamed(name, scope).firstNotNullOfOrNull { it.nestedType(nestedNames, reference = type) }
+            typesNamed(name, scope).firstNotNullOfOrNull { candidate ->
+                candidate.nestedType(nestedNames) { owner, member -> isMemberVisible(owner, member, reference = type) }
+            }
         }
     }
 
     // Every type with this name in this scope and the ones around it, nearest first.
     fun typesNamed(name: String, scope: EnclosingScope): Sequence<KtNamedDeclaration> =
         generateSequence(scope) { it.outer() }.flatMap { enclosing ->
-            enclosing.typesNamed(name).asSequence() + inheritedTypes(name, enclosing.element)
+            val scopeTypes = enclosing.typesNamed(name) { owner, member ->
+                isMemberVisible(owner, member, reference = scope.element)
+            }
+            scopeTypes.asSequence() + inheritedTypes(name, enclosing.element)
         }
 
     // Kotlin inherits nested types from superclasses, but not from interfaces or a superclass's companion object.
     private fun inheritedTypes(name: String, element: PsiElement): Sequence<KtNamedDeclaration> = sequence {
         if (element is KtClassOrObject) {
-            yieldAll(superclassesOf(element).mapNotNull { it.visibleMemberType(name, reference = element) })
+            yieldAll(
+                superclassesOf(element).mapNotNull { superclass ->
+                    superclass.visibleMemberType(name) { owner, member ->
+                        isMemberVisible(owner, member, reference = element)
+                    }
+                },
+            )
         }
     }
+
+    private fun isMemberVisible(owner: KtClassOrObject, member: KtNamedDeclaration, reference: PsiElement): Boolean =
+        when {
+            member.isPrivate() -> {
+                // The class around a companion object can see its private members.
+                val privateScope = if ((owner as? KtObjectDeclaration)?.isCompanion() == true) {
+                    owner.containingClassOrObject
+                } else {
+                    owner
+                }
+                privateScope?.isAncestor(reference) == true
+            }
+
+            member.isProtected() -> {
+                owner.isAncestor(reference) ||
+                    reference.parentsWithSelf.filterIsInstance<KtClassOrObject>().any { owner in superclassesOf(it) }
+            }
+
+            else -> {
+                true
+            }
+        }
 
     // Nearest first, as far as this file declares them.
     private fun superclassesOf(subclass: KtClassOrObject): List<KtClass> =
