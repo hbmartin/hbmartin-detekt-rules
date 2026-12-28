@@ -22,7 +22,7 @@ org/jetbrains/compose/devtools/theme/DtImages.kt:114:5 NoDeferredResultInPublicA
 org/jetbrains/compose/devtools/utils.kt:44:1 NoCallbacksInFunctions: withDisposableShutdownHook should not have callbacks: suspend () -> T
 org/jetbrains/compose/devtools/utils.kt:53:1 NoCallbacksInFunctions: useDisposableStoppable should not have callbacks: suspend () -> T
 org/jetbrains/compose/devtools/widgets/DtStatusColor.kt:189:5 AvoidVarsExceptWithDelegate: Property previous is a `var`iable, please make it a val.
-org/jetbrains/compose/devtools/widgets/DtStatusColor.kt:193:56 DontForceCast: `previous as T` uses an unsafe cast, safely cast with as? instead.
+org/jetbrains/compose/devtools/widgets/DtStatusColor.kt:193:56 DontForceCast: `previous as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 org/jetbrains/compose/hot_reload/hot_reload_devtools/generated/resources/ActualResourceCollectors.kt:15:13 AvoidMutableCollections: Mutable collection type MutableMap<String, DrawableResource> used in mutableMapOf<String, DrawableResource>()
 org/jetbrains/compose/hot_reload/hot_reload_devtools/generated/resources/ActualResourceCollectors.kt:20:13 AvoidMutableCollections: Mutable collection type MutableMap<String, StringResource> used in mutableMapOf<String, StringResource>()
 org/jetbrains/compose/hot_reload/hot_reload_devtools/generated/resources/ActualResourceCollectors.kt:25:13 AvoidMutableCollections: Mutable collection type MutableMap<String, StringArrayResource> used in mutableMapOf<String, StringArrayResource>()

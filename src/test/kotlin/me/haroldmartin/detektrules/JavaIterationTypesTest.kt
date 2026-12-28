@@ -625,6 +625,14 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
                     returnedAlias.hasNext()
                     return field
                 }
+
+            private fun <T> replace(acc: T, item: T): T = item
+            private var foldedReadOnly = run<MutableIterator<JavaIteration.Segments>> { JavaIteration.Segments().iterator() }
+                get(): MutableIterator<JavaIteration.Segments> {
+                    val foldedAlias = field
+                    foldedAlias.hasNext()
+                    return setOf(JavaIteration.Segments().iterator()).fold(field, ::replace)
+                }
         """
         val iterType = "MutableIterator<JavaIteration.Segments>"
         // Include the four header lines added by lint.
@@ -650,6 +658,8 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
             43 to iterType,
             44 to iterType,
             45 to "field",
+            51 to iterType,
+            52 to iterType,
         )
     }
 

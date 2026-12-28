@@ -261,6 +261,144 @@ internal class CollectionBackingFieldTest(private val env: KotlinEnvironmentCont
     }
 
     @Test
+    fun `nonempty set, primitive array, spread, and text folds cannot skip their callback`() {
+        val code = """
+            private val other = mutableListOf(0)
+            private val extra = arrayOf(1)
+            private val dynamicText = ""
+            private fun <T> replace(acc: T, item: T): T = item
+            private fun <T> step(acc: T, item: Int): T = acc
+            private fun <T> stepChar(acc: T, item: Char): T = acc
+            private fun <T> pick(acc: T, item: T): T = acc
+            private var setSingle = mutableListOf(1)
+                get(): MutableList<Int> = setOf(other).fold(field, ::replace)
+            private var setDup = mutableListOf(2)
+                get(): MutableList<Int> = setOf(other, other).fold(field, ::replace)
+            private var mutableSet = mutableListOf(3)
+                get(): MutableList<Int> = mutableSetOf(1).fold(field, ::step)
+            private var intArray = mutableListOf(4)
+                get(): MutableList<Int> = intArrayOf(1).fold(field, ::step)
+            private var arrayList = mutableListOf(5)
+                get(): MutableList<Int> = arrayListOf(1).fold(field, ::step)
+            private var textLiteral = mutableListOf(6)
+                get(): MutableList<Int> = "x".fold(field, ::stepChar)
+            private var textInterpolated = mutableListOf(7)
+                get(): MutableList<Int> = "a${'$'}dynamicText".fold(field, ::stepChar)
+            private var mixedSpread = mutableListOf(8)
+                get(): MutableList<Int> = listOf(1, *extra).fold(field, ::step)
+            private var setReduceSingle = mutableListOf(9)
+                get(): MutableList<Int> = setOf(field).reduce(::pick)
+            private var setReduceMulti = mutableListOf(10)
+                get(): MutableList<Int> = setOf(field, other).reduce(::pick)
+            private var emptySetLambda = mutableListOf(11)
+                get(): MutableList<Int> = emptySet<Int>().fold(other) { _, _ -> field }
+            private var emptyTextLambda = mutableListOf(12)
+                get(): MutableList<Int> = "".fold(other) { _, _ -> field }
+            private var emptyTextOpaque = mutableListOf(13)
+                get(): MutableList<Int> = "".fold(field, ::stepChar)
+            private var dynamicTextOpaque = mutableListOf(14)
+                get(): MutableList<Int> = "${'$'}dynamicText".fold(field, ::stepChar)
+            private var spreadOnly = mutableListOf(15)
+                get(): MutableList<Int> = listOf(*extra).fold(field, ::step)
+            private var namedVararg = mutableListOf(16)
+                get(): MutableList<Int> = listOf(elements = emptyArray<Int>()).fold(field, ::step)
+            private var namedSingle = mutableListOf(17)
+                get(): MutableList<Int> = listOf(element = 1).fold(field, ::step)
+            private var sortedComparator = mutableListOf(18)
+                get(): MutableList<Int> = sortedSetOf(compareBy<Int> { it }).fold(field, ::step)
+        """.trimIndent()
+        sites(code) shouldBe listOf(
+            1 to "mutableListOf(0)",
+            8 to "mutableListOf(1)",
+            9 to "MutableList<Int>",
+            10 to "mutableListOf(2)",
+            11 to "MutableList<Int>",
+            12 to "mutableListOf(3)",
+            13 to "MutableList<Int>",
+            13 to "mutableSetOf(1)",
+            14 to "mutableListOf(4)",
+            15 to "MutableList<Int>",
+            16 to "mutableListOf(5)",
+            17 to "MutableList<Int>",
+            17 to "arrayListOf(1)",
+            18 to "mutableListOf(6)",
+            19 to "MutableList<Int>",
+            20 to "mutableListOf(7)",
+            21 to "MutableList<Int>",
+            22 to "mutableListOf(8)",
+            23 to "MutableList<Int>",
+            25 to "MutableList<Int>",
+            26 to "mutableListOf(10)",
+            27 to "MutableList<Int>",
+            28 to "mutableListOf(11)",
+            29 to "MutableList<Int>",
+            30 to "mutableListOf(12)",
+            31 to "MutableList<Int>",
+            33 to "MutableList<Int>",
+            35 to "MutableList<Int>",
+            37 to "MutableList<Int>",
+            39 to "MutableList<Int>",
+            40 to "mutableListOf(17)",
+            41 to "MutableList<Int>",
+            43 to "MutableList<Int>",
+            43 to "sortedSetOf(compareBy<Int> { it })",
+        )
+    }
+
+    @Test
+    fun `opaque callbacks and throwing anonymous functions trace only reachable paths`() {
+        val code = """
+            private val other = mutableListOf(0)
+            private val dynamicList: List<Int> = emptyList()
+            private fun <T> fallback(): T = TODO()
+            private fun <T> onSuccess(value: Int): T = TODO()
+            private fun <T> step(acc: T, item: Int): T = acc
+            private fun <T> pick(acc: T, item: T): T = acc
+            private val fallbackVal: () -> MutableList<Int> = ::fallback
+            private var dynamicFold = mutableListOf(1)
+                get(): MutableList<Int> = dynamicList.fold(field, ::step)
+            private var multiReduce = mutableListOf(2)
+                get(): MutableList<Int> = listOf(field, other).reduce(::pick)
+            private var functionVar = mutableListOf(3)
+                get(): MutableList<Int> = field.ifEmpty(fallbackVal)
+            private var secondSibling = mutableListOf(4)
+                get(): MutableList<Int> = runCatching { 1 }.fold(::onSuccess, { field })
+            private var implicitIfEmpty = mutableListOf(5)
+                get(): MutableList<Int> = with(field) { ifEmpty(::fallback) }
+            private var throwingEmptyFold = mutableListOf(6)
+                get(): MutableList<Int> =
+                    emptyList<Int>().fold(field, fun(_: MutableList<Int>, _: Int): MutableList<Int> { error("unused") })
+            private var throwingSoleReduce = mutableListOf(7)
+                get(): MutableList<Int> =
+                    listOf(field).reduce(fun(_: MutableList<Int>, _: MutableList<Int>): MutableList<Int> { error("unused") })
+            private var throwingNonEmptyFold = mutableListOf(8)
+                get(): MutableList<Int> =
+                    listOf(1).fold(field, fun(_: MutableList<Int>, _: Int): MutableList<Int> { error("unused") })
+        """.trimIndent()
+        sites(code) shouldBe listOf(
+            1 to "mutableListOf(0)",
+            7 to "MutableList<Int>",
+            9 to "MutableList<Int>",
+            10 to "mutableListOf(2)",
+            11 to "MutableList<Int>",
+            13 to "MutableList<Int>",
+            15 to "MutableList<Int>",
+            17 to "MutableList<Int>",
+            19 to "MutableList<Int>",
+            20 to "MutableList<Int>",
+            20 to "MutableList<Int>",
+            22 to "MutableList<Int>",
+            23 to "MutableList<Int>",
+            23 to "MutableList<Int>",
+            23 to "MutableList<Int>",
+            24 to "mutableListOf(8)",
+            25 to "MutableList<Int>",
+            26 to "MutableList<Int>",
+            26 to "MutableList<Int>",
+        )
+    }
+
+    @Test
     fun `copies, opaque helpers and mutable aliases do not cover the backing field`() {
         val code = """
             private fun <T> opaque(x: T): T = x

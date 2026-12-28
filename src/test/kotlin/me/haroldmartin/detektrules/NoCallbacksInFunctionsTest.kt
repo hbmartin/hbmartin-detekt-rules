@@ -4,6 +4,7 @@ import dev.detekt.api.Config
 import dev.detekt.test.TestConfig
 import dev.detekt.test.lint
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 
 internal class NoCallbacksInFunctionsTest {
@@ -123,5 +124,82 @@ inline fun myinline(function: () -> Unit) {
         """
         val findings = NoCallbacksInFunctions(TestConfig("allowInline" to true)).lint(code)
         findings shouldHaveSize 1
+    }
+
+    @Test
+    fun `reports nullable callbacks`() {
+        val code = """
+        fun nullable(callback: ((Int) -> Unit)?) = callback?.invoke(1)
+        fun withDefault(callback: (() -> Unit)? = null) = callback?.invoke()
+        fun suspending(callback: (suspend () -> Unit)?) = callback
+        fun notACallback(name: String?) = name
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "nullable should not have callbacks: ((Int) -> Unit)?",
+            "withDefault should not have callbacks: (() -> Unit)?",
+            "suspending should not have callbacks: (suspend () -> Unit)?",
+        )
+    }
+
+    @Test
+    fun `reports callbacks that take a receiver lambda`() {
+        val code = """
+        fun nested(callback: (String.() -> Unit) -> Unit) = callback { }
+        fun receiver(block: String.() -> Unit) = "".block()
+        fun nullableReceiver(block: (String.() -> Unit)?) = block?.invoke("")
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf("nested should not have callbacks: (String.() -> Unit) -> Unit")
+    }
+
+    @Test
+    fun `reports callbacks behind a typealias in the same file`() {
+        val code = """
+        typealias Done = () -> Unit
+        typealias MaybeDone = Done?
+        typealias Handler<T> = (T) -> Unit
+        typealias Block = String.() -> Unit
+        typealias Name = String
+
+        fun aliased(callback: Done) = callback()
+        fun chained(callback: MaybeDone) = callback?.invoke()
+        fun generic(callback: Handler<Int>) = callback(1)
+        fun receiver(block: Block) = "".block()
+        fun notACallback(name: Name) = name
+
+        class Screen {
+            typealias Tapped = () -> Unit
+            fun nested(callback: Tapped) = callback()
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "aliased should not have callbacks: Done",
+            "chained should not have callbacks: MaybeDone",
+            "generic should not have callbacks: Handler<Int>",
+            "nested should not have callbacks: Tapped",
+        )
+    }
+
+    @Test
+    fun `does not follow a typealias hidden by a type parameter or nested class`() {
+        val code = """
+        typealias Handler = () -> Unit
+
+        fun aliased(handler: Handler) = handler()
+        fun <Handler> typeParameter(handler: Handler) = handler
+
+        class Generic<Handler> {
+            fun classTypeParameter(handler: Handler) = handler
+        }
+
+        class Outer {
+            class Handler
+            fun nestedClass(handler: Handler) = handler
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf("aliased should not have callbacks: Handler")
     }
 }
