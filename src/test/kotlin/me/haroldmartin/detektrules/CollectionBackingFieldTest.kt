@@ -1,0 +1,193 @@
+package me.haroldmartin.detektrules
+
+import dev.detekt.api.Config
+import dev.detekt.test.TestConfig
+import dev.detekt.test.junit.KotlinCoreEnvironmentTest
+import dev.detekt.test.lintWithContext
+import dev.detekt.test.utils.KotlinAnalysisApiEngine
+import dev.detekt.test.utils.KotlinEnvironmentContainer
+import io.kotest.matchers.shouldBe
+import org.jetbrains.kotlin.config.LanguageVersionSettingsImpl
+import org.jetbrains.kotlin.psi.KtProperty
+import org.junit.jupiter.api.Test
+
+@KotlinCoreEnvironmentTest
+internal class CollectionBackingFieldTest(private val env: KotlinEnvironmentContainer) {
+    @Test
+    fun `explicit field uses only its own type reference`() {
+        val code = """
+            val inferred: List<Int>
+                field = mutableListOf(1)
+            val typed: List<Int>
+                field: MutableList<Int> = mutableListOf(2)
+        """.trimIndent()
+        KotlinAnalysisApiEngine().use { engine ->
+            val file = engine.compile(
+                code, emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, false, LanguageVersionSettingsImpl.DEFAULT,
+            )
+            analyzeWithSession(file) {
+                val flow = CollectionValueFlow(this)
+                val properties = file.declarations.filterIsInstance<KtProperty>()
+                properties.map { flow.backingFieldTypeReference(it)?.text } shouldBe listOf(null, "MutableList<Int>")
+            }
+        }
+    }
+
+    @Test
+    fun `explicit field covers a use through its initializer or written type`() {
+        val code = """
+            class Holder {
+                val inferred: List<Int>
+                    field = mutableListOf(1)
+                val typed: List<Int>
+                    field: MutableList<Int> = @Suppress("AvoidMutableCollections") mutableListOf(2)
+                val hidden: List<Int>
+                    field = @Suppress("AvoidMutableCollections") mutableListOf(3)
+                @Suppress("AvoidMutableCollections")
+                val accepted: List<Int>
+                    field = mutableListOf(4)
+                val exposed: MutableList<Int> = mutableListOf(5)
+                val first = inferred.also { it.add(1) }.size
+                val second = typed.also { it.add(2) }.size
+                val third = hidden.also { it.add(3) }.also { it.clear() }.size
+                val annotated: List<Int>
+                    field: @Suppress("AvoidMutableCollections") MutableList<Int> = mutableListOf(6)
+                val fourth = annotated.also { it.add(6) }.size
+                val fifth = accepted.also { it.add(4) }.size
+                fun use() {
+                    inferred.also { it.clear() }
+                    typed.also { it.clear() }
+                    accepted.also { it.clear() }
+                }
+            }
+        """.trimIndent()
+        sites(code) shouldBe listOf(
+            3 to "mutableListOf(1)",
+            5 to "MutableList<Int>",
+            11 to "MutableList<Int>",
+            14 to "also { it.add(3) }",
+        )
+        sites(code, TestConfig("allowPrivateAndLocal" to true)) shouldBe listOf(
+            11 to "MutableList<Int>",
+            12 to "also { it.add(1) }",
+            13 to "also { it.add(2) }",
+            14 to "also { it.add(3) }",
+        )
+    }
+
+    @Test
+    fun `getter type covers aliases and forwarded views but each alias is still checked`() {
+        val code = """
+            private var flag = false
+            private var items = mutableListOf(1)
+                get(): MutableList<Int> {
+                    val a = field
+                    val b = if (flag) a else mutableListOf(2)
+                    field.also { it.clear() }.size
+                    return b
+                }
+            private var forwarded = mutableListOf(3)
+                get(): MutableList<Int> = field.let { val x = it; x }
+            private var view = mutableListOf(4)
+                get(): MutableList<Int> = with(field) { val x = this; x.subList(0, 0) }
+        """.trimIndent()
+        sites(code) shouldBe listOf(
+            3 to "MutableList<Int>",
+            4 to "field",
+            5 to "if (flag) a else mutableListOf(2)",
+            10 to "MutableList<Int>",
+            10 to "it",
+            12 to "MutableList<Int>",
+            12 to "this",
+        )
+    }
+
+    @Test
+    fun `only reachable fold and reduce results can supply the backing field`() {
+        val code = """
+            private val other = mutableListOf(0)
+            private var seed = mutableListOf(1)
+                get(): MutableList<Int> = emptyList<Int>().fold(field) { _, _ -> other }
+            private var skipped = mutableListOf(2)
+                get(): MutableList<Int> = emptyList<Int>().fold(other) { _, _ -> field }
+            private var replaced = mutableListOf(3)
+                get(): MutableList<Int> = listOf(1).fold(field) { _, _ -> other }
+            private var carried = mutableListOf(4)
+                get(): MutableList<Int> = listOf(1).fold(field) { acc, _ -> val alias = acc; alias }
+            private var sole = mutableListOf(5)
+                get(): MutableList<Int> = listOf(field).reduce { _, _ -> other }
+            private var unused = mutableListOf(6)
+                get(): MutableList<Int> = listOf(other).reduce { _, _ -> field }
+        """.trimIndent()
+        sites(code) shouldBe listOf(
+            1 to "mutableListOf(0)",
+            3 to "MutableList<Int>",
+            4 to "mutableListOf(2)",
+            5 to "MutableList<Int>",
+            6 to "mutableListOf(3)",
+            7 to "MutableList<Int>",
+            9 to "MutableList<Int>",
+            9 to "acc",
+            11 to "MutableList<Int>",
+            12 to "mutableListOf(6)",
+            13 to "MutableList<Int>",
+        )
+    }
+
+    @Test
+    fun `copies, opaque helpers and mutable aliases do not cover the backing field`() {
+        val code = """
+            private fun <T> opaque(x: T): T = x
+            private var copied = mutableListOf(1)
+                get(): MutableList<Int> = field.let { it.toMutableList() }
+            private var unknown = mutableListOf(2)
+                get(): MutableList<Int> = opaque(field)
+            private var reassigned = mutableListOf(3)
+                get(): MutableList<Int> {
+                    var x = field
+                    x = mutableListOf(4)
+                    return x
+                }
+        """.trimIndent()
+        sites(code) shouldBe listOf(
+            2 to "mutableListOf(1)",
+            3 to "MutableList<Int>",
+            4 to "mutableListOf(2)",
+            5 to "MutableList<Int>",
+            6 to "mutableListOf(3)",
+            7 to "MutableList<Int>",
+            8 to "field",
+            9 to "mutableListOf(4)",
+        )
+    }
+
+    @Test
+    fun `shared local aliases terminate and a recursive getter cannot cover itself`() {
+        val aliases = (1..40).joinToString("\n") { i ->
+            "val a$i = if (flag) a${i - 1} else a${i - 1}"
+        }
+        val code = """
+            private var flag = false
+            private var chain = mutableListOf(1)
+                get(): MutableList<Int> {
+                    val a0 = field
+                    $aliases
+                    return a40
+                }
+            private var recursive = mutableListOf(2)
+                get(): MutableList<Int> {
+                    field.also { it.clear() }.size
+                    val alias = recursive
+                    return alias
+                }
+        """.trimIndent()
+        val findings = sites(code).map { it.second }
+        findings shouldBe listOf("MutableList<Int>", "field") +
+            (0 until 40).map { "if (flag) a$it else a$it" } +
+            listOf("mutableListOf(2)", "MutableList<Int>", "also { it.clear() }", "recursive")
+    }
+
+    private fun sites(code: String, config: Config = Config.empty) =
+        AvoidMutableCollections(config).lintWithContext(env, code)
+            .map { it.entity.location.source.line to it.entity.ktElement.text }
+}

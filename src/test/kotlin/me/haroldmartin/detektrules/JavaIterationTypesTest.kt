@@ -627,34 +627,52 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
                 }
         """
         val iterType = "MutableIterator<JavaIteration.Segments>"
-        lint(AvoidMutableCollections(Config.empty), code).map { it.entity.ktElement.text } shouldBe listOf(
-            "MutableIterable<Int>",
-            "MutableIterator<Int>",
-            "mutableListOf(JavaIteration.Segments()).iterator()",
-            iterType,
-            // steady
-            iterType,
-            iterType,
-            // looped
-            iterType,
-            iterType,
-            // mixed
-            iterType,
-            iterType,
-            // swapped
-            iterType,
-            iterType,
-            "also { println(\"swapped field\") }",
-            "mutable()",
-            // returned
-            iterType,
-            iterType,
-            "mutable()",
-            // returnedReadOnly
-            iterType,
-            iterType,
-            "field",
+        // Include the four header lines added by lint.
+        lint(AvoidMutableCollections(Config.empty), code)
+            .map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe listOf(
+            2 to "MutableIterable<Int>",
+            3 to "MutableIterator<Int>",
+            5 to "mutableListOf(JavaIteration.Segments()).iterator()",
+            7 to iterType,
+            9 to iterType,
+            10 to iterType,
+            17 to iterType,
+            18 to iterType,
+            23 to iterType,
+            24 to iterType,
+            29 to iterType,
+            30 to iterType,
+            31 to "also { println(\"swapped field\") }",
+            34 to "mutable()",
+            36 to iterType,
+            37 to iterType,
+            41 to "mutable()",
+            43 to iterType,
+            44 to iterType,
+            45 to "field",
         )
+    }
+
+    @Test
+    fun `AvoidMutableCollections traces read-only Java iterators through explicit fields`() {
+        val code = """
+            class Holder {
+                val steady: Iterator<JavaIteration.Segments>
+                    field = run<MutableIterator<JavaIteration.Segments>> { JavaIteration.Segments().iterator() }
+                val mutable: Iterator<JavaIteration.Segments>
+                    field = mutableListOf(JavaIteration.Segments()).iterator()
+                val first = steady.also { println("steady") }.hasNext()
+                val second = mutable.also { println("mutable") }.hasNext()
+            }
+        """
+        val header = listOf("MutableIterable<Int>", "MutableIterator<Int>")
+        lint(AvoidMutableCollections(Config.empty), code).map { it.entity.ktElement.text } shouldBe header + listOf(
+            "MutableIterator<JavaIteration.Segments>",
+            "mutableListOf(JavaIteration.Segments())",
+        )
+        val allowPrivate = TestConfig("allowPrivateAndLocal" to true)
+        lint(AvoidMutableCollections(allowPrivate), code).map { it.entity.ktElement.text } shouldBe
+            header + "also { println(\"mutable\") }"
     }
 
     @Test
