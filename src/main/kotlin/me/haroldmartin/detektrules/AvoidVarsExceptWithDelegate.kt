@@ -1,19 +1,27 @@
 package me.haroldmartin.detektrules
 
+import com.intellij.psi.PsiElement
 import dev.detekt.api.Config
 import dev.detekt.api.Configuration
 import dev.detekt.api.Entity
 import dev.detekt.api.Finding
 import dev.detekt.api.Rule
 import dev.detekt.api.config
+import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.psiUtil.findDescendantOfType
+import org.jetbrains.kotlin.psi.psiUtil.isPrivate
+import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 
 /**
  * Reports `var` properties since mutable state is likely to lead to bugs, prefer a `val` or a
  * reactive type such as a `Flow`. An exception is made for `var`s implemented with a delegate
- * matching one of the `allowedDelegates` regexes, which is particularly common with Compose.
+ * matching one of the `allowedDelegates` regexes, which is particularly common with Compose. Set
+ * `allowPrivateAndLocal` to allow `var`s in private declarations and local scopes. `lateinit var`s
+ * are left to `NoLateinitVar`.
  *
  * <noncompliant>
  * var counter = 0
@@ -33,9 +41,21 @@ class AvoidVarsExceptWithDelegate(config: Config) :
         it.map(String::toRegex)
     }
 
+    @Suppress("BooleanPropertyNaming")
+    @Configuration(
+        "allow vars in private declarations and local scopes (function, lambda, accessor, and init bodies)",
+    )
+    private val allowPrivateAndLocal: Boolean by config(false)
+
     override fun visitProperty(property: KtProperty) {
         super.visitProperty(property)
-        if (!property.isVar) return
+        if (property.isReportableVar()) reportVar(property)
+    }
+
+    private fun KtProperty.isReportableVar(): Boolean =
+        isVar && !hasModifier(KtTokens.LATEINIT_KEYWORD) && !(allowPrivateAndLocal && isPrivateOrLocal())
+
+    private fun reportVar(property: KtProperty) {
         property.delegate?.let { delegate ->
             val delegateName = delegate
                 .findDescendantOfType<KtNameReferenceExpression>()
@@ -60,3 +80,9 @@ class AvoidVarsExceptWithDelegate(config: Config) :
         }
     }
 }
+
+// Private or local itself, or declared in something that is, e.g. a member of a private class.
+private fun KtProperty.isPrivateOrLocal(): Boolean = isLocal || parentsWithSelf.any { it.isHidden }
+
+private val PsiElement.isHidden: Boolean
+    get() = (this as? KtNamedDeclaration)?.isPrivate() == true || (this as? KtClassOrObject)?.isLocal == true

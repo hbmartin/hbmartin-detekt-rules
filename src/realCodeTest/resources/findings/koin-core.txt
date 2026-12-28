@@ -13,7 +13,7 @@ commonMain/org/koin/core/extension/ExtensionManager.kt:32:31 AvoidMutableCollect
 commonMain/org/koin/core/instance/ResolutionContext.kt:39:5 AvoidVarsExceptWithDelegate: Property scopeArchetype is a `var`iable, please make it a val.
 commonMain/org/koin/core/instance/ScopedInstanceFactory.kt:31:5 AvoidVarsExceptWithDelegate: Property values is a `var`iable, please make it a val.
 commonMain/org/koin/core/instance/ScopedInstanceFactory.kt:31:26 AvoidMutableCollections: Mutable collection type MutableMap<ScopeID, T> used in KoinPlatformTools.safeHashMap<ScopeID, T>()
-commonMain/org/koin/core/instance/ScopedInstanceFactory.kt:118:40 DontForceCast: `instance as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/org/koin/core/instance/ScopedInstanceFactory.kt:118:40 DontForceCast: `instance as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/org/koin/core/instance/SingleInstanceFactory.kt:30:5 AvoidVarsExceptWithDelegate: Property value is a `var`iable, please make it a val.
 commonMain/org/koin/core/logger/Logger.kt:23:22 NoVarsInConstructor: Disallowed `var` parameter var level: Level = Level.INFO in constructor for Logger, please make it a val.
 commonMain/org/koin/core/logger/Logger.kt:49:5 NoCallbacksInFunctions: log should not have callbacks: () -> String
@@ -30,9 +30,9 @@ commonMain/org/koin/core/module/Module.kt:256:19 AvoidMutableCollections: Mutabl
 commonMain/org/koin/core/module/Module.kt:257:17 AvoidMutableCollections: Mutable collection type ArrayDeque<Module> used in ArrayDeque(modules.asReversed())
 commonMain/org/koin/core/parameter/ParametersHolder.kt:33:5 MutableTypeShouldBePrivate: _values should be private since it is a mutable type.
 commonMain/org/koin/core/parameter/ParametersHolder.kt:34:27 AvoidMutableCollections: Mutable collection type MutableList<Any?> used in MutableList<Any?>
-commonMain/org/koin/core/parameter/ParametersHolder.kt:43:24 DontForceCast: `_values[i] as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/org/koin/core/parameter/ParametersHolder.kt:43:24 DontForceCast: `_values[i] as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/org/koin/core/parameter/ParametersHolder.kt:56:5 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
-commonMain/org/koin/core/parameter/ParametersHolder.kt:62:47 DontForceCast: `_values[i] as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/org/koin/core/parameter/ParametersHolder.kt:62:47 DontForceCast: `_values[i] as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/org/koin/core/parameter/ParametersHolder.kt:65:24 DontForceCast: `t as Any` uses an unsafe cast, safely cast with as? instead.
 commonMain/org/koin/core/parameter/ParametersHolder.kt:163:73 AvoidMutableCollections: Mutable collection type MutableList<Any?> used in toMutableList()
 commonMain/org/koin/core/parameter/ParametersHolder.kt:173:77 AvoidMutableCollections: Mutable collection type MutableList<Any?> used in toMutableList()
@@ -47,17 +47,17 @@ commonMain/org/koin/core/registry/ScopeRegistry.kt:39:37 AvoidMutableCollections
 commonMain/org/koin/core/registry/ScopeRegistry.kt:43:27 AvoidMutableCollections: Mutable collection type MutableMap<ScopeID, Scope> used in safeHashMap<ScopeID, Scope>()
 commonMain/org/koin/core/resolution/CoreResolver.kt:62:39 AvoidMutableCollections: Mutable collection type ArrayList<ResolutionExtension> used in arrayListOf<ResolutionExtension>()
 commonMain/org/koin/core/resolution/CoreResolver.kt:99:23 AvoidMutableCollections: Mutable collection type ArrayDeque<ParametersHolder>? used in scope._parameterStack?.get()
-commonMain/org/koin/core/resolution/CoreResolver.kt:154:35 DontForceCast: `it.resolve(scope,ctx) as T?` uses an unsafe cast, safely cast with as? instead.
+commonMain/org/koin/core/resolution/CoreResolver.kt:154:35 DontForceCast: `it.resolve(scope,ctx) as T?` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/org/koin/core/resolution/CoreResolver.kt:161:19 AvoidMutableCollections: Mutable collection type LinkedHashSet<Scope> used in linkedSetOf<Scope>()
 commonMain/org/koin/core/resolution/CoreResolver.kt:162:17 AvoidMutableCollections: Mutable collection type ArrayDeque<Scope> used in ArrayDeque(scopes.asReversed())
 commonMain/org/koin/core/resolution/CoreResolverV2.kt:37:39 AvoidMutableCollections: Mutable collection type ArrayList<ResolutionExtension> used in arrayListOf<ResolutionExtension>()
-commonMain/org/koin/core/resolution/CoreResolverV2.kt:66:34 DontForceCast: `factory?.get(ctx) as T?` uses an unsafe cast, safely cast with as? instead.
-commonMain/org/koin/core/resolution/CoreResolverV2.kt:98:45 DontForceCast: `factory.get(ctx) as T?` uses an unsafe cast, safely cast with as? instead.
+commonMain/org/koin/core/resolution/CoreResolverV2.kt:66:34 DontForceCast: `factory?.get(ctx) as T?` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+commonMain/org/koin/core/resolution/CoreResolverV2.kt:98:45 DontForceCast: `factory.get(ctx) as T?` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/org/koin/core/resolution/CoreResolverV2.kt:108:34 AvoidMutableCollections: Mutable collection type ArrayDeque<ParametersHolder>? used in if (newCtx.parameters != null) { newCtx.scope.onParameterOnStack(newCtx.parameters) } else null
-commonMain/org/koin/core/resolution/CoreResolverV2.kt:113:49 DontForceCast: `factory.get(newCtx) as T?` uses an unsafe cast, safely cast with as? instead.
+commonMain/org/koin/core/resolution/CoreResolverV2.kt:113:49 DontForceCast: `factory.get(newCtx) as T?` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/org/koin/core/resolution/CoreResolverV2.kt:150:13 AvoidMutableCollections: stack exposes mutable collections at argument 1 (ArrayDeque<ParametersHolder>)
 commonMain/org/koin/core/resolution/CoreResolverV2.kt:151:23 AvoidMutableCollections: Mutable collection type ArrayDeque<ParametersHolder>? used in stack.get()
-commonMain/org/koin/core/resolution/CoreResolverV2.kt:193:35 DontForceCast: `it.resolve(scope,ctx) as T?` uses an unsafe cast, safely cast with as? instead.
+commonMain/org/koin/core/resolution/CoreResolverV2.kt:193:35 DontForceCast: `it.resolve(scope,ctx) as T?` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/org/koin/core/resolution/InstanceResolver.kt:31:5 MutableTypeShouldBePrivate: extendedResolution should be private since it is a mutable type.
 commonMain/org/koin/core/resolution/InstanceResolver.kt:31:29 AvoidMutableCollections: Mutable collection type ArrayList<ResolutionExtension> used in ArrayList<ResolutionExtension>
 commonMain/org/koin/core/scope/Scope.kt:56:5 MutableTypeShouldBePrivate: linkedScopes should be private since it is a mutable type.

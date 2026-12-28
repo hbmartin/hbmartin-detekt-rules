@@ -1,10 +1,12 @@
 package me.haroldmartin.detektrules
 
 import dev.detekt.api.Config
+import dev.detekt.api.Rule
 import dev.detekt.test.TestConfig
 import dev.detekt.test.lint
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
+import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.junit.jupiter.api.Test
 
 internal class AvoidVarsExceptWithDelegateTest {
@@ -51,7 +53,92 @@ internal class AvoidVarsExceptWithDelegateTest {
         findings[0].message shouldBe "Property delegated is a delegated `var`iable but the delegate is " +
             "not allowed. Change to val or configure allowed delegates regex list"
     }
+
+    @Test
+    fun `leaves lateinit vars to NoLateinitVar`() {
+        val code = """
+        class Screen {
+            lateinit var title: String
+            var subtitle: String? = null
+        }
+        """
+        AvoidVarsExceptWithDelegate(Config.empty).reportedNames(code) shouldBe listOf("subtitle")
+        NoLateinitVar(Config.empty).reportedNames(code) shouldBe listOf("title")
+    }
+
+    @Test
+    fun `reports private and local vars by default`() {
+        val rule = AvoidVarsExceptWithDelegate(Config.empty)
+        rule.reportedNames(PRIVATE_AND_LOCAL_VARS) shouldBe EXPOSED_NAMES + ALLOWED_NAMES
+    }
+
+    @Test
+    fun `does not report private and local vars if allowed`() {
+        val rule = AvoidVarsExceptWithDelegate(TestConfig("allowPrivateAndLocal" to true))
+        rule.reportedNames(PRIVATE_AND_LOCAL_VARS) shouldBe EXPOSED_NAMES
+    }
 }
+
+private fun Rule.reportedNames(code: String): List<String?> =
+    lint(code).map { (it.entity.ktElement as? KtNamedDeclaration)?.name }
+
+private val EXPOSED_NAMES = listOf("topLevel", "internalTopLevel", "member", "protectedMember", "privateSetter")
+private val ALLOWED_NAMES = listOf(
+    "privateTopLevel", "privateMember", "inInit", "inFunction", "inLambda", "inAccessor", "inLocalObject",
+    "inPrivateClass", "inPrivateCompanion",
+)
+
+private val PRIVATE_AND_LOCAL_VARS = """
+        var topLevel = 1
+        internal var internalTopLevel = 1
+
+        open class Exposed {
+            var member = 1
+            protected var protectedMember = 1
+            var privateSetter = 1
+                private set
+        }
+
+        private var privateTopLevel = 1
+
+        class Hiding {
+            private var privateMember = 1
+
+            init {
+                var inInit = 1
+                inInit++
+            }
+
+            fun work() {
+                var inFunction = 1
+                inFunction++
+                run {
+                    var inLambda = 1
+                    inLambda++
+                }
+            }
+
+            val computed: Int
+                get() {
+                    var inAccessor = 1
+                    return inAccessor++
+                }
+
+            fun counter(): Any = object {
+                var inLocalObject = 1
+            }
+        }
+
+        private class Hidden {
+            var inPrivateClass = 1
+        }
+
+        class WithCompanion {
+            private companion object {
+                var inPrivateCompanion = 1
+            }
+        }
+"""
 
 // Compilable stand-ins for Compose-style delegate providers used in the snippets above.
 private val DELEGATE_HELPERS = """

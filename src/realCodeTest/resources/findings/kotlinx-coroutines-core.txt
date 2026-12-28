@@ -1,29 +1,37 @@
-commonMain/AbstractCoroutine.kt:92:31 DontForceCast: `state as T` uses an unsafe cast, safely cast with as? instead.
-commonMain/Await.kt:96:9 AvoidVarsExceptWithDelegate: Property handle is a `var`iable, please make it a val.
+commonMain/AbstractCoroutine.kt:92:31 DontForceCast: `state as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/Await.kt:96:9 NoLateinitVar: Property handle is a lateinit var, prefer a constructor parameter, a nullable val, or lazy initialization.
 commonMain/Await.kt:99:9 AvoidVarsExceptWithDelegate: Property disposer is a `var`iable, please make it a val.
 commonMain/Builders.common.kt:215:1 NoDeferredResultInPublicApi: async should return the awaited value from a suspend function instead of a Deferred.
-commonMain/Builders.common.kt:303:61 DontForceCast: `getCompletedInternal() as T` uses an unsafe cast, safely cast with as? instead.
-commonMain/Builders.common.kt:304:55 DontForceCast: `awaitInternal() as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/Builders.common.kt:303:61 DontForceCast: `getCompletedInternal() as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+commonMain/Builders.common.kt:304:55 DontForceCast: `awaitInternal() as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/Builders.common.kt:305:68 DontForceCast: `onAwaitInternal as SelectClause1<T>` uses an unsafe cast, safely cast with as? instead.
-commonMain/Builders.common.kt:597:22 DontForceCast: `state as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/Builders.common.kt:597:22 DontForceCast: `state as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+commonMain/CancellableContinuation.kt:153:5 NoCallbacksInFunctions: tryResume should not have callbacks: ((cause: Throwable, value: R, context: CoroutineContext) -> Unit)?
+commonMain/CancellableContinuation.kt:258:5 NoCallbacksInFunctions: resume should not have callbacks: ((cause: Throwable) -> Unit)?
+commonMain/CancellableContinuation.kt:266:5 NoCallbacksInFunctions: resume should not have callbacks: ((cause: Throwable, value: R, context: CoroutineContext) -> Unit)?
 commonMain/CancellableContinuation.kt:323:1 NoCallbacksInFunctions: suspendCancellableCoroutine should not have callbacks: (CancellableContinuation<T>) -> Unit
 commonMain/CancellableContinuation.kt:446:1 NoCallbacksInFunctions: suspendCancellableCoroutineReusable should not have callbacks: (CancellableContinuationImpl<T>) -> Unit
 commonMain/CancellableContinuationImpl.kt:138:80 DontForceCast: `delegate as DispatchedContinuation<*>` uses an unsafe cast, safely cast with as? instead.
 commonMain/CancellableContinuationImpl.kt:197:35 DontForceCast: `delegate as DispatchedContinuation<*>` uses an unsafe cast, safely cast with as? instead.
 commonMain/CancellableContinuationImpl.kt:226:5 NoCallbacksInFunctions: callCancelHandlerSafely should not have callbacks: () -> Unit
 commonMain/CancellableContinuationImpl.kt:247:5 NoCallbacksInFunctions: callOnCancellation should not have callbacks: (cause: Throwable, value: R, context: CoroutineContext) -> Unit
+commonMain/CancellableContinuationImpl.kt:361:5 NoCallbacksInFunctions: resume should not have callbacks: ((cause: Throwable) -> Unit)?
+commonMain/CancellableContinuationImpl.kt:365:5 NoCallbacksInFunctions: resume should not have callbacks: ((cause: Throwable, value: R, context: CoroutineContext) -> Unit)?
 commonMain/CancellableContinuationImpl.kt:425:51 DontForceCast: `handler as Segment<*>` uses an unsafe cast, safely cast with as? instead.
 commonMain/CancellableContinuationImpl.kt:439:29 DontForceCast: `handler as CancelHandler` uses an unsafe cast, safely cast with as? instead.
 commonMain/CancellableContinuationImpl.kt:455:29 DontForceCast: `handler as CancelHandler` uses an unsafe cast, safely cast with as? instead.
+commonMain/CancellableContinuationImpl.kt:473:5 NoCallbacksInFunctions: resumedState should not have callbacks: ((cause: Throwable, value: R, context: CoroutineContext) -> Unit)?
 commonMain/CancellableContinuationImpl.kt:486:9 WhenBranchSingleLineOrBraces: When branch `onCancellation != null || state is CancelHandler || idempotent != null -> // mark as CompletedContinuation if special cases are present: // Cancellation handlers that shall be called after resume or idempotent resume CompletedContinuation(proposedUpdate, state as? CancelHandler, onCancellation, idempotent)` should either be on the same line or use braces.
-commonMain/CancellableContinuationImpl.kt:607:57 DontForceCast: `state.result as T` uses an unsafe cast, safely cast with as? instead.
-commonMain/CancellableContinuationImpl.kt:608:27 DontForceCast: `state as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/CancellableContinuationImpl.kt:493:5 NoCallbacksInFunctions: resumeImpl should not have callbacks: ((cause: Throwable, value: R, context: CoroutineContext) -> Unit)?
+commonMain/CancellableContinuationImpl.kt:525:5 NoCallbacksInFunctions: tryResumeImpl should not have callbacks: ((cause: Throwable, value: R, context: CoroutineContext) -> Unit)?
+commonMain/CancellableContinuationImpl.kt:578:5 NoCallbacksInFunctions: tryResume should not have callbacks: ((cause: Throwable, value: R, context: CoroutineContext) -> Unit)?
+commonMain/CancellableContinuationImpl.kt:607:57 DontForceCast: `state.result as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+commonMain/CancellableContinuationImpl.kt:608:27 DontForceCast: `state as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/CompletableDeferred.kt:72:1 NoDeferredResultInPublicApi: asDeferred should return the awaited value from a suspend function instead of a Deferred.
-commonMain/CompletableDeferred.kt:113:61 DontForceCast: `getCompletedInternal() as T` uses an unsafe cast, safely cast with as? instead.
-commonMain/CompletableDeferred.kt:114:55 DontForceCast: `awaitInternal() as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/CompletableDeferred.kt:113:61 DontForceCast: `getCompletedInternal() as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+commonMain/CompletableDeferred.kt:114:55 DontForceCast: `awaitInternal() as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/CompletableDeferred.kt:115:68 DontForceCast: `onAwaitInternal as SelectClause1<T>` uses an unsafe cast, safely cast with as? instead.
-commonMain/CompletionState.kt:18:30 DontForceCast: `state as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/CompletionState.kt:18:30 DontForceCast: `state as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/CoroutineContext.common.kt:32:1 NoCallbacksInFunctions: withCoroutineContext should not have callbacks: () -> T
 commonMain/CoroutineContext.common.kt:34:1 NoCallbacksInFunctions: withContinuationContext should not have callbacks: () -> T
 commonMain/CoroutineDispatcher.kt:289:39 DontForceCast: `continuation as DispatchedContinuation<*>` uses an unsafe cast, safely cast with as? instead.
@@ -86,20 +94,19 @@ commonMain/JobSupport.kt:1250:38 AvoidMutableCollections: Mutable collection typ
 commonMain/JobSupport.kt:1353:54 DontForceCast: `JobSupport::onAwaitInternalRegFunc as RegistrationFunction` uses an unsafe cast, safely cast with as? instead.
 commonMain/JobSupport.kt:1354:68 DontForceCast: `JobSupport::onAwaitInternalProcessResFunc as ProcessResultFunction` uses an unsafe cast, safely cast with as? instead.
 commonMain/JobSupport.kt:1445:9 AvoidVarsExceptWithDelegate: Property parentJob is a `var`iable, please make it a val.
-commonMain/JobSupport.kt:1461:5 AvoidVarsExceptWithDelegate: Property job is a `var`iable, please make it a val.
 commonMain/JobSupport.kt:1461:5 NoLateinitVar: Property job is a lateinit var, prefer a constructor parameter, a nullable val, or lazy initialization.
 commonMain/JobSupport.kt:1509:9 AvoidVarsExceptWithDelegate: Property first is a `var`iable, please make it a val.
-commonMain/JobSupport.kt:1557:52 DontForceCast: `state.unboxState() as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/JobSupport.kt:1557:52 DontForceCast: `state.unboxState() as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/Timeout.kt:154:5 AvoidVarsExceptWithDelegate: Property coroutine is a `var`iable, please make it a val.
 commonMain/Unconfined.kt:40:5 AvoidVarsExceptWithDelegate: Property dispatcherWasUnconfined is a `var`iable, please make it a val.
 commonMain/channels/Broadcast.kt:21:17 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
 commonMain/channels/BroadcastChannel.kt:104:5 AvoidVarsExceptWithDelegate: Property subscribers is a `var`iable, please make it a val.
 commonMain/channels/BroadcastChannel.kt:107:5 AvoidVarsExceptWithDelegate: Property lastConflatedElement is a `var`iable, please make it a val.
-commonMain/channels/BroadcastChannel.kt:225:17 DontForceCast: `element as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BroadcastChannel.kt:225:17 DontForceCast: `element as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/BroadcastChannel.kt:259:24 DontForceCast: `select as SelectImplementation<*>` uses an unsafe cast, safely cast with as? instead.
 commonMain/channels/BroadcastChannel.kt:274:40 AvoidMutableCollections: Mutable collection type HashMap<SelectInstance<*>, Any?> used in HashMap<SelectInstance<*>, Any?>()
-commonMain/channels/BroadcastChannel.kt:339:30 DontForceCast: `lastConflatedElement as E` uses an unsafe cast, safely cast with as? instead.
-commonMain/channels/BroadcastChannel.kt:349:35 DontForceCast: `lastConflatedElement as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BroadcastChannel.kt:339:30 DontForceCast: `lastConflatedElement as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+commonMain/channels/BroadcastChannel.kt:349:35 DontForceCast: `lastConflatedElement as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/BufferedChannel.kt:102:78 DontForceCast: `NULL_SEGMENT as ChannelSegment<E>` uses an unsafe cast, safely cast with as? instead.
 commonMain/channels/BufferedChannel.kt:236:24 DontForceCast: `cont as CancellableContinuationImpl<Boolean>` uses an unsafe cast, safely cast with as? instead.
 commonMain/channels/BufferedChannel.kt:238:5 NoCallbacksInFunctions: sendImpl should not have callbacks: () -> R, (segm: ChannelSegment<E>, i: Int) -> R, () -> R, ( segm: ChannelSegment<E>, i: Int, element: E, s: Long ) -> R
@@ -111,32 +118,32 @@ commonMain/channels/BufferedChannel.kt:642:18 DontForceCast: `this as Cancellabl
 commonMain/channels/BufferedChannel.kt:744:43 DontForceCast: `cont as CancellableContinuationImpl<ChannelResult<E>>` uses an unsafe cast, safely cast with as? instead.
 commonMain/channels/BufferedChannel.kt:807:9 AvoidVarsExceptWithDelegate: Property segment is a `var`iable, please make it a val.
 commonMain/channels/BufferedChannel.kt:818:40 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `(r % SEGMENT_SIZE).toInt()`
-commonMain/channels/BufferedChannel.kt:846:97 DontForceCast: `updCellResult as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:846:97 DontForceCast: `updCellResult as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/BufferedChannel.kt:852:5 NoCallbacksInFunctions: receiveImpl should not have callbacks: (element: E) -> R, (segm: ChannelSegment<E>, i: Int, r: Long) -> R, () -> R, ( segm: ChannelSegment<E>, i: Int, r: Long ) -> R
 commonMain/channels/BufferedChannel.kt:883:9 AvoidVarsExceptWithDelegate: Property segment is a `var`iable, please make it a val.
 commonMain/channels/BufferedChannel.kt:893:40 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `(r % SEGMENT_SIZE).toInt()`
-commonMain/channels/BufferedChannel.kt:934:54 DontForceCast: `updCellResult as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:934:54 DontForceCast: `updCellResult as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/BufferedChannel.kt:940:5 NoCallbacksInFunctions: receiveImplOnNoWaiter should not have callbacks: (element: E) -> Unit, () -> Unit
-commonMain/channels/BufferedChannel.kt:978:50 DontForceCast: `updCellResult as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:978:50 DontForceCast: `updCellResult as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/BufferedChannel.kt:1147:18 DontForceCast: `this as CancellableContinuation<Unit>` uses an unsafe cast, safely cast with as? instead.
 commonMain/channels/BufferedChannel.kt:1151:18 DontForceCast: `this as SelectImplementation<*>` uses an unsafe cast, safely cast with as? instead.
 commonMain/channels/BufferedChannel.kt:1173:9 AvoidVarsExceptWithDelegate: Property segment is a `var`iable, please make it a val.
 commonMain/channels/BufferedChannel.kt:1210:40 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `(b % SEGMENT_SIZE).toInt()`
 commonMain/channels/BufferedChannel.kt:1455:65 DontForceCast: `BufferedChannel<*>::registerSelectForSend as RegistrationFunction` uses an unsafe cast, safely cast with as? instead.
 commonMain/channels/BufferedChannel.kt:1456:74 DontForceCast: `BufferedChannel<*>::processResultSelectSend as ProcessResultFunction` uses an unsafe cast, safely cast with as? instead.
-commonMain/channels/BufferedChannel.kt:1462:31 DontForceCast: `element as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:1462:31 DontForceCast: `element as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/BufferedChannel.kt:1484:68 DontForceCast: `BufferedChannel<*>::registerSelectForReceive as RegistrationFunction` uses an unsafe cast, safely cast with as? instead.
 commonMain/channels/BufferedChannel.kt:1485:77 DontForceCast: `BufferedChannel<*>::processResultSelectReceive as ProcessResultFunction` uses an unsafe cast, safely cast with as? instead.
 commonMain/channels/BufferedChannel.kt:1493:68 DontForceCast: `BufferedChannel<*>::registerSelectForReceive as RegistrationFunction` uses an unsafe cast, safely cast with as? instead.
 commonMain/channels/BufferedChannel.kt:1494:85 DontForceCast: `BufferedChannel<*>::processResultSelectReceiveCatching as ProcessResultFunction` uses an unsafe cast, safely cast with as? instead.
 commonMain/channels/BufferedChannel.kt:1502:68 DontForceCast: `BufferedChannel<*>::registerSelectForReceive as RegistrationFunction` uses an unsafe cast, safely cast with as? instead.
 commonMain/channels/BufferedChannel.kt:1503:83 DontForceCast: `BufferedChannel<*>::processResultSelectReceiveOrNull as ProcessResultFunction` uses an unsafe cast, safely cast with as? instead.
-commonMain/channels/BufferedChannel.kt:1535:35 DontForceCast: `selectResult as E` uses an unsafe cast, safely cast with as? instead.
-commonMain/channels/BufferedChannel.kt:1541:101 DontForceCast: `element as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:1535:35 DontForceCast: `selectResult as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+commonMain/channels/BufferedChannel.kt:1541:101 DontForceCast: `element as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/BufferedChannel.kt:1573:9 AvoidVarsExceptWithDelegate: Property receiveResult is a `var`iable, please make it a val.
 commonMain/channels/BufferedChannel.kt:1580:9 AvoidVarsExceptWithDelegate: Property continuation is a `var`iable, please make it a val.
 commonMain/channels/BufferedChannel.kt:1659:24 NoNotNullOperator: Disallowed use of !! operator in expression this.continuation!!
-commonMain/channels/BufferedChannel.kt:1683:27 DontForceCast: `result as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:1683:27 DontForceCast: `result as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/BufferedChannel.kt:1689:24 NoNotNullOperator: Disallowed use of !! operator in expression this.continuation!!
 commonMain/channels/BufferedChannel.kt:1705:24 NoNotNullOperator: Disallowed use of !! operator in expression this.continuation!!
 commonMain/channels/BufferedChannel.kt:1733:56 DontForceCast: `_closeCause.value as Throwable?` uses an unsafe cast, safely cast with as? instead.
@@ -164,20 +171,21 @@ commonMain/channels/BufferedChannel.kt:2753:9 NoNotNullOperator: Disallowed use 
 commonMain/channels/BufferedChannel.kt:2753:55 NoNotNullOperator: Disallowed use of !! operator in expression element.getOrNull()!!
 commonMain/channels/BufferedChannel.kt:2768:9 NoNotNullOperator: Disallowed use of !! operator in expression onUndeliveredElement!!
 commonMain/channels/BufferedChannel.kt:2780:25 NoNotNullOperator: Disallowed use of !! operator in expression _channel!!
-commonMain/channels/BufferedChannel.kt:2794:65 DontForceCast: `data[index * 2].value as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/BufferedChannel.kt:2794:65 DontForceCast: `data[index * 2].value as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/Channel.kt:265:5 NoCallbacksInFunctions: invokeOnClose should not have callbacks: (cause: Throwable?) -> Unit
 commonMain/channels/Channel.kt:785:65 DontForceCast: `this as BufferedChannel<E>` uses an unsafe cast, safely cast with as? instead.
-commonMain/channels/Channel.kt:897:64 DontForceCast: `holder as T` uses an unsafe cast, safely cast with as? instead.
-commonMain/channels/Channel.kt:914:46 DontForceCast: `holder as T` uses an unsafe cast, safely cast with as? instead.
-commonMain/channels/Channel.kt:996:89 DontForceCast: `holder as T` uses an unsafe cast, safely cast with as? instead.
-commonMain/channels/Channel.kt:1011:56 DontForceCast: `holder as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/Channel.kt:897:64 DontForceCast: `holder as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+commonMain/channels/Channel.kt:914:46 DontForceCast: `holder as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+commonMain/channels/Channel.kt:996:89 DontForceCast: `holder as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+commonMain/channels/Channel.kt:1011:56 DontForceCast: `holder as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+commonMain/channels/Channel.kt:1417:1 NoCallbacksInFunctions: Channel should not have callbacks: ((E) -> Unit)?
 commonMain/channels/Channels.common.kt:39:18 DontForceCast: `this as ReceiveChannel<E?>` uses an unsafe cast, safely cast with as? instead.
 commonMain/channels/Channels.common.kt:51:18 DontForceCast: `this as ReceiveChannel<E?>` uses an unsafe cast, safely cast with as? instead.
 commonMain/channels/Channels.common.kt:97:5 AvoidVarsExceptWithDelegate: Property cause is a `var`iable, please make it a val.
 commonMain/channels/Channels.common.kt:261:27 AvoidMutableCollections: Mutable collection type MutableCollection<E> used in MutableCollection<E>
 commonMain/channels/Channels.common.kt:261:89 AvoidMutableCollections: Mutable collection type C used in C
 commonMain/channels/Channels.common.kt:261:93 AvoidMutableCollections: Mutable collection type C used in C
-commonMain/channels/ConflatedBufferedChannel.kt:98:25 DontForceCast: `element as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/channels/ConflatedBufferedChannel.kt:98:25 DontForceCast: `element as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/Deprecated.kt:48:9 AvoidVarsExceptWithDelegate: Property exception is a `var`iable, please make it a val.
 commonMain/channels/Deprecated.kt:67:5 AvoidVarsExceptWithDelegate: Property count is a `var`iable, please make it a val.
 commonMain/channels/Deprecated.kt:82:9 AvoidVarsExceptWithDelegate: Property count is a `var`iable, please make it a val.
@@ -236,11 +244,11 @@ commonMain/flow/SharedFlow.kt:356:5 AvoidVarsExceptWithDelegate: Property queueS
 commonMain/flow/SharedFlow.kt:366:17 AvoidMutableCollections: Mutable collection type ArrayList<T> used in synchronized(this) { val replaySize = this.replaySize if (replaySize == 0) return emptyList() val result = ArrayList<T>(replaySize) val buffer = buffer!! // must be allocated, because replaySize > 0 @Suppress("UNCHECKED_CAST") for (i in 0 until replaySize) result += buffer.getBufferAt(replayIndex + i) as T result }
 commonMain/flow/SharedFlow.kt:369:26 AvoidMutableCollections: Mutable collection type ArrayList<T> used in ArrayList<T>(replaySize)
 commonMain/flow/SharedFlow.kt:370:26 NoNotNullOperator: Disallowed use of !! operator in expression buffer!!
-commonMain/flow/SharedFlow.kt:372:89 DontForceCast: `buffer.getBufferAt(replayIndex + i) as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/SharedFlow.kt:372:89 DontForceCast: `buffer.getBufferAt(replayIndex + i) as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/SharedFlow.kt:381:17 NoNotNullOperator: Disallowed use of !! operator in expression buffer!!
-commonMain/flow/SharedFlow.kt:381:68 DontForceCast: `buffer!!.getBufferAt(replayIndex + replaySize - 1) as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/SharedFlow.kt:381:68 DontForceCast: `buffer!!.getBufferAt(replayIndex + replaySize - 1) as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/SharedFlow.kt:390:17 AvoidVarsExceptWithDelegate: Property newValue is a `var`iable, please make it a val.
-commonMain/flow/SharedFlow.kt:397:41 DontForceCast: `newValue as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/SharedFlow.kt:397:41 DontForceCast: `newValue as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/SharedFlow.kt:405:9 AvoidVarsExceptWithDelegate: Property resumes is a `var`iable, please make it a val.
 commonMain/flow/SharedFlow.kt:459:9 NoNotNullOperator: Disallowed use of !! operator in expression buffer!!
 commonMain/flow/SharedFlow.kt:498:9 AvoidVarsExceptWithDelegate: Property resumes is a `var`iable, please make it a val.
@@ -316,82 +324,82 @@ commonMain/flow/operators/Lint.kt:171:64 AvoidMutableCollections: Mutable collec
 commonMain/flow/operators/Lint.kt:172:11 DontForceCast: `this as Flow<T>` uses an unsafe cast, safely cast with as? instead.
 commonMain/flow/operators/Lint.kt:185:11 DontForceCast: `this as Flow<T>` uses an unsafe cast, safely cast with as? instead.
 commonMain/flow/operators/Lint.kt:197:11 DontForceCast: `this as Flow<T>` uses an unsafe cast, safely cast with as? instead.
-commonMain/flow/operators/Share.kt:143:94 DontForceCast: `NO_VALUE as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Share.kt:143:94 DontForceCast: `NO_VALUE as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Share.kt:336:13 AvoidVarsExceptWithDelegate: Property state is a `var`iable, please make it a val.
 commonMain/flow/operators/Transform.kt:32:88 DontForceCast: `filter { it is R } as Flow<R>` uses an unsafe cast, safely cast with as? instead.
 commonMain/flow/operators/Transform.kt:37:108 DontForceCast: `filter { klass.isInstance(it) } as Flow<R>` uses an unsafe cast, safely cast with as? instead.
 commonMain/flow/operators/Transform.kt:65:5 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
 commonMain/flow/operators/Transform.kt:102:5 AvoidVarsExceptWithDelegate: Property accumulator is a `var`iable, please make it a val.
 commonMain/flow/operators/Transform.kt:122:5 AvoidVarsExceptWithDelegate: Property accumulator is a `var`iable, please make it a val.
-commonMain/flow/operators/Transform.kt:127:35 DontForceCast: `accumulator as T` uses an unsafe cast, safely cast with as? instead.
-commonMain/flow/operators/Transform.kt:129:26 DontForceCast: `accumulator as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Transform.kt:127:35 DontForceCast: `accumulator as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+commonMain/flow/operators/Transform.kt:129:26 DontForceCast: `accumulator as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Transform.kt:153:9 AvoidVarsExceptWithDelegate: Property result is a `var`iable, please make it a val.
 commonMain/flow/operators/Transform.kt:153:21 AvoidMutableCollections: Mutable collection type ArrayList<T>? used in ArrayList<T>?
 commonMain/flow/operators/Transform.kt:156:23 AvoidMutableCollections: Mutable collection type ArrayList<T> used in result ?: ArrayList<T>(size).also { result = it }
 commonMain/flow/operators/Zip.kt:29:87 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `it[0]`
-commonMain/flow/operators/Zip.kt:29:93 DontForceCast: `it[0] as T1` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:29:93 DontForceCast: `it[0] as T1` is an unchecked cast: T1 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:29:100 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `it[1]`
-commonMain/flow/operators/Zip.kt:29:106 DontForceCast: `it[1] as T2` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:29:106 DontForceCast: `it[1] as T2` is an unchecked cast: T2 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:32:1 NoCallbacksInFunctions: combine should not have callbacks: suspend (a: T1, b: T2) -> R
 commonMain/flow/operators/Zip.kt:73:9 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `args[0]`
-commonMain/flow/operators/Zip.kt:73:17 DontForceCast: `args[0] as T1` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:73:17 DontForceCast: `args[0] as T1` is an unchecked cast: T1 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:74:9 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `args[1]`
-commonMain/flow/operators/Zip.kt:74:17 DontForceCast: `args[1] as T2` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:74:17 DontForceCast: `args[1] as T2` is an unchecked cast: T2 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:101:9 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `args[0]`
-commonMain/flow/operators/Zip.kt:101:17 DontForceCast: `args[0] as T1` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:101:17 DontForceCast: `args[0] as T1` is an unchecked cast: T1 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:102:9 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `args[1]`
-commonMain/flow/operators/Zip.kt:102:17 DontForceCast: `args[1] as T2` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:102:17 DontForceCast: `args[1] as T2` is an unchecked cast: T2 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:106:1 NoCallbacksInFunctions: combine should not have callbacks: suspend (T1, T2, T3) -> R
 commonMain/flow/operators/Zip.kt:117:9 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `args[0]`
-commonMain/flow/operators/Zip.kt:117:17 DontForceCast: `args[0] as T1` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:117:17 DontForceCast: `args[0] as T1` is an unchecked cast: T1 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:118:9 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `args[1]`
-commonMain/flow/operators/Zip.kt:118:17 DontForceCast: `args[1] as T2` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:118:17 DontForceCast: `args[1] as T2` is an unchecked cast: T2 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:119:9 NoUncheckedIndexing: Use .getOrNull(2) instead of [2] in `args[2]`
-commonMain/flow/operators/Zip.kt:119:17 DontForceCast: `args[2] as T3` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:119:17 DontForceCast: `args[2] as T3` is an unchecked cast: T3 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:136:9 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `args[0]`
-commonMain/flow/operators/Zip.kt:136:17 DontForceCast: `args[0] as T1` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:136:17 DontForceCast: `args[0] as T1` is an unchecked cast: T1 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:137:9 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `args[1]`
-commonMain/flow/operators/Zip.kt:137:17 DontForceCast: `args[1] as T2` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:137:17 DontForceCast: `args[1] as T2` is an unchecked cast: T2 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:138:9 NoUncheckedIndexing: Use .getOrNull(2) instead of [2] in `args[2]`
-commonMain/flow/operators/Zip.kt:138:17 DontForceCast: `args[2] as T3` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:138:17 DontForceCast: `args[2] as T3` is an unchecked cast: T3 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:142:1 NoCallbacksInFunctions: combine should not have callbacks: suspend (T1, T2, T3, T4) -> R
 commonMain/flow/operators/Zip.kt:154:9 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `args[0]`
-commonMain/flow/operators/Zip.kt:154:17 DontForceCast: `args[0] as T1` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:154:17 DontForceCast: `args[0] as T1` is an unchecked cast: T1 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:155:9 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `args[1]`
-commonMain/flow/operators/Zip.kt:155:17 DontForceCast: `args[1] as T2` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:155:17 DontForceCast: `args[1] as T2` is an unchecked cast: T2 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:156:9 NoUncheckedIndexing: Use .getOrNull(2) instead of [2] in `args[2]`
-commonMain/flow/operators/Zip.kt:156:17 DontForceCast: `args[2] as T3` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:156:17 DontForceCast: `args[2] as T3` is an unchecked cast: T3 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:157:9 NoUncheckedIndexing: Use .getOrNull(3) instead of [3] in `args[3]`
-commonMain/flow/operators/Zip.kt:157:17 DontForceCast: `args[3] as T4` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:157:17 DontForceCast: `args[3] as T4` is an unchecked cast: T4 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:175:9 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `args[0]`
-commonMain/flow/operators/Zip.kt:175:17 DontForceCast: `args[0] as T1` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:175:17 DontForceCast: `args[0] as T1` is an unchecked cast: T1 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:176:9 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `args[1]`
-commonMain/flow/operators/Zip.kt:176:17 DontForceCast: `args[1] as T2` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:176:17 DontForceCast: `args[1] as T2` is an unchecked cast: T2 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:177:9 NoUncheckedIndexing: Use .getOrNull(2) instead of [2] in `args[2]`
-commonMain/flow/operators/Zip.kt:177:17 DontForceCast: `args[2] as T3` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:177:17 DontForceCast: `args[2] as T3` is an unchecked cast: T3 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:178:9 NoUncheckedIndexing: Use .getOrNull(3) instead of [3] in `args[3]`
-commonMain/flow/operators/Zip.kt:178:17 DontForceCast: `args[3] as T4` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:178:17 DontForceCast: `args[3] as T4` is an unchecked cast: T4 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:182:1 NoCallbacksInFunctions: combine should not have callbacks: suspend (T1, T2, T3, T4, T5) -> R
 commonMain/flow/operators/Zip.kt:195:9 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `args[0]`
-commonMain/flow/operators/Zip.kt:195:17 DontForceCast: `args[0] as T1` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:195:17 DontForceCast: `args[0] as T1` is an unchecked cast: T1 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:196:9 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `args[1]`
-commonMain/flow/operators/Zip.kt:196:17 DontForceCast: `args[1] as T2` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:196:17 DontForceCast: `args[1] as T2` is an unchecked cast: T2 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:197:9 NoUncheckedIndexing: Use .getOrNull(2) instead of [2] in `args[2]`
-commonMain/flow/operators/Zip.kt:197:17 DontForceCast: `args[2] as T3` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:197:17 DontForceCast: `args[2] as T3` is an unchecked cast: T3 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:198:9 NoUncheckedIndexing: Use .getOrNull(3) instead of [3] in `args[3]`
-commonMain/flow/operators/Zip.kt:198:17 DontForceCast: `args[3] as T4` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:198:17 DontForceCast: `args[3] as T4` is an unchecked cast: T4 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:199:9 NoUncheckedIndexing: Use .getOrNull(4) instead of [4] in `args[4]`
-commonMain/flow/operators/Zip.kt:199:17 DontForceCast: `args[4] as T5` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:199:17 DontForceCast: `args[4] as T5` is an unchecked cast: T5 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:218:9 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `args[0]`
-commonMain/flow/operators/Zip.kt:218:17 DontForceCast: `args[0] as T1` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:218:17 DontForceCast: `args[0] as T1` is an unchecked cast: T1 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:219:9 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `args[1]`
-commonMain/flow/operators/Zip.kt:219:17 DontForceCast: `args[1] as T2` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:219:17 DontForceCast: `args[1] as T2` is an unchecked cast: T2 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:220:9 NoUncheckedIndexing: Use .getOrNull(2) instead of [2] in `args[2]`
-commonMain/flow/operators/Zip.kt:220:17 DontForceCast: `args[2] as T3` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:220:17 DontForceCast: `args[2] as T3` is an unchecked cast: T3 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:221:9 NoUncheckedIndexing: Use .getOrNull(3) instead of [3] in `args[3]`
-commonMain/flow/operators/Zip.kt:221:17 DontForceCast: `args[3] as T4` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:221:17 DontForceCast: `args[3] as T4` is an unchecked cast: T4 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:222:9 NoUncheckedIndexing: Use .getOrNull(4) instead of [4] in `args[4]`
-commonMain/flow/operators/Zip.kt:222:17 DontForceCast: `args[4] as T5` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/operators/Zip.kt:222:17 DontForceCast: `args[4] as T5` is an unchecked cast: T5 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Zip.kt:226:1 NoCallbacksInFunctions: combine should not have callbacks: suspend (Array<T>) -> R
 commonMain/flow/operators/Zip.kt:250:1 NoCallbacksInFunctions: combineUnsafe should not have callbacks: suspend (Array<T>) -> R
 commonMain/flow/operators/Zip.kt:275:1 NoCallbacksInFunctions: combine should not have callbacks: suspend (Array<T>) -> R
@@ -445,46 +453,46 @@ commonMain/flow/terminal/Count.kt:24:5 AvoidVarsExceptWithDelegate: Property i i
 commonMain/flow/terminal/Logic.kt:35:5 AvoidVarsExceptWithDelegate: Property found is a `var`iable, please make it a val.
 commonMain/flow/terminal/Logic.kt:72:5 AvoidVarsExceptWithDelegate: Property foundCounterExample is a `var`iable, please make it a val.
 commonMain/flow/terminal/Reduce.kt:16:5 AvoidVarsExceptWithDelegate: Property accumulator is a `var`iable, please make it a val.
-commonMain/flow/terminal/Reduce.kt:21:35 DontForceCast: `accumulator as S` uses an unsafe cast, safely cast with as? instead.
-commonMain/flow/terminal/Reduce.kt:29:24 DontForceCast: `accumulator as S` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/terminal/Reduce.kt:21:35 DontForceCast: `accumulator as S` is an unchecked cast: S is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+commonMain/flow/terminal/Reduce.kt:29:24 DontForceCast: `accumulator as S` is an unchecked cast: S is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/terminal/Reduce.kt:39:5 AvoidVarsExceptWithDelegate: Property accumulator is a `var`iable, please make it a val.
 commonMain/flow/terminal/Reduce.kt:52:5 AvoidVarsExceptWithDelegate: Property result is a `var`iable, please make it a val.
-commonMain/flow/terminal/Reduce.kt:59:19 DontForceCast: `result as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/terminal/Reduce.kt:59:19 DontForceCast: `result as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/terminal/Reduce.kt:67:5 AvoidVarsExceptWithDelegate: Property result is a `var`iable, please make it a val.
-commonMain/flow/terminal/Reduce.kt:79:50 DontForceCast: `result as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/terminal/Reduce.kt:79:50 DontForceCast: `result as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/terminal/Reduce.kt:87:5 AvoidVarsExceptWithDelegate: Property result is a `var`iable, please make it a val.
-commonMain/flow/terminal/Reduce.kt:93:19 DontForceCast: `result as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/terminal/Reduce.kt:93:19 DontForceCast: `result as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/terminal/Reduce.kt:101:5 AvoidVarsExceptWithDelegate: Property result is a `var`iable, please make it a val.
-commonMain/flow/terminal/Reduce.kt:111:19 DontForceCast: `result as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/terminal/Reduce.kt:111:19 DontForceCast: `result as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/terminal/Reduce.kt:119:5 AvoidVarsExceptWithDelegate: Property result is a `var`iable, please make it a val.
 commonMain/flow/terminal/Reduce.kt:132:5 AvoidVarsExceptWithDelegate: Property result is a `var`iable, please make it a val.
 commonMain/flow/terminal/Reduce.kt:150:5 AvoidVarsExceptWithDelegate: Property result is a `var`iable, please make it a val.
-commonMain/flow/terminal/Reduce.kt:155:19 DontForceCast: `result as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/flow/terminal/Reduce.kt:155:19 DontForceCast: `result as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/terminal/Reduce.kt:162:5 AvoidVarsExceptWithDelegate: Property result is a `var`iable, please make it a val.
 commonMain/internal/Concurrent.common.kt:7:57 AvoidMutableCollections: Mutable collection type MutableSet<E> used in MutableSet<E>
 commonMain/internal/Concurrent.common.kt:28:1 AvoidVarsExceptWithDelegate: Property value is a `var`iable, please make it a val.
 commonMain/internal/ConcurrentLinkedList.kt:21:5 AvoidVarsExceptWithDelegate: Property cur is a `var`iable, please make it a val.
 commonMain/internal/ConcurrentLinkedList.kt:79:5 AvoidVarsExceptWithDelegate: Property cur is a `var`iable, please make it a val.
 commonMain/internal/ConcurrentLinkedList.kt:98:5 NoCallbacksInFunctions: nextOrIfClosed should not have callbacks: () -> Nothing
-commonMain/internal/ConcurrentLinkedList.kt:107:16 DontForceCast: `it as N?` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/ConcurrentLinkedList.kt:107:16 DontForceCast: `it as N?` is an unchecked cast: N is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/internal/ConcurrentLinkedList.kt:169:9 AvoidVarsExceptWithDelegate: Property cur is a `var`iable, please make it a val.
 commonMain/internal/ConcurrentLinkedList.kt:177:9 AvoidVarsExceptWithDelegate: Property cur is a `var`iable, please make it a val.
 commonMain/internal/ConcurrentLinkedList.kt:177:19 NoNotNullOperator: Disallowed use of !! operator in expression next!!
-commonMain/internal/ConcurrentLinkedList.kt:259:95 DontForceCast: `value as S` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/ConcurrentLinkedList.kt:259:95 DontForceCast: `value as S` is an unchecked cast: S is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/internal/DispatchedContinuation.kt:16:5 AvoidVarsExceptWithDelegate: Property _state is a `var`iable, please make it a val.
 commonMain/internal/DispatchedContinuation.kt:111:38 DontForceCast: `state as CancellableContinuationImpl<T>` uses an unsafe cast, safely cast with as? instead.
 commonMain/internal/DispatchedTask.kt:46:46 NoVarsInConstructor: Disallowed `var` parameter @JvmField var resumeMode: Int in constructor for DispatchedTask, please make it a val.
-commonMain/internal/DispatchedTask.kt:65:15 DontForceCast: `state as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/DispatchedTask.kt:65:15 DontForceCast: `state as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/internal/DispatchedTask.kt:80:37 DontForceCast: `delegate as DispatchedContinuation<T>` uses an unsafe cast, safely cast with as? instead.
 commonMain/internal/DispatchedTask.kt:162:35 DontForceCast: `delegate as DispatchedContinuation` uses an unsafe cast, safely cast with as? instead.
 commonMain/internal/InlineList.kt:19:16 AvoidMutableCollections: Mutable collection type ArrayList<*> used in ArrayList<*>
 commonMain/internal/InlineList.kt:20:25 DontForceCast: `holder as ArrayList<E>` uses an unsafe cast, safely cast with as? instead.
 commonMain/internal/InlineList.kt:20:28 AvoidMutableCollections: Mutable collection type ArrayList<E> used in ArrayList<E>
 commonMain/internal/InlineList.kt:24:28 AvoidMutableCollections: Mutable collection type ArrayList<E> used in ArrayList<E>(4)
-commonMain/internal/InlineList.kt:25:33 DontForceCast: `holder as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/InlineList.kt:25:33 DontForceCast: `holder as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/internal/InlineList.kt:32:5 NoCallbacksInFunctions: forEachReversed should not have callbacks: (E) -> Unit
 commonMain/internal/InlineList.kt:35:17 AvoidMutableCollections: Mutable collection type ArrayList<*> used in ArrayList<*>
-commonMain/internal/InlineList.kt:35:47 DontForceCast: `holder as E` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/InlineList.kt:35:47 DontForceCast: `holder as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/internal/InlineList.kt:37:28 AvoidMutableCollections: Mutable collection type ArrayList<E> used in holder as ArrayList<E>
 commonMain/internal/InlineList.kt:37:35 DontForceCast: `holder as ArrayList<E>` uses an unsafe cast, safely cast with as? instead.
 commonMain/internal/InlineList.kt:37:38 AvoidMutableCollections: Mutable collection type ArrayList<E> used in ArrayList<E>
@@ -492,7 +500,7 @@ commonMain/internal/LimitedDispatcher.kt:56:5 NoCallbacksInFunctions: dispatchIn
 commonMain/internal/LimitedDispatcher.kt:118:31 NoVarsInConstructor: Disallowed `var` parameter private var currentTask: Runnable in constructor for Worker, please make it a val.
 commonMain/internal/LimitedDispatcher.kt:121:17 AvoidVarsExceptWithDelegate: Property fairnessCounter is a `var`iable, please make it a val.
 commonMain/internal/LockFreeLinkedList.common.kt:21:5 NoCallbacksInFunctions: forEach should not have callbacks: (LockFreeLinkedListNode) -> Unit
-commonMain/internal/LockFreeTaskQueue.kt:56:62 DontForceCast: `result as E?` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/LockFreeTaskQueue.kt:56:62 DontForceCast: `result as E?` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/internal/LockFreeTaskQueue.kt:61:5 NoCallbacksInFunctions: map should not have callbacks: (E) -> R
 commonMain/internal/LockFreeTaskQueue.kt:127:21 AvoidVarsExceptWithDelegate: Property cur is a `var`iable, please make it a val.
 commonMain/internal/LockFreeTaskQueue.kt:185:17 AvoidVarsExceptWithDelegate: Property cur is a `var`iable, please make it a val.
@@ -500,9 +508,9 @@ commonMain/internal/LockFreeTaskQueue.kt:228:13 AvoidVarsExceptWithDelegate: Pro
 commonMain/internal/LockFreeTaskQueue.kt:240:5 NoCallbacksInFunctions: map should not have callbacks: (E) -> R
 commonMain/internal/LockFreeTaskQueue.kt:242:19 AvoidMutableCollections: Mutable collection type ArrayList<R> used in ArrayList<R>(capacity)
 commonMain/internal/LockFreeTaskQueue.kt:244:13 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
-commonMain/internal/LockFreeTaskQueue.kt:249:91 DontForceCast: `element as E` uses an unsafe cast, safely cast with as? instead.
-commonMain/internal/Symbol.kt:14:69 DontForceCast: `null as T` uses an unsafe cast, safely cast with as? instead.
-commonMain/internal/Symbol.kt:14:85 DontForceCast: `value as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/internal/LockFreeTaskQueue.kt:249:91 DontForceCast: `element as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+commonMain/internal/Symbol.kt:14:69 DontForceCast: `null as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+commonMain/internal/Symbol.kt:14:85 DontForceCast: `value as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/internal/Synchronized.common.kt:14:1 NoCallbacksInFunctions: synchronizedImpl should not have callbacks: () -> T
 commonMain/internal/Synchronized.common.kt:17:1 NoCallbacksInFunctions: synchronized should not have callbacks: () -> T
 commonMain/internal/ThreadSafeHeap.kt:11:5 AvoidVarsExceptWithDelegate: Property heap is a `var`iable, please make it a val.
@@ -531,7 +539,7 @@ commonMain/internal/ThreadSafeHeap.kt:150:17 NoNotNullOperator: Disallowed use o
 commonMain/internal/ThreadSafeHeap.kt:151:18 NoNotNullOperator: Disallowed use of !! operator in expression a[j]!!
 commonMain/internal/ThreadSafeHeap.kt:152:18 NoNotNullOperator: Disallowed use of !! operator in expression a[i]!!
 commonMain/intrinsics/Cancellable.kt:38:1 NoCallbacksInFunctions: runSafely should not have callbacks: () -> Unit
-commonMain/intrinsics/Undispatched.kt:29:39 DontForceCast: `value as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/intrinsics/Undispatched.kt:29:39 DontForceCast: `value as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/selects/OnTimeout.kt:41:43 DontForceCast: `OnTimeout::register as RegistrationFunction` uses an unsafe cast, safely cast with as? instead.
 commonMain/selects/OnTimeout.kt:55:16 DontForceCast: `select as SelectImplementation<*>` uses an unsafe cast, safely cast with as? instead.
 commonMain/selects/Select.kt:95:5 NoCallbacksInFunctions: onTimeout should not have callbacks: suspend () -> R
@@ -558,6 +566,8 @@ commonMain/selects/SelectUnbiased.kt:38:36 AvoidMutableCollections: Mutable coll
 commonMain/sync/Mutex.kt:226:48 DontForceCast: `MutexImpl::onLockRegFunction as RegistrationFunction` uses an unsafe cast, safely cast with as? instead.
 commonMain/sync/Mutex.kt:227:57 DontForceCast: `MutexImpl::onLockProcessResult as ProcessResultFunction` uses an unsafe cast, safely cast with as? instead.
 commonMain/sync/Mutex.kt:235:65 DontForceCast: `select as SelectInstanceInternal<*>` uses an unsafe cast, safely cast with as? instead.
+commonMain/sync/Mutex.kt:253:9 NoCallbacksInFunctions: tryResume should not have callbacks: ((cause: Throwable, value: R, context: CoroutineContext) -> Unit)?
+commonMain/sync/Mutex.kt:271:9 NoCallbacksInFunctions: resume should not have callbacks: ((cause: Throwable, value: R, context: CoroutineContext) -> Unit)?
 commonMain/sync/Semaphore.kt:194:52 DontForceCast: `cont as Waiter` uses an unsafe cast, safely cast with as? instead.
 commonMain/sync/Semaphore.kt:198:5 NoCallbacksInFunctions: acquire should not have callbacks: (waiter: W) -> Boolean, (waiter: W) -> Unit
 commonMain/sync/Semaphore.kt:218:50 DontForceCast: `s as Waiter` uses an unsafe cast, safely cast with as? instead.
@@ -581,7 +591,7 @@ concurrentMain/internal/LockFreeLinkedList.kt:273:30 DontForceCast: `next as Nod
 concurrentMain/internal/OnDemandAllocatingPool.kt:95:1 NoCallbacksInFunctions: loop should not have callbacks: () -> Unit
 jvmMain/AbstractTimeSource.kt:21:1 AvoidVarsExceptWithDelegate: Property timeSource is a `var`iable, please make it a val.
 jvmMain/Builders.kt:22:8 NoRunBlocking: Avoid runBlocking, prefer suspend functions and structured concurrency.
-jvmMain/Builders.kt:69:22 DontForceCast: `state as T` uses an unsafe cast, safely cast with as? instead.
+jvmMain/Builders.kt:69:22 DontForceCast: `state as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/CoroutineContext.kt:70:5 AvoidVarsExceptWithDelegate: Property leftoverContext is a `var`iable, please make it a val.
 jvmMain/CoroutineContext.kt:84:39 DontForceCast: `element as CopyableThreadContextElement<Any?>` uses an unsafe cast, safely cast with as? instead.
 jvmMain/CoroutineContext.kt:99:1 NoCallbacksInFunctions: withCoroutineContext should not have callbacks: () -> T
@@ -614,36 +624,34 @@ jvmMain/debug/internal/AgentInstallationType.kt:17:5 AvoidVarsExceptWithDelegate
 jvmMain/debug/internal/AgentPremain.kt:19:9 NoNotNullOperator: Disallowed use of !! operator in expression System.getProperty("kotlinx.coroutines.debug.enable.creation.stack.trace")?.toBoolean()!!
 jvmMain/debug/internal/ConcurrentWeakMap.kt:17:5 AvoidMutableCollections: Mutable collection type AbstractMap<K, V> used in AbstractMap<K, V>
 jvmMain/debug/internal/ConcurrentWeakMap.kt:30:9 AvoidVarsExceptWithDelegate: Property oldValue is a `var`iable, please make it a val.
-jvmMain/debug/internal/ConcurrentWeakMap.kt:33:25 DontForceCast: `oldValue as V?` uses an unsafe cast, safely cast with as? instead.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:33:25 DontForceCast: `oldValue as V?` is an unchecked cast: V is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/debug/internal/ConcurrentWeakMap.kt:37:9 AvoidVarsExceptWithDelegate: Property oldValue is a `var`iable, please make it a val.
-jvmMain/debug/internal/ConcurrentWeakMap.kt:40:25 DontForceCast: `oldValue as V?` uses an unsafe cast, safely cast with as? instead.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:40:25 DontForceCast: `oldValue as V?` is an unchecked cast: V is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/debug/internal/ConcurrentWeakMap.kt:46:9 AvoidVarsExceptWithDelegate: Property curCore is a `var`iable, please make it a val.
-jvmMain/debug/internal/ConcurrentWeakMap.kt:49:54 DontForceCast: `oldValue as V?` uses an unsafe cast, safely cast with as? instead.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:49:54 DontForceCast: `oldValue as V?` is an unchecked cast: V is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/debug/internal/ConcurrentWeakMap.kt:55:24 AvoidMutableCollections: Mutable collection type MutableSet<K> used in MutableSet<K>
 jvmMain/debug/internal/ConcurrentWeakMap.kt:58:27 AvoidMutableCollections: Mutable collection type MutableSet<MutableMap.MutableEntry<K, V>> used in MutableSet<MutableMap.MutableEntry<K, V>>
 jvmMain/debug/internal/ConcurrentWeakMap.kt:58:38 AvoidMutableCollections: Mutable collection type MutableMap.MutableEntry<K, V> used in MutableMap.MutableEntry<K, V>
 jvmMain/debug/internal/ConcurrentWeakMap.kt:59:39 AvoidMutableCollections: Mutable collection type ConcurrentWeakMap.Entry<K, V> used in Entry(k, v)
 jvmMain/debug/internal/ConcurrentWeakMap.kt:70:52 DontForceCast: `weakRefQueue.remove() as HashedWeakRef<*>` uses an unsafe cast, safely cast with as? instead.
 jvmMain/debug/internal/ConcurrentWeakMap.kt:93:13 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
-jvmMain/debug/internal/ConcurrentWeakMap.kt:99:72 DontForceCast: `(if (value is Marked) value.ref else value) as V?` uses an unsafe cast, safely cast with as? instead.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:99:72 DontForceCast: `(if (value is Marked) value.ref else value) as V?` is an unchecked cast: V is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/debug/internal/ConcurrentWeakMap.kt:120:13 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
 jvmMain/debug/internal/ConcurrentWeakMap.kt:121:13 AvoidVarsExceptWithDelegate: Property loadIncremented is a `var`iable, please make it a val.
 jvmMain/debug/internal/ConcurrentWeakMap.kt:122:13 AvoidVarsExceptWithDelegate: Property weakKey is a `var`iable, please make it a val.
 jvmMain/debug/internal/ConcurrentWeakMap.kt:149:13 AvoidVarsExceptWithDelegate: Property oldValue is a `var`iable, please make it a val.
-jvmMain/debug/internal/ConcurrentWeakMap.kt:155:29 DontForceCast: `oldValue as V?` uses an unsafe cast, safely cast with as? instead.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:155:29 DontForceCast: `oldValue as V?` is an unchecked cast: V is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/debug/internal/ConcurrentWeakMap.kt:171:21 AvoidVarsExceptWithDelegate: Property value is a `var`iable, please make it a val.
-jvmMain/debug/internal/ConcurrentWeakMap.kt:182:65 DontForceCast: `value as V` uses an unsafe cast, safely cast with as? instead.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:182:65 DontForceCast: `value as V` is an unchecked cast: V is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/debug/internal/ConcurrentWeakMap.kt:192:13 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
 jvmMain/debug/internal/ConcurrentWeakMap.kt:204:9 NoCallbacksInFunctions: keyValueIterator should not have callbacks: (K, V) -> E
 jvmMain/debug/internal/ConcurrentWeakMap.kt:204:57 AvoidMutableCollections: Mutable collection type MutableIterator<E> used in MutableIterator<E>
 jvmMain/debug/internal/ConcurrentWeakMap.kt:206:85 AvoidMutableCollections: Mutable collection type MutableIterator<E> used in MutableIterator<E>
 jvmMain/debug/internal/ConcurrentWeakMap.kt:207:13 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
-jvmMain/debug/internal/ConcurrentWeakMap.kt:208:13 AvoidVarsExceptWithDelegate: Property key is a `var`iable, please make it a val.
 jvmMain/debug/internal/ConcurrentWeakMap.kt:208:13 NoLateinitVar: Property key is a lateinit var, prefer a constructor parameter, a nullable val, or lazy initialization.
-jvmMain/debug/internal/ConcurrentWeakMap.kt:209:13 AvoidVarsExceptWithDelegate: Property value is a `var`iable, please make it a val.
 jvmMain/debug/internal/ConcurrentWeakMap.kt:209:13 NoLateinitVar: Property value is a lateinit var, prefer a constructor parameter, a nullable val, or lazy initialization.
 jvmMain/debug/internal/ConcurrentWeakMap.kt:216:21 AvoidVarsExceptWithDelegate: Property value is a `var`iable, please make it a val.
-jvmMain/debug/internal/ConcurrentWeakMap.kt:219:44 DontForceCast: `value as V` uses an unsafe cast, safely cast with as? instead.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:219:44 DontForceCast: `value as V` is an unchecked cast: V is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/debug/internal/ConcurrentWeakMap.kt:236:77 AvoidMutableCollections: Mutable collection type MutableMap.MutableEntry<K, V> used in MutableMap.MutableEntry<K, V>
 jvmMain/debug/internal/ConcurrentWeakMap.kt:242:9 AvoidMutableCollections: Mutable collection type AbstractMutableSet<E> used in AbstractMutableSet<E>
 jvmMain/debug/internal/ConcurrentWeakMap.kt:245:34 AvoidMutableCollections: Mutable collection type MutableIterator<E> used in MutableIterator<E>
@@ -681,14 +689,14 @@ jvmMain/flow/internal/SafeCollector.kt:113:40 DontForceCast: `collector as FlowC
 jvmMain/flow/internal/SafeCollector.kt:113:76 DontForceCast: `this as Continuation<Unit>` uses an unsafe cast, safely cast with as? instead.
 jvmMain/future/Future.kt:82:42 DontForceCast: `context as CoroutineContext` uses an unsafe cast, safely cast with as? instead.
 jvmMain/future/Future.kt:145:1 NoDeferredResultInPublicApi: asDeferred should return the awaited value from a suspend function instead of a Deferred.
-jvmMain/future/Future.kt:158:46 DontForceCast: `future.get() as T` uses an unsafe cast, safely cast with as? instead.
-jvmMain/future/Future.kt:202:33 DontForceCast: `future.get() as T` uses an unsafe cast, safely cast with as? instead.
+jvmMain/future/Future.kt:158:46 DontForceCast: `future.get() as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+jvmMain/future/Future.kt:202:33 DontForceCast: `future.get() as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/future/Future.kt:218:37 NoVarsInConstructor: Disallowed `var` parameter @Volatile @JvmField var cont: Continuation<T>? in constructor for ContinuationHandler, please make it a val.
-jvmMain/future/Future.kt:226:32 DontForceCast: `result as T` uses an unsafe cast, safely cast with as? instead.
+jvmMain/future/Future.kt:226:32 DontForceCast: `result as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/internal/Concurrent.kt:22:64 AvoidMutableCollections: Mutable collection type MutableSet<E> used in MutableSet<E>
 jvmMain/internal/Concurrent.kt:23:31 AvoidMutableCollections: Mutable collection type IdentityHashMap<(E & Any..E?), Boolean!> used in IdentityHashMap(expectedSize)
-jvmMain/internal/ExceptionsConstructor.kt:24:53 DontForceCast: `exception.createCopy() as E?` uses an unsafe cast, safely cast with as? instead.
-jvmMain/internal/ExceptionsConstructor.kt:26:65 DontForceCast: `ctorCache.get(exception.javaClass).invoke(exception) as E?` uses an unsafe cast, safely cast with as? instead.
+jvmMain/internal/ExceptionsConstructor.kt:24:53 DontForceCast: `exception.createCopy() as E?` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+jvmMain/internal/ExceptionsConstructor.kt:26:65 DontForceCast: `ctorCache.get(exception.javaClass).invoke(exception) as E?` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/internal/ExceptionsConstructor.kt:45:54 DontForceCast: `copyForStackTraceRecovery.invoke(e) as Throwable?` uses an unsafe cast, safely cast with as? instead.
 jvmMain/internal/ExceptionsConstructor.kt:67:17 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `p[0]`
 jvmMain/internal/ExceptionsConstructor.kt:67:17 WhenBranchSingleLineOrBraces: When branch `p[0] == String::class.java && p[1] == Throwable::class.java -> safeCtor { e -> constructor.newInstance(e.message, e) as Throwable } to 3` should either be on the same line or use braces.
@@ -709,9 +717,9 @@ jvmMain/internal/FastServiceLoader.kt:157:21 AvoidMutableCollections: Mutable co
 jvmMain/internal/ResizableAtomicArray.kt:10:5 AvoidVarsExceptWithDelegate: Property array is a `var`iable, please make it a val.
 jvmMain/internal/StackTraceRecovery.kt:71:22 AvoidMutableCollections: Mutable collection type ArrayDeque<StackTraceElement> used in createStackTrace(continuation)
 jvmMain/internal/StackTraceRecovery.kt:97:89 AvoidMutableCollections: Mutable collection type ArrayDeque<StackTraceElement> used in ArrayDeque<StackTraceElement>
-jvmMain/internal/StackTraceRecovery.kt:128:19 DontForceCast: `cause as E` uses an unsafe cast, safely cast with as? instead.
+jvmMain/internal/StackTraceRecovery.kt:128:19 DontForceCast: `cause as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/internal/StackTraceRecovery.kt:135:89 AvoidMutableCollections: Mutable collection type ArrayDeque<StackTraceElement> used in ArrayDeque<StackTraceElement>
-jvmMain/internal/StackTraceRecovery.kt:171:22 DontForceCast: `cause as E` uses an unsafe cast, safely cast with as? instead.
+jvmMain/internal/StackTraceRecovery.kt:171:22 DontForceCast: `cause as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/internal/StackTraceRecovery.kt:177:66 AvoidMutableCollections: Mutable collection type ArrayDeque<StackTraceElement> used in ArrayDeque<StackTraceElement>
 jvmMain/internal/StackTraceRecovery.kt:178:17 AvoidMutableCollections: Mutable collection type ArrayDeque<StackTraceElement> used in ArrayDeque<StackTraceElement>()
 jvmMain/internal/StackTraceRecovery.kt:181:5 AvoidVarsExceptWithDelegate: Property last is a `var`iable, please make it a val.
@@ -722,7 +730,7 @@ jvmMain/internal/ThreadContext.kt:23:13 NoNotNullOperator: Disallowed use of !! 
 jvmMain/internal/ThreadContext.kt:55:77 NoNotNullOperator: Disallowed use of !! operator in expression context.fold(0, countAll)!!
 jvmMain/internal/ThreadContext.kt:73:42 DontForceCast: `countOrElement as ThreadContextElement<Any?>` uses an unsafe cast, safely cast with as? instead.
 jvmMain/internal/ThreadContext.kt:89:55 DontForceCast: `context.fold(null, findOne) as ThreadContextElement<Any?>` uses an unsafe cast, safely cast with as? instead.
-jvmMain/internal/ThreadContext.kt:124:35 DontForceCast: `this as E` uses an unsafe cast, safely cast with as? instead.
+jvmMain/internal/ThreadContext.kt:124:35 DontForceCast: `this as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/scheduling/CoroutineScheduler.kt:238:9 AvoidVarsExceptWithDelegate: Property next is a `var`iable, please make it a val.
 jvmMain/scheduling/CoroutineScheduler.kt:244:43 DontForceCast: `next as Worker` uses an unsafe cast, safely cast with as? instead.
 jvmMain/scheduling/CoroutineScheduler.kt:351:26 NoNotNullOperator: Disallowed use of !! operator in expression workers[i]!!

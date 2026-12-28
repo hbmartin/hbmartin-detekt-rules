@@ -14,8 +14,8 @@ commonMain/io/ktor/server/application/CreatePluginUtils.kt:11:1 NoCallbacksInFun
 commonMain/io/ktor/server/application/CreatePluginUtils.kt:44:1 NoCallbacksInFunctions: createApplicationPlugin should not have callbacks: () -> PluginConfigT
 commonMain/io/ktor/server/application/CreatePluginUtils.kt:90:1 NoCallbacksInFunctions: createRouteScopedPlugin should not have callbacks: () -> PluginConfigT
 commonMain/io/ktor/server/application/CreatePluginUtils.kt:123:1 NoCallbacksInFunctions: createRouteScopedPlugin should not have callbacks: (config: ApplicationConfig) -> PluginConfigT
-commonMain/io/ktor/server/application/PipelineCall.kt:114:23 DontForceCast: `result as T` uses an unsafe cast, safely cast with as? instead.
-commonMain/io/ktor/server/application/PipelineCall.kt:192:32 DontForceCast: `transformed as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/io/ktor/server/application/PipelineCall.kt:114:23 DontForceCast: `result as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+commonMain/io/ktor/server/application/PipelineCall.kt:192:32 DontForceCast: `transformed as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/io/ktor/server/application/PipelineCall.kt:212:1 AvoidVarsExceptWithDelegate: Property receiveType is a `var`iable, please make it a val.
 commonMain/io/ktor/server/application/PluginBuilder.kt:63:5 MutableTypeShouldBePrivate: callInterceptions should be private since it is a mutable type.
 commonMain/io/ktor/server/application/PluginBuilder.kt:63:37 AvoidMutableCollections: Mutable collection type MutableList<CallInterception> used in MutableList<CallInterception>
@@ -41,7 +41,7 @@ commonMain/io/ktor/server/application/hooks/CommonHooks.kt:114:50 DontForceCast:
 commonMain/io/ktor/server/application/hooks/CommonHooks.kt:126:5 NoCallbacksInFunctions: install should not have callbacks: (ApplicationCall) -> Unit
 commonMain/io/ktor/server/application/hooks/CommonHooks.kt:140:5 NoCallbacksInFunctions: install should not have callbacks: (call: ApplicationCall, body: ByteReadChannel) -> ByteReadChannel
 commonMain/io/ktor/server/application/hooks/CommonHooks.kt:161:5 NoCallbacksInFunctions: install should not have callbacks: suspend (call: ApplicationCall, body: T) -> Any
-commonMain/io/ktor/server/application/hooks/CommonHooks.kt:170:46 DontForceCast: `body as T` uses an unsafe cast, safely cast with as? instead.
+commonMain/io/ktor/server/application/hooks/CommonHooks.kt:170:46 DontForceCast: `body as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/io/ktor/server/config/ApplicationConfig.kt:184:26 DontForceCast: `getAs(typeInfo<E>()) as E` uses an unsafe cast, safely cast with as? instead.
 commonMain/io/ktor/server/config/ApplicationConfig.kt:193:43 DontForceCast: `getString() as E` uses an unsafe cast, safely cast with as? instead.
 commonMain/io/ktor/server/config/ApplicationConfig.kt:194:47 DontForceCast: `getList() as E` uses an unsafe cast, safely cast with as? instead.
@@ -232,7 +232,6 @@ commonMain/io/ktor/server/routing/RoutingResolveTrace.kt:23:5 AvoidVarsExceptWit
 commonMain/io/ktor/server/routing/RoutingResolveTrace.kt:26:27 AvoidMutableCollections: Mutable collection type MutableList<RoutingResolveTraceEntry>? used in MutableList<RoutingResolveTraceEntry>?
 commonMain/io/ktor/server/routing/RoutingResolveTrace.kt:34:21 AvoidMutableCollections: Mutable collection type MutableList<RoutingResolveTraceEntry> used in children ?: mutableListOf<RoutingResolveTraceEntry>().also { children = it }
 commonMain/io/ktor/server/routing/RoutingResolveTrace.kt:61:5 AvoidVarsExceptWithDelegate: Property routing is a `var`iable, please make it a val.
-commonMain/io/ktor/server/routing/RoutingResolveTrace.kt:62:5 AvoidVarsExceptWithDelegate: Property finalResult is a `var`iable, please make it a val.
 commonMain/io/ktor/server/routing/RoutingResolveTrace.kt:62:5 NoLateinitVar: Property finalResult is a lateinit var, prefer a constructor parameter, a nullable val, or lazy initialization.
 commonMain/io/ktor/server/routing/RoutingResolveTrace.kt:63:36 AvoidMutableCollections: Mutable collection type MutableList<List<RoutingResolveResult.Success>> used in MutableList<List<RoutingResolveResult.Success>>
 commonMain/io/ktor/server/routing/RoutingResolveTrace.kt:149:25 AvoidMutableCollections: Mutable collection type ArrayList<E> used in ArrayList<E>()
@@ -250,8 +249,8 @@ commonMain/io/ktor/server/routing/SegmentedPath.kt:91:13 AvoidVarsExceptWithDele
 commonMain/io/ktor/server/routing/SegmentedPath.kt:118:9 AvoidVarsExceptWithDelegate: Property result is a `var`iable, please make it a val.
 commonMain/io/ktor/server/routing/SegmentedPath.kt:134:20 AvoidMutableCollections: Mutable collection type ArrayList<String> used in ArrayList<String>()
 commonMain/io/ktor/server/routing/SegmentedPath.kt:141:22 AvoidMutableCollections: Mutable collection type ArrayList<String> used in ArrayList<String>()
-commonMain/io/ktor/server/util/Parameters.kt:64:14 DontForceCast: `null as R` uses an unsafe cast, safely cast with as? instead.
-commonMain/io/ktor/server/util/Parameters.kt:68:67 DontForceCast: `DefaultConversionService.fromValues(values, typeInfo) as R` uses an unsafe cast, safely cast with as? instead.
+commonMain/io/ktor/server/util/Parameters.kt:64:14 DontForceCast: `null as R` is an unchecked cast: R is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+commonMain/io/ktor/server/util/Parameters.kt:68:67 DontForceCast: `DefaultConversionService.fromValues(values, typeInfo) as R` is an unchecked cast: R is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/io/ktor/server/util/Paths.kt:27:18 AvoidMutableCollections: Mutable collection type ArrayList<String> used in ArrayList<String>(size)
 commonMain/io/ktor/server/util/Paths.kt:44:13 AvoidMutableCollections: Mutable collection type MutableList<String> used in MutableList<String>
 commonMain/io/ktor/server/util/Paths.kt:80:17 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `this[0]`
