@@ -166,7 +166,7 @@ Finds standard library `String` conversions such as `.toInt()` that throw `Numbe
 
 ### AvoidVarsExceptWithDelegate
 
-Finds uses of mutable `var` fields. These are highly likely to lead to bugs, prefer to use a `Flow` or some reactive type for any mutable state. There is an exception made for `var`s which are implemented with the [delegation pattern](https://kotlinlang.org/docs/delegation.html), which is particularly common when using Compose. Set `allowPrivateAndLocal: true` to also allow private and local `var`s. A `var` with only a private setter is still reported. `lateinit var`s are left to [NoLateinitVar](#nolateinitvar). [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidVarsExceptWithDelegateTest.kt) for triggering and non-triggering examples.
+Finds uses of mutable `var` fields. These are highly likely to lead to bugs, prefer to use a `Flow` or some reactive type for any mutable state. There is an exception made for `var`s which are implemented with the [delegation pattern](https://kotlinlang.org/docs/delegation.html), which is particularly common when using Compose. Set `allowPrivateAndLocal: true` to also allow private and local `var`s. A `var` with only a private setter is still reported. So is an `override var` in an object literal that is the value of a non-private property or a delegation target. `lateinit var`s are left to [NoLateinitVar](#nolateinitvar). [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidVarsExceptWithDelegateTest.kt) for triggering and non-triggering examples.
 
 ### DontForceCast
 

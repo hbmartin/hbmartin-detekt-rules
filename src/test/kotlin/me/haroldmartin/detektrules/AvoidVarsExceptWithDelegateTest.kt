@@ -7,6 +7,7 @@ import dev.detekt.test.lint
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
+import org.jetbrains.kotlin.psi.KtProperty
 import org.junit.jupiter.api.Test
 
 internal class AvoidVarsExceptWithDelegateTest {
@@ -93,10 +94,111 @@ internal class AvoidVarsExceptWithDelegateTest {
         val rule = AvoidVarsExceptWithDelegate(TestConfig("allowPrivateAndLocal" to true))
         rule.reportedNames(code) shouldBe listOf("exposedDelegated")
     }
+
+    @Test
+    fun `reports overrides in object literals that a declaration exposes`() {
+        val code = """
+        $LABEL_HELPERS
+        val direct: Label = object : Label { override var text: String = "direct" }
+        val cast = (object : Label { override var text: String = "cast" }) as Label
+        val elvis: Label = maybeLabel() ?: object : Label { override var text: String = "elvis" }
+        val fromIf: Label = if (flag) {
+            println("then")
+            object : Label { override var text: String = "then" }
+        } else object : Label { override var text: String = "else" }
+        val fromWhen: Label = when {
+            flag -> object : Label { override var text: String = "when" }
+            else -> { object : Label { override var text: String = "when block" } }
+        }
+        val fromTry: Label = try {
+            object : Label { override var text: String = "try" }
+        } catch (_: IllegalStateException) {
+            object : Label { override var text: String = "catch" }
+        }
+        val configured: Label = object : Label { override var text: String = "configured" }.apply { text += "!" }
+        val escaped: Label = object : Label { override var text: String = "escaped" }.`also` { println(it.text) }
+        val filtered: Label? = object : Label { override var text: String = "takeIf" }.takeIf { flag }
+        val fallback: Label =
+            object : Label { override var text: String = "takeUnless" }.takeUnless { flag } ?: configured
+        val stored: Label
+            field = object : Label { override var text: String = "backing field" }
+
+        class Holder(val label: Label = object : Label { override var text: String = "property parameter" })
+        class Delegating : Label by object : Label { override var text: String = "delegation" }
+        """
+        val rule = AvoidVarsExceptWithDelegate(TestConfig("allowPrivateAndLocal" to true))
+        rule.reportedLabels(code) shouldBe listOf(
+            "direct",
+            "cast",
+            "elvis",
+            "then",
+            "else",
+            "when",
+            "when block",
+            "try",
+            "catch",
+            "configured",
+            "escaped",
+            "takeIf",
+            "takeUnless",
+            "backing field",
+            "property parameter",
+            "delegation",
+        )
+    }
+
+    @Test
+    fun `does not report overrides in object literals that stay local if allowed`() {
+        val code = """
+        $LABEL_HELPERS
+        val exposed: Label = object : Label { override var text: String = "exposed" }
+
+        fun render(label: Label = object : Label { override var text: String = "function default" }) = println(label.text)
+
+        open class Widget(label: Label = object : Label { override var text: String = "constructor default" }) {
+            val initial = label.text
+
+            constructor(start: Int) : this(object : Label { override var text: String = "this call" })
+        }
+        class Derived : Widget(object : Label { override var text: String = "superclass argument" })
+        class Hiding(private val label: Label = object : Label { override var text: String = "private parameter" }) {
+            fun read() = label.text
+        }
+        private class Hidden : Label by object : Label { override var text: String = "private delegation" }
+
+        val size = listOf(object : Label { override var text: String = "call argument" }).size
+        val length = object : Label { override var text: String = "receiver" }.text.length
+        val isEmpty = if (object : Label { override var text: String = "condition" }.text.isEmpty()) "empty" else "full"
+        val fromIf: Int = if (flag) {
+            val label = object : Label { override var text: String = "local in if" }
+            label.text.length
+        } else 0
+        val fromWhen: Int = when {
+            flag -> {
+                val label = object : Label { override var text: String = "local in when" }
+                label.text.length
+            }
+            else -> 0
+        }
+        val fromTry: Int = try {
+            val label = object : Label { override var text: String = "local in try" }
+            label.text.length
+        } finally {
+            render(object : Label { override var text: String = "argument in finally" })
+        }
+        """
+        AvoidVarsExceptWithDelegate(TestConfig("allowPrivateAndLocal" to true)).reportedLabels(code) shouldBe
+            listOf("exposed")
+        AvoidVarsExceptWithDelegate(Config.empty).reportedLabels(code) shouldHaveSize 14
+    }
 }
 
 private fun Rule.reportedNames(code: String): List<String?> =
     lint(code).map { (it.entity.ktElement as? KtNamedDeclaration)?.name }
+
+// The label that each reported `text` property starts with. The abstract one in the interface has none.
+private fun Rule.reportedLabels(code: String): List<String> =
+    lint(code).mapNotNull { (it.entity.ktElement as? KtProperty)?.initializer?.text?.trim('"') }
 
 private val EXPOSED_NAMES = listOf(
     "topLevel",
@@ -199,6 +301,14 @@ private val PRIVATE_AND_LOCAL_VARS = """
                 var inPrivateCompanion = 1
             }
         }
+"""
+
+private const val LABEL_HELPERS = """
+        interface Label {
+            var text: String
+        }
+        val flag = "".isEmpty()
+        fun maybeLabel(): Label? = null
 """
 
 // Compilable stand-ins for Compose-style delegate providers used in the snippets above.
