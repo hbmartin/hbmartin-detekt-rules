@@ -45,6 +45,10 @@ internal class DontForceCastTest {
     fun `explains that as doesn't check an erased type parameter`() {
         val code = """
         class Box<T>(private val value: Any?) {
+            val objectReader = object {
+                fun read(): T = value as T
+            }
+
             fun get(): T = value as T
             fun getOrNull(): T? = value as T?
             fun getNotNull(): T & Any = value as (T & Any)
@@ -66,6 +70,7 @@ internal class DontForceCastTest {
         val messages = DontForceCast(Config.empty).lint(code).map { it.message }
         messages shouldBe listOf(
             erasedMessage(cast = "value as T", typeParameter = "T"),
+            erasedMessage(cast = "value as T", typeParameter = "T"),
             erasedMessage(cast = "value as T?", typeParameter = "T"),
             erasedMessage(cast = "value as (T & Any)", typeParameter = "T"),
             erasedMessage(cast = "value as T", typeParameter = "T"),
@@ -75,12 +80,16 @@ internal class DontForceCastTest {
     }
 
     @Test
-    fun `suggests a safe cast where as checks the type`() {
+    fun `suggests a safe cast when target is not a bare erased type parameter`() {
         val code = """
         class T
 
         class Outer<T>(val item: T) {
             class Nested {
+                fun read(value: Any): Any = value as T
+            }
+
+            companion object {
                 fun read(value: Any): Any = value as T
             }
         }
@@ -89,7 +98,29 @@ internal class DontForceCastTest {
         fun <E> elements(value: Any): List<E> = value as List<E>
         """
         val messages = DontForceCast(Config.empty).lint(code).map { it.message }
-        messages shouldBe listOf("value as T", "value as R", "value as List<E>").map(::unsafeMessage)
+        messages shouldBe listOf("value as T", "value as T", "value as R", "value as List<E>").map(::unsafeMessage)
+    }
+
+    @Test
+    fun `does not treat shadowed type parameters as erased`() {
+        val code = """
+        class Holder<T> {
+            inner class Inner {
+                typealias T = String
+                fun shadowedByAlias(value: Any): Any = value as T
+            }
+        }
+
+        fun <T> localShadowing(value: Any): Any {
+            class T {
+                fun selfCast(other: Any): T = other as T
+            }
+            val local = value as T
+            return local.selfCast(local)
+        }
+        """
+        val messages = DontForceCast(Config.empty).lint(code).map { it.message }
+        messages shouldBe listOf("value as T", "other as T", "value as T").map(::unsafeMessage)
     }
 }
 

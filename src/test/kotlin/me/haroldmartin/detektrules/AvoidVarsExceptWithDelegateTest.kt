@@ -77,15 +77,51 @@ internal class AvoidVarsExceptWithDelegateTest {
         val rule = AvoidVarsExceptWithDelegate(TestConfig("allowPrivateAndLocal" to true))
         rule.reportedNames(PRIVATE_AND_LOCAL_VARS) shouldBe EXPOSED_NAMES
     }
+
+    @Test
+    fun `does not report private and local delegated vars if allowed`() {
+        val code = """
+        $DELEGATE_HELPERS
+        var exposedDelegated by notInDefaultDelegate { mutableStateOf(default) }
+        private var privateDelegated by notInDefaultDelegate { mutableStateOf(default) }
+
+        fun work() {
+            var localDelegated by notInDefaultDelegate { mutableStateOf(default) }
+            localDelegated = "updated"
+        }
+        """
+        val rule = AvoidVarsExceptWithDelegate(TestConfig("allowPrivateAndLocal" to true))
+        rule.reportedNames(code) shouldBe listOf("exposedDelegated")
+    }
 }
 
 private fun Rule.reportedNames(code: String): List<String?> =
     lint(code).map { (it.entity.ktElement as? KtNamedDeclaration)?.name }
 
-private val EXPOSED_NAMES = listOf("topLevel", "internalTopLevel", "member", "protectedMember", "privateSetter")
+private val EXPOSED_NAMES = listOf(
+    "topLevel",
+    "internalTopLevel",
+    "member",
+    "protectedMember",
+    "privateSetter",
+    "count",
+    "count",
+)
 private val ALLOWED_NAMES = listOf(
-    "privateTopLevel", "privateMember", "inInit", "inFunction", "inLambda", "inAccessor", "inLocalObject",
-    "inPrivateClass", "inPrivateCompanion",
+    "inExposedObject",
+    "count",
+    "privateTopLevel",
+    "privateMember",
+    "inInit",
+    "inFunction",
+    "inLambda",
+    "inLocalClass",
+    "count",
+    "inAccessor",
+    "inLocalObject",
+    "inPrivateClass",
+    "inNestedPrivate",
+    "inPrivateCompanion",
 )
 
 private val PRIVATE_AND_LOCAL_VARS = """
@@ -97,6 +133,19 @@ private val PRIVATE_AND_LOCAL_VARS = """
             protected var protectedMember = 1
             var privateSetter = 1
                 private set
+        }
+
+        interface Counter {
+            var count: Int
+        }
+
+        val exposedObject: Counter = object : Counter {
+            override var count: Int = 0
+            var inExposedObject = 1
+        }
+
+        private val privateObject: Counter = object : Counter {
+            override var count: Int = 0
         }
 
         private var privateTopLevel = 1
@@ -116,6 +165,14 @@ private val PRIVATE_AND_LOCAL_VARS = """
                     var inLambda = 1
                     inLambda++
                 }
+                class Local {
+                    var inLocalClass = 1
+                }
+                val localObject: Counter = object : Counter {
+                    override var count: Int = 0
+                }
+                Local().inLocalClass++
+                localObject.count++
             }
 
             val computed: Int
@@ -131,6 +188,10 @@ private val PRIVATE_AND_LOCAL_VARS = """
 
         private class Hidden {
             var inPrivateClass = 1
+
+            class Nested {
+                var inNestedPrivate = 1
+            }
         }
 
         class WithCompanion {

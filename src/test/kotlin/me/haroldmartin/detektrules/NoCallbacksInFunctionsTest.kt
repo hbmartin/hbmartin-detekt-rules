@@ -202,4 +202,106 @@ inline fun myinline(function: () -> Unit) {
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings.map { it.message } shouldBe listOf("aliased should not have callbacks: Handler")
     }
+
+    @Test
+    fun `reports qualified nested and companion-object typealiases in the same file`() {
+        val code = """
+        object Ui {
+            class Screen {
+                typealias Tapped = () -> Unit
+            }
+        }
+
+        class Tasks {
+            companion object {
+                typealias Done = () -> Unit
+            }
+
+            fun insideOwner(done: Done) = done()
+        }
+
+        class NamedTasks {
+            companion object Helpers {
+                typealias Done = () -> Unit
+            }
+        }
+
+        fun qualifiedNested(onTap: Ui.Screen.Tapped) = onTap()
+        fun qualifiedCompanion(done: Tasks.Companion.Done) = done()
+        fun qualifiedNamedCompanion(done: NamedTasks.Helpers.Done) = done()
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "insideOwner should not have callbacks: Done",
+            "qualifiedNested should not have callbacks: Ui.Screen.Tapped",
+            "qualifiedCompanion should not have callbacks: Tasks.Companion.Done",
+            "qualifiedNamedCompanion should not have callbacks: NamedTasks.Helpers.Done",
+        )
+    }
+
+    @Test
+    fun `respects nested class, companion, and local class scoping for typealiases`() {
+        val code = """
+        typealias Handler = () -> Unit
+
+        class Outer<Handler> {
+            class Nested {
+                fun inNested(handler: Handler) = handler()
+            }
+
+            companion object {
+                fun inCompanion(handler: Handler) = handler()
+            }
+
+            inner class Inner {
+                fun inInner(handler: Handler) = handler
+            }
+        }
+
+        class WithCompanionShadow {
+            companion object {
+                class Handler
+            }
+
+            fun shadowedByCompanion(handler: Handler) = handler
+        }
+
+        class WithTypeAliasShadow {
+            typealias Handler = String
+
+            fun shadowedByAlias(handler: Handler) = handler
+        }
+
+        fun localShadowing() {
+            fun beforeLocal(handler: Handler) = handler()
+            class Handler
+            fun afterLocal(handler: Handler) = handler
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "inNested should not have callbacks: Handler",
+            "inCompanion should not have callbacks: Handler",
+            "beforeLocal should not have callbacks: Handler",
+        )
+    }
+
+    @Test
+    fun `reports receiver callbacks when disallowed and callbacks returning receiver lambdas`() {
+        val code = """
+        typealias Block = String.() -> Unit
+
+        fun returnsReceiver(callback: () -> (String.() -> Unit)) = callback()
+        fun nullableReceiver(block: (String.() -> Unit)?) = block?.invoke("")
+        fun aliasedReceiver(block: Block) = "".block()
+        """
+        NoCallbacksInFunctions(Config.empty).lint(code).map { it.message } shouldBe listOf(
+            "returnsReceiver should not have callbacks: () -> (String.() -> Unit)",
+        )
+        NoCallbacksInFunctions(TestConfig("allowReceivers" to false)).lint(code).map { it.message } shouldBe listOf(
+            "returnsReceiver should not have callbacks: () -> (String.() -> Unit)",
+            "nullableReceiver should not have callbacks: (String.() -> Unit)?",
+            "aliasedReceiver should not have callbacks: Block",
+        )
+    }
 }

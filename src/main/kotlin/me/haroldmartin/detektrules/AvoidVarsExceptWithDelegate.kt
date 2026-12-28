@@ -8,11 +8,15 @@ import dev.detekt.api.Finding
 import dev.detekt.api.Rule
 import dev.detekt.api.config
 import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.psi.KtAnonymousInitializer
 import org.jetbrains.kotlin.psi.KtClassOrObject
+import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
+import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.psiUtil.findDescendantOfType
+import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.isPrivate
 import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 
@@ -82,7 +86,18 @@ class AvoidVarsExceptWithDelegate(config: Config) :
 }
 
 // Private or local itself, or declared in something that is, e.g. a member of a private class.
-private fun KtProperty.isPrivateOrLocal(): Boolean = isLocal || parentsWithSelf.any { it.isHidden }
+// An override var declared directly on an exposed object literal remains reachable via its supertype,
+// whereas non-override members of an object literal cannot be reached outside it.
+private fun KtProperty.isPrivateOrLocal(): Boolean = isLocal || parentsWithSelf.any { it.isHiddenFor(this) }
 
-private val PsiElement.isHidden: Boolean
-    get() = (this as? KtNamedDeclaration)?.isPrivate() == true || (this as? KtClassOrObject)?.isLocal == true
+private fun PsiElement.isHiddenFor(property: KtProperty): Boolean = when {
+    (this as? KtNamedDeclaration)?.isPrivate() == true -> true
+    this is KtAnonymousInitializer -> true
+    this is KtDeclarationWithBody -> bodyExpression?.isAncestor(property, strict = false) == true
+    this is KtObjectDeclaration && isObjectLiteral() -> !property.isDirectOverrideIn(this)
+    this is KtClassOrObject -> isLocal
+    else -> false
+}
+
+private fun KtProperty.isDirectOverrideIn(owner: KtObjectDeclaration): Boolean =
+    parent == owner.body && hasModifier(KtTokens.OVERRIDE_KEYWORD)
