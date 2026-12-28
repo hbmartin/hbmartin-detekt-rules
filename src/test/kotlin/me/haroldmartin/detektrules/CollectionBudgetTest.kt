@@ -623,6 +623,29 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
     }
 
     @Test
+    fun `folds and reductions over a long literal receiver stay linear`() {
+        val elements = (1..LONG_RECEIVER_ELEMENTS).joinToString()
+        // Each path inspects every receiver element: a fold when its accumulator is traced, a reduction for its
+        // sources. Time them separately so that neither can hide behind the other.
+        val expectedFindings = mapOf(
+            "listOf($elements).fold(mutableListOf<Int>()) { acc, x -> acc.also { it.add(x) } }.size" to
+                listOf("mutableListOf<Int>()"),
+            "listOf($elements).reduce { acc, x -> acc + x }" to emptyList(),
+        )
+        expectedFindings.forEach { (expression, expected) ->
+            val rule = AvoidMutableCollections(Config.empty)
+            val findings = KotlinAnalysisApiEngine().use { engine ->
+                val settings = LanguageVersionSettingsImpl.DEFAULT
+                val file = engine.compile(
+                    "fun total() = $expression", emptyList(), env.javaSourceRoots, env.jvmClasspathRoots, false, settings,
+                )
+                assertTimeoutPreemptively(Duration.ofSeconds(5)) { rule.visitFile(file, settings) }
+            }
+            findings.map { it.entity.ktElement.text } shouldBe expected
+        }
+    }
+
+    @Test
     fun `default mode chains, wide branches, nested lets, and alias graphs stay bounded`() {
         val alsoChain = "val chained = mutableListOf(1)" + ".also {}".repeat(250)
         val whenBranches = (1..300).joinToString("\n") { "$it -> mutableListOf($it)" }
@@ -1349,6 +1372,8 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
 private const val SUPPRESS = "@Suppress(\"AvoidMutableCollections\")"
 
 private const val WIDE_ALLOCATIONS = 400
+
+private const val LONG_RECEIVER_ELEMENTS = 8_000
 
 private const val CHAIN_LINKS = 16
 
