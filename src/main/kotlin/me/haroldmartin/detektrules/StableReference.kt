@@ -55,9 +55,9 @@ internal fun KaSession.effectiveTypeOf(expression: KtExpression?, fallback: KaTy
     return plain?.smartCastInfo?.smartCastType ?: plain?.expressionType ?: fallback
 }
 
-// Types that dominating `is` checks and `when` patterns prove `target` implements, catching sibling intersection smart
-// casts (such as `list is MutableCollection<*>` at `list[1]`) that K2 does not materialize on calls matching the base
-// type.
+// Types that dominating `is` checks, `when` patterns, and casts prove `target` implements, catching sibling
+// intersection smart casts (such as `list is MutableCollection<*>` at `list[1]`) that K2 does not materialize on calls
+// matching the base type.
 internal fun KaSession.checkedTypesOf(element: KtElement, target: StableReference): Sequence<KaType> {
     val checked = dominatingConditions(element).mapNotNull { known ->
         (known.expression as? KtIsExpression)
@@ -67,7 +67,8 @@ internal fun KaSession.checkedTypesOf(element: KtElement, target: StableReferenc
     val matched = dominatingPatterns(element)
         .filter { known -> known.isMet != known.pattern.isNegated && isSubject(known.subject, target) }
         .mapNotNull { it.pattern.typeReference }
-    return (checked + matched).map { it.type }
+    val cast = dominatingCasts(element).filter { stableReference(it.left) == target }.mapNotNull { it.right }
+    return (checked + matched + cast).map { it.type }
 }
 
 // `when (val named = list)` shows the type of both `named` and `list`.
