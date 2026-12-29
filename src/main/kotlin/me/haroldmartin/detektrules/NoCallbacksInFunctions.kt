@@ -26,7 +26,7 @@ import org.jetbrains.kotlin.psi.psiUtil.isExtensionDeclaration
  * Package-qualified references and typealiases declared in other files don't, so that the rule
  * works without type resolution. Because superclasses and imports from other files can't be read,
  * a type inherited from another file won't hide a same-file typealias, and an imported non-type
- * from another file can hide one.
+ * (including a top-level one in this package) can hide one.
  *
  * <noncompliant>
  * fun fetchThing(callback: (Thing) -> Unit) { }

@@ -915,7 +915,7 @@ inline fun myinline(function: () -> Unit) {
 
         fun enumEntryImport(done: Done) = done()
         fun externalBeatsEnumEntryImport(dual: Dual<String>) = dual.size
-        fun topLevelFunImport(handler: FunHandler) = handler()
+        fun topLevelFunImportMayNamePackageClass(handler: FunHandler) = handler()
         fun memberPropImport(handler: PropHandler) = handler()
         fun privateImportOutsideOwner(handler: PrivateClass) = handler()
         fun protectedImportOutsideSub(handler: ProtectedClass) = handler()
@@ -971,7 +971,9 @@ inline fun myinline(function: () -> Unit) {
         typealias Parent = () -> Unit
         typealias Value = () -> Unit
 
-        object detektrules
+        interface Marker
+
+        object detektrules : Marker
 
         object Settings {
             const val value = 1
@@ -991,18 +993,24 @@ inline fun myinline(function: () -> Unit) {
         package com.example
 
         import com.example.Labelled.label as Label
+        import com.example.NamedTasks.Helpers.inherited as NamedCompanionInherited
         import com.example.Settings.inherited as Inherited
+        import com.example.Settings.primaryProp as PrimaryProp
         import com.example.Tasks.Companion.inherited as CompanionInherited
 
         typealias CompanionInherited = () -> Unit
         typealias Inherited = () -> Unit
         typealias Label = () -> Unit
+        typealias NamedCompanionInherited = () -> Unit
+        typealias PrimaryProp = () -> Unit
 
-        interface HasLabel {
+        interface RootLabel {
             val label: String get() = ""
         }
 
-        open class Defaults {
+        interface HasLabel : RootLabel
+
+        open class Defaults(val primaryProp: Int = 0) {
             val inherited = 1
         }
 
@@ -1014,16 +1022,24 @@ inline fun myinline(function: () -> Unit) {
             companion object : Defaults()
         }
 
+        class NamedTasks {
+            companion object Helpers : Defaults()
+        }
+
         fun superclassMemberImport(inherited: Inherited) = inherited()
+        fun primaryPropMemberImport(prop: PrimaryProp) = prop()
         fun interfaceMemberImport(label: Label) = label()
         fun companionMemberImport(inherited: CompanionInherited) = inherited()
-        val useImports = listOf(Inherited, Label, CompanionInherited)
+        fun namedCompanionMemberImport(inherited: NamedCompanionInherited) = inherited()
+        val useImports = listOf(Inherited, PrimaryProp, Label, CompanionInherited, NamedCompanionInherited)
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings.map { it.message } shouldBe listOf(
             "superclassMemberImport should not have callbacks: Inherited",
+            "primaryPropMemberImport should not have callbacks: PrimaryProp",
             "interfaceMemberImport should not have callbacks: Label",
             "companionMemberImport should not have callbacks: CompanionInherited",
+            "namedCompanionMemberImport should not have callbacks: NamedCompanionInherited",
         )
     }
 
@@ -1032,19 +1048,27 @@ inline fun myinline(function: () -> Unit) {
         val code = """
         package com.example
 
+        import com.example.Base.ProtectedMiddle.Deep
         import com.example.Base.Row
+        import com.example.Base.Secret
         import com.example.Final.Locked
         import me.haroldmartin.detektrules.ParentInAnotherFile
 
+        typealias Deep = () -> Unit
         typealias Locked = () -> Unit
         typealias Row = () -> Unit
+        typealias Secret = () -> Unit
 
         interface Marker
 
         open class Other
 
         open class Base {
+            private class Secret
             protected class Row(val id: Int)
+            protected open class ProtectedMiddle {
+                class Deep(val id: Int)
+            }
         }
 
         class Final {
@@ -1055,13 +1079,19 @@ inline fun myinline(function: () -> Unit) {
             private fun packageQualifiedSuperclass(row: Row) = row.id
         }
 
-        class InAnotherFile : ParentInAnotherFile() {
+        open class InAnotherFile : ParentInAnotherFile() {
             fun superclassInAnotherFile(row: Row) = row()
+            fun protectedMiddleInAnotherFile(deep: Deep) = deep()
+            fun privateInOutOfSightSubclass(secret: Secret) = secret()
             fun protectedInFinalClass(locked: Locked) = locked()
 
             class Nested {
                 fun insideSuperclassInAnotherFile(row: Row) = row()
             }
+        }
+
+        class TransitiveLeaf : InAnotherFile() {
+            fun transitiveSuperclassInAnotherFile(row: Row) = row()
         }
 
         class Uncalled : ParentInAnotherFile {
@@ -1082,6 +1112,22 @@ inline fun myinline(function: () -> Unit) {
             fun uncalledAfterPrimaryConstructor(row: Row) = row()
         }
 
+        class Delegating(
+            delegate: ParentInAnotherFile.Contract,
+        ) : ParentInAnotherFile.Contract by delegate {
+            constructor() : this(object : ParentInAnotherFile.Contract {})
+
+            fun delegatedInterface(row: Row) = row()
+        }
+
+        enum class Kind : ParentInAnotherFile.Contract {
+            A;
+
+            constructor()
+
+            fun enumWithSecondaryConstructor(row: Row) = row()
+        }
+
         class Unrelated : Other(), Marker {
             fun unrelatedSuperclass(row: Row) = row()
         }
@@ -1091,16 +1137,48 @@ inline fun myinline(function: () -> Unit) {
         }
 
         fun outsideAnyClass(row: Row) = row()
+        fun deepOutsideAnyClass(deep: Deep) = deep()
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings.map { it.message } shouldBe listOf(
+            "privateInOutOfSightSubclass should not have callbacks: Secret",
             "protectedInFinalClass should not have callbacks: Locked",
             "uncalledInterface should not have callbacks: Row",
             "uncalledAfterPrimaryConstructor should not have callbacks: Row",
+            "delegatedInterface should not have callbacks: Row",
+            "enumWithSecondaryConstructor should not have callbacks: Row",
             "unrelatedSuperclass should not have callbacks: Row",
             "insideInterface should not have callbacks: Row",
             "outsideAnyClass should not have callbacks: Row",
+            "deepOutsideAnyClass should not have callbacks: Deep",
         )
+    }
+
+    @Test
+    fun `stops at circular object supertype behind a same-file member import`() {
+        val code = """
+        package com.example
+
+        import com.example.O.Foo
+        import com.example.Ui.value as Value
+
+        typealias Foo = () -> Unit
+        typealias Value = () -> Unit
+
+        interface A : B
+        interface B : A
+
+        object O : A, Foo
+
+        object Ui {
+            const val value = 1
+        }
+
+        fun circularObject(foo: Foo) = foo()
+        fun normal(value: Value) = value()
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("normal should not have callbacks: Value")
     }
 
     @Test

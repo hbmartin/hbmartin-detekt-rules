@@ -28,6 +28,10 @@ internal class EnclosingScope(
         fun accessTo(owner: KtClassOrObject, member: KtNamedDeclaration): Access
     }
 
+    fun interface Supertypes {
+        fun supertypesOf(type: KtClassOrObject): List<KtClass>
+    }
+
     fun outer(): EnclosingScope? = element.parent?.let { parent ->
         EnclosingScope(
             element = parent,
@@ -38,7 +42,11 @@ internal class EnclosingScope(
     }
 
     // In lookup order. A class isn't a scope for its own name: the scope that declares the class has it.
-    fun typesNamed(name: String, visibility: Visibility): List<KtNamedDeclaration> = when (element) {
+    fun typesNamed(
+        name: String,
+        visibility: Visibility,
+        supertypes: Supertypes = Supertypes { emptyList() },
+    ): List<KtNamedDeclaration> = when (element) {
         is KtClassOrObject -> {
             val members = element.declarations + element.companionObjects.flatMap { it.declarations }
             element.visibleTypeParameters().filter { it.name == name } + members.typesNamed(name)
@@ -49,7 +57,7 @@ internal class EnclosingScope(
         }
 
         is KtFile -> {
-            element.importedOrDeclaredTypes(name, visibility)
+            element.importedOrDeclaredTypes(name, visibility, supertypes)
         }
 
         is KtTypeParameterListOwner -> {
@@ -88,15 +96,14 @@ internal fun KtClassOrObject.visibleMemberType(
 private fun KtFile.importedOrDeclaredTypes(
     name: String,
     visibility: EnclosingScope.Visibility,
+    supertypes: EnclosingScope.Supertypes,
 ): List<KtNamedDeclaration> {
-    val imports = importDirectives.filter { it.importedName?.asString() == name }.map { resolveImport(it, visibility) }
+    val imports = importDirectives
+        .filter { it.importedName?.asString() == name }
+        .map { resolveImport(it, visibility, supertypes) }
     val imported = imports.mapNotNull { it.first }
     val isEveryImportKnown = imports.all { it.second }
-    return if (imported.isEmpty() && !isEveryImportKnown) {
-        emptyList()
-    } else {
-        imported + topLevelDeclarations.typesNamed(name)
-    }
+    return if (isEveryImportKnown) imported + topLevelDeclarations.typesNamed(name) else imported
 }
 
 // The visible type of this file that an import names, with whether this file shows everything the import can name.
@@ -105,6 +112,7 @@ private fun KtFile.importedOrDeclaredTypes(
 private fun KtFile.resolveImport(
     directive: KtImportDirective,
     visibility: EnclosingScope.Visibility,
+    supertypes: EnclosingScope.Supertypes,
 ): Pair<KtNamedDeclaration?, Boolean> {
     val packageSegments = packageFqName.pathSegments()
     val segments = directive.importedFqName?.pathSegments().orEmpty()
@@ -115,20 +123,30 @@ private fun KtFile.resolveImport(
     val owners = names.firstOrNull()?.let { topLevelDeclarations.typesNamed(it) }.orEmpty()
     val memberNames = names.drop(1)
     val type = owners.firstNotNullOfOrNull { it.nestedType(memberNames, visibility) }
-    val possibleType = owners.firstNotNullOfOrNull { it.nestedType(memberNames, visibility.orUnknown()) }
-    val isSureToNameNoType = possibleType == null && owners.any { it.hasMember(memberNames) }
-    return type to (type != null || isSureToNameNoType)
+    if (type != null) return type to true
+    val isSureToNameNoType = owners.any { it.hasMember(memberNames, supertypes) } &&
+        owners.all { it.nestedType(memberNames, visibility.orUnknown()) == null }
+    return null to isSureToNameNoType
 }
 
-// Whether this type has a member of any kind and visibility at the end of these names. An import can't name a type that
-// an object inherits, so a name the object doesn't declare is taken for a function or property of a supertype, in
-// this file or another. Where the type has no member, the import can go to a package with the type's name.
-private fun KtNamedDeclaration.hasMember(names: List<String>): Boolean {
+// Whether this type has a member at the end of these names: any declaration directly on the type, or a non-type
+// member that an object (including a companion object) inherits from same-file supertypes. This is a syntactic
+// heuristic—when no member is found here, the import may instead target a subpackage with the type's name.
+private fun KtNamedDeclaration.hasMember(names: List<String>, supertypes: EnclosingScope.Supertypes): Boolean {
     val owner = nestedType(names.dropLast(1)) { _, _ -> EnclosingScope.Access.VISIBLE } as? KtClassOrObject
-    val members = owner?.declarations.orEmpty().filterIsInstance<KtNamedDeclaration>()
-    val isObjectWithSupertypes = owner is KtObjectDeclaration && owner.superTypeListEntries.isNotEmpty()
-    return names.isNotEmpty() && (isObjectWithSupertypes || members.any { it.name == names.lastOrNull() })
+    val targetName = names.lastOrNull() ?: return false
+    val directMembers = owner?.declarations.orEmpty().asSequence().filterIsInstance<KtNamedDeclaration>()
+    val inheritedCallables = (owner as? KtObjectDeclaration)?.let(supertypes::supertypesOf)
+        .orEmpty()
+        .asSequence()
+        .flatMap { it.memberDeclarations() }
+        .filterIsInstance<KtNamedDeclaration>()
+        .filterNot { it.isTypeDeclaration }
+    return (directMembers + inheritedCallables).any { it.name == targetName }
 }
+
+private fun KtClassOrObject.memberDeclarations(): List<KtDeclaration> =
+    declarations + primaryConstructorParameters.filter { it.hasValOrVar() }
 
 // Counts a member as visible unless it is sure to be hidden.
 private fun EnclosingScope.Visibility.orUnknown() = EnclosingScope.Visibility { owner, member ->
