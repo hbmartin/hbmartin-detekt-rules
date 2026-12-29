@@ -724,6 +724,27 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
     }
 
     @Test
+    fun `follows a match through an elvis fallback that can only be null`() {
+        NoUncheckedIndexing(Config.empty).shouldReportMarkedLines(
+            env,
+            """
+            class Handler {
+                fun fail(): Nothing = throw IllegalStateException()
+            }
+            fun parse(input: String, handler: Handler?, other: MatchResult?) {
+                val safeCall = Regex("(a)").find(input) ?: handler?.fail()
+                if (safeCall != null) {
+                    println(safeCall.groupValues[1])
+                    println(safeCall.groupValues[2]) // reported
+                }
+                val replaced = Regex("(a)").find(input) ?: other
+                if (replaced != null) println(replaced.groupValues[1]) // reported
+            }
+            """,
+        )
+    }
+
+    @Test
     fun `reads regex groups with qualified setOf, emptySet, stable val patterns, and implicit groupValues`() {
         val code = """
         fun parse(input: String): String? {
