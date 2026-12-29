@@ -1,6 +1,7 @@
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
@@ -116,12 +117,8 @@ private fun KaSession.qualifiedRequiredConditions(qualified: KtDotQualifiedExpre
     (qualified.selectorExpression as? KtCallExpression)?.let { requiredConditions(it) }.orEmpty()
 
 private fun KaSession.requiredConditions(call: KtCallExpression): Sequence<KnownCondition> {
-    val isRequirement = resolvedFunction(call)?.fqNameString in REQUIREMENT_FQ_NAMES
-    val condition = argumentsByParameter(call)
-        .firstOrNull { (parameter, _) -> parameter == REQUIREMENT_VALUE_PARAMETER }
-        ?.second
-        .takeIf { isRequirement }
-    return simpleConditions(condition, isMet = true)
+    val resolved = resolvedFunctionCall(call)?.takeIf { it.symbol.fqNameString in REQUIREMENT_FQ_NAMES }
+    return simpleConditions(resolved?.argumentFor(REQUIREMENT_VALUE_PARAMETER), isMet = true)
 }
 
 // When `a && b` is met, both are, and when `a || b` is not met, neither is. The other two cases say nothing about

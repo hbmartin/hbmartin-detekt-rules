@@ -499,19 +499,27 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
         val code = """
         fun parse(input: String): String? {
             val okNamed = Regex(pattern = "(a)").find(input) ?: return null
+            val okQualified = kotlin.text.Regex(pattern = "(a)").find(input) ?: return null
             val okReordered = Regex(option = RegexOption.IGNORE_CASE, pattern = "(a)(b)").find(input) ?: return null
+            val okNamedOptions = Regex(options = setOf(RegexOption.IGNORE_CASE), pattern = "(a)").find(input) ?: return null
             val okExtension = "(a)".toRegex(option = RegexOption.MULTILINE).find(input) ?: return null
             val badLiteral = Regex(option = RegexOption.LITERAL, pattern = "(a)").find(input) ?: return null
+            val badNamedOptions = Regex(options = setOf(RegexOption.COMMENTS), pattern = "(a)").find(input) ?: return null
             val badComments = "(a)".toRegex(options = setOf(RegexOption.COMMENTS)).find(input) ?: return null
-            println(okNamed.groupValues[1] + okReordered.groupValues[2] + okExtension.groupValues[1])
+            println(
+                okNamed.groupValues[1] + okQualified.groupValues[1] + okReordered.groupValues[2] +
+                    okNamedOptions.groupValues[1] + okExtension.groupValues[1],
+            )
             println(okNamed.groupValues[2])
             println(badLiteral.groupValues[1])
+            println(badNamedOptions.groupValues[1])
             return badComments.groupValues[1]
         }
         """
         reported(code) shouldBe listOf(
             "okNamed.groupValues[2]",
             "badLiteral.groupValues[1]",
+            "badNamedOptions.groupValues[1]",
             "badComments.groupValues[1]",
         )
     }
