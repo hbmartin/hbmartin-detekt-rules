@@ -634,6 +634,28 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
+    fun `finds the types that an expect class inherits`() {
+        val code = """
+        typealias Tapped = () -> Unit
+
+        expect open class Base {
+            class Tapped
+        }
+
+        expect class Child : Base {
+            fun inherited(tapped: Tapped)
+        }
+
+        expect class Other {
+            fun notInherited(tapped: Tapped)
+        }
+        """
+        // Expect declarations compile only in a multiplatform project.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("notInherited should not have callbacks: Tapped")
+    }
+
+    @Test
     fun `stops at circular superclasses and typealiases`() {
         val code = """
         typealias Tapped = () -> Unit

@@ -5,7 +5,6 @@ import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
-import org.jetbrains.kotlin.psi.KtSuperTypeCallEntry
 import org.jetbrains.kotlin.psi.KtTypeAlias
 import org.jetbrains.kotlin.psi.KtUserType
 import org.jetbrains.kotlin.psi.psiUtil.containingClassOrObject
@@ -103,7 +102,8 @@ private class TypeLookup {
         // Circular code asks for the same class again before the answer is known.
         superclasses[subclass] = emptyList()
         val scope = EnclosingScope(subclass).outer() ?: return emptyList()
-        val superclass = subclass.possibleSuperclassTypes().firstNotNullOfOrNull { type ->
+        // Not every superclass is called here, e.g. in an expect class or one with only secondary constructors.
+        val superclass = subclass.superTypeListEntries.mapNotNull { it.typeAsUserType }.firstNotNullOfOrNull { type ->
             resolveClass(type, scope)?.takeUnless { it.isInterface() }
         }
         val found = listOfNotNull(superclass) + superclass?.let(::superclassesOf).orEmpty()
@@ -130,11 +130,4 @@ private class TypeLookup {
 private fun KtUserType.qualifierSegments(): List<String>? {
     val reversed = generateSequence(this) { it.qualifier }.map { it.referencedName }.toList()
     return if (reversed.any { it == null }) null else reversed.filterNotNull().asReversed()
-}
-
-// Only a class whose constructors are all secondary can name its superclass without calling it, like an interface.
-private fun KtClassOrObject.possibleSuperclassTypes(): List<KtUserType> {
-    val calls = superTypeListEntries.filterIsInstance<KtSuperTypeCallEntry>()
-    val uncalled = if (secondaryConstructors.isEmpty()) emptyList() else superTypeListEntries
-    return calls.ifEmpty { uncalled }.mapNotNull { it.typeAsUserType }
 }
