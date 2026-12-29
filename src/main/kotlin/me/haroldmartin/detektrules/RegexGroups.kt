@@ -1,6 +1,7 @@
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaEnumEntrySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
@@ -41,16 +42,20 @@ private fun KaSession.constantPattern(regex: KtExpression): String? {
     val source = definition(regex)
     val qualified = source as? KtQualifiedExpression
     val call = (qualified?.selectorExpression ?: source) as? KtCallExpression
-    val function = call?.let { resolvedFunction(it) }
-    val arguments = call?.let { argumentsByParameter(it) }.orEmpty()
-    val (patterns, options) = arguments.partition { (parameter, _) -> parameter == PATTERN_PARAMETER }
-    val pattern = when {
-        function?.isRegexConstructor == true -> patterns.singleOrNull()?.second
-        function?.fqNameString == TO_REGEX_FQ_NAME -> qualified?.receiverExpression
-        else -> null
+    val resolved = call?.let { resolvedFunctionCall(it) }
+    val function = resolved?.symbol
+    val isConstructor = function?.isRegexConstructor == true
+    val isRegexBuild = isConstructor || function?.fqNameString == TO_REGEX_FQ_NAME
+    if (resolved == null || !isRegexBuild) return null
+    val arguments = resolved.argumentsByParameter()
+    val (pattern, options) = if (isConstructor) {
+        val (patterns, optionArgs) = arguments.partition { (parameter, _) -> parameter == PATTERN_PARAMETER }
+        patterns.singleOrNull()?.second to optionArgs
+    } else {
+        qualified?.receiverExpression to arguments
     }
     // An argument that is bound to no parameter could be an option that nothing here has looked at.
-    val isFullyRead = arguments.size == call?.run { valueArguments.size }
+    val isFullyRead = arguments.size == call.valueArguments.size
     val hasWrittenGroups = isFullyRead && options.all { (_, option) -> keepsGroups(option) }
     return pattern?.takeIf { hasWrittenGroups }?.let { definitionOf(it).evaluate() }?.value as? String
 }

@@ -10,6 +10,8 @@ import io.kotest.matchers.shouldBe
 internal fun <T> T.shouldReportMarkedLines(env: KotlinEnvironmentContainer, code: String)
     where T : Rule, T : RequiresAnalysisApi {
     val snippet = code.trimIndent()
-    val expected = snippet.lines().mapIndexedNotNull { index, line -> (index + 1).takeIf { "// reported" in line } }
-    lintWithContext(env, snippet).map { it.entity.location.source.line } shouldBe expected
+    lintWithContext(env, snippet).map { it.entity.location.source.line } shouldBe expectedReportedLines(snippet)
 }
+
+internal fun expectedReportedLines(snippet: String): List<Int> =
+    snippet.lines().mapIndexedNotNull { index, line -> (index + 1).takeIf { "// reported" in line } }

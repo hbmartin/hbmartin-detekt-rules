@@ -125,22 +125,40 @@ internal class NoThrowOnlyOverrideTest(private val env: KotlinEnvironmentContain
         NoThrowOnlyOverride(Config.empty).shouldReportMarkedLines(
             env,
             """
-            class Handler {
+            class Handler(val child: Handler? = null) {
                 fun fail(): Nothing = error("failed")
             }
+            fun Handler?.alwaysFail(): Nothing = error("always")
             interface Service {
                 fun stop()
+                fun expr(): Any?
+                fun deep()
+                val value: Any?
                 fun halt()
                 fun quit()
+                fun ext()
+                fun chainedExt()
             }
             class Relay(private val maybe: Handler?, private val handler: Handler) : Service {
                 override fun stop() {
                     maybe?.fail()
                 }
+                override fun expr(): Any? = maybe?.fail()
+                override fun deep() {
+                    maybe?.child?.fail()
+                }
+                override val value: Any?
+                    get() = maybe?.fail()
                 override fun halt() { // reported
                     handler.fail()
                 }
                 override fun quit() = handler.fail() // reported
+                override fun ext() { // reported
+                    maybe.alwaysFail()
+                }
+                override fun chainedExt() { // reported
+                    maybe?.child.alwaysFail()
+                }
             }
             """,
         )

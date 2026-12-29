@@ -51,6 +51,7 @@ internal class AvoidEnumValueOfTest(private val env: KotlinEnvironmentContainer)
     }
 
     // A generated protobuf enum has such an overload: it looks an entry up by number and returns null for no match.
+    // A Java enum can also declare a vararg `valueOf(String...)`, whose parameter element type is `String`.
     @Test
     fun `reports only the lookup by name on a Java enum that declares another valueOf`(@TempDir directory: Path) {
         val jar = compileJavaFixture(
@@ -62,16 +63,20 @@ internal class AvoidEnumValueOfTest(private val env: KotlinEnvironmentContainer)
                 public enum Level {
                     LOW, HIGH;
                     public static Level valueOf(int number) { return number == 0 ? LOW : null; }
+                    public static Level valueOf(String... parts) { return parts.length == 0 ? null : LOW; }
                 }
             """.trimIndent(),
         )
         val code = """
             import fixture.Level
-            fun probe(name: String, names: List<String>, numbers: List<Int>) {
+            fun probe(name: String, names: List<String>, numbers: List<Int>, batches: List<Array<String>>) {
                 println(Level.valueOf(name)) // reported
                 println(Level.valueOf(1))
+                println(Level.valueOf("a", "b"))
+                println(Level.valueOf())
                 println(names.map(Level::valueOf)) // reported
                 println(numbers.map(Level::valueOf))
+                println(batches.map(Level::valueOf))
             }
         """.trimIndent()
         val settings = LanguageVersionSettingsImpl.DEFAULT
@@ -80,7 +85,7 @@ internal class AvoidEnumValueOfTest(private val env: KotlinEnvironmentContainer)
             val file = engine.compile(code, emptyList(), env.javaSourceRoots, classpath, false, settings)
             AvoidEnumValueOf(Config.empty).visitFile(file, settings)
         }
-        findings.map { it.entity.location.source.line } shouldBe listOf(3, 5)
+        findings.map { it.entity.location.source.line } shouldBe expectedReportedLines(code)
     }
 
     @Test
