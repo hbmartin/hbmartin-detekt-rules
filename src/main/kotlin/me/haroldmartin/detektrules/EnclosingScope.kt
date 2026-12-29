@@ -14,6 +14,7 @@ import org.jetbrains.kotlin.psi.KtScript
 import org.jetbrains.kotlin.psi.KtTypeAlias
 import org.jetbrains.kotlin.psi.KtTypeParameter
 import org.jetbrains.kotlin.psi.KtTypeParameterListOwner
+import org.jetbrains.kotlin.psi.psiUtil.isPrivate
 
 // An element on the way from a type reference to its file, entered from its direct child.
 internal class EnclosingScope(
@@ -28,9 +29,9 @@ internal class EnclosingScope(
         fun accessTo(owner: KtClassOrObject, member: KtNamedDeclaration): Access
     }
 
-    // All supertypes, with null for each one this file doesn't declare. No list while the answer is being worked out.
+    // Whether an object inherits a non-type member with this name from same-file supertypes.
     fun interface Supertypes {
-        fun supertypesOf(type: KtClassOrObject): List<KtClass?>?
+        fun hasInheritedCallable(owner: KtObjectDeclaration, name: String): Boolean
     }
 
     fun outer(): EnclosingScope? = element.parent?.let { parent ->
@@ -43,32 +44,29 @@ internal class EnclosingScope(
     }
 
     // In lookup order. A class isn't a scope for its own name: the scope that declares the class has it.
-    fun typesNamed(
-        name: String,
-        visibility: Visibility,
-        supertypes: Supertypes = Supertypes { emptyList() },
-    ): List<KtNamedDeclaration> = when (element) {
-        is KtClassOrObject -> {
-            val members = element.declarations + element.companionObjects.flatMap { it.declarations }
-            element.visibleTypeParameters().filter { it.name == name } + members.typesNamed(name)
-        }
+    fun typesNamed(name: String, visibility: Visibility, supertypes: Supertypes): List<KtNamedDeclaration> =
+        when (element) {
+            is KtClassOrObject -> {
+                val members = element.declarations + element.companionObjects.flatMap { it.declarations }
+                element.visibleTypeParameters().filter { it.name == name } + members.typesNamed(name)
+            }
 
-        is KtBlockExpression -> {
-            if (element.parent is KtScript) emptyList() else element.localClasses().typesNamed(name).asReversed()
-        }
+            is KtBlockExpression -> {
+                if (element.parent is KtScript) emptyList() else element.localClasses().typesNamed(name).asReversed()
+            }
 
-        is KtFile -> {
-            element.importedOrDeclaredTypes(name, visibility, supertypes)
-        }
+            is KtFile -> {
+                element.importedOrDeclaredTypes(name, visibility, supertypes)
+            }
 
-        is KtTypeParameterListOwner -> {
-            element.visibleTypeParameters().filter { it.name == name }
-        }
+            is KtTypeParameterListOwner -> {
+                element.visibleTypeParameters().filter { it.name == name }
+            }
 
-        else -> {
-            emptyList()
+            else -> {
+                emptyList()
+            }
         }
-    }
 
     private fun KtTypeParameterListOwner.visibleTypeParameters(): List<KtTypeParameter> =
         if (areTypeParametersVisible) typeParameters else emptyList()
@@ -90,6 +88,19 @@ internal fun KtClassOrObject.visibleMemberType(
     visibility: EnclosingScope.Visibility,
 ): KtNamedDeclaration? = declarations.typesNamed(name).firstOrNull {
     visibility.accessTo(owner = this, member = it) == EnclosingScope.Access.VISIBLE
+}
+
+// Resolves a package-qualified type name (such as `com.example.Defaults`) against this file's top-level types.
+internal fun KtFile.samePackageType(
+    segments: List<String>,
+    visibility: EnclosingScope.Visibility,
+): KtNamedDeclaration? {
+    val packageSegments = packageFqName.pathSegments().map { it.asString() }
+    val names = segments.drop(packageSegments.size)
+        .takeIf { packageSegments.isNotEmpty() && segments.take(packageSegments.size) == packageSegments }
+        .orEmpty()
+    val owners = names.firstOrNull()?.let { topLevelDeclarations.typesNamed(it) }.orEmpty()
+    return owners.firstNotNullOfOrNull { it.nestedType(names.drop(1), visibility) }
 }
 
 // An explicit import comes before the file's own declarations. It hides a declaration with the same name unless this
@@ -131,29 +142,29 @@ private fun KtFile.resolveImport(
 }
 
 // Whether this type has a member at the end of these names: any declaration directly on the type, or a non-type
-// member that an object (including a companion object) inherits. This is a syntactic heuristic—when no member is
-// found here, the import may instead target a subpackage with the type's name.
+// member that an object (including a companion object) inherits from Any or from same-file supertypes. This is a
+// syntactic heuristic—when no member is found here, the import may instead target a subpackage with the type's name.
 private fun KtNamedDeclaration.hasMember(names: List<String>, supertypes: EnclosingScope.Supertypes): Boolean {
     val owner = nestedType(names.dropLast(1)) { _, _ -> EnclosingScope.Access.VISIBLE } as? KtClassOrObject
     val targetName = names.lastOrNull() ?: return false
-    val directMembers = owner?.declarations.orEmpty().filterIsInstance<KtNamedDeclaration>()
-    return directMembers.any { it.name == targetName } ||
-        (owner as? KtObjectDeclaration)?.inheritsCallable(targetName, supertypes) == true
-}
-
-// Every object inherits the members of Any. The members of a supertype in another file aren't known: a name is taken
-// for one of them unless it's capitalized. Then it's more likely a class in a package with the object's name.
-private fun KtObjectDeclaration.inheritsCallable(name: String, supertypes: EnclosingScope.Supertypes): Boolean {
-    val isCapitalized = name.firstOrNull()?.isUpperCase() == true
-    return name in ANY_MEMBERS ||
-        supertypes.supertypesOf(this)?.any { it?.declaresCallable(name) ?: !isCapitalized } != false
+    val hasDirectMember = owner?.declarations.orEmpty().any { it is KtNamedDeclaration && it.name == targetName }
+    return if (hasDirectMember) {
+        true
+    } else {
+        owner is KtObjectDeclaration &&
+            (targetName in ANY_MEMBERS || supertypes.hasInheritedCallable(owner, targetName))
+    }
 }
 
 private val ANY_MEMBERS = setOf("equals", "hashCode", "toString")
 
-private fun KtClass.declaresCallable(name: String): Boolean =
-    (declarations + primaryConstructorParameters.filter { it.hasValOrVar() })
-        .any { it is KtNamedDeclaration && !it.isTypeDeclaration && it.name == name }
+// Whether this class or interface declares an inheritable non-type member with this name.
+internal fun KtClass.declaresCallable(name: String): Boolean =
+    declarations.asSequence().filterIsInstance<KtNamedDeclaration>().any {
+        !it.isTypeDeclaration && !it.isPrivate() && it.name == name
+    } || primaryConstructorParameters.any {
+        it.hasValOrVar() && !it.isPrivate() && it.name == name
+    }
 
 // Counts a member as visible unless it is sure to be hidden.
 private fun EnclosingScope.Visibility.orUnknown() = EnclosingScope.Visibility { owner, member ->

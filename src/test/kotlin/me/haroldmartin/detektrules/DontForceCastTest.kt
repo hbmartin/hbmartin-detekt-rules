@@ -251,6 +251,58 @@ internal class DontForceCastTest {
             unsafeMessage("value as T"),
         )
     }
+
+    @Test
+    fun `resolves superclass behind inherited member import without letting an out-of-sight supertype shadow a subpackage`() {
+        val cycleCode = """
+        package com.example
+
+        import com.example.Settings.primaryProp as Base
+
+        open class Base(val primaryProp: Int) {
+            class T(val id: Int)
+        }
+
+        object Settings : Base(0)
+
+        class Outer<T> {
+            inner class Sub : Base(0) {
+                fun read(value: Any): Int = (value as T).id
+            }
+        }
+
+        val useImport = Base
+        """
+        DontForceCast(Config.empty).lint(cycleCode).map { it.message } shouldBe listOf(
+            unsafeMessage("value as T"),
+        )
+
+        val subpackageCode = """
+        package me.haroldmartin
+
+        import me.haroldmartin.detektrules.ParentInAnotherFile as Base
+
+        open class Base {
+            class T(val id: Int)
+        }
+
+        object detektrules : Comparable<Any> {
+            override fun compareTo(other: Any): Int = 0
+        }
+
+        class Outer<T> {
+            inner class Sub : Base() {
+                fun read(value: Any?): T = value as T
+            }
+        }
+
+        val erasedCheck: String = Outer<String>().Sub().read("x")
+        val useObject = detektrules
+        """
+        DontForceCast(Config.empty).lint(subpackageCode).map { it.message } shouldBe listOf(
+            erasedMessage(cast = "value as T", typeParameter = "T"),
+        )
+    }
 }
 
 private fun unsafeMessage(cast: String) = "`$cast` uses an unsafe cast, safely cast with as? instead."
