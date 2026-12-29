@@ -5,12 +5,9 @@ import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaEnumEntrySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
-import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtArrayAccessExpression
-import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
-import org.jetbrains.kotlin.psi.KtPostfixExpression
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import java.util.regex.Pattern
@@ -78,23 +75,6 @@ private fun KaSession.optionName(option: KtExpression): String? {
 // What the expression yields once it is known not to be null, looking through a stable `val` to its initializer.
 private fun KaSession.definition(expression: KtExpression?): KtExpression? =
     expression?.let { withoutNullChecks(definitionOf(withoutNullChecks(it))) }
-
-// `match!!` and `match ?: return` yield the match itself wherever the code goes on. So does `match ?: handler?.fail()`
-// where it is not null, since a fallback of type `Nothing?` has no other value to give.
-private tailrec fun KaSession.withoutNullChecks(expression: KtExpression): KtExpression {
-    val plain = KtPsiUtil.safeDeparenthesize(expression)
-    val isElvis = plain is KtBinaryExpression && plain.operationToken == KtTokens.ELVIS
-    val inner = when {
-        plain is KtPostfixExpression && plain.operationToken == KtTokens.EXCLEXCL -> plain.baseExpression
-        plain is KtBinaryExpression && isElvis && yieldsNoValue(plain.right) -> plain.left
-        else -> null
-    }
-    return if (inner == null) plain else withoutNullChecks(inner)
-}
-
-// `isNothingType` holds for `Nothing?` as well.
-private fun KaSession.yieldsNoValue(fallback: KtExpression?): Boolean =
-    alwaysExits(fallback) || fallback?.expressionType?.isNothingType == true
 
 private val KaFunctionSymbol.isRegexConstructor: Boolean
     get() = this is KaConstructorSymbol &&

@@ -21,21 +21,17 @@ internal fun KaSession.isProvenInBounds(access: KtElement, receiver: KtExpressio
     val minimums = dominatingConditions(access).map { minimumSize(it, target) } +
         dominatingSubjects(access).map { minimumSize(it, target) }
     val isGuarded = minimums.any { index < it }
-    val isMutableByCheck = isGuarded && checkedTypesOf(access, target)
-        .any { isOrExtendsAnyOf(it.declaredBound, MUTABLE_COLLECTION_FQ_NAMES) }
+    val isMutableByCheck = isGuarded && isCheckedAsAnyOf(access, target, MUTABLE_COLLECTION_FQ_NAMES)
     return isGuarded && !isMutableByCheck
 }
 
 // An array never changes size, and neither does a `String`. A read-only list is trusted not to, as elsewhere in
 // Kotlin, while a `MutableList` or a `CharSequence` such as `StringBuilder` can shrink after the check. A value of
 // type `T` that is checked to be a `String` has the type `T & String`, so the whole type is searched for `String`.
-private fun KaSession.hasFixedSize(type: KaType): Boolean {
-    val declared = type.declaredBound
-    return when {
-        isOrExtendsAnyOf(declared, MUTABLE_COLLECTION_FQ_NAMES) -> false
-        isOrExtendsAnyOf(declared, STRING_FQ_NAMES) -> true
-        else -> !isOrExtendsAnyOf(declared, CHAR_SEQUENCE_FQ_NAMES)
-    }
+private fun KaSession.hasFixedSize(type: KaType): Boolean = when {
+    declaredIsOrExtendsAnyOf(type, MUTABLE_COLLECTION_FQ_NAMES) -> false
+    declaredIsOrExtendsAnyOf(type, STRING_FQ_NAMES) -> true
+    else -> !declaredIsOrExtendsAnyOf(type, CHAR_SEQUENCE_FQ_NAMES)
 }
 
 private fun KaSession.minimumSize(known: KnownCondition, target: StableReference): Int =
