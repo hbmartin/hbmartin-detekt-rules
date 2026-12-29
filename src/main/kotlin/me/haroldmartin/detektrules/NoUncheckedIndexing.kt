@@ -37,12 +37,13 @@ import org.jetbrains.kotlin.psi.KtUnaryExpression
  * compare `size` or `length` with a constant, or call `isEmpty()`, `isNotEmpty()`, or a similar
  * function, on the same parameter, local `val`, or final `val` property, read by its bare name. The
  * receiver has to be an array, a `String`, or a read-only `List`, since anything else can shrink
- * after the check. `lastIndex`, `indices`, and the `else` entry of a `when` with a subject are not
- * recognized.
+ * after the check. A list from Java counts as read-only unless it is declared as a mutable type.
+ * `lastIndex`, `indices`, and the `else` entry of a `when` with a subject are not recognized.
  *
  * `match.groupValues[0]` is never reported, and a higher group is not reported when the match comes
  * straight from `find`, `matchEntire`, or `matchAt` on a `Regex` whose constant pattern has that
- * group.
+ * group. A `Regex` built with `RegexOption.LITERAL` or `RegexOption.COMMENTS` is not trusted, since
+ * those change what counts as a group.
  *
  * <noncompliant>
  * val command = args[0]

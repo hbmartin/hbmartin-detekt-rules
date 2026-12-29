@@ -451,6 +451,24 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
     }
 
     @Test
+    fun `judges a list from Java by the read-only List it can be used as`() {
+        NoUncheckedIndexing(Config.empty).shouldReportMarkedLines(
+            env,
+            """
+            fun probe() {
+                val platform = java.util.Arrays.asList("a", "b")
+                val declared: MutableList<String> = java.util.Arrays.asList("a", "b")
+                val arrayList = java.util.ArrayList<String>()
+                if (platform.size >= 2) println(platform[1])
+                if (declared.size >= 2) println(declared[1]) // reported
+                if (arrayList.size >= 2) println(arrayList[1]) // reported
+                println(platform[1]) // reported
+            }
+            """,
+        )
+    }
+
+    @Test
     fun `does not take a check on one object's property for a check on another's`() {
         val code = """
         class Row(val cells: List<String>) {
@@ -475,7 +493,12 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
                 val okNullable = SIZE.find(input)
                 val badDynamic = dynamic.find(input) ?: return null
                 val badBuilt = Regex(pattern).find(input) ?: return null
-                val badOptions = Regex("(a)", RegexOption.IGNORE_CASE).find(input) ?: return null
+                val okOption = Regex("(a)", RegexOption.IGNORE_CASE).find(input) ?: return null
+                val options = setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)
+                val okOptions = "(a)(b)".toRegex(setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)).find(input)!!
+                val badLiteral = Regex("(a)", RegexOption.LITERAL).find(input) ?: return null
+                val badComments = "(a)".toRegex(setOf(RegexOption.IGNORE_CASE, RegexOption.COMMENTS)).find(input)!!
+                val badOptions = Regex("(a)", options).find(input) ?: return null
                 val badFallback = SIZE.find(input) ?: pair.find(input) ?: return null
                 println(ok.groupValues[0] + ok.groupValues[1] + ok.groupValues[2])
                 println(okPair.groupValues[2] + okInline.groupValues[3])
@@ -484,6 +507,9 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
                 println(ok.groupValues[-1])
                 println(badDynamic.groupValues[1] + badDynamic.groupValues[0])
                 println(badBuilt.groupValues[1])
+                println(okOption.groupValues[1] + okOptions.groupValues[2])
+                println(badLiteral.groupValues[1])
+                println(badComments.groupValues[1])
                 println(badOptions.groupValues[1])
                 println(badFallback.groupValues[1])
                 return SIZE.findAll(input).map { it.groupValues[1] }.joinToString()
@@ -495,6 +521,8 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
             "ok.groupValues[-1]",
             "badDynamic.groupValues[1]",
             "badBuilt.groupValues[1]",
+            "badLiteral.groupValues[1]",
+            "badComments.groupValues[1]",
             "badOptions.groupValues[1]",
             "badFallback.groupValues[1]",
             "it.groupValues[1]",

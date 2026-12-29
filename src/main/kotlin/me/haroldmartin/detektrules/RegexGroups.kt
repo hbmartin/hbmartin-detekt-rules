@@ -2,6 +2,7 @@ package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaEnumEntrySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtArrayAccessExpression
@@ -33,20 +34,38 @@ private fun KaSession.knownGroupCount(match: KtExpression?): Int? {
     return source?.receiverExpression?.takeIf { isMatchCall }?.let { constantPattern(it) }?.let(::groupCount)
 }
 
-// The pattern of a regular expression written as `Regex("...")` or `"...".toRegex()`, there or in a stable `val`.
-// A regular expression built with options is left alone, since `RegexOption.LITERAL` removes every group.
+// The pattern of a regular expression written as `Regex("...")` or `"...".toRegex()`, there or in a stable `val`,
+// when any options it is built with leave the pattern's groups as written.
 private fun KaSession.constantPattern(regex: KtExpression): String? {
     val source = definition(regex)
     val qualified = source as? KtQualifiedExpression
     val call = (qualified?.selectorExpression ?: source) as? KtCallExpression
     val function = call?.let { resolvedFunction(it) }
     val arguments = call?.valueArguments.orEmpty()
+    val isConstructor = function?.isRegexConstructor == true
     val pattern = when {
-        function?.isRegexConstructor == true -> arguments.singleOrNull()?.getArgumentExpression()
-        function?.fqNameString == TO_REGEX_FQ_NAME && arguments.isEmpty() -> qualified?.receiverExpression
+        isConstructor -> arguments.firstOrNull()?.getArgumentExpression()
+        function?.fqNameString == TO_REGEX_FQ_NAME -> qualified?.receiverExpression
         else -> null
     }
-    return pattern?.let { KtPsiUtil.safeDeparenthesize(it).evaluate() }?.value as? String
+    val options = arguments.drop(if (isConstructor) 1 else 0)
+    val hasWrittenGroups = arguments.none { it.isNamed() } && options.all { keepsGroups(it.getArgumentExpression()) }
+    return pattern?.takeIf { hasWrittenGroups }?.let { KtPsiUtil.safeDeparenthesize(it).evaluate() }?.value as? String
+}
+
+// Whether an options argument, one option or a `setOf` of them, leaves the groups as written. `LITERAL` turns every
+// group into plain text, and with `COMMENTS` a `#` hides the rest of its line, so neither is accepted.
+private fun KaSession.keepsGroups(options: KtExpression?): Boolean {
+    val written = options?.let(KtPsiUtil::safeDeparenthesize)
+    val listed = (written as? KtCallExpression)
+        ?.takeIf { resolvedFunction(it)?.fqNameString == SET_OF_FQ_NAME }
+        ?.run { valueArguments.map { it.getArgumentExpression() } }
+    return (listed ?: listOf(written)).all { option -> option?.let { optionName(it) } in GROUP_KEEPING_OPTIONS }
+}
+
+private fun KaSession.optionName(option: KtExpression): String? {
+    val symbol = (valueIdentity(option) as? ValueIdentity.Singleton)?.symbol
+    return (symbol as? KaEnumEntrySymbol)?.fqNameString
 }
 
 // What the expression yields once it is known not to be null, looking through a stable `val` to its initializer.
@@ -77,6 +96,16 @@ private fun groupCount(pattern: String): Int? =
 private const val REGEX_FQ_NAME = "kotlin.text.Regex"
 
 private const val TO_REGEX_FQ_NAME = "kotlin.text.toRegex"
+
+private const val SET_OF_FQ_NAME = "kotlin.collections.setOf"
+
+private val GROUP_KEEPING_OPTIONS = setOf(
+    "kotlin.text.RegexOption.IGNORE_CASE",
+    "kotlin.text.RegexOption.MULTILINE",
+    "kotlin.text.RegexOption.DOT_MATCHES_ALL",
+    "kotlin.text.RegexOption.UNIX_LINES",
+    "kotlin.text.RegexOption.CANON_EQ",
+)
 
 private val GROUP_VALUES_FQ_NAMES = setOf("kotlin.text.MatchResult.groupValues")
 

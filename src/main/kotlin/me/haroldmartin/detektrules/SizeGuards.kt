@@ -25,10 +25,13 @@ internal fun KaSession.provenMinimumSize(access: KtElement, receiver: KtExpressi
 
 // An array never changes size, and neither does a `String`. A read-only list is trusted not to, as elsewhere in
 // Kotlin, while a `MutableList` or a `CharSequence` such as `StringBuilder` can shrink after the check.
-private fun KaSession.hasFixedSize(type: KaType): Boolean = when {
-    isOrExtendsAnyOf(type, MUTABLE_COLLECTION_FQ_NAMES) -> false
-    isOrExtendsAnyOf(type, CHAR_SEQUENCE_FQ_NAMES) -> type.fqNameString == "kotlin.String"
-    else -> true
+private fun KaSession.hasFixedSize(type: KaType): Boolean {
+    val declared = type.declaredBound
+    return when {
+        isOrExtendsAnyOf(declared, MUTABLE_COLLECTION_FQ_NAMES) -> false
+        isOrExtendsAnyOf(declared, CHAR_SEQUENCE_FQ_NAMES) -> declared.fqNameString == "kotlin.String"
+        else -> true
+    }
 }
 
 private fun KaSession.minimumSize(known: KnownCondition, target: StableReference): Int =

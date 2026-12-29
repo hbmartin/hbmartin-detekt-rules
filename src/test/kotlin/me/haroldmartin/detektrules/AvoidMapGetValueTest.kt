@@ -127,6 +127,21 @@ internal class AvoidMapGetValueTest(private val env: KotlinEnvironmentContainer)
         )
     }
 
+    @Test
+    fun `judges a map from Java by the read-only Map it can be used as`() {
+        check(
+            """
+            fun probe() {
+                val platform = java.util.Collections.singletonMap("a", 1)
+                val hashMap = java.util.HashMap<String, Int>()
+                if ("a" in platform) println(platform.getValue("a"))
+                if ("a" in hashMap) println(hashMap.getValue("a")) // reported
+                println(platform.getValue("a")) // reported
+            }
+            """,
+        )
+    }
+
     private fun check(code: String) {
         AvoidMapGetValue(Config.empty).shouldReportMarkedLines(env, code)
     }

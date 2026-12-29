@@ -7,6 +7,8 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
+import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
+import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtProperty
@@ -36,6 +38,11 @@ internal fun KaSession.definitionOf(expression: KtExpression): KtExpression {
     val initializer = (resolvedVariable(name)?.takeIf { it.isStableVal }?.psi as? KtProperty)?.initializer
     return initializer?.let(KtPsiUtil::safeDeparenthesize) ?: written
 }
+
+// The type that a value from Java is judged by. A list from Java is `(Mutable)List`, and it counts as the read-only
+// `List` it can be used as, since nothing in the Kotlin code declares it mutable.
+internal val KaType.declaredBound: KaType
+    get() = (this as? KaFlexibleType)?.upperBound ?: this
 
 // The variable that a name refers to: a parameter, a local variable, or a property.
 internal fun KaSession.resolvedVariable(expression: KtExpression?): KaVariableSymbol? =

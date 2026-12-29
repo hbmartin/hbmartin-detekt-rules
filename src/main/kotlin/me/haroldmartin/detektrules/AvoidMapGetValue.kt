@@ -29,8 +29,9 @@ import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
  * or `||`, an enclosing `if` or `when` branch, or an earlier statement that leaves the block
  * otherwise, such as `if (key !in map) return`. It has to name the same map and the same key. The
  * map has to be a parameter, a local `val`, or a final `val` property, read by its bare name, and
- * not a `MutableMap`, which can lose the key after the check. The key has to be a constant, an enum
- * entry, an object, or such a name as well.
+ * not a `MutableMap`, which can lose the key after the check. A map from Java counts as read-only
+ * unless it is declared as a mutable type. The key has to be a constant, an enum entry, an object,
+ * or such a name as well.
  *
  * <noncompliant>
  * val port = ports.getValue("http")
@@ -98,7 +99,7 @@ private fun KaSession.readsDefault(call: KtCallExpression): Boolean {
 
 private fun KaSession.isKeyChecked(call: KtCallExpression): Boolean {
     val map = stableReference(call.receiver)
-        ?.takeIf { !isOrExtendsAnyOf(it.variable.returnType, MUTABLE_MAP_FQ_NAMES) }
+        ?.takeIf { !isOrExtendsAnyOf(it.variable.returnType.declaredBound, MUTABLE_MAP_FQ_NAMES) }
     val key = call.valueArguments.singleOrNull()?.getArgumentExpression()?.let { valueIdentity(it) }
     return map != null && key != null && dominatingConditions(call).any { checkedKey(it, map) == key }
 }
