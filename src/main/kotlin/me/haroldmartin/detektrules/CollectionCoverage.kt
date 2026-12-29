@@ -25,7 +25,8 @@ internal class CollectionCoverage<K : Any>(private val nodes: Map<K, Node<K>>) {
         val stack = ArrayDeque<Pair<K, Iterator<K>>>()
 
         fun push(key: K) {
-            if (key in nodes && seen.add(key)) stack.addLast(key to nodes.getValue(key).sources.iterator())
+            val entry = nodes[key]
+            if (entry != null && seen.add(key)) stack.addLast(key to entry.sources.iterator())
         }
 
         for (root in nodes.keys) {

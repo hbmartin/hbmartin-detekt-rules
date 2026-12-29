@@ -14,7 +14,7 @@ import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
  * property, not classes, so `Foo::javaClass.name` is the string `"javaClass"` rather than the name
  * of the class. The class is `Foo::class.java`, and an object's class is `foo.javaClass`.
  *
- * A reference is not reported where a function or a Java functional interface is expected, as in
+ * A reference is not reported where a function or a functional interface is expected, as in
  * `items.map(Any::javaClass)`, since there it is called on each item. A member that a class declares
  * under the name `javaClass` is not reported.
  *
@@ -54,7 +54,7 @@ class NoCallableReferenceToJavaClass(config: Config) :
     }
 }
 
-// Whether the reference stands where a Kotlin function type or a Java functional interface is expected.
+// Whether the reference stands where a Kotlin function type or a functional interface is expected.
 private fun KaSession.isUsedAsFunction(reference: KtCallableReferenceExpression): Boolean {
     val expected = reference.expectedType
     return expected is KaFunctionType || expected?.isFunctionalInterface == true

@@ -147,6 +147,95 @@ internal class NoThrowOnlyOverrideTest(private val env: KotlinEnvironmentContain
     }
 
     @Test
+    fun `reports throw-only overrides whose arguments contain local returns, while exempting returns from the override`() {
+        NoThrowOnlyOverride(Config.empty).shouldReportMarkedLines(
+            env,
+            """
+            inline fun forever(step: () -> Unit): Nothing {
+                while (true) step()
+            }
+            interface Store {
+                fun save(text: String)
+                fun delete(id: String)
+                fun compute(): Int
+                val size: Int
+            }
+            class RejectingStore(private val ready: Boolean) : Store {
+                override fun save(text: String) { // reported
+                    error(
+                        buildString {
+                            if (text.isEmpty()) return@buildString
+                            append(text)
+                        },
+                    )
+                }
+                override fun delete(id: String) { // reported
+                    throw UnsupportedOperationException(
+                        run {
+                            if (id.isEmpty()) return@run "empty"
+                            id
+                        },
+                    )
+                }
+                override fun compute(): Int { // reported
+                    error(fun(): String { return "nope" }())
+                }
+                override val size: Int
+                    get() {
+                        forever {
+                            if (ready) return 1
+                        }
+                    }
+            }
+            """,
+        )
+    }
+
+    @Test
+    fun `does not report non-throwing Nothing calls or generic Nothing overrides`() {
+        NoThrowOnlyOverride(Config.empty).shouldReportMarkedLines(
+            env,
+            """
+            import kotlinx.coroutines.awaitCancellation
+            import kotlinx.coroutines.flow.Flow
+            import kotlinx.coroutines.flow.FlowCollector
+            import kotlinx.coroutines.flow.SharedFlow
+            import kotlin.system.exitProcess
+
+            interface Box<T> {
+                fun get(): T
+            }
+            interface SubBox<U> : Box<U>
+            interface Runner {
+                suspend fun run()
+                fun terminate()
+            }
+            class CustomFlow(private val backing: SharedFlow<Int>) : Flow<Int> {
+                override suspend fun collect(collector: FlowCollector<Int>) {
+                    backing.collect(collector)
+                }
+            }
+            class IdleRunner : Runner {
+                override suspend fun run() = awaitCancellation()
+                override fun terminate() = exitProcess(0)
+            }
+            class EmptyBox : Box<Nothing> {
+                override fun get() = throw NoSuchElementException()
+            }
+            class NestedEmptyBox : SubBox<Nothing> {
+                override fun get() = throw NoSuchElementException()
+            }
+            class BrokenBox : Box<Int> {
+                override fun get() = throw NoSuchElementException() // reported
+            }
+            class NullableNothingBox : Box<Nothing?> {
+                override fun get() = throw NoSuchElementException() // reported
+            }
+            """,
+        )
+    }
+
+    @Test
     fun `does not report unfinished code, members that never return, or bodies that do more`() {
         NoThrowOnlyOverride(Config.empty).shouldReportMarkedLines(
             env,

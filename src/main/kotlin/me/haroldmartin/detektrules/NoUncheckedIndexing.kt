@@ -9,14 +9,11 @@ import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.resolution.KaCompoundArrayAccessCall
 import org.jetbrains.kotlin.analysis.api.resolution.successfulCallOrNull
 import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
-import org.jetbrains.kotlin.analysis.api.resolution.successfulVariableAccessCall
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtArrayAccessExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtExpression
-import org.jetbrains.kotlin.psi.KtNameReferenceExpression
-import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtUnaryExpression
@@ -87,10 +84,9 @@ class NoUncheckedIndexing(config: Config) :
 
     // A size check on the receiver that control has to pass first, or a regular expression group that the pattern
     // is known to have.
-    private fun KaSession.isChecked(expression: KtArrayAccessExpression, index: Int): Boolean {
-        val minimumSize = provenMinimumSize(access = expression, receiver = expression.arrayExpression)
-        return index in 0..<minimumSize || isKnownRegexGroup(expression, index)
-    }
+    private fun KaSession.isChecked(expression: KtArrayAccessExpression, index: Int): Boolean =
+        isProvenInBounds(access = expression, receiver = expression.arrayExpression, index = index) ||
+            isKnownRegexGroup(expression, index)
 
     // Literals, folded arithmetic, and `const val`s count as constant, but plain `val`s don't.
     private fun KaSession.constantIndex(expression: KtArrayAccessExpression): Int? =
@@ -104,21 +100,8 @@ class NoUncheckedIndexing(config: Config) :
 
     private fun KaSession.hasInBoundsConstantString(expression: KtArrayAccessExpression, index: Int): Boolean {
         val receiver = KtPsiUtil.safeDeparenthesize(expression.arrayExpression ?: return false)
-        val value = receiver.evaluate()?.value as? String ?: stableConstantValValue(receiver)
+        val value = (receiver.evaluate() ?: definitionOf(receiver).evaluate())?.value as? String
         return value != null && index in value.indices
-    }
-
-    // A plain `val` holds its initializer unless a custom getter or an override replaces it, so it counts when it
-    // is local or a final property with the default getter, and its initializer is a literal or `const val`. A val
-    // copied from another plain val doesn't count, since that one could have a getter.
-    private fun KaSession.stableConstantValValue(receiver: KtExpression): String? {
-        val reference = (receiver as? KtQualifiedExpression)?.selectorExpression ?: receiver
-        val variable = (reference as? KtNameReferenceExpression)
-            ?.resolveToCall()
-            ?.run { successfulVariableAccessCall()?.symbol }
-            ?.takeIf { it.isStableVal }
-        val initializer = (variable?.psi as? KtProperty)?.initializer
-        return initializer?.let(KtPsiUtil::safeDeparenthesize)?.evaluate()?.value as? String
     }
 
     private fun KaSession.isOnNonEmptyResult(expression: KtArrayAccessExpression): Boolean {

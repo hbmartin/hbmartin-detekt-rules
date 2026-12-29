@@ -9,9 +9,9 @@ import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtPsiUtil
-import org.jetbrains.kotlin.psi.KtQualifiedExpression
 
 /**
  * Reports a key that appears more than once in one `mapOf(...)` call. The map keeps only the last
@@ -20,10 +20,10 @@ import org.jetbrains.kotlin.psi.KtQualifiedExpression
  *
  * The rule checks `mapOf`, `mutableMapOf`, `hashMapOf`, `linkedMapOf`, `sortedMapOf`, and
  * kotlinx.collections.immutable's `persistentMapOf` and `persistentHashMapOf`, with entries written
- * as `key to value` or `Pair(key, value)`. Two keys are the same when they are constants of the same
- * type and value, the same enum entry or object, or the same parameter, local `val`, or final `val`
- * property. Keys computed some other way, such as by a call, are not compared, and neither are
- * constants of different types, such as `1` and `1L`.
+ * as `key to value`, `key.to(value)`, or `Pair(key, value)`. Two keys are the same when they are
+ * constants of the same type and value, the same enum entry or object, or the same parameter,
+ * local `val`, or final `val` property read by its bare name. Keys computed some other way, such as
+ * by a call, are not compared, and neither are constants of different types, such as `1` and `1L`.
  *
  * <noncompliant>
  * val ports = mapOf("http" to 80, "https" to 443, "http" to 8080)
@@ -68,21 +68,29 @@ private fun KaSession.repeatedKeys(call: KtCallExpression): List<KtExpression> =
     .flatMap { it.drop(1) }
     .sortedBy { it.textOffset }
 
-// The key of an entry written as `key to value` or as a `Pair`, with or without its package.
+// The key of an entry written as `key to value`, `key.to(value)`, or as a `Pair`, with or without its package.
 private fun KaSession.entryKey(entry: KtExpression): KtExpression? {
     val written = KtPsiUtil.safeDeparenthesize(entry)
     val infixKey = (written as? KtBinaryExpression)
         ?.takeIf { resolvedCallableOf(it)?.fqNameString == TO_FQ_NAME }
         ?.left
-    val constructed = (written as? KtQualifiedExpression)?.selectorExpression ?: written
-    return infixKey ?: (constructed as? KtCallExpression)?.let { pairKey(it) }
+    val qualified = written as? KtDotQualifiedExpression
+    val call = (qualified?.selectorExpression ?: written) as? KtCallExpression
+    return infixKey ?: call?.let { callEntryKey(call = it, receiver = qualified?.receiverExpression) }
+}
+
+private fun KaSession.callEntryKey(call: KtCallExpression, receiver: KtExpression?): KtExpression? {
+    val function = resolvedFunction(call)
+    return when {
+        function?.fqNameString == TO_FQ_NAME -> receiver
+        function is KaConstructorSymbol -> pairKey(call, function)
+        else -> null
+    }
 }
 
 // The argument for `first`, which named arguments can put after the value.
-private fun KaSession.pairKey(call: KtCallExpression): KtExpression? {
-    val constructed = (resolvedFunction(call) as? KaConstructorSymbol)
-        ?.containingClassId
-        ?.run { asSingleFqName().asString() }
+private fun KaSession.pairKey(call: KtCallExpression, constructor: KaConstructorSymbol): KtExpression? {
+    val constructed = constructor.containingClassId?.run { asSingleFqName().asString() }
     val key = argumentsByParameter(call).firstOrNull { (parameter, _) -> parameter == PAIR_KEY_PARAMETER }?.second
     return key.takeIf { constructed == PAIR_FQ_NAME }
 }
