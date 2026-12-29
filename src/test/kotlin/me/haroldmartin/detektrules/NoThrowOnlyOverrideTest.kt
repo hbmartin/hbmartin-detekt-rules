@@ -75,14 +75,27 @@ internal class NoThrowOnlyOverrideTest(private val env: KotlinEnvironmentContain
         NoThrowOnlyOverride(Config.empty).shouldReportMarkedLines(
             env,
             """
+            inline fun forever(step: () -> Unit): Nothing {
+                while (true) step()
+            }
             interface Scale {
                 fun grade(score: Int): String
                 fun compare(left: Int, right: Int): Int
                 fun label(score: Int): String
                 fun reset()
                 fun refuse(): String
+                fun settle(start: Int): Int
+                fun spin(): Int
             }
             class Letters : Scale {
+                override fun settle(start: Int): Int {
+                    forever {
+                        if (start > 0) return start
+                    }
+                }
+                override fun spin(): Int { // reported
+                    forever { println("spinning") }
+                }
                 override fun grade(score: Int): String {
                     return "A"
                 }
