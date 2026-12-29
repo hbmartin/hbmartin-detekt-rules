@@ -23,8 +23,8 @@ import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
  *
  * The rule finds `valueOf` on Kotlin and Java enum classes, `enumValueOf<T>(name)`, and
  * `java.lang.Enum.valueOf(type, name)`, as calls and as callable references such as
- * `names.map(Color::valueOf)`. Other functions named `valueOf`, such as `BigInteger.valueOf`, are not
- * reported.
+ * `names.map(Color::valueOf)`. Other functions named `valueOf`, such as `BigInteger.valueOf` or an
+ * overload that a Java enum declares for a number, are not reported.
  *
  * <noncompliant>
  * val color = Color.valueOf(name)
@@ -66,14 +66,20 @@ class AvoidEnumValueOf(config: Config) :
     }
 }
 
-// The compiler gives every enum class a static `valueOf(String)`, and Java enums have the same method.
+// The compiler gives every enum class a static `valueOf(String)`, and Java enums have the same method. An enum
+// from Java can declare other overloads, such as a lookup by number that returns null, and those are left alone.
 private fun KaSession.isEnumLookup(callable: KaCallableSymbol): Boolean {
     val owner = (callable as? KaNamedFunctionSymbol)
-        ?.takeIf { it.isStatic && it.name.asString() == VALUE_OF && it.valueParameters.size == 1 }
+        ?.takeIf { it.isStatic && it.name.asString() == VALUE_OF && it.hasOneStringParameter }
         ?.containingDeclaration as? KaClassSymbol
     return callable.fqNameString in LOOKUP_FQ_NAMES || owner?.classKind == KaClassKind.ENUM_CLASS
 }
 
+private val KaNamedFunctionSymbol.hasOneStringParameter: Boolean
+    get() = valueParameters.singleOrNull()?.run { returnType.fqNameString } == STRING_FQ_NAME
+
 private const val VALUE_OF = "valueOf"
+
+private const val STRING_FQ_NAME = "kotlin.String"
 
 private val LOOKUP_FQ_NAMES = setOf("kotlin.enumValueOf", "java.lang.Enum.valueOf")

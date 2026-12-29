@@ -69,6 +69,25 @@ internal class AvoidMapGetValueTest(private val env: KotlinEnvironmentContainer)
     }
 
     @Test
+    fun `does not report callable references to maps built with withDefault`() {
+        check(
+            """
+            class Tally(base: Map<String, Int>) {
+                private val counts = base.withDefault { 0 }
+                fun all(words: List<String>, other: Map<String, Int>): List<Int> {
+                    val local = other.withDefault { 1 }
+                    val plain = words.map(other::getValue) // reported
+                    val unbound: (Map<String, Int>, String) -> Int = Map<String, Int>::getValue // reported
+                    return words.map(counts::getValue) + words.map(this.counts::getValue) +
+                        words.map(local::getValue) + words.map(other.withDefault { 2 }::getValue) +
+                        plain + unbound(other, "a")
+                }
+            }
+            """,
+        )
+    }
+
+    @Test
     fun `does not report a key that a check shows to be present`() {
         check(
             """

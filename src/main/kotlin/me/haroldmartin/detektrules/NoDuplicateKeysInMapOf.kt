@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtPsiUtil
+import org.jetbrains.kotlin.psi.KtQualifiedExpression
 
 /**
  * Reports a key that appears more than once in one `mapOf(...)` call. The map keeps only the last
@@ -67,26 +68,30 @@ private fun KaSession.repeatedKeys(call: KtCallExpression): List<KtExpression> =
     .flatMap { it.drop(1) }
     .sortedBy { it.textOffset }
 
-// The key of an entry written as `key to value` or `Pair(key, value)`.
+// The key of an entry written as `key to value` or as a `Pair`, with or without its package.
 private fun KaSession.entryKey(entry: KtExpression): KtExpression? {
     val written = KtPsiUtil.safeDeparenthesize(entry)
     val infixKey = (written as? KtBinaryExpression)
         ?.takeIf { resolvedCallableOf(it)?.fqNameString == TO_FQ_NAME }
         ?.left
-    return infixKey ?: (written as? KtCallExpression)?.let { pairKey(it) }
+    val constructed = (written as? KtQualifiedExpression)?.selectorExpression ?: written
+    return infixKey ?: (constructed as? KtCallExpression)?.let { pairKey(it) }
 }
 
+// The argument for `first`, which named arguments can put after the value.
 private fun KaSession.pairKey(call: KtCallExpression): KtExpression? {
     val constructed = (resolvedFunction(call) as? KaConstructorSymbol)
         ?.containingClassId
         ?.run { asSingleFqName().asString() }
-    val isPositionalPair = constructed == PAIR_FQ_NAME && call.valueArguments.none { it.isNamed() }
-    return call.valueArguments.firstOrNull()?.getArgumentExpression().takeIf { isPositionalPair }
+    val key = argumentsByParameter(call).firstOrNull { (parameter, _) -> parameter == PAIR_KEY_PARAMETER }?.second
+    return key.takeIf { constructed == PAIR_FQ_NAME }
 }
 
 private const val TO_FQ_NAME = "kotlin.to"
 
 private const val PAIR_FQ_NAME = "kotlin.Pair"
+
+private const val PAIR_KEY_PARAMETER = "first"
 
 private val MAP_BUILDER_FQ_NAMES = setOf(
     "kotlin.collections.mapOf",

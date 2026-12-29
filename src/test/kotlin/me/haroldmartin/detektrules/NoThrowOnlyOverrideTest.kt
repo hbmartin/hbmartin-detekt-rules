@@ -121,6 +121,32 @@ internal class NoThrowOnlyOverrideTest(private val env: KotlinEnvironmentContain
     }
 
     @Test
+    fun `does not report a safe call, which is skipped for a null receiver`() {
+        NoThrowOnlyOverride(Config.empty).shouldReportMarkedLines(
+            env,
+            """
+            class Handler {
+                fun fail(): Nothing = error("failed")
+            }
+            interface Service {
+                fun stop()
+                fun halt()
+                fun quit()
+            }
+            class Relay(private val maybe: Handler?, private val handler: Handler) : Service {
+                override fun stop() {
+                    maybe?.fail()
+                }
+                override fun halt() { // reported
+                    handler.fail()
+                }
+                override fun quit() = handler.fail() // reported
+            }
+            """,
+        )
+    }
+
+    @Test
     fun `does not report unfinished code, members that never return, or bodies that do more`() {
         NoThrowOnlyOverride(Config.empty).shouldReportMarkedLines(
             env,

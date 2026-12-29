@@ -23,15 +23,16 @@ import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
  * whether the receiver is explicit, a safe call, or implicit, as are callable references such as
  * `map::getValue`. Reading a delegated property from a map with `by map` is not reported.
  *
- * A call is not reported when the map was built with `withDefault`, since `getValue` is the only way
- * to read the default, or when a check that control has to pass first shows that the key is
- * present. The check is `key in map` or `map.containsKey(key)` and can be an earlier operand of `&&`
- * or `||`, an enclosing `if` or `when` branch, or an earlier statement that leaves the block
- * otherwise, such as `if (key !in map) return`. It has to name the same map and the same key. The
- * map has to be a parameter, a local `val`, or a final `val` property, read by its bare name, and
- * not a `MutableMap`, which can lose the key after the check. A map from Java counts as read-only
- * unless it is declared as a mutable type. The key has to be a constant, an enum entry, an object,
- * or such a name as well.
+ * Neither a call nor a reference such as `counts::getValue` is reported when the map was built with
+ * `withDefault`, since `getValue` is the only way to read the default. A call is also not reported
+ * when a check that control has to pass first shows that the key is present. The check is
+ * `key in map` or `map.containsKey(key)` and can be an earlier operand of `&&` or `||`, an enclosing
+ * `if` or `when` branch, or an earlier statement that leaves the block otherwise, such as
+ * `if (key !in map) return`. It has to name the same map and the same key. The map has to be a
+ * parameter, a local `val`, or a final `val` property, read by its bare name, and not a
+ * `MutableMap`, which can lose the key after the check. A map from Java counts as read-only unless
+ * it is declared as a mutable type. The key has to be a constant, an enum entry, an object, or such
+ * a name as well.
  *
  * <noncompliant>
  * val port = ports.getValue("http")
@@ -55,7 +56,7 @@ class AvoidMapGetValue(config: Config) :
         super.visitCallExpression(expression)
         val isUnchecked = analyzeWithSession(expression) {
             resolvedFunction(expression)?.isMapGetValue == true &&
-                !readsDefault(expression) &&
+                !readsDefault(expression.receiver) &&
                 !isKeyChecked(expression)
         }
         if (isUnchecked) {
@@ -71,8 +72,10 @@ class AvoidMapGetValue(config: Config) :
 
     override fun visitCallableReferenceExpression(expression: KtCallableReferenceExpression) {
         super.visitCallableReferenceExpression(expression)
-        val isGetValue = analyzeWithSession(expression) { resolvedCallable(expression)?.isMapGetValue == true }
-        if (isGetValue) {
+        val isUnchecked = analyzeWithSession(expression) {
+            resolvedCallable(expression)?.isMapGetValue == true && !readsDefault(expression.receiverExpression)
+        }
+        if (isUnchecked) {
             report(
                 Finding(
                     entity = Entity.from(expression),
@@ -90,9 +93,10 @@ private val KaCallableSymbol.isMapGetValue: Boolean
 private val KtCallExpression.receiver: KtExpression?
     get() = getQualifiedExpressionForSelector()?.receiverExpression
 
-// A map from `withDefault` returns its default from `getValue`, there or through a stable `val`.
-private fun KaSession.readsDefault(call: KtCallExpression): Boolean {
-    val source = call.receiver?.let { definitionOf(it) }
+// A map from `withDefault` returns its default from `getValue`, there or through a stable `val`. `receiver` is what
+// `getValue` is called on, or what a reference to it is bound to.
+private fun KaSession.readsDefault(receiver: KtExpression?): Boolean {
+    val source = receiver?.let { definitionOf(it) }
     val made = (source as? KtQualifiedExpression)?.selectorExpression ?: source
     return (made as? KtCallExpression)?.let { resolvedFunction(it) }?.fqNameString == WITH_DEFAULT_FQ_NAME
 }
