@@ -885,6 +885,8 @@ style:
       - 'java.util.*'
 
 HbmartinRuleSet:
+  AvoidEnumValueOf:
+    active: true
   AvoidFirstOrLastOnList:
     active: true
     methods:
@@ -898,7 +900,18 @@ HbmartinRuleSet:
       - 'min'
       - 'maxBy'
       - 'minBy'
+      - 'maxWith'
+      - 'minWith'
+      - 'maxOf'
+      - 'minOf'
+      - 'maxOfWith'
+      - 'minOfWith'
+      - 'firstNotNullOf'
+      - 'reduceIndexed'
+      - 'reduceRightIndexed'
   AvoidGlobalScope:
+    active: true
+  AvoidMapGetValue:
     active: true
   AvoidMutableCollections:
     active: true
@@ -931,6 +944,8 @@ HbmartinRuleSet:
     active: true
     excludes: ['**/test/**', '**/androidTest/**', '**/commonTest/**', '**/jvmTest/**', '**/androidUnitTest/**', '**/androidInstrumentedTest/**', '**/androidHostTest/**', '**/jsTest/**', '**/webTest/**', '**/iosTest/**']
     allowedTypes: []
+  NoCallableReferenceToJavaClass:
+    active: true
   NoCallbacksInFunctions:
     active: true
     ignoreAnnotated: ['Composable']
@@ -939,12 +954,16 @@ HbmartinRuleSet:
     allowInline: false
   NoDeferredResultInPublicApi:
     active: true
+  NoDuplicateKeysInMapOf:
+    active: true
   NoLateinitVar:
     active: true
     allowedAnnotations: []
   NoNotNullOperator:
     active: true
   NoRunBlocking:
+    active: true
+  NoThrowOnlyOverride:
     active: true
   NoUncheckedIndexing:
     active: true

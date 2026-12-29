@@ -37,7 +37,7 @@ dependencies {
 
 The stable `2.0.0` ruleset is planned for the stable detekt 2 release.
 
-Add the [ruleset configuration](#configuration) to your detekt YAML and see [Upgrading from 1.x](#upgrading-from-1x) for migration steps. AvoidFirstOrLastOnList, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoDeferredResultInPublicApi, and NoUncheckedIndexing need type resolution.
+Add the [ruleset configuration](#configuration) to your detekt YAML and see [Upgrading from 1.x](#upgrading-from-1x) for migration steps. AvoidEnumValueOf, AvoidFirstOrLastOnList, AvoidMapGetValue, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoCallableReferenceToJavaClass, NoDeferredResultInPublicApi, NoDuplicateKeysInMapOf, NoThrowOnlyOverride, and NoUncheckedIndexing need type resolution.
 
 ## Type Resolution
 
@@ -63,6 +63,8 @@ Add below to your `detekt.yml` and modify to suit your needs. In addition to the
 
 ```yaml
 HbmartinRuleSet:
+  AvoidEnumValueOf:
+    active: true
   AvoidFirstOrLastOnList:
     active: true
     # accessors to forbid; each must have an *OrNull equivalent
@@ -77,7 +79,18 @@ HbmartinRuleSet:
       - 'min'
       - 'maxBy'
       - 'minBy'
+      - 'maxWith'
+      - 'minWith'
+      - 'maxOf'
+      - 'minOf'
+      - 'maxOfWith'
+      - 'minOfWith'
+      - 'firstNotNullOf'
+      - 'reduceIndexed'
+      - 'reduceRightIndexed'
   AvoidGlobalScope:
+    active: true
+  AvoidMapGetValue:
     active: true
   AvoidMutableCollections:
     active: true
@@ -113,6 +126,8 @@ HbmartinRuleSet:
     active: true
     # regexes of mutable type names allowed to be exposed publicly
     allowedTypes: []
+  NoCallableReferenceToJavaClass:
+    active: true
   NoCallbacksInFunctions:
     active: true
     ignoreAnnotated: ['Composable']
@@ -121,6 +136,8 @@ HbmartinRuleSet:
     allowInline: false
   NoDeferredResultInPublicApi:
     active: true
+  NoDuplicateKeysInMapOf:
+    active: true
   NoLateinitVar:
     active: true
     # annotations that permit a lateinit var, e.g. ['Inject']
@@ -128,6 +145,8 @@ HbmartinRuleSet:
   NoNotNullOperator:
     active: true
   NoRunBlocking:
+    active: true
+  NoThrowOnlyOverride:
     active: true
   NoUncheckedIndexing:
     active: true
@@ -139,13 +158,23 @@ HbmartinRuleSet:
 
 ## Rules
 
+### AvoidEnumValueOf
+
+Finds an enum entry being looked up by name with `valueOf`, which throws `IllegalArgumentException` when no entry has that name: `Color.valueOf(name)` on Kotlin and Java enums, `enumValueOf<Color>(name)`, `java.lang.Enum.valueOf(type, name)`, and callable references such as `names.map(Color::valueOf)`. The name usually comes from outside the program, so prefer `Color.entries.firstOrNull { it.name == name }` and handle the missing case. Other functions named `valueOf`, such as `BigInteger.valueOf`, are not reported. [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidEnumValueOfTest.kt) for triggering and non-triggering examples.
+
 ### AvoidFirstOrLastOnList
 
-Finds uses of standard library throwing accessors such as `.first()`, `.last()`, or `.single()` on an `Iterable` (e.g. a `List`, a `Set`, or a map's `keys`/`values`), a `Sequence`, an array, a range, or a `CharSequence` such as a `String`. Safe calls, calls with a predicate, calls on implicit receivers (e.g. inside `with(list) { }` or an extension function), and bound or unbound method references (`list::first`, `List<Int>::first`) are all found. These are dangerous calls since they will throw a `NoSuchElementException` if no matching element is present. Prefer the `*OrNull` variants, e.g. `.firstOrNull()` or `.lastOrNull()`, instead. Same-named functions outside the standard library are not reported. The set of forbidden accessors is configurable via the `methods` option. [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidFirstOrLastOnListTest.kt) for triggering and non-triggering examples.
+Finds uses of standard library throwing accessors such as `.first()`, `.last()`, or `.single()` on an `Iterable` (e.g. a `List`, a `Set`, or a map's `keys`/`values`), a `Sequence`, an array, a range, or a `CharSequence` such as a `String`. Safe calls, calls with a predicate, calls on implicit receivers (e.g. inside `with(list) { }` or an extension function), and bound or unbound method references (`list::first`, `List<Int>::first`) are all found. These are dangerous calls since they will throw a `NoSuchElementException` if no matching element is present. Prefer the `*OrNull` variants, e.g. `.firstOrNull()` or `.lastOrNull()`, instead. Same-named functions outside the standard library are not reported. The set of forbidden accessors is configurable via the `methods` option. The defaults also cover `maxOf`, `minOf`, `maxOfWith`, `minOfWith`, `maxWith`, `minWith`, `firstNotNullOf`, `reduceIndexed`, and `reduceRightIndexed`, which throw on an empty receiver or when nothing matches. `random` is left out because it would report `(1..6).random()`; add it to `methods` to forbid it as well. [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidFirstOrLastOnListTest.kt) for triggering and non-triggering examples.
 
 ### AvoidGlobalScope
 
 Finds uses of `GlobalScope`. Coroutines launched in `GlobalScope` are not bound to any lifecycle, so they leak work, are not cancelled on failure, and swallow crashes. Prefer a structured `CoroutineScope`, e.g. `viewModelScope` or `lifecycleScope` on Android. [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidGlobalScopeTest.kt) for triggering and non-triggering examples.
+
+### AvoidMapGetValue
+
+Finds calls to `Map.getValue(key)`, including calls on implicit receivers and method references such as `map::getValue`. It throws `NoSuchElementException` when the key is missing, prefer `map[key]` and handle the `null` case, or `getOrElse(key) { ... }`. A delegated property read from a map with `by map` is not reported, and neither is a map built with `withDefault`, where `getValue` is the only way to read the default.
+
+A call is also not reported when a check that control has to pass first shows that the key is present: `key in map` or `map.containsKey(key)` as an earlier operand of `&&` or `||`, in an enclosing `if` or `when` branch, or in an earlier statement that leaves the block otherwise, such as `if (key !in map) return`. The check has to name the same map and the same key. The map has to be a parameter, a local `val`, or a final `val` property, read by its bare name, and not a `MutableMap`, which can lose the key after the check (a map from Java counts as read-only unless it is declared as a mutable type). The key has to be a constant, an enum entry, an object, or such a name. [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidMapGetValueTest.kt) for triggering and non-triggering examples.
 
 ### AvoidMutableCollections
 
@@ -176,12 +205,20 @@ Finds uses of `as` to force cast. These are likely to lead to crashes, especiall
 
 Finds publicly exposed mutable types e.g. `MutableStateFlow<>`: public, protected, or internal properties and `val`/`var` constructor parameters whose declared or inferred type is a `Mutable*` type or a subtype of one (e.g. `ArrayList`, when the JDK is on detekt's classpath). Java classes that are only `Iterable` or `Iterator`, such as `java.nio.file.Path`, are not reported. These are likely to lead to bugs, prefer to expose a non-mutable `Flow` (e.g. with `_mutableStateFlow.asStateFlow()`) or other non-mutable type. Locals, private declarations, and members of private classes are exempt. Overrides are reported when they introduce mutable exposure that an inherited declaration does not already account for. The `allowedTypes` regexes match simple or fully qualified type names, typealiases, and import aliases used in explicit type annotations. [See here](src/test/kotlin/me/haroldmartin/detektrules/MutableTypeShouldBePrivateTest.kt) for triggering and non-triggering examples.
 
+### NoCallableReferenceToJavaClass
+
+Finds `Foo::javaClass` and `foo::javaClass`. These are references to the `javaClass` property rather than classes, so `Foo::javaClass.name` is the string `"javaClass"`. Use `Foo::class.java` for the class, or `foo.javaClass` for an object's class. A reference is not reported where a function or a Java functional interface is expected, as in `items.map(Any::javaClass)`, and neither is a member that a class declares under the name `javaClass`. The Kotlin 2.5 compiler warns about `::javaClass` itself and says that it becomes an error in language version 2.6, so this rule is for projects that compile with an older Kotlin. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoCallableReferenceToJavaClassTest.kt) for triggering and non-triggering examples.
+
 ### NoCallbacksInFunctions
 Finds uses of callbacks in functions. This can lead to a mixed concurrency paradigm and are likely to lead to bugs or stalled threads, prefer to use a suspend function instead. Nullable callbacks such as `((Int) -> Unit)?` and typealiases declared in the same file (including nested, inherited, companion-object, and explicitly imported or aliased typealiases) are found too. Package-qualified references and typealiases from other files are not. The rule can't see what a superclass or import from another file declares, so a type inherited from another file won't hide a same-file typealias, and an imported non-type from another file can hide one. Use the `ignoreAnnotated` configuration to allow callbacks in `@Composable` functions. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoCallbacksInFunctionsTest.kt) for triggering and non-triggering examples.
 
 ### NoDeferredResultInPublicApi
 
 Finds public functions and properties with an explicitly declared `Deferred` type. Returning a `Deferred` leaks the concurrency implementation to callers and makes crashes hard to trace, prefer a suspend function returning the awaited value. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoDeferredResultInPublicApiTest.kt) for triggering and non-triggering examples.
+
+### NoDuplicateKeysInMapOf
+
+Finds a key that appears more than once in one `mapOf(...)` call. The map keeps only the last value given for a key, so the earlier entries are silently dropped. It checks `mapOf`, `mutableMapOf`, `hashMapOf`, `linkedMapOf`, `sortedMapOf`, and kotlinx.collections.immutable's `persistentMapOf` and `persistentHashMapOf`, with entries written as `key to value` or `Pair(key, value)`. Two keys are the same when they are constants of the same type and value, the same enum entry or object, or the same parameter, local `val`, or final `val` property. Keys computed some other way, such as by a call, are not compared, and neither are constants of different types such as `1` and `1L`. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoDuplicateKeysInMapOfTest.kt) for triggering and non-triggering examples.
 
 ### NoLateinitVar
 
@@ -195,9 +232,25 @@ Finds uses of `!!` to force unwrap. These are likely to lead to crashes, prefer 
 
 Finds calls to `runBlocking`, which blocks the current thread until its coroutine finishes and can deadlock or freeze the UI when used on a main thread. Prefer exposing suspend functions and launching coroutines from a structured `CoroutineScope`. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoRunBlockingTest.kt) for triggering and non-triggering examples.
 
+### NoThrowOnlyOverride
+
+Finds an `override fun`, or a getter or setter of an `override` property, whose whole body is a `throw`, or a call to a function that returns `Nothing` such as `error("unsupported")`. Code written against the supertype expects the member to work, so the failure moves from compile time to run time. Implement the member, or split the supertype so that classes which cannot support it do not have to declare it. Not reported: a body that does anything else, a call whose lambda returns from the member, a member declared to return `Nothing` or overriding one that is, and `TODO()` or `throw NotImplementedError()`, which detekt's `NotImplementedDeclaration` covers. Test doubles often throw from members that a test does not use; detekt's `excludes` option can skip test sources. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoThrowOnlyOverrideTest.kt) for triggering and non-triggering examples.
+
 ### NoUncheckedIndexing
 
-Finds reads from a `List`, an array, or a `CharSequence` (e.g. a `String`) at a constant index, e.g. `args[0]` or `name[0]`. These throw `IndexOutOfBoundsException` when the collection is too short, prefer `.getOrNull(index)` or `.firstOrNull()` and handle the `null` case. Indices computed at runtime, `Map` lookups, custom `get` operators, writes, in-bounds indices into a string literal, a `const val`, or a local `val` or a final property with a default getter initialized with a constant string, and index `0` on the result of `split()` or `lines()` (which never return an empty list) are not reported. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoUncheckedIndexingTest.kt) for triggering and non-triggering examples.
+Finds reads from a `List`, an array, or a `CharSequence` (e.g. a `String`) at a constant index, e.g. `args[0]` or `name[0]`. These throw `IndexOutOfBoundsException` when the collection is too short, prefer `.getOrNull(index)` or `.firstOrNull()` and handle the `null` case. Indices computed at runtime, `Map` lookups, custom `get` operators, writes, in-bounds indices into a string literal, a `const val`, or a local `val` or a final property with a default getter initialized with a constant string, and index `0` on the result of `split()` or `lines()` (which never return an empty list) are not reported.
+
+A read is also not reported when a size check that control has to pass first shows that the index exists:
+
+* an earlier operand of `&&` or `||`, as in `xs.size == 2 && xs[1] > 0` or `xs.isEmpty() || xs[0] > 0`;
+* an enclosing `if` or `when` branch, as in `if (xs.size > 1) xs[1]` or `when (args.size) { 2 -> args[1] }`;
+* an earlier statement that leaves the block otherwise, as in `if (xs.size < 2) return`, `require(xs.size >= 2)`, or `check(xs.isNotEmpty())`.
+
+The check has to compare `size` or `length` with a constant, or call `isEmpty()`, `isNotEmpty()`, `isBlank()`, or a similar function, on the same parameter, local `val`, or final `val` property, read by its bare name. The receiver has to be an array, a `String`, or a read-only `List`: a `var`, a `MutableList`, or a `StringBuilder` can shrink after the check, so reads from those are still reported. A list from Java counts as read-only unless it is declared as a mutable type. `lastIndex`, `indices`, and the `else` entry of a `when` with a subject are not recognized.
+
+`match.groupValues[0]` is never reported. A higher group is not reported when the match comes straight from `find`, `matchEntire`, or `matchAt` on a `Regex` whose constant pattern has that group, as in `val m = Regex("(\\d+)-(\\d+)").find(text) ?: return` followed by `m.groupValues[2]`. A match from `findAll`, a lambda parameter, a pattern built at run time, or a `Regex` built with `RegexOption.LITERAL` or `RegexOption.COMMENTS` (which change what counts as a group) is still reported.
+
+[See here](src/test/kotlin/me/haroldmartin/detektrules/NoUncheckedIndexingTest.kt) for triggering and non-triggering examples.
 
 ### NoVarsInConstructor
 

@@ -13,6 +13,7 @@ import java.io.File
 
 private const val RULE_SET_ID = "HbmartinRuleSet"
 private const val CONFIG_PATH = "src/main/resources/config/config.yml"
+private const val SELF_LINT_CONFIG_PATH = "config/detekt/detekt.yml"
 private const val SOURCE_DIR = "src/main/kotlin/me/haroldmartin/detektrules"
 
 // Options every detekt rule understands, which don't need an @Configuration property.
@@ -26,9 +27,7 @@ private val README_CONFIG_BLOCK = Regex("""```yaml\n($RULE_SET_ID:\n.*?)```""", 
 internal class ConfigDriftTest {
     private val configText = readNormalized(CONFIG_PATH)
 
-    @Suppress("UNCHECKED_CAST")
-    private val ruleConfigs = (Load(LoadSettings.builder().build()).loadFromString(configText) as Map<String, Any?>)
-        .getValue(RULE_SET_ID) as Map<String, Map<String, Any?>>
+    private val ruleConfigs = ruleConfigsIn(configText)
 
     private val ruleIds = HbmartinRuleSetProvider().instance().rules.keys.map { it.value }
 
@@ -36,6 +35,16 @@ internal class ConfigDriftTest {
     fun `config has an active entry for exactly the provided rules`() {
         ruleConfigs.keys shouldBe ruleIds.toSet()
         ruleConfigs.forEach { (ruleId, options) ->
+            withClue(ruleId) { options["active"] shouldBe true }
+        }
+    }
+
+    // `detektMain` lints this repository with its own rules, and only with those that this file activates.
+    @Test
+    fun `the repository's own detekt config has an active entry for exactly the provided rules`() {
+        val selfLintConfigs = ruleConfigsIn(readNormalized(SELF_LINT_CONFIG_PATH))
+        selfLintConfigs.keys shouldBe ruleIds.toSet()
+        selfLintConfigs.forEach { (ruleId, options) ->
             withClue(ruleId) { options["active"] shouldBe true }
         }
     }
@@ -69,6 +78,11 @@ internal class ConfigDriftTest {
         withoutComments.trimEnd() shouldBe configText.trimEnd()
     }
 }
+
+@Suppress("UNCHECKED_CAST")
+private fun ruleConfigsIn(yaml: String): Map<String, Map<String, Any?>> =
+    (Load(LoadSettings.builder().build()).loadFromString(yaml) as Map<String, Any?>)
+        .getValue(RULE_SET_ID) as Map<String, Map<String, Any?>>
 
 // Windows checkouts may use CRLF line endings.
 private fun readNormalized(path: String): String = File(path).readText().replace("\r\n", "\n")

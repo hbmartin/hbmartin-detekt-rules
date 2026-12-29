@@ -68,7 +68,6 @@ commonMain/Guidance.kt:505:32 DontForceCast: `context as CoroutineContext` uses 
 commonMain/JobSupport.kt:128:5 AvoidVarsExceptWithDelegate: Property parentHandle is a `var`iable, please make it a val.
 commonMain/JobSupport.kt:165:5 NoCallbacksInFunctions: loopOnState should not have callbacks: (Any?) -> Unit
 commonMain/JobSupport.kt:223:38 DontForceCast: `finalState as CompletedExceptionally` uses an unsafe cast, safely cast with as? instead.
-commonMain/JobSupport.kt:254:21 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `exceptions[0]`
 commonMain/JobSupport.kt:360:5 NoCallbacksInFunctions: notifyHandlers should not have callbacks: (JobNode) -> Boolean
 commonMain/JobSupport.kt:361:9 AvoidVarsExceptWithDelegate: Property exception is a `var`iable, please make it a val.
 commonMain/JobSupport.kt:521:5 NoCallbacksInFunctions: tryPutNodeIntoList should not have callbacks: (Incomplete, NodeList) -> Boolean
@@ -97,7 +96,11 @@ commonMain/JobSupport.kt:1445:9 AvoidVarsExceptWithDelegate: Property parentJob 
 commonMain/JobSupport.kt:1461:5 NoLateinitVar: Property job is a lateinit var, prefer a constructor parameter, a nullable val, or lazy initialization.
 commonMain/JobSupport.kt:1509:9 AvoidVarsExceptWithDelegate: Property first is a `var`iable, please make it a val.
 commonMain/JobSupport.kt:1557:52 DontForceCast: `state.unboxState() as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+commonMain/NonCancellable.kt:215:26 NoThrowOnlyOverride: Override `join` only throws
+commonMain/NonCancellable.kt:225:9 NoThrowOnlyOverride: The getter of override `onJoin` only throws
+commonMain/NonCancellable.kt:232:18 NoThrowOnlyOverride: Override `getCancellationException` only throws
 commonMain/Timeout.kt:154:5 AvoidVarsExceptWithDelegate: Property coroutine is a `var`iable, please make it a val.
+commonMain/Unconfined.kt:11:18 NoThrowOnlyOverride: Override `limitedParallelism` only throws
 commonMain/Unconfined.kt:40:5 AvoidVarsExceptWithDelegate: Property dispatcherWasUnconfined is a `var`iable, please make it a val.
 commonMain/channels/Broadcast.kt:21:17 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
 commonMain/channels/BroadcastChannel.kt:104:5 AvoidVarsExceptWithDelegate: Property subscribers is a `var`iable, please make it a val.
@@ -276,6 +279,7 @@ commonMain/flow/StateFlow.kt:317:5 AvoidVarsExceptWithDelegate: Property sequenc
 commonMain/flow/StateFlow.kt:319:5 AvoidVarsExceptWithDelegate: Property value is a `var`iable, please make it a val.
 commonMain/flow/StateFlow.kt:327:9 AvoidVarsExceptWithDelegate: Property curSequence is a `var`iable, please make it a val.
 commonMain/flow/StateFlow.kt:328:9 AvoidVarsExceptWithDelegate: Property curSlots is a `var`iable, please make it a val.
+commonMain/flow/StateFlow.kt:382:18 NoThrowOnlyOverride: Override `resetReplayCache` only throws
 commonMain/flow/StateFlow.kt:391:13 AvoidVarsExceptWithDelegate: Property oldState is a `var`iable, please make it a val.
 commonMain/flow/internal/AbstractSharedFlow.kt:19:5 AvoidVarsExceptWithDelegate: Property slots is a `var`iable, please make it a val.
 commonMain/flow/internal/AbstractSharedFlow.kt:21:5 AvoidVarsExceptWithDelegate: Property nCollectors is a `var`iable, please make it a val.
@@ -307,6 +311,7 @@ commonMain/flow/operators/Delay.kt:275:9 AvoidVarsExceptWithDelegate: Property l
 commonMain/flow/operators/Distinct.kt:31:92 DontForceCast: `areEquivalent as (Any?, Any?) -> Boolean` uses an unsafe cast, safely cast with as? instead.
 commonMain/flow/operators/Distinct.kt:67:9 AvoidVarsExceptWithDelegate: Property previousKey is a `var`iable, please make it a val.
 commonMain/flow/operators/Emitters.kt:176:5 AvoidVarsExceptWithDelegate: Property isEmpty is a `var`iable, please make it a val.
+commonMain/flow/operators/Emitters.kt:200:26 NoThrowOnlyOverride: Override `emit` only throws
 commonMain/flow/operators/Errors.kt:129:9 AvoidVarsExceptWithDelegate: Property attempt is a `var`iable, please make it a val.
 commonMain/flow/operators/Errors.kt:130:9 AvoidVarsExceptWithDelegate: Property shallRetry is a `var`iable, please make it a val.
 commonMain/flow/operators/Errors.kt:150:5 AvoidVarsExceptWithDelegate: Property fromDownstream is a `var`iable, please make it a val.
@@ -652,8 +657,11 @@ jvmMain/debug/internal/ConcurrentWeakMap.kt:208:13 NoLateinitVar: Property key i
 jvmMain/debug/internal/ConcurrentWeakMap.kt:209:13 NoLateinitVar: Property value is a lateinit var, prefer a constructor parameter, a nullable val, or lazy initialization.
 jvmMain/debug/internal/ConcurrentWeakMap.kt:216:21 AvoidVarsExceptWithDelegate: Property value is a `var`iable, please make it a val.
 jvmMain/debug/internal/ConcurrentWeakMap.kt:219:44 DontForceCast: `value as V` is an unchecked cast: V is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:232:26 NoThrowOnlyOverride: Override `remove` only throws
 jvmMain/debug/internal/ConcurrentWeakMap.kt:236:77 AvoidMutableCollections: Mutable collection type MutableMap.MutableEntry<K, V> used in MutableMap.MutableEntry<K, V>
+jvmMain/debug/internal/ConcurrentWeakMap.kt:237:22 NoThrowOnlyOverride: Override `setValue` only throws
 jvmMain/debug/internal/ConcurrentWeakMap.kt:242:9 AvoidMutableCollections: Mutable collection type AbstractMutableSet<E> used in AbstractMutableSet<E>
+jvmMain/debug/internal/ConcurrentWeakMap.kt:244:22 NoThrowOnlyOverride: Override `add` only throws
 jvmMain/debug/internal/ConcurrentWeakMap.kt:245:34 AvoidMutableCollections: Mutable collection type MutableIterator<E> used in MutableIterator<E>
 jvmMain/debug/internal/DebugCoroutineInfoImpl.kt:46:5 AvoidVarsExceptWithDelegate: Property _state is a `var`iable, please make it a val.
 jvmMain/debug/internal/DebugCoroutineInfoImpl.kt:51:5 AvoidVarsExceptWithDelegate: Property unmatchedResume is a `var`iable, please make it a val.
@@ -698,11 +706,8 @@ jvmMain/internal/Concurrent.kt:23:31 AvoidMutableCollections: Mutable collection
 jvmMain/internal/ExceptionsConstructor.kt:24:53 DontForceCast: `exception.createCopy() as E?` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/internal/ExceptionsConstructor.kt:26:65 DontForceCast: `ctorCache.get(exception.javaClass).invoke(exception) as E?` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/internal/ExceptionsConstructor.kt:45:54 DontForceCast: `copyForStackTraceRecovery.invoke(e) as Throwable?` uses an unsafe cast, safely cast with as? instead.
-jvmMain/internal/ExceptionsConstructor.kt:67:17 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `p[0]`
 jvmMain/internal/ExceptionsConstructor.kt:67:17 WhenBranchSingleLineOrBraces: When branch `p[0] == String::class.java && p[1] == Throwable::class.java -> safeCtor { e -> constructor.newInstance(e.message, e) as Throwable } to 3` should either be on the same line or use braces.
-jvmMain/internal/ExceptionsConstructor.kt:67:47 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `p[1]`
 jvmMain/internal/ExceptionsConstructor.kt:68:75 DontForceCast: `constructor.newInstance(e.message, e) as Throwable` uses an unsafe cast, safely cast with as? instead.
-jvmMain/internal/ExceptionsConstructor.kt:71:24 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `p[0]`
 jvmMain/internal/ExceptionsConstructor.kt:72:17 WhenBranchSingleLineOrBraces: When branch `String::class.java -> safeCtor { e -> (constructor.newInstance(e.message) as Throwable).also { it.initCause(e) } } to 2` should either be on the same line or use braces.
 jvmMain/internal/ExceptionsConstructor.kt:73:73 DontForceCast: `constructor.newInstance(e.message) as Throwable` uses an unsafe cast, safely cast with as? instead.
 jvmMain/internal/ExceptionsConstructor.kt:74:17 WhenBranchSingleLineOrBraces: When branch `Throwable::class.java -> safeCtor { e -> constructor.newInstance(e) as Throwable } to 1` should either be on the same line or use braces.
@@ -714,6 +719,11 @@ jvmMain/internal/ExceptionsConstructor.kt:128:43 DontForceCast: `type as Class<o
 jvmMain/internal/FastServiceLoader.kt:61:26 AvoidMutableCollections: Mutable collection type ArrayList<MainDispatcherFactory> used in ArrayList<MainDispatcherFactory>(2)
 jvmMain/internal/FastServiceLoader.kt:139:9 AvoidVarsExceptWithDelegate: Property cause is a `var`iable, please make it a val.
 jvmMain/internal/FastServiceLoader.kt:157:21 AvoidMutableCollections: Mutable collection type MutableSet<String> used in mutableSetOf<String>()
+jvmMain/internal/MainDispatchers.kt:91:18 NoThrowOnlyOverride: Override `isDispatchNeeded` only throws
+jvmMain/internal/MainDispatchers.kt:94:18 NoThrowOnlyOverride: Override `limitedParallelism` only throws
+jvmMain/internal/MainDispatchers.kt:97:18 NoThrowOnlyOverride: Override `invokeOnTimeout` only throws
+jvmMain/internal/MainDispatchers.kt:100:18 NoThrowOnlyOverride: Override `dispatch` only throws
+jvmMain/internal/MainDispatchers.kt:103:18 NoThrowOnlyOverride: Override `scheduleResumeAfterDelay` only throws
 jvmMain/internal/ResizableAtomicArray.kt:10:5 AvoidVarsExceptWithDelegate: Property array is a `var`iable, please make it a val.
 jvmMain/internal/StackTraceRecovery.kt:71:22 AvoidMutableCollections: Mutable collection type ArrayDeque<StackTraceElement> used in createStackTrace(continuation)
 jvmMain/internal/StackTraceRecovery.kt:97:89 AvoidMutableCollections: Mutable collection type ArrayDeque<StackTraceElement> used in ArrayDeque<StackTraceElement>
@@ -752,6 +762,8 @@ jvmMain/scheduling/CoroutineScheduler.kt:816:13 AvoidVarsExceptWithDelegate: Pro
 jvmMain/scheduling/CoroutineScheduler.kt:878:38 NoNotNullOperator: Disallowed use of !! operator in expression workers[lastIndex]!!
 jvmMain/scheduling/CoroutineScheduler.kt:947:13 AvoidVarsExceptWithDelegate: Property currentIndex is a `var`iable, please make it a val.
 jvmMain/scheduling/CoroutineScheduler.kt:948:13 AvoidVarsExceptWithDelegate: Property minDelay is a `var`iable, please make it a val.
+jvmMain/scheduling/Dispatcher.kt:28:18 NoThrowOnlyOverride: Override `close` only throws
+jvmMain/scheduling/Dispatcher.kt:90:18 NoThrowOnlyOverride: Override `close` only throws
 jvmMain/scheduling/Dispatcher.kt:108:5 AvoidVarsExceptWithDelegate: Property coroutineScheduler is a `var`iable, please make it a val.
 jvmMain/scheduling/Tasks.kt:48:1 AvoidVarsExceptWithDelegate: Property schedulerTimeSource is a `var`iable, please make it a val.
 jvmMain/scheduling/Tasks.kt:70:29 NoVarsInConstructor: Disallowed `var` parameter @JvmField var submissionTime: Long in constructor for Task, please make it a val.

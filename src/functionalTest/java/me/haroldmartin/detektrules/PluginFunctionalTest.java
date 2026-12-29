@@ -37,7 +37,12 @@ class PluginFunctionalTest {
         "NoNotNullOperator",
         "AvoidFirstOrLastOnList",
         "NoUncheckedIndexing",
-        "AvoidMutableCollections"
+        "AvoidMutableCollections",
+        "AvoidEnumValueOf",
+        "AvoidMapGetValue",
+        "NoCallableReferenceToJavaClass",
+        "NoDuplicateKeysInMapOf",
+        "NoThrowOnlyOverride"
     );
 
     private Path projectDir;
@@ -77,6 +82,16 @@ class PluginFunctionalTest {
                 val items: List<Int>
                     get() = if (next == null) mutableListOf(8)
                         else (@Suppress("AvoidMutableCollections") (next.items as MutableList<Int>)).also {}.also {}
+            }
+
+            enum class Color { RED, GREEN }
+            fun parse(name: String): Color = Color.valueOf(name)
+            fun port(table: Map<String, Int>, key: String): Int = table.getValue(key)
+            val propertyName = Color::javaClass.name
+            val ports = mapOf("http" to 80, "http" to 8080)
+            interface Store { fun save(text: String) }
+            class ReadOnlyStore : Store {
+                override fun save(text: String) = throw UnsupportedOperationException(text)
             }
             """;
         write("src/main/kotlin/Fixture.kt", fixture);

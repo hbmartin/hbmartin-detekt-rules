@@ -71,7 +71,6 @@ com/chuckerteam/chucker/internal/data/har/log/Entry.kt:45:51 NoNotNullOperator: 
 com/chuckerteam/chucker/internal/data/repository/RepositoryProvider.kt:13:5 AvoidVarsExceptWithDelegate: Property transactionRepository is a `var`iable, please make it a val.
 com/chuckerteam/chucker/internal/support/DepletingSource.kt:13:5 AvoidVarsExceptWithDelegate: Property shouldDeplete is a `var`iable, please make it a val.
 com/chuckerteam/chucker/internal/support/FormatUtils.kt:107:27 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `keyValue[0]`
-com/chuckerteam/chucker/internal/support/FormatUtils.kt:108:70 NoUncheckedIndexing: Use .getOrNull(1) instead of [1] in `keyValue[1]`
 com/chuckerteam/chucker/internal/support/LimitingSource.kt:11:5 AvoidVarsExceptWithDelegate: Property bytesRead is a `var`iable, please make it a val.
 com/chuckerteam/chucker/internal/support/LiveDataUtils.kt:14:9 AvoidVarsExceptWithDelegate: Property lastA is a `var`iable, please make it a val.
 com/chuckerteam/chucker/internal/support/LiveDataUtils.kt:15:9 AvoidVarsExceptWithDelegate: Property lastB is a `var`iable, please make it a val.

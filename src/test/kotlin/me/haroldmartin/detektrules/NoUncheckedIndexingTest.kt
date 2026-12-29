@@ -294,4 +294,241 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
         val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
         findings.map { it.entity.ktElement.text } shouldBe listOf("mutableText[0]", "xs[0]", "lists[0]")
     }
+
+    @Test
+    fun `does not report reads behind a size check in an earlier operand`() {
+        val code = """
+        fun operands(
+            okPair: List<Int>,
+            okText: String,
+            okArgs: Array<String>,
+            badShort: List<Int>,
+            badOther: List<Int>,
+            badOr: List<Int>,
+            badLate: List<Int>,
+        ) {
+            println(okPair.size == 2 && okPair[0] == okPair[1])
+            println(okText.length >= 2 && okText[1] == 'x')
+            println(2 <= okArgs.size && okArgs[1] == "x")
+            println(okPair.isEmpty() || okPair[0] > 1)
+            println(!(okArgs.size < 3) && okArgs[2] == "x")
+            println(okPair.size > 1 && (okText.isNotEmpty() && okPair[1] > okText[0].code))
+            println(okArgs.size != 0 && okArgs[0] == "x")
+            println(badShort.size >= 2 && badShort[2] > 0)
+            println(okPair.size == 2 && badOther[1] > 0)
+            println(badOr.size == 2 || badOr[1] > 0)
+            println(badLate[1] > 0 && badLate.size == 2)
+        }
+        """
+        reported(code) shouldBe listOf("badShort[2]", "badOther[1]", "badOr[1]", "badLate[1]")
+    }
+
+    @Test
+    fun `does not report reads in a branch that a size check selects`() {
+        val code = """
+        fun branches(okList: List<Int>, okName: String, badElse: List<Int>, badThen: List<Int>) {
+            if (okList.size > 1) println(okList[1])
+            if (okName.isEmpty()) println("none") else println(okName[0])
+            if (badElse.size > 1) println("many") else println(badElse[0])
+            if (badThen.isEmpty()) println(badThen[0])
+            val label = if (okList.size == 3) okList[2] else 0
+            println(label)
+        }
+        fun whens(okArgs: Array<String>, okList: List<Int>, badArgs: Array<String>, badList: List<Int>) {
+            when (okArgs.size) {
+                2 -> println(okArgs[1])
+                3, 4 -> println(okArgs[2])
+                else -> println("usage")
+            }
+            when (badArgs.size) {
+                1, 3 -> println(badArgs[2])
+                else -> println(badArgs[0])
+            }
+            when {
+                okList.isEmpty() -> println("none")
+                okList.size == 1 -> println(okList[0])
+                else -> println(okList[0])
+            }
+            when {
+                badList.size > 2 -> println(badList[3])
+                else -> println(badList[1])
+            }
+        }
+        """
+        reported(code) shouldBe
+            listOf("badElse[0]", "badThen[0]", "badArgs[2]", "badArgs[0]", "badList[3]", "badList[1]")
+    }
+
+    @Test
+    fun `does not report reads after a statement that leaves the block unless the size fits`() {
+        val code = """
+        fun exits(okArgs: Array<String>, okLine: String, badArgs: Array<String>, lines: List<String>) {
+            if (okArgs.size != 2) return
+            println(okArgs[0] + okArgs[1])
+            if (okLine.isBlank()) error("blank")
+            println(okLine[0])
+            if (badArgs.size < 2) println("short")
+            println(badArgs[1])
+            for (line in lines) {
+                val parts = line.split(",")
+                if (parts.size < 3) continue
+                println(parts[2])
+            }
+            lines.forEach { text ->
+                val fields = text.split(":")
+                if (fields.size < 2) return@forEach
+                println(fields[1])
+            }
+        }
+        fun more(
+            okA: List<Int>,
+            okB: List<Int>,
+            okC: List<Int>,
+            okD: IntArray,
+            okE: List<Int>?,
+            badNested: List<Int>,
+            badAfter: List<Int>,
+            flag: Boolean,
+        ) {
+            if (okA.size < 2) {
+                println("short")
+                throw IllegalArgumentException("short")
+            }
+            println(okA[1])
+            if (okB.size >= 2) println("fine") else return
+            println(okB[1])
+            require(okC.size == 3) { "three" }
+            println(okC[2])
+            check(okD.isNotEmpty())
+            println(okD[0])
+            if (okE.isNullOrEmpty()) return
+            println(okE[0])
+            if (flag) {
+                if (badNested.size < 2) return
+            }
+            println(badNested[1])
+            println(badAfter[1])
+            if (badAfter.size < 2) return
+            val later = { okA[0] + okC[1] }
+            println(later())
+        }
+        """
+        reported(code) shouldBe listOf("badArgs[1]", "badNested[1]", "badAfter[1]")
+    }
+
+    @Test
+    fun `still reports checked reads from receivers that can change after the check`() {
+        val code = """
+        open class Base {
+            open val overridable: List<Int> = listOf(1)
+        }
+        class Holder(val stable: List<Int>, var changing: List<Int>) : Base() {
+            val computed: List<Int> get() = listOf(1)
+            fun read(other: Holder, mutable: MutableList<Int>, builder: StringBuilder, text: String) {
+                var local = stable
+                if (stable.size > 1) println(stable[1])
+                if (text.length > 1) println(text[1])
+                if (changing.size > 1) println(changing[1])
+                if (computed.size > 1) println(computed[1])
+                if (overridable.size > 1) println(overridable[1])
+                if (local.size > 1) println(local[1])
+                if (mutable.size > 1) println(mutable[1])
+                if (builder.length > 1) println(builder[1])
+                if (other.stable.size > 1) println(other.stable[1])
+                local = changing
+            }
+        }
+        """
+        reported(code) shouldBe listOf(
+            "changing[1]",
+            "computed[1]",
+            "overridable[1]",
+            "local[1]",
+            "mutable[1]",
+            "builder[1]",
+            "other.stable[1]",
+        )
+    }
+
+    @Test
+    fun `judges a list from Java by the read-only List it can be used as`() {
+        NoUncheckedIndexing(Config.empty).shouldReportMarkedLines(
+            env,
+            """
+            fun probe() {
+                val platform = java.util.Arrays.asList("a", "b")
+                val declared: MutableList<String> = java.util.Arrays.asList("a", "b")
+                val arrayList = java.util.ArrayList<String>()
+                if (platform.size >= 2) println(platform[1])
+                if (declared.size >= 2) println(declared[1]) // reported
+                if (arrayList.size >= 2) println(arrayList[1]) // reported
+                println(platform[1]) // reported
+            }
+            """,
+        )
+    }
+
+    @Test
+    fun `does not take a check on one object's property for a check on another's`() {
+        val code = """
+        class Row(val cells: List<String>) {
+            fun own(): String = if (cells.isNotEmpty()) cells[0] else ""
+            fun firstOf(other: Row): String = if (cells.isNotEmpty()) with(other) { cells[0] } else ""
+        }
+        """
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line } shouldBe listOf(4)
+    }
+
+    @Test
+    fun `does not report regular expression groups that the constant pattern has`() {
+        val code = """
+        private val SIZE = Regex("(\\d+)([kKmM])?")
+        class Parser {
+            private val pair = "(\\w+)=(\\w+)".toRegex()
+            fun parse(input: String, dynamic: Regex, pattern: String): String? {
+                val ok = SIZE.matchEntire(input) ?: return null
+                val okPair = pair.find(input) ?: error("no match")
+                val okInline = Regex("(a)(b)(c)").matchAt(input, 0)!!
+                val okNullable = SIZE.find(input)
+                val badDynamic = dynamic.find(input) ?: return null
+                val badBuilt = Regex(pattern).find(input) ?: return null
+                val okOption = Regex("(a)", RegexOption.IGNORE_CASE).find(input) ?: return null
+                val options = setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)
+                val okOptions = "(a)(b)".toRegex(setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)).find(input)!!
+                val badLiteral = Regex("(a)", RegexOption.LITERAL).find(input) ?: return null
+                val badComments = "(a)".toRegex(setOf(RegexOption.IGNORE_CASE, RegexOption.COMMENTS)).find(input)!!
+                val badOptions = Regex("(a)", options).find(input) ?: return null
+                val badFallback = SIZE.find(input) ?: pair.find(input) ?: return null
+                println(ok.groupValues[0] + ok.groupValues[1] + ok.groupValues[2])
+                println(okPair.groupValues[2] + okInline.groupValues[3])
+                if (okNullable != null) println(okNullable.groupValues[1])
+                println(ok.groupValues[3])
+                println(ok.groupValues[-1])
+                println(badDynamic.groupValues[1] + badDynamic.groupValues[0])
+                println(badBuilt.groupValues[1])
+                println(okOption.groupValues[1] + okOptions.groupValues[2])
+                println(badLiteral.groupValues[1])
+                println(badComments.groupValues[1])
+                println(badOptions.groupValues[1])
+                println(badFallback.groupValues[1])
+                return SIZE.findAll(input).map { it.groupValues[1] }.joinToString()
+            }
+        }
+        """
+        reported(code) shouldBe listOf(
+            "ok.groupValues[3]",
+            "ok.groupValues[-1]",
+            "badDynamic.groupValues[1]",
+            "badBuilt.groupValues[1]",
+            "badLiteral.groupValues[1]",
+            "badComments.groupValues[1]",
+            "badOptions.groupValues[1]",
+            "badFallback.groupValues[1]",
+            "it.groupValues[1]",
+        )
+    }
+
+    private fun reported(code: String): List<String> =
+        NoUncheckedIndexing(Config.empty).lintWithContext(env, code).map { it.entity.ktElement.text }
 }
