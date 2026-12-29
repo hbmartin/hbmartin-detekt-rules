@@ -106,13 +106,11 @@ private fun KaSession.readsDefault(receiver: KtExpression?): Boolean {
 private fun KaSession.isKeyChecked(call: KtCallExpression): Boolean {
     val receiver = call.receiver
     val map = stableReference(receiver)?.takeIf { ref ->
-        val type = effectiveTypeOf(receiver, ref.variable.returnType).declaredBound
-        !isOrExtendsAnyOf(type, MUTABLE_MAP_FQ_NAMES)
+        !declaredIsOrExtendsAnyOf(effectiveTypeOf(receiver, ref.variable.returnType), MUTABLE_MAP_FQ_NAMES)
     } ?: return false
     val key = call.valueArguments.singleOrNull()?.getArgumentExpression()?.let { valueIdentity(it) }
     val isGuarded = key != null && dominatingConditions(call).any { checkedKey(it, map) == key }
-    val isMutableByCheck = isGuarded && checkedTypesOf(call, map)
-        .any { isOrExtendsAnyOf(it.declaredBound, MUTABLE_MAP_FQ_NAMES) }
+    val isMutableByCheck = isGuarded && isCheckedAsAnyOf(call, map, MUTABLE_MAP_FQ_NAMES)
     return isGuarded && !isMutableByCheck
 }
 

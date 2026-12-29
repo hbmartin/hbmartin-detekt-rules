@@ -460,6 +460,8 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
                 val declared: MutableList<String> = java.util.Arrays.asList("a", "b")
                 val arrayList = java.util.ArrayList<String>()
                 if (platform.size >= 2) println(platform[1])
+                if (platform is RandomAccess && platform.size >= 2) println(platform[1])
+                if (platform is MutableCollection<*> && platform.size >= 2) println(platform[1]) // reported
                 if (declared.size >= 2) println(declared[1]) // reported
                 if (arrayList.size >= 2) println(arrayList[1]) // reported
                 println(platform[1]) // reported
@@ -617,9 +619,27 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
         NoUncheckedIndexing(Config.empty).shouldReportMarkedLines(
             env,
             """
+            class BagA : MutableList<Int> by mutableListOf()
+            class BagB : MutableList<Int> by mutableListOf()
+            class Box(private val list: List<Int>) {
+                fun checkThis(other: Box) {
+                    when (this.list) {
+                        is MutableCollection<*> if list.size > 1 -> println(list[1]) // reported
+                        else -> Unit
+                    }
+                    when (other.list) {
+                        is MutableCollection<*> if list.size > 1 -> println(list[1])
+                        else -> Unit
+                    }
+                }
+            }
             fun matched(list: List<Int>, other: List<Int>) {
                 when (list) {
                     is MutableCollection<*> if list.size > 1 -> println(list[1]) // reported
+                    else -> Unit
+                }
+                when (list) {
+                    is MutableCollection<*> if list.size > 1 && list[1] > 0 -> Unit // reported
                     else -> Unit
                 }
                 when (list) {
@@ -632,13 +652,68 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
                 }
                 when (val named = list) {
                     is MutableCollection<*> if named.size > 1 -> println(named[1]) // reported
-                    is MutableCollection<*> if list.size > 1 -> println(list[1]) // reported
                     else -> Unit
+                }
+                when (val named = list) {
+                    is MutableCollection<*> if list.size > 1 -> println(list[1]) // reported
+                    is RandomAccess if named.size > 1 -> println(named[1])
+                    else -> Unit
+                }
+                when (val named = list) {
+                    !is MutableCollection<*> -> Unit
+                    else -> if (named.size > 1) println(named[1]) // reported
                 }
                 when (other) {
                     is MutableCollection<*> if list.size > 1 -> println(list[1])
                     else -> Unit
                 }
+                when (list) {
+                    is MutableList<*>, is MutableCollection<*> -> if (list.size > 1) println(list[1]) // reported
+                    else -> Unit
+                }
+                when (list) {
+                    is BagA, is BagB -> if (list.size > 1) println(list[1]) // reported
+                    else -> Unit
+                }
+            }
+            fun nullUnwrapped(list: List<Int>?, second: List<Int>?, third: List<Int>?, fourth: List<Int>?) {
+                when (list ?: return) {
+                    is MutableCollection<*> if list.size > 1 -> println(list[1]) // reported
+                    is RandomAccess if list.size > 1 -> println(list[1])
+                    else -> Unit
+                }
+                when (val named = second ?: return) {
+                    is MutableCollection<*> if second.size > 1 -> println(second[1]) // reported
+                    else -> if (named.size > 1) println(named[1])
+                }
+                if ((third ?: return) is MutableCollection<*> && third.size > 1) println(third[1]) // reported
+                when (fourth!!) {
+                    is MutableCollection<*> if fourth.size > 1 -> println(fourth[1]) // reported
+                    else -> Unit
+                }
+            }
+            fun earlyExitWhen(list: List<Int>, safe: List<Int>, guarded: List<Int>, branched: List<Int>, flag: Boolean) {
+                when (list) {
+                    !is MutableCollection<*> -> return
+                    else -> Unit
+                }
+                if (list.size > 1) println(list[1]) // reported
+                when (safe) {
+                    is MutableCollection<*> -> return
+                    else -> Unit
+                }
+                if (safe.size > 1) println(safe[1])
+                when (guarded) {
+                    !is MutableCollection<*> if flag -> return
+                    else -> Unit
+                }
+                if (guarded.size > 1) println(guarded[1])
+                when (branched) {
+                    is RandomAccess -> Unit
+                    !is MutableCollection<*> -> return
+                    else -> Unit
+                }
+                if (branched.size > 1) println(branched[1])
             }
             fun notKnown(list: List<Int>, flag: Boolean) {
                 when (list) {
@@ -648,6 +723,10 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
                 when (list) {
                     is RandomAccess, is MutableCollection<*> -> if (list.size > 1) println(list[1])
                     else -> println(list[1]) // reported
+                }
+                when (list) {
+                    is MutableCollection<*>, emptyList<Int>() -> if (list.size > 1) println(list[1])
+                    else -> Unit
                 }
             }
             """,
@@ -746,11 +825,15 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
             class Handler {
                 fun fail(): Nothing = throw IllegalStateException()
             }
-            fun plain(xs: List<Int>, ys: List<Int>, handler: Handler?, sure: Handler) {
+            fun plain(xs: List<Int>, ys: List<Int>, zs: List<Int>, ws: List<Int>, handler: Handler?, sure: Handler) {
                 if (xs.size < 2) handler?.fail()
                 println(xs[1]) // reported
                 if (ys.size < 2) sure.fail()
                 println(ys[1])
+                if (zs.size >= 2) println("ok") else handler?.fail()
+                println(zs[1]) // reported
+                if (ws.size < 2) handler?.let { return }
+                println(ws[1]) // reported
             }
             fun chain(xs: List<Int>, ys: List<Int>, skip: Boolean, handler: Handler?, sure: Handler) {
                 if (skip) return else if (xs.size < 2) handler?.fail()
@@ -821,8 +904,20 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
                     println(safeCall.groupValues[1])
                     println(safeCall.groupValues[2]) // reported
                 }
+                val literalNull = Regex("(a)").find(input) ?: null
+                if (literalNull != null) {
+                    println(literalNull.groupValues[1])
+                    println(literalNull.groupValues[2]) // reported
+                }
+                val runNull = Regex("(a)").find(input) ?: run<Nothing?> { println("miss"); null }
+                if (runNull != null) {
+                    println(runNull.groupValues[1])
+                    println(runNull.groupValues[2]) // reported
+                }
                 val replaced = Regex("(a)").find(input) ?: other
                 if (replaced != null) println(replaced.groupValues[1]) // reported
+                val chainedOther = Regex("(a)").find(input) ?: handler?.fail() ?: other
+                if (chainedOther != null) println(chainedOther.groupValues[1]) // reported
             }
             """,
         )

@@ -10,14 +10,20 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.analysis.api.symbols.KaSyntheticJavaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
+import org.jetbrains.kotlin.analysis.api.types.KaIntersectionType
 import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtIsExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtPostfixExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.KtThisExpression
 
 // A bare name that always yields the value it was first given: a parameter, a local `val`, or a final `val` property
 // with the default getter. `owner` is the implicit receiver that a member property is read from, so that the same
@@ -43,9 +49,32 @@ internal fun KaSession.definitionOf(expression: KtExpression): KtExpression {
     return initializer?.let(KtPsiUtil::safeDeparenthesize) ?: written
 }
 
+// `value!!` and `value ?: return` yield `value` itself wherever the code goes on. So does `value ?: handler?.fail()`
+// where it is not null, since a fallback of type `Nothing?` has no other value to give.
+internal tailrec fun KaSession.withoutNullChecks(expression: KtExpression): KtExpression {
+    val plain = KtPsiUtil.safeDeparenthesize(expression)
+    val isElvis = plain is KtBinaryExpression && plain.operationToken == KtTokens.ELVIS
+    val inner = when {
+        plain is KtPostfixExpression && plain.operationToken == KtTokens.EXCLEXCL -> plain.baseExpression
+        plain is KtBinaryExpression && isElvis && yieldsNoValue(plain.right) -> plain.left
+        else -> null
+    }
+    return if (inner == null) plain else withoutNullChecks(inner)
+}
+
+// `isNothingType` holds for `Nothing?` as well.
+private fun KaSession.yieldsNoValue(fallback: KtExpression?): Boolean =
+    alwaysExits(fallback) || fallback?.expressionType?.isNothingType == true
+
+// Like `isOrExtendsAnyOf`, but judges each flexible type (including conjuncts of an intersection type) by its upper
+// bound, so a Java platform `(Mutable)List` or `(Mutable)Map` counts as read-only unless Kotlin declares it mutable.
+internal fun KaSession.declaredIsOrExtendsAnyOf(type: KaType, fqNames: Set<String>): Boolean =
+    (type as? KaIntersectionType)?.run { conjuncts.any { declaredIsOrExtendsAnyOf(it, fqNames) } }
+        ?: isOrExtendsAnyOf(type.declaredBound, fqNames)
+
 // The type that a value from Java is judged by. A list from Java is `(Mutable)List`, and it counts as the read-only
 // `List` it can be used as, since nothing in the Kotlin code declares it mutable.
-internal val KaType.declaredBound: KaType
+private val KaType.declaredBound: KaType
     get() = (this as? KaFlexibleType)?.upperBound ?: this
 
 // The type an expression is known to have where it is evaluated, including smart casts even when the surrounding
@@ -55,25 +84,45 @@ internal fun KaSession.effectiveTypeOf(expression: KtExpression?, fallback: KaTy
     return plain?.smartCastInfo?.smartCastType ?: plain?.expressionType ?: fallback
 }
 
-// Types that dominating `is` checks, `when` patterns, and casts prove `target` implements, catching sibling
-// intersection smart casts (such as `list is MutableCollection<*>` at `list[1]`) that K2 does not materialize on calls
-// matching the base type.
-internal fun KaSession.checkedTypesOf(element: KtElement, target: StableReference): Sequence<KaType> {
+// Whether dominating `is` checks, `when` patterns, or casts prove `target` implements any of `fqNames`, catching
+// sibling intersection smart casts (such as `list is MutableCollection<*>` at `list[1]`) that K2 does not materialize
+// on calls matching the base type.
+internal fun KaSession.isCheckedAsAnyOf(element: KtElement, target: StableReference, fqNames: Set<String>): Boolean {
     val checked = dominatingConditions(element).mapNotNull { known ->
         (known.expression as? KtIsExpression)
-            ?.takeIf { known.isMet != it.isNegated && stableReference(it.leftHandSide) == target }
+            ?.takeIf { known.isMet != it.isNegated && checkedReference(it.leftHandSide) == target }
             ?.typeReference
+            ?.let(::listOf)
     }
     val matched = dominatingPatterns(element)
-        .filter { known -> known.isMet != known.pattern.isNegated && isSubject(known.subject, target) }
-        .mapNotNull { it.pattern.typeReference }
-    val cast = dominatingCasts(element).filter { stableReference(it.left) == target }.mapNotNull { it.right }
-    return (checked + matched + cast).map { it.type }
+        .filter { isSubject(it.subject, target) }
+        .map { it.types }
+    val cast = dominatingCasts(element)
+        .filter { checkedReference(it.left) == target }
+        .mapNotNull { it.right?.let(::listOf) }
+    return (checked + matched + cast).any { alternatives ->
+        alternatives.all { declaredIsOrExtendsAnyOf(it.type, fqNames) }
+    }
 }
 
-// `when (val named = list)` shows the type of both `named` and `list`.
+// `when (val named = list)` shows the type of both `named` and `list`, and `when (list ?: return)` shows `list`.
 private fun KaSession.isSubject(subject: KtExpression, target: StableReference): Boolean =
-    stableReference(subject.subjectValue) == target || (subject as? KtProperty)?.symbol == target.variable
+    checkedReference(subject.subjectValue) == target || (subject as? KtProperty)?.symbol == target.variable
+
+// Unwraps null checks (`list!!`, `list ?: return`) and explicit `this.prop` so type checks on them match bare `prop`.
+private fun KaSession.checkedReference(expression: KtExpression?): StableReference? {
+    val plain = expression?.let { withoutNullChecks(it) }
+    val qualified = plain as? KtDotQualifiedExpression
+    val receiver = qualified?.run { KtPsiUtil.safeDeparenthesize(receiverExpression) } as? KtThisExpression
+    val variable = qualified?.takeIf { receiver != null }
+        ?.let { resolvedVariable(it.selectorExpression) }
+        ?.takeIf { it.isStableVal }
+    return if (receiver != null && variable != null) {
+        StableReference(variable = variable, owner = thisReceiverOwner(receiver))
+    } else {
+        stableReference(plain)
+    }
+}
 
 // The variable that a name refers to: a parameter, a local variable, or a property.
 internal fun KaSession.resolvedVariable(expression: KtExpression?): KaVariableSymbol? =

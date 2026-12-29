@@ -160,6 +160,8 @@ internal class AvoidMapGetValueTest(private val env: KotlinEnvironmentContainer)
             class Handler {
                 fun fail(): Nothing = throw IllegalStateException()
             }
+            class MapA : MutableMap<String, Int> by mutableMapOf()
+            class MapB : MutableMap<String, Int> by mutableMapOf()
             fun afterSafeCall(table: Map<String, Int>, skip: Boolean, handler: Handler?, sure: Handler) {
                 if ("a" !in table) handler?.fail()
                 println(table.getValue("a")) // reported
@@ -167,12 +169,31 @@ internal class AvoidMapGetValueTest(private val env: KotlinEnvironmentContainer)
                 println(table.getValue("b")) // reported
                 if (skip) return else if ("c" !in table) sure.fail()
                 println(table.getValue("c"))
+                if ("d" in table) println("ok") else handler?.fail()
+                println(table.getValue("d")) // reported
             }
-            fun matched(table: Map<String, Int>, key: String) {
+            fun matched(table: Map<String, Int>, maybe: Map<String, Int>?, key: String) {
                 when (table) {
                     is MutableMap<*, *> if key in table -> println(table.getValue(key)) // reported
                     else -> if (key in table) println(table.getValue(key))
                 }
+                when (table) {
+                    is MapA, is MapB -> if (key in table) println(table.getValue(key)) // reported
+                    else -> Unit
+                }
+                when (val named = table) {
+                    !is MutableMap<*, *> -> Unit
+                    else -> if (key in named) println(named.getValue(key)) // reported
+                }
+                when (maybe ?: return) {
+                    is MutableMap<*, *> if key in maybe -> println(maybe.getValue(key)) // reported
+                    else -> if (key in maybe) println(maybe.getValue(key))
+                }
+                when (table) {
+                    !is MutableMap<*, *> -> return
+                    else -> Unit
+                }
+                if (key in table) println(table.getValue(key)) // reported
             }
             class Holder(var changing: Map<String, Int>) {
                 fun read(key: String): Int = if (key in changing) changing.getValue(key) else 0 // reported
