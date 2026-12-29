@@ -37,7 +37,7 @@ dependencies {
 
 The stable `2.0.0` ruleset is planned for the stable detekt 2 release.
 
-Add the [ruleset configuration](#configuration) to your detekt YAML and see [Upgrading from 1.x](#upgrading-from-1x) for migration steps. AvoidEnumValueOf, AvoidFirstOrLastOnList, AvoidMapGetValue, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoCallableReferenceToJavaClass, NoDeferredResultInPublicApi, and NoUncheckedIndexing need type resolution.
+Add the [ruleset configuration](#configuration) to your detekt YAML and see [Upgrading from 1.x](#upgrading-from-1x) for migration steps. AvoidEnumValueOf, AvoidFirstOrLastOnList, AvoidMapGetValue, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoCallableReferenceToJavaClass, NoDeferredResultInPublicApi, NoDuplicateKeysInMapOf, and NoUncheckedIndexing need type resolution.
 
 ## Type Resolution
 
@@ -134,6 +134,8 @@ HbmartinRuleSet:
     allowInline: false
   NoDeferredResultInPublicApi:
     active: true
+  NoDuplicateKeysInMapOf:
+    active: true
   NoLateinitVar:
     active: true
     # annotations that permit a lateinit var, e.g. ['Inject']
@@ -209,6 +211,10 @@ Finds uses of callbacks in functions, including nullable ones such as `onDone: (
 ### NoDeferredResultInPublicApi
 
 Finds public functions and properties with an explicitly declared `Deferred` type. Returning a `Deferred` leaks the concurrency implementation to callers and makes crashes hard to trace, prefer a suspend function returning the awaited value. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoDeferredResultInPublicApiTest.kt) for triggering and non-triggering examples.
+
+### NoDuplicateKeysInMapOf
+
+Finds a key that appears more than once in one `mapOf(...)` call. The map keeps only the last value given for a key, so the earlier entries are silently dropped. It checks `mapOf`, `mutableMapOf`, `hashMapOf`, `linkedMapOf`, `sortedMapOf`, and kotlinx.collections.immutable's `persistentMapOf` and `persistentHashMapOf`, with entries written as `key to value` or `Pair(key, value)`. Two keys are the same when they are constants of the same type and value, the same enum entry or object, or the same parameter, local `val`, or final `val` property. Keys computed some other way, such as by a call, are not compared, and neither are constants of different types such as `1` and `1L`. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoDuplicateKeysInMapOfTest.kt) for triggering and non-triggering examples.
 
 ### NoLateinitVar
 

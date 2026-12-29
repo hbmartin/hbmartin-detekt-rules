@@ -953,6 +953,8 @@ HbmartinRuleSet:
     allowInline: false
   NoDeferredResultInPublicApi:
     active: true
+  NoDuplicateKeysInMapOf:
+    active: true
   NoLateinitVar:
     active: true
     allowedAnnotations: []

@@ -29,6 +29,7 @@ class HbmartinRuleSetProvider : RuleSetProvider {
             ::NoCallableReferenceToJavaClass,
             ::NoCallbacksInFunctions,
             ::NoDeferredResultInPublicApi,
+            ::NoDuplicateKeysInMapOf,
             ::NoLateinitVar,
             ::NoNotNullOperator,
             ::NoRunBlocking,
