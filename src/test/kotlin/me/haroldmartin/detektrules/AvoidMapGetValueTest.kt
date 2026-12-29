@@ -217,6 +217,32 @@ internal class AvoidMapGetValueTest(private val env: KotlinEnvironmentContainer)
         )
     }
 
+    @Test
+    fun `reports a map that a dominating cast shows to be mutable`() {
+        check(
+            """
+            fun castToMutable(a: Map<String, Int>, b: Map<String, Int>, c: Map<String, Int>, d: Map<String, Int>) {
+                (a as MutableMap<*, *>).clear()
+                if ("k" in a) println(a.getValue("k")) // reported
+                val mb = (b as? MutableMap<*, *>) ?: return
+                mb.clear()
+                if ("k" in b) println(b.getValue("k")) // reported
+                (c as? MutableMap<*, *>)?.clear() ?: return
+                if ("k" in c) println(c.getValue("k")) // reported
+                val md = d as? MutableMap<*, *>
+                if (md != null && "k" in d) println(d.getValue("k")) // reported
+                if ("k" in d) println(d.getValue("k"))
+            }
+            fun castMayNotHaveSucceeded(map: Map<String, Int>, flag: Boolean) {
+                (map as? MutableMap<*, *>)?.clear()
+                if (flag) (map as MutableMap<*, *>).clear()
+                if ("k" in map) println(map.getValue("k"))
+                println(map.getValue("missing")) // reported
+            }
+            """,
+        )
+    }
+
     private fun check(code: String) {
         AvoidMapGetValue(Config.empty).shouldReportMarkedLines(env, code)
     }

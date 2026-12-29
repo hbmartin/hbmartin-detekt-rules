@@ -14,6 +14,7 @@ import org.jetbrains.kotlin.analysis.api.types.KaIntersectionType
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
@@ -87,8 +88,13 @@ internal fun KaSession.effectiveTypeOf(expression: KtExpression?, fallback: KaTy
 // Whether dominating `is` checks, `when` patterns, or casts prove `target` implements any of `fqNames`, catching
 // sibling intersection smart casts (such as `list is MutableCollection<*>` at `list[1]`) that K2 does not materialize
 // on calls matching the base type.
-internal fun KaSession.isCheckedAsAnyOf(element: KtElement, target: StableReference, fqNames: Set<String>): Boolean {
-    val checked = dominatingConditions(element).mapNotNull { known ->
+internal fun KaSession.isCheckedAsAnyOf(
+    element: KtElement,
+    target: StableReference,
+    fqNames: Set<String>,
+    conditions: List<KnownCondition>,
+): Boolean {
+    val checked = conditions.asSequence().mapNotNull { known ->
         (known.expression as? KtIsExpression)
             ?.takeIf { known.isMet != it.isNegated && checkedReference(it.leftHandSide) == target }
             ?.typeReference
@@ -97,12 +103,22 @@ internal fun KaSession.isCheckedAsAnyOf(element: KtElement, target: StableRefere
     val matched = dominatingPatterns(element)
         .filter { isSubject(it.subject, target) }
         .map { it.types }
-    val cast = dominatingCasts(element)
-        .filter { checkedReference(it.left) == target }
+    val cast = dominatingCasts(element, conditions)
+        .filter { checkedReference(castTarget(it.left)) == target }
         .mapNotNull { it.right?.let(::listOf) }
     return (checked + matched + cast).any { alternatives ->
         alternatives.all { declaredIsOrExtendsAnyOf(it.type, fqNames) }
     }
+}
+
+// Peels chained unsafe `as` casts and null checks (e.g. `(list as Collection<*>) as MutableCollection<*>` or
+// `list!! as MutableCollection<*>`). Never peels `as?`, since `(list as? Other) as MutableCollection<*>?` succeeds
+// as `null` without proving `list` is mutable.
+private tailrec fun KaSession.castTarget(expression: KtExpression?): KtExpression? {
+    val plain = expression?.let { withoutNullChecks(it) }
+    val cast = (plain as? KtBinaryExpressionWithTypeRHS)
+        ?.takeIf { it.operationReference.getReferencedNameElementType() == KtTokens.AS_KEYWORD }
+    return if (cast != null) castTarget(cast.left) else plain
 }
 
 // `when (val named = list)` shows the type of both `named` and `list`, and `when (list ?: return)` shows `list`.

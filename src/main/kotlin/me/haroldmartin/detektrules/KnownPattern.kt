@@ -9,7 +9,6 @@ import org.jetbrains.kotlin.psi.KtTypeReference
 import org.jetbrains.kotlin.psi.KtWhenConditionIsPattern
 import org.jetbrains.kotlin.psi.KtWhenEntry
 import org.jetbrains.kotlin.psi.KtWhenExpression
-import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.parents
 
 // A type fact from an enclosing or earlier exiting `when`: `subject` is known to match at least one of `types`.
@@ -47,8 +46,7 @@ private fun entryPatterns(entry: KtWhenEntry, element: KtElement): Sequence<Know
 
 // Statements after `when (x) { !is T -> return; ... }` run only when none of the leading exiting entries matched.
 private fun KaSession.earlierWhenPatterns(block: KtBlockExpression, element: KtElement): Sequence<KnownPattern> =
-    block.statements.asSequence()
-        .takeWhile { !it.isAncestor(element) }
+    earlierStatementsIn(block, element)
         .mapNotNull { KtPsiUtil.safeDeparenthesize(it) as? KtWhenExpression }
         .flatMap { whenExpression ->
             val subject = whenExpression.subjectExpression

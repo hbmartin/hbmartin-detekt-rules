@@ -18,10 +18,16 @@ internal fun KaSession.isProvenInBounds(access: KtElement, receiver: KtExpressio
         ?.let { stableReference(it) }
         ?.takeIf { hasFixedSize(effectiveTypeOf(receiver, it.variable.returnType)) }
         ?: return false
-    val minimums = dominatingConditions(access).map { minimumSize(it, target) } +
+    val conditions = dominatingConditions(access).toList()
+    val minimums = conditions.asSequence().map { minimumSize(it, target) } +
         dominatingSubjects(access).map { minimumSize(it, target) }
     val isGuarded = minimums.any { index < it }
-    val isMutableByCheck = isGuarded && isCheckedAsAnyOf(access, target, MUTABLE_COLLECTION_FQ_NAMES)
+    val isMutableByCheck = isGuarded && isCheckedAsAnyOf(
+        element = access,
+        target = target,
+        fqNames = MUTABLE_COLLECTION_FQ_NAMES,
+        conditions = conditions,
+    )
     return isGuarded && !isMutableByCheck
 }
 
