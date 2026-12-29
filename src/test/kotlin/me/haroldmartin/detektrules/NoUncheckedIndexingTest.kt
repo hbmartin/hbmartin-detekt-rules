@@ -655,6 +655,90 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
     }
 
     @Test
+    fun `reports a receiver that an earlier cast shows to be mutable`() {
+        NoUncheckedIndexing(Config.empty).shouldReportMarkedLines(
+            env,
+            """
+            fun statement(list: List<Int>, other: List<Int>) {
+                list as MutableCollection<*>
+                if (list.size > 1) println(list[1]) // reported
+                if (other.size > 1) println(other[1])
+            }
+            fun afterTheCheck(list: List<Int>) {
+                if (list.size > 1) {
+                    println(list[1])
+                    (list as MutableCollection<*>).clear()
+                    println(list[1]) // reported
+                }
+            }
+            fun alias(list: List<Int>) {
+                val mutable = list as MutableCollection<*>
+                println(mutable.size)
+                if (list.size > 1) println(list[1]) // reported
+            }
+            fun argument(list: List<Int>) {
+                println("size: " + (list as MutableCollection<*>).size)
+                if (list.size > 1) println(list[1]) // reported
+            }
+            fun condition(list: List<Int>, flag: Boolean) {
+                if ((list as MutableCollection<*>).remove(1) && list.size > 1) println(list[1]) // reported
+            }
+            fun leavingSafeCast(list: List<Int>) {
+                val mutable = (list as? MutableCollection<*>) ?: return
+                mutable.clear()
+                if (list.size > 1) println(list[1]) // reported
+            }
+            """,
+        )
+    }
+
+    @Test
+    fun `trusts a size check when an earlier cast may not have succeeded or shows nothing mutable`() {
+        NoUncheckedIndexing(Config.empty).shouldReportMarkedLines(
+            env,
+            """
+            fun safeCast(list: List<Int>) {
+                (list as? MutableCollection<*>)?.clear()
+                val size = (list as? MutableCollection<*> ?: emptyList<Int>()).size
+                if (list.size > size) println(list[1]) // reported
+                if (list.size > 1) println(list[1])
+            }
+            fun branches(list: List<Int>, flag: Boolean, other: MutableList<Int>?) {
+                if (flag) (list as MutableCollection<*>).clear()
+                when { flag -> (list as MutableCollection<*>).clear() }
+                while (list.isEmpty()) (list as MutableCollection<*>).clear()
+                println(flag && (list as MutableCollection<*>).isEmpty())
+                other?.addAll(list as MutableCollection<Int>)
+                if (list.size > 1) println(list[1])
+                println(list[2]) // reported
+            }
+            fun notRun(list: List<Int>) {
+                val later = { (list as MutableCollection<*>).clear() }
+                fun local() = (list as MutableCollection<*>).clear()
+                val made = object { fun clear() = (list as MutableCollection<*>).clear() }
+                if (list.size > 1) println(list[1])
+                println(listOf(later, ::local, made::clear)[2]) // reported
+            }
+            fun caught(list: List<Int>) {
+                try { (list as MutableCollection<*>).clear() } catch (e: ClassCastException) { println(e) }
+                if (list.size > 1) println(list[1])
+                println(list[2]) // reported
+            }
+            fun readOnly(list: List<Int>) {
+                list as RandomAccess
+                if (list.size > 1) println(list[1])
+                println(list[2]) // reported
+            }
+            fun tooLate(list: List<Int>) {
+                if (list.size > 1) println(list[1])
+                (list as MutableCollection<*>).clear()
+                if (list.size > 1) println(list[1]) // reported
+            }
+            """,
+        )
+    }
+
+    @Test
     fun `does not take a safe call or a null for leaving the block`() {
         NoUncheckedIndexing(Config.empty).shouldReportMarkedLines(
             env,
