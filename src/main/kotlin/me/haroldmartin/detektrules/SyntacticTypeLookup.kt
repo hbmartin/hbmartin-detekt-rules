@@ -49,7 +49,7 @@ private class TypeLookup {
     private val superclasses = mutableMapOf<KtClassOrObject, List<KtClass>>()
 
     @Suppress("AvoidMutableCollections")
-    private val supertypes = mutableMapOf<KtClassOrObject, List<KtClass>?>()
+    private val supertypes = mutableMapOf<KtClassOrObject, List<KtClass?>?>()
 
     @Suppress("AvoidMutableCollections")
     private val subclassesInQuestion = mutableSetOf<KtClassOrObject>()
@@ -129,22 +129,15 @@ private class TypeLookup {
         return scope != null && last.possibleSuperclassTypes().any { resolveClass(it, scope) == null }
     }
 
-    // All classes and interfaces this type extends or implements, or null where this file doesn't declare them all.
-    private fun supertypesOf(type: KtClassOrObject): List<KtClass>? {
+    // All classes and interfaces this type extends or implements, with null for each one this file doesn't declare.
+    private fun supertypesOf(type: KtClassOrObject): List<KtClass?>? {
         val scope = EnclosingScope(type).outer()
         if (type in supertypes || scope == null) return supertypes[type]
         // An import of an object's member, or circular code, asks for the same type again before the answer is known.
         supertypes[type] = null
-        val entries = type.superTypeListEntries
-        val known = entries.asSequence()
-            .map { entry -> entry.typeAsUserType?.let { resolveClass(it, scope) } }
-            .map { supertype -> supertype?.let(::supertypesOf)?.plus(supertype) }
-            .takeWhile { it != null }
-            .filterNotNull()
-            .toList()
-        val found = known.flatten().distinct().takeIf { known.size == entries.size }
-        // An unknown answer can come from such a question, so it isn't kept.
-        if (found == null) supertypes.remove(type) else supertypes[type] = found
+        val direct = type.superTypeListEntries.map { entry -> entry.typeAsUserType?.let { resolveClass(it, scope) } }
+        val found = (direct + direct.flatMap { it?.let(::supertypesOf) ?: listOf(null) }).distinct()
+        supertypes[type] = found
         return found
     }
 
