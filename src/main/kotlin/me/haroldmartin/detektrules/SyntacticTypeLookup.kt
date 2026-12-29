@@ -265,10 +265,7 @@ private class TypeLookup {
             }
         }
 
-        private fun expand(
-            type: KtClassOrObject,
-            scope: EnclosingScope,
-        ): Pair<List<KtClass>, Set<KtClassOrObject>> {
+        private fun expand(type: KtClassOrObject, scope: EnclosingScope): Pair<List<KtClass>, Set<KtClassOrObject>> {
             val direct = type.superTypeListEntries
                 .asSequence()
                 .mapNotNull { it.typeAsUserType }
