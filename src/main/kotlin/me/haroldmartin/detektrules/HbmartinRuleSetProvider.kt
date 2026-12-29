@@ -19,6 +19,7 @@ class HbmartinRuleSetProvider : RuleSetProvider {
         listOf(
             ::AvoidFirstOrLastOnList,
             ::AvoidGlobalScope,
+            ::AvoidMapGetValue,
             ::AvoidMutableCollections,
             ::AvoidToIntOrThrowingConversions,
             ::AvoidVarsExceptWithDelegate,

@@ -37,7 +37,7 @@ dependencies {
 
 The stable `2.0.0` ruleset is planned for the stable detekt 2 release.
 
-Add the [ruleset configuration](#configuration) to your detekt YAML and see [Upgrading from 1.x](#upgrading-from-1x) for migration steps. AvoidFirstOrLastOnList, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoDeferredResultInPublicApi, and NoUncheckedIndexing need type resolution.
+Add the [ruleset configuration](#configuration) to your detekt YAML and see [Upgrading from 1.x](#upgrading-from-1x) for migration steps. AvoidFirstOrLastOnList, AvoidMapGetValue, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoDeferredResultInPublicApi, and NoUncheckedIndexing need type resolution.
 
 ## Type Resolution
 
@@ -87,6 +87,8 @@ HbmartinRuleSet:
       - 'reduceIndexed'
       - 'reduceRightIndexed'
   AvoidGlobalScope:
+    active: true
+  AvoidMapGetValue:
     active: true
   AvoidMutableCollections:
     active: true
@@ -153,6 +155,12 @@ Finds uses of standard library throwing accessors such as `.first()`, `.last()`,
 ### AvoidGlobalScope
 
 Finds uses of `GlobalScope`. Coroutines launched in `GlobalScope` are not bound to any lifecycle, so they leak work, are not cancelled on failure, and swallow crashes. Prefer a structured `CoroutineScope`, e.g. `viewModelScope` or `lifecycleScope` on Android. [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidGlobalScopeTest.kt) for triggering and non-triggering examples.
+
+### AvoidMapGetValue
+
+Finds calls to `Map.getValue(key)`, including calls on implicit receivers and method references such as `map::getValue`. It throws `NoSuchElementException` when the key is missing, prefer `map[key]` and handle the `null` case, or `getOrElse(key) { ... }`. A delegated property read from a map with `by map` is not reported, and neither is a map built with `withDefault`, where `getValue` is the only way to read the default.
+
+A call is also not reported when a check that control has to pass first shows that the key is present: `key in map` or `map.containsKey(key)` as an earlier operand of `&&` or `||`, in an enclosing `if` or `when` branch, or in an earlier statement that leaves the block otherwise, such as `if (key !in map) return`. The check has to name the same map and the same key. The map has to be a parameter, a local `val`, or a final `val` property, read by its bare name, and not a `MutableMap`, which can lose the key after the check. The key has to be a constant, an enum entry, an object, or such a name. [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidMapGetValueTest.kt) for triggering and non-triggering examples.
 
 ### AvoidMutableCollections
 

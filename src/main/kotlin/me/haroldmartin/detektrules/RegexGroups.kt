@@ -9,7 +9,6 @@ import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtPostfixExpression
-import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import java.util.regex.Pattern
@@ -50,14 +49,9 @@ private fun KaSession.constantPattern(regex: KtExpression): String? {
     return pattern?.let { KtPsiUtil.safeDeparenthesize(it).evaluate() }?.value as? String
 }
 
-// The expression that a stable `val` was initialized with, or the expression itself when it is not such a name.
-private fun KaSession.definition(expression: KtExpression?): KtExpression? {
-    val written = expression?.let { withoutNullChecks(it) }
-    val reference = (written as? KtQualifiedExpression)?.selectorExpression ?: written
-    val variable = resolvedVariable(reference)?.takeIf { it.isStableVal }
-    val initializer = (variable?.psi as? KtProperty)?.initializer
-    return (initializer ?: written)?.let { withoutNullChecks(it) }
-}
+// What the expression yields once it is known not to be null, looking through a stable `val` to its initializer.
+private fun KaSession.definition(expression: KtExpression?): KtExpression? =
+    expression?.let { withoutNullChecks(definitionOf(withoutNullChecks(it))) }
 
 // `match!!` and `match ?: return` yield the match itself wherever the code goes on.
 private tailrec fun KaSession.withoutNullChecks(expression: KtExpression): KtExpression {

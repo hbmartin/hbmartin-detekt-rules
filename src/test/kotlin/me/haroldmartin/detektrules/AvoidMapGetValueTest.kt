@@ -1,0 +1,133 @@
+package me.haroldmartin.detektrules
+
+import dev.detekt.api.Config
+import dev.detekt.test.junit.KotlinCoreEnvironmentTest
+import dev.detekt.test.lintWithContext
+import dev.detekt.test.utils.KotlinEnvironmentContainer
+import io.kotest.matchers.shouldBe
+import org.junit.jupiter.api.Test
+
+@KotlinCoreEnvironmentTest
+internal class AvoidMapGetValueTest(private val env: KotlinEnvironmentContainer) {
+    @Test
+    fun `reports getValue calls and callable references`() {
+        val code = """
+        fun probe(ports: Map<String, Int>, maybe: Map<String, Int>?, names: List<String>) {
+            println(ports.getValue("http"))
+            println(maybe?.getValue("http"))
+            println(with(ports) { getValue("http") })
+            println(names.map(ports::getValue))
+            println(ports["http"])
+            println(ports.getOrElse("http") { 80 })
+            println(names.mapNotNull(ports::get))
+        }
+        """
+        val findings = AvoidMapGetValue(Config.empty).lintWithContext(env, code)
+        findings.map { it.message } shouldBe listOf(
+            "Use [key] or .getOrElse(key) { ... } instead of .getValue(key) in `ports.getValue(\"http\")`",
+            "Use [key] or .getOrElse(key) { ... } instead of .getValue(key) in `maybe?.getValue(\"http\")`",
+            "Use [key] or .getOrElse(key) { ... } instead of .getValue(key) in `getValue(\"http\")`",
+            "Use ::get instead of ::getValue in `ports::getValue`",
+        )
+    }
+
+    @Test
+    fun `does not report properties delegated to a map or other functions named getValue`() {
+        check(
+            """
+            class Settings(private val values: Map<String, Any?>) {
+                val name: String by values
+                val port: Int by values
+                fun raw(): Any? = values.getValue("name") // reported
+            }
+            class Registry {
+                fun getValue(key: String): Int = key.length
+            }
+            fun lookups(registry: Registry, lazily: Lazy<Int>) {
+                println(registry.getValue("a"))
+                println(lazily.value)
+            }
+            """,
+        )
+    }
+
+    @Test
+    fun `does not report maps built with withDefault`() {
+        check(
+            """
+            class Counter(base: Map<String, Int>) {
+                private val counts = base.withDefault { 0 }
+                fun count(word: String, other: Map<String, Int>): Int {
+                    val local = other.withDefault { 1 }
+                    val direct = other.withDefault { 2 }.getValue(word)
+                    val plain = other.getValue(word) // reported
+                    return counts.getValue(word) + this.counts.getValue(word) + local.getValue(word) + direct + plain
+                }
+            }
+            """,
+        )
+    }
+
+    @Test
+    fun `does not report a key that a check shows to be present`() {
+        check(
+            """
+            enum class Color { RED, GREEN }
+            object Marker
+            const val HTTP = "http"
+            fun inBranch(table: Map<String, Int>, byColor: Map<Color, Int>, byAny: Map<Any, Int>, key: String) {
+                if (key in table) println(table.getValue(key))
+                if (table.containsKey("a")) println(table.getValue("a"))
+                if (HTTP in table) println(table.getValue("http"))
+                println("b" in table && table.getValue("b") > 0)
+                println("b" !in table || table.getValue("b") > 0)
+                if (Color.RED in byColor) println(byColor.getValue(Color.RED))
+                if (Marker in byAny) println(byAny.getValue(Marker))
+                when {
+                    key !in table -> println("missing")
+                    else -> println(table.getValue(key))
+                }
+            }
+            fun afterExit(table: Map<String, Int>, key: String): Int {
+                if (key !in table) return 0
+                require(table.containsKey("z"))
+                return table.getValue(key) + table.getValue("z")
+            }
+            """,
+        )
+    }
+
+    @Test
+    fun `reports a key that no check covers`() {
+        check(
+            """
+            enum class Color { RED, GREEN }
+            fun unguarded(
+                table: Map<String, Int>,
+                second: Map<String, Int>,
+                byColor: Map<Color, Int>,
+                mutable: MutableMap<String, Int>,
+                key: String,
+                other: String,
+            ) {
+                if (other in table) println(table.getValue(key)) // reported
+                if (key in second) println(table.getValue(key)) // reported
+                if (key in mutable) println(mutable.getValue(key)) // reported
+                if (Color.RED in byColor) println(byColor.getValue(Color.GREEN)) // reported
+                if (key !in table) println(table.getValue(key)) // reported
+                if (key.trim() in table) println(table.getValue(key.trim())) // reported
+                if (1 in mapOf(1 to 2)) println(mapOf(1 to 2).getValue(1)) // reported
+                println(table.getValue(key)) // reported
+                if (key in table) println("late")
+            }
+            class Holder(var changing: Map<String, Int>) {
+                fun read(key: String): Int = if (key in changing) changing.getValue(key) else 0 // reported
+            }
+            """,
+        )
+    }
+
+    private fun check(code: String) {
+        AvoidMapGetValue(Config.empty).shouldReportMarkedLines(env, code)
+    }
+}

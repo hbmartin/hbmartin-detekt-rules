@@ -23,6 +23,8 @@ HbmartinRuleSet:
       - 'reduceRightIndexed'
   AvoidGlobalScope:
     active: true
+  AvoidMapGetValue:
+    active: true
   AvoidMutableCollections:
     active: true
     allowPrivateAndLocal: false
