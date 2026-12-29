@@ -303,10 +303,10 @@ private val KtElement.isSkippedPart: Boolean
 private val KtBinaryExpression.isRightSkippable: Boolean
     get() = operationToken in SHORT_CIRCUIT_OPERATORS || isSafeAssignment
 
-// `a?.b = c` and `a?.b += c` do not evaluate `c` when `a` is `null`.
+// `a?.b = c` and `a?.b += c` do not evaluate `c` when `a` is `null`. `(a?.b) += c` does, since it can call a
+// `plusAssign` that takes a `null` receiver.
 private val KtBinaryExpression.isSafeAssignment: Boolean
-    get() = operationToken in KtTokens.ALL_ASSIGNMENTS &&
-        left?.let(KtPsiUtil::safeDeparenthesize) is KtSafeQualifiedExpression
+    get() = operationToken in KtTokens.ALL_ASSIGNMENTS && left is KtSafeQualifiedExpression
 
 private val SHORT_CIRCUIT_OPERATORS = setOf(KtTokens.ANDAND, KtTokens.OROR, KtTokens.ELVIS)
 
