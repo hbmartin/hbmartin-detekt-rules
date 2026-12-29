@@ -9,11 +9,13 @@ import dev.detekt.api.config
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtFunctionType
 import org.jetbrains.kotlin.psi.KtNamedFunction
-import org.jetbrains.kotlin.psi.KtParameter
+import org.jetbrains.kotlin.psi.KtNullableType
+import org.jetbrains.kotlin.psi.KtTypeElement
 import org.jetbrains.kotlin.psi.psiUtil.isExtensionDeclaration
 
 /**
- * Reports function-type (callback) parameters in functions. Callbacks mix concurrency paradigms
+ * Reports function-type (callback) parameters in functions, including nullable ones such as
+ * `onDone: (() -> Unit)? = null`. Callbacks mix concurrency paradigms
  * and are likely to lead to bugs or stalled threads, prefer suspend functions instead. Receiver
  * lambdas, extension functions, and inline functions can be permitted with the `allowReceivers`,
  * `allowExtensions`, and `allowInline` options, and `ignoreAnnotated: ['Composable']` permits
@@ -21,6 +23,7 @@ import org.jetbrains.kotlin.psi.psiUtil.isExtensionDeclaration
  *
  * <noncompliant>
  * fun fetchThing(callback: (Thing) -> Unit) { }
+ * fun fetchOther(callback: ((Thing) -> Unit)? = null) { }
  * </noncompliant>
  *
  * <compliant>
@@ -48,31 +51,26 @@ class NoCallbacksInFunctions(config: Config) :
         super.visitNamedFunction(function)
         if (allowExtensions && function.isExtensionDeclaration()) return
         if (allowInline && function.hasModifier(KtTokens.INLINE_KEYWORD)) return
-        function
-            .functionTypeParameters
-            ?.mapNotNull { paramText ->
-                if (paramText.contains(".(") && allowReceivers) {
-                    null
-                } else {
-                    paramText
-                }
-            }
-            ?.takeIf { it.isNotEmpty() }
-            ?.let { callbacks ->
-                report(
-                    Finding(
-                        entity = Entity.from(function),
-                        message = "${function.name ?: "Function"} should not have callbacks: " +
-                            callbacks.joinToString(),
-                    ),
-                )
-            }
+        val callbacks = function.valueParameters.mapNotNull { parameter ->
+            val functionType = parameter.typeReference?.typeElement.functionType()
+            val isAllowedReceiver = allowReceivers && functionType?.receiverTypeReference != null
+            parameter.typeReference?.text?.takeIf { functionType != null && !isAllowedReceiver }
+        }
+        if (callbacks.isNotEmpty()) {
+            report(
+                Finding(
+                    entity = Entity.from(function),
+                    message = "${function.name ?: "Function"} should not have callbacks: " +
+                        callbacks.joinToString(),
+                ),
+            )
+        }
     }
 }
 
-@Suppress("AvoidMutableCollections")
-private val KtNamedFunction.functionTypeParameters: List<String>?
-    get() = valueParameterList?.run { parameters.flatMap { it.functionTypeParameters } }
-
-private val KtParameter.functionTypeParameters: List<String>
-    get() = typeReference?.run { children.mapNotNull { if (it is KtFunctionType) this.text else null } }.orEmpty()
+// A typealias for a function type is not seen through, since that needs type resolution.
+private tailrec fun KtTypeElement?.functionType(): KtFunctionType? = when (this) {
+    is KtNullableType -> innerType.functionType()
+    is KtFunctionType -> this
+    else -> null
+}

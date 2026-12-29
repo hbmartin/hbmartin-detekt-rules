@@ -4,6 +4,7 @@ import dev.detekt.api.Config
 import dev.detekt.test.TestConfig
 import dev.detekt.test.lint
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 
 internal class NoCallbacksInFunctionsTest {
@@ -122,6 +123,67 @@ inline fun myinline(function: () -> Unit) {
         }
         """
         val findings = NoCallbacksInFunctions(TestConfig("allowInline" to true)).lint(code)
+        findings shouldHaveSize 1
+    }
+
+    @Test
+    fun `reports nullable callbacks with and without a default`() {
+        val code = """
+        fun withDefault(onDone: ((String) -> Unit)? = null) {
+            onDone?.invoke("done")
+        }
+        fun withoutDefault(onDone: (() -> Unit)?) {
+            onDone?.invoke()
+        }
+        fun suspending(onDone: (suspend (Int) -> Unit)?) {
+            println(onDone)
+        }
+        fun parenthesized(onDone: ((Int) -> Unit)) {
+            onDone(1)
+        }
+        fun notACallback(name: String?, names: List<(Int) -> Unit>?) {
+            println(name)
+            println(names)
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "withDefault should not have callbacks: ((String) -> Unit)?",
+            "withoutDefault should not have callbacks: (() -> Unit)?",
+            "suspending should not have callbacks: (suspend (Int) -> Unit)?",
+            "parenthesized should not have callbacks: ((Int) -> Unit)",
+        )
+    }
+
+    @Test
+    fun `applies allowReceivers to nullable receiver callbacks`() {
+        val code = """
+        fun configure(block: (StringBuilder.() -> Unit)? = null, onDone: (() -> Unit)? = null) {
+            println(block)
+            onDone?.invoke()
+        }
+        fun build(block: (StringBuilder.() -> Unit)?) {
+            println(block)
+        }
+        """
+        val allowed = NoCallbacksInFunctions(Config.empty).lint(code)
+        allowed.map { it.message } shouldBe listOf("configure should not have callbacks: (() -> Unit)?")
+
+        val disallowed = NoCallbacksInFunctions(TestConfig("allowReceivers" to false)).lint(code)
+        disallowed.map { it.message } shouldBe listOf(
+            "configure should not have callbacks: (StringBuilder.() -> Unit)?, (() -> Unit)?",
+            "build should not have callbacks: (StringBuilder.() -> Unit)?",
+        )
+    }
+
+    @Test
+    fun `does not treat a function type that takes a receiver lambda as a receiver callback`() {
+        val code = """
+        fun register(handler: (String.() -> Unit) -> Unit) {
+            handler { println(this) }
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings shouldHaveSize 1
     }
 }
