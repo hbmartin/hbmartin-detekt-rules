@@ -12,7 +12,9 @@ import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
+import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
@@ -26,13 +28,13 @@ import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
  * Neither a call nor a reference such as `counts::getValue` is reported when the map was built with
  * `withDefault`, since `getValue` is the only way to read the default. A call is also not reported
  * when a check that control has to pass first shows that the key is present. The check is
- * `key in map` or `map.containsKey(key)` and can be an earlier operand of `&&` or `||`, an enclosing
- * `if` or `when` branch, or an earlier statement that leaves the block otherwise, such as
- * `if (key !in map) return`. It has to name the same map and the same key. The map has to be a
- * parameter, a local `val`, or a final `val` property, read by its bare name, and not a
- * `MutableMap`, which can lose the key after the check. A map from Java counts as read-only unless
- * it is declared as a mutable type. The key has to be a constant, an enum entry, an object, or such
- * a name as well.
+ * `key in map`, `key in map.keys`, or `map.containsKey(key)` and can be an earlier operand of `&&`
+ * or `||`, an enclosing `if` or `when` branch, or an earlier statement that leaves the block
+ * otherwise, such as `if (key !in map) return`. It has to name the same map and the same key. The
+ * map has to be a parameter, a local `val`, or a final `val` property, read by its bare name, and
+ * not a `MutableMap`, which can lose the key after the check. A map from Java counts as read-only
+ * unless it is declared as a mutable type. The key has to be a constant, an enum entry, an object,
+ * or such a name as well.
  *
  * <noncompliant>
  * val port = ports.getValue("http")
@@ -102,23 +104,29 @@ private fun KaSession.readsDefault(receiver: KtExpression?): Boolean {
 }
 
 private fun KaSession.isKeyChecked(call: KtCallExpression): Boolean {
-    val map = stableReference(call.receiver)
-        ?.takeIf { !isOrExtendsAnyOf(it.variable.returnType.declaredBound, MUTABLE_MAP_FQ_NAMES) }
+    val receiver = call.receiver
+    val map = stableReference(receiver)?.takeIf { ref ->
+        val type = effectiveTypeOf(receiver, ref.variable.returnType).declaredBound
+        !isOrExtendsAnyOf(type, MUTABLE_MAP_FQ_NAMES)
+    } ?: return false
     val key = call.valueArguments.singleOrNull()?.getArgumentExpression()?.let { valueIdentity(it) }
-    return map != null && key != null && dominatingConditions(call).any { checkedKey(it, map) == key }
+    val isGuarded = key != null && dominatingConditions(call).any { checkedKey(it, map) == key }
+    val isMutableByCheck = isGuarded && checkedTypesOf(dominatingConditions(call), map)
+        .any { isOrExtendsAnyOf(it.declaredBound, MUTABLE_MAP_FQ_NAMES) }
+    return isGuarded && !isMutableByCheck
 }
 
-// The key that a condition shows to be in the map: `key in map` or `map.containsKey(key)` when it is met, and
-// `key !in map` when it is not.
+// The key that a condition shows to be in the map: `key in map`, `key in map.keys`, `map.containsKey(key)`, or
+// `map.keys.contains(key)` when it is met, and `key !in map` / `key !in map.keys` when it is not.
 private fun KaSession.checkedKey(known: KnownCondition, map: StableReference): ValueIdentity? {
     val expression = known.expression
     val membership = if (known.isMet) KtTokens.IN_KEYWORD else KtTokens.NOT_IN
     val key = when {
         expression is KtBinaryExpression && expression.operationToken == membership -> {
-            expression.left?.takeIf { stableReference(expression.right) == map }
+            expression.left?.takeIf { isKeyLookupOnMap(expression.right, resolvedCallableOf(expression), map) }
         }
 
-        expression is KtQualifiedExpression && known.isMet -> {
+        expression is KtDotQualifiedExpression && known.isMet -> {
             containsKeyArgument(expression, map)
         }
 
@@ -129,12 +137,33 @@ private fun KaSession.checkedKey(known: KnownCondition, map: StableReference): V
     return key?.let { valueIdentity(it) }
 }
 
-private fun KaSession.containsKeyArgument(check: KtQualifiedExpression, map: StableReference): KtExpression? {
+private fun KaSession.containsKeyArgument(check: KtDotQualifiedExpression, map: StableReference): KtExpression? {
     val call = check.selectorExpression as? KtCallExpression
     val function = call?.let { resolvedFunction(it) }
-    val isContainsKey = function != null && matchesOrOverrides(function, CONTAINS_KEY_FQ_NAMES)
-    val isAboutMap = isContainsKey && stableReference(check.receiverExpression) == map
+    val isAboutMap = isKeyLookupOnMap(check.receiverExpression, function, map)
     return call?.valueArguments?.singleOrNull()?.getArgumentExpression()?.takeIf { isAboutMap }
+}
+
+private fun KaSession.isKeyLookupOnMap(
+    receiver: KtExpression?,
+    function: KaCallableSymbol?,
+    map: StableReference,
+): Boolean {
+    val isMap = stableReference(receiver) == map
+    val isKeys = !isMap && isKeysOf(receiver, map)
+    return when {
+        function == null -> false
+        isMap -> matchesOrOverrides(function, CONTAINS_KEY_FQ_NAMES)
+        isKeys -> matchesOrOverrides(function, KEYS_CONTAINS_FQ_NAMES)
+        else -> false
+    }
+}
+
+private fun KaSession.isKeysOf(expression: KtExpression?, map: StableReference): Boolean {
+    val read = expression?.let(KtPsiUtil::safeDeparenthesize) as? KtDotQualifiedExpression
+    val property = resolvedVariable(read?.selectorExpression)
+    val isKeys = read != null && property != null && matchesOrOverrides(property, MAP_KEYS_FQ_NAMES)
+    return isKeys && stableReference(read.receiverExpression) == map
 }
 
 private const val GET_VALUE_FQ_NAME = "kotlin.collections.getValue"
@@ -143,8 +172,15 @@ private const val WITH_DEFAULT_FQ_NAME = "kotlin.collections.withDefault"
 
 private val MUTABLE_MAP_FQ_NAMES = setOf("kotlin.collections.MutableMap")
 
+private val MAP_KEYS_FQ_NAMES = setOf("kotlin.collections.Map.keys")
+
 private val CONTAINS_KEY_FQ_NAMES = setOf(
     "kotlin.collections.Map.containsKey",
     "kotlin.collections.containsKey",
+    "kotlin.collections.contains",
+)
+
+private val KEYS_CONTAINS_FQ_NAMES = setOf(
+    "kotlin.collections.Collection.contains",
     "kotlin.collections.contains",
 )

@@ -17,6 +17,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
 import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
+import org.jetbrains.kotlin.analysis.api.types.KaIntersectionType
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
 import org.jetbrains.kotlin.psi.KtCallExpression
@@ -83,7 +84,8 @@ internal val KaCallableSymbol.fqNameString: String?
     get() = callableId?.run { asSingleFqName().asString() }
 
 internal fun KaSession.isOrExtendsAnyOf(type: KaType, fqNames: Set<String>): Boolean =
-    type.fqNameString in fqNames || type.allSupertypes.any { it.fqNameString in fqNames }
+    (type as? KaIntersectionType)?.run { conjuncts.any { isOrExtendsAnyOf(it, fqNames) } }
+        ?: (type.fqNameString in fqNames || type.allSupertypes.any { it.fqNameString in fqNames })
 
 private val JAVA_ORIGINS = setOf(KaSymbolOrigin.JAVA_SOURCE, KaSymbolOrigin.JAVA_LIBRARY)
 

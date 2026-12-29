@@ -7,6 +7,7 @@ import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtBreakExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtContinueExpression
+import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtIfExpression
@@ -25,7 +26,7 @@ internal data class KnownCondition(val expression: KtExpression, val isMet: Bool
 // The conditions known where the element is evaluated. A check can stand in three places: an earlier operand of
 // `&&` or `||`, an enclosing branch of `if` or `when`, and an earlier statement of an enclosing block that leaves
 // the block unless the condition is met. Compound conditions are split where each part is known on its own.
-internal fun KaSession.dominatingConditions(element: KtElement): List<KnownCondition> =
+internal fun KaSession.dominatingConditions(element: KtElement): Sequence<KnownCondition> =
     element.parents.flatMap { ancestor ->
         when (ancestor) {
             is KtBinaryExpression -> operandConditions(ancestor, element)
@@ -34,7 +35,7 @@ internal fun KaSession.dominatingConditions(element: KtElement): List<KnownCondi
             is KtBlockExpression -> earlierStatementConditions(ancestor, element)
             else -> emptySequence()
         }
-    }.toList()
+    }
 
 // Whether evaluating the expression always leaves the block it is in, as `return`, `throw`, and `error()` do.
 internal fun KaSession.alwaysExits(expression: KtExpression?): Boolean {
@@ -51,6 +52,8 @@ private val JUMPS = listOf(
 )
 
 private val REQUIREMENT_FQ_NAMES = setOf("kotlin.require", "kotlin.check")
+
+private const val REQUIREMENT_VALUE_PARAMETER = "value"
 
 // The right operand of `&&` is evaluated only when the left one was met, and that of `||` only when it was not.
 private fun operandConditions(binary: KtBinaryExpression, element: KtElement): Sequence<KnownCondition> {
@@ -70,37 +73,54 @@ private fun branchConditions(branch: KtIfExpression, element: KtElement): Sequen
 }
 
 // In a `when` without a subject, an entry is reached only after every earlier condition failed, and its body only
-// after its own condition was met. With several conditions it is not known which one was.
+// after its own condition was met. In a `when` with a subject, an entry's `if` guard holds inside its body.
 private fun entryConditions(entry: KtWhenEntry, element: KtElement): Sequence<KnownCondition> {
+    val isBody = entry.expression?.isAncestor(element) == true
+    val guard = entry.guard?.getExpression().takeIf { isBody }
     val enclosing = (entry.parent as? KtWhenExpression)?.takeIf { it.subjectExpression == null }
     val failed = enclosing?.entries.orEmpty().asSequence()
         .takeWhile { it != entry }
         .flatMap { it.conditions.asSequence() }
         .flatMap { simpleConditions(it.plainExpression, isMet = false) }
-    val isBody = enclosing != null && entry.expression?.isAncestor(element) == true
-    val own = entry.conditions.singleOrNull()?.plainExpression.takeIf { isBody }
-    return failed + simpleConditions(own, isMet = true)
+    val own = entry.conditions.singleOrNull()?.plainExpression.takeIf { enclosing != null && isBody }
+    return failed + simpleConditions(own, isMet = true) + simpleConditions(guard, isMet = true)
 }
 
 // Statements after `if (c) return` run only when `c` was not met, and those after `require(c)` only when it was.
 private fun KaSession.earlierStatementConditions(block: KtBlockExpression, element: KtElement) =
     block.statements.asSequence().takeWhile { !it.isAncestor(element) }.flatMap { statement ->
-        when (statement) {
-            is KtIfExpression -> exitConditions(statement)
-            is KtCallExpression -> requiredConditions(statement)
+        when (val plain = KtPsiUtil.safeDeparenthesize(statement)) {
+            is KtIfExpression -> exitConditions(plain)
+            is KtCallExpression -> requiredConditions(plain)
+            is KtDotQualifiedExpression -> qualifiedRequiredConditions(plain)
             else -> emptySequence()
         }
     }
 
 private fun KaSession.exitConditions(guard: KtIfExpression): Sequence<KnownCondition> = when {
-    alwaysExits(guard.then) -> simpleConditions(guard.condition, isMet = false)
-    alwaysExits(guard.`else`) -> simpleConditions(guard.condition, isMet = true)
-    else -> emptySequence()
+    alwaysExits(guard.then) -> {
+        val elseIf = guard.`else`?.let(KtPsiUtil::safeDeparenthesize) as? KtIfExpression
+        simpleConditions(guard.condition, isMet = false) + elseIf?.let { exitConditions(it) }.orEmpty()
+    }
+
+    alwaysExits(guard.`else`) -> {
+        simpleConditions(guard.condition, isMet = true)
+    }
+
+    else -> {
+        emptySequence()
+    }
 }
+
+private fun KaSession.qualifiedRequiredConditions(qualified: KtDotQualifiedExpression): Sequence<KnownCondition> =
+    (qualified.selectorExpression as? KtCallExpression)?.let { requiredConditions(it) }.orEmpty()
 
 private fun KaSession.requiredConditions(call: KtCallExpression): Sequence<KnownCondition> {
     val isRequirement = resolvedFunction(call)?.fqNameString in REQUIREMENT_FQ_NAMES
-    val condition = call.valueArguments.firstOrNull()?.getArgumentExpression().takeIf { isRequirement }
+    val condition = argumentsByParameter(call)
+        .firstOrNull { (parameter, _) -> parameter == REQUIREMENT_VALUE_PARAMETER }
+        ?.second
+        .takeIf { isRequirement }
     return simpleConditions(condition, isMet = true)
 }
 

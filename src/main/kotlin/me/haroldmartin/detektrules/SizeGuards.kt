@@ -10,17 +10,20 @@ import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtPsiUtil
-import org.jetbrains.kotlin.psi.KtQualifiedExpression
 
-// The smallest size the receiver is known to have where the access is evaluated, or 0 when nothing is known. Only a
-// stable reference whose size cannot change through it counts, since a check on anything else can be out of date.
-internal fun KaSession.provenMinimumSize(access: KtElement, receiver: KtExpression?): Int {
-    val target = stableReference(receiver)?.takeIf { hasFixedSize(it.variable.returnType) }
-    val sizes = target?.let { known ->
-        dominatingConditions(access).map { minimumSize(it, known) } +
-            dominatingSubjects(access).map { minimumSize(it, known) }
-    }
-    return sizes.orEmpty().maxOrNull() ?: 0
+// Whether a dominating size check proves `index` is within bounds where the access is evaluated. Only a stable
+// reference whose effective (smart-cast) type has fixed size counts, since anything else can shrink after the check.
+internal fun KaSession.isProvenInBounds(access: KtElement, receiver: KtExpression?, index: Int): Boolean {
+    val target = receiver?.takeIf { index >= 0 }
+        ?.let { stableReference(it) }
+        ?.takeIf { hasFixedSize(effectiveTypeOf(receiver, it.variable.returnType)) }
+        ?: return false
+    val minimums = dominatingConditions(access).map { minimumSize(it, target) } +
+        dominatingSubjects(access).map { minimumSize(it, target) }
+    val isGuarded = minimums.any { index < it }
+    val isMutableByCheck = isGuarded && checkedTypesOf(dominatingConditions(access), target)
+        .any { isOrExtendsAnyOf(it.declaredBound, MUTABLE_COLLECTION_FQ_NAMES) }
+    return isGuarded && !isMutableByCheck
 }
 
 // An array never changes size, and neither does a `String`. A read-only list is trusted not to, as elsewhere in
@@ -37,7 +40,7 @@ private fun KaSession.hasFixedSize(type: KaType): Boolean {
 private fun KaSession.minimumSize(known: KnownCondition, target: StableReference): Int =
     when (val expression = known.expression) {
         is KtBinaryExpression -> comparedMinimum(expression, known.isMet, target)
-        is KtQualifiedExpression -> nonEmptyMinimum(expression, known.isMet, target)
+        is KtDotQualifiedExpression -> nonEmptyMinimum(expression, known.isMet, target)
         else -> 0
     }
 
@@ -61,13 +64,13 @@ private fun KaSession.comparedMinimum(comparison: KtBinaryExpression, isMet: Boo
 
 private fun minimumFor(operator: IElementType?, bound: Int): Int = when (operator) {
     KtTokens.EQEQ, KtTokens.GTEQ -> bound
-    KtTokens.GT -> bound + 1
+    KtTokens.GT -> if (bound == Int.MAX_VALUE) Int.MAX_VALUE else bound + 1
     KtTokens.EXCLEQ -> if (bound == 0) 1 else 0
     else -> 0
 }
 
 // `xs.isNotEmpty()` when it is met and `xs.isEmpty()` when it is not both show one element.
-private fun KaSession.nonEmptyMinimum(check: KtQualifiedExpression, isMet: Boolean, target: StableReference): Int {
+private fun KaSession.nonEmptyMinimum(check: KtDotQualifiedExpression, isMet: Boolean, target: StableReference): Int {
     val function = (check.selectorExpression as? KtCallExpression)?.let { resolvedFunction(it) }
     val names = if (isMet) NON_EMPTY_CHECK_FQ_NAMES else EMPTY_CHECK_FQ_NAMES
     val isCheck = function != null && matchesOrOverrides(function, names)

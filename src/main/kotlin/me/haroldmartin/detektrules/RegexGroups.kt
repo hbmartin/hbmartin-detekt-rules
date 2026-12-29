@@ -18,10 +18,11 @@ import java.util.regex.Pattern
 // match, or a group that the constant pattern of the regular expression declares. `groupValues` holds an entry for
 // every group of the pattern, with an empty string for a group that took no part in the match.
 internal fun KaSession.isKnownRegexGroup(access: KtArrayAccessExpression, index: Int): Boolean {
-    val groups = access.arrayExpression?.let(KtPsiUtil::safeDeparenthesize) as? KtQualifiedExpression
-    val property = groups?.selectorExpression?.let { resolvedCallableOf(it) }
-    val isGroupValues = groups != null && property != null && matchesOrOverrides(property, GROUP_VALUES_FQ_NAMES)
-    val known = if (isGroupValues && index > 0) knownGroupCount(groups.receiverExpression) else null
+    val receiver = access.arrayExpression?.let(KtPsiUtil::safeDeparenthesize)
+    val groups = receiver as? KtQualifiedExpression
+    val property = (groups?.selectorExpression ?: receiver)?.let { resolvedCallableOf(it) }
+    val isGroupValues = property != null && matchesOrOverrides(property, GROUP_VALUES_FQ_NAMES)
+    val known = if (isGroupValues && index > 0) knownGroupCount(groups?.receiverExpression) else null
     return isGroupValues && index in 0..(known ?: 0)
 }
 
@@ -51,15 +52,15 @@ private fun KaSession.constantPattern(regex: KtExpression): String? {
     // An argument that is bound to no parameter could be an option that nothing here has looked at.
     val isFullyRead = arguments.size == call?.run { valueArguments.size }
     val hasWrittenGroups = isFullyRead && options.all { (_, option) -> keepsGroups(option) }
-    return pattern?.takeIf { hasWrittenGroups }?.let { KtPsiUtil.safeDeparenthesize(it).evaluate() }?.value as? String
+    return pattern?.takeIf { hasWrittenGroups }?.let { definitionOf(it).evaluate() }?.value as? String
 }
 
-// Whether an options argument, one option or a `setOf` of them, leaves the groups as written. `LITERAL` turns every
-// group into plain text, and with `COMMENTS` a `#` hides the rest of its line, so neither is accepted.
+// Whether an options argument, one option or a `setOf`/`emptySet` of them, leaves the groups as written. `LITERAL`
+// turns every group into plain text, and with `COMMENTS` a `#` hides the rest of its line, so neither is accepted.
 private fun KaSession.keepsGroups(options: KtExpression?): Boolean {
     val written = options?.let(KtPsiUtil::safeDeparenthesize)
-    val listed = (written as? KtCallExpression)
-        ?.takeIf { resolvedFunction(it)?.fqNameString == SET_OF_FQ_NAME }
+    val call = ((written as? KtQualifiedExpression)?.selectorExpression ?: written) as? KtCallExpression
+    val listed = call?.takeIf { resolvedFunction(it)?.fqNameString in SET_FACTORY_FQ_NAMES }
         ?.run { valueArguments.map { it.getArgumentExpression() } }
     return (listed ?: listOf(written)).all { option -> option?.let { optionName(it) } in GROUP_KEEPING_OPTIONS }
 }
@@ -101,7 +102,7 @@ private const val TO_REGEX_FQ_NAME = "kotlin.text.toRegex"
 // The parameter of every `Regex` constructor that takes the pattern. The others take options.
 private const val PATTERN_PARAMETER = "pattern"
 
-private const val SET_OF_FQ_NAME = "kotlin.collections.setOf"
+private val SET_FACTORY_FQ_NAMES = setOf("kotlin.collections.setOf", "kotlin.collections.emptySet")
 
 private val GROUP_KEEPING_OPTIONS = setOf(
     "kotlin.text.RegexOption.IGNORE_CASE",

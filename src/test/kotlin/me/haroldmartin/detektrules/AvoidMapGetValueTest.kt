@@ -93,24 +93,38 @@ internal class AvoidMapGetValueTest(private val env: KotlinEnvironmentContainer)
             """
             enum class Color { RED, GREEN }
             object Marker
+            class Host { companion object }
             const val HTTP = "http"
             fun inBranch(table: Map<String, Int>, byColor: Map<Color, Int>, byAny: Map<Any, Int>, key: String) {
                 if (key in table) println(table.getValue(key))
+                if (key in table.keys) println(table.getValue(key))
                 if (table.containsKey("a")) println(table.getValue("a"))
+                if (table.keys.contains("a")) println(table.getValue("a"))
                 if (HTTP in table) println(table.getValue("http"))
                 println("b" in table && table.getValue("b") > 0)
                 println("b" !in table || table.getValue("b") > 0)
+                println("b" !in table.keys || table.getValue("b") > 0)
                 if (Color.RED in byColor) println(byColor.getValue(Color.RED))
                 if (Marker in byAny) println(byAny.getValue(Marker))
+                if (Host in byAny) println(byAny.getValue(Host.Companion))
                 when {
                     key !in table -> println("missing")
                     else -> println(table.getValue(key))
                 }
+                when (key) {
+                    is String if key in table -> println(table.getValue(key))
+                }
+                println(table.getValue(key)) // reported
             }
-            fun afterExit(table: Map<String, Int>, key: String): Int {
-                if (key !in table) return 0
-                require(table.containsKey("z"))
-                return table.getValue(key) + table.getValue("z")
+            fun afterExit(table: Map<String, Int>, key: String, skip: Boolean): Int {
+                if (skip) {
+                    return 0
+                } else if (key !in table) {
+                    return 0
+                }
+                kotlin.require(table.containsKey("z"))
+                require(lazyMessage = { "missing w" }, value = "w" in table)
+                return table.getValue(key) + table.getValue("z") + table.getValue("w")
             }
             """,
         )
@@ -121,17 +135,21 @@ internal class AvoidMapGetValueTest(private val env: KotlinEnvironmentContainer)
         check(
             """
             enum class Color { RED, GREEN }
+            class StringTable : MutableMap<String, Int> by mutableMapOf()
             fun unguarded(
                 table: Map<String, Int>,
                 second: Map<String, Int>,
                 byColor: Map<Color, Int>,
                 mutable: MutableMap<String, Int>,
+                maybeMutable: Any,
                 key: String,
                 other: String,
             ) {
                 if (other in table) println(table.getValue(key)) // reported
                 if (key in second) println(table.getValue(key)) // reported
                 if (key in mutable) println(mutable.getValue(key)) // reported
+                if (maybeMutable is StringTable && key in maybeMutable) println(maybeMutable.getValue(key)) // reported
+                if (table is MutableMap<String, Int> && key in table) println(table.getValue(key)) // reported
                 if (Color.RED in byColor) println(byColor.getValue(Color.GREEN)) // reported
                 if (key !in table) println(table.getValue(key)) // reported
                 if (key.trim() in table) println(table.getValue(key.trim())) // reported

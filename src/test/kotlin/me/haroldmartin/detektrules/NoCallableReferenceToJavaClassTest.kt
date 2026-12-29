@@ -32,13 +32,20 @@ internal class NoCallableReferenceToJavaClassTest(private val env: KotlinEnviron
         NoCallableReferenceToJavaClass(Config.empty).shouldReportMarkedLines(
             env,
             """
-            class Foo
+            class Foo {
+                fun selfName(): String = ::javaClass.name // reported
+            }
+            fun interface ClassExtractor {
+                fun extract(value: Foo): Class<Foo>
+            }
             fun describe(toClass: (Foo) -> Class<Foo>, foo: Foo): String = toClass(foo).name
+            fun extract(extractor: ClassExtractor, foo: Foo): String = extractor.extract(foo).name
             fun probe(foo: Foo, items: List<Any>) {
                 val kept = Foo::javaClass // reported
                 println(kept)
                 println(items.map(Any::javaClass))
                 println(describe(Foo::javaClass, foo))
+                println(extract(Foo::javaClass, foo))
                 val typed: (Foo) -> Class<Foo> = Foo::javaClass
                 println(typed(foo))
                 println(java.util.Optional.of(foo).map(Foo::javaClass))

@@ -565,6 +565,82 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
         )
     }
 
+    @Test
+    fun `judges smart-cast receivers by their effective type`() {
+        NoUncheckedIndexing(Config.empty).shouldReportMarkedLines(
+            env,
+            """
+            fun smartCasts(any: Any, list: List<Int>, text: CharSequence) {
+                if (any is MutableList<*> && any.size > 1) println(any[1]) // reported
+                if (any is StringBuilder && any.length > 1) println(any[1]) // reported
+                if (list is MutableList<Int> && list.size > 1) println(list[1]) // reported
+                if (list is MutableCollection<*> && list.size > 1) println(list[1]) // reported
+                if (text is String && text.length > 1) println(text[1])
+                if (any is String && any.length > 1) println(any[1])
+                if (any is List<*> && any.size > 1) println(any[1])
+            }
+            """,
+        )
+    }
+
+    @Test
+    fun `handles else-if exit chains, qualified and named require, and when guard conditions`() {
+        NoUncheckedIndexing(Config.empty).shouldReportMarkedLines(
+            env,
+            """
+            fun elseIfChain(args: List<String>, other: List<String>, flag: Boolean) {
+                if (args.isEmpty()) {
+                    return
+                } else if (args.size < 2) {
+                    return
+                }
+                println(args[1])
+                if (flag) {
+                    println("skip")
+                } else if (other.size < 2) {
+                    return
+                }
+                println(other[1]) // reported
+            }
+            fun qualifiedAndNamedRequire(a: List<Int>, b: List<Int>) {
+                kotlin.require(a.size >= 2)
+                require(lazyMessage = { "short" }, value = b.size >= 2)
+                println(a[1] + b[1])
+                println(a[2]) // reported
+            }
+            fun whenGuards(xs: List<Int>, tag: Any) {
+                when (xs.size) {
+                    2 if xs[1] > 0 -> println(xs[0])
+                    else -> println(xs[0]) // reported
+                }
+                when (tag) {
+                    is String if xs.size >= 2 -> println(xs[1])
+                    else -> println(xs[1]) // reported
+                }
+            }
+            """,
+        )
+    }
+
+    @Test
+    fun `reads regex groups with qualified setOf, emptySet, stable val patterns, and implicit groupValues`() {
+        val code = """
+        fun parse(input: String): String? {
+            val pattern = "(a)(b)"
+            val okQualifiedSet = "(a)".toRegex(kotlin.collections.setOf(RegexOption.IGNORE_CASE)).find(input) ?: return null
+            val okEmptySet = Regex("(a)", emptySet()).find(input) ?: return null
+            val okValPattern = Regex(pattern).find(input) ?: return null
+            println(okQualifiedSet.groupValues[1] + okEmptySet.groupValues[1] + okValPattern.groupValues[2])
+            with(okQualifiedSet) {
+                println(groupValues[0])
+                println(groupValues[1])
+            }
+            return okValPattern.groupValues[3]
+        }
+        """
+        reported(code) shouldBe listOf("groupValues[1]", "okValPattern.groupValues[3]")
+    }
+
     private fun reported(code: String): List<String> =
         NoUncheckedIndexing(Config.empty).lintWithContext(env, code).map { it.entity.ktElement.text }
 }

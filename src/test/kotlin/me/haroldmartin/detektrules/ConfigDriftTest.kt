@@ -45,7 +45,10 @@ internal class ConfigDriftTest {
         val selfLintConfigs = ruleConfigsIn(readNormalized(SELF_LINT_CONFIG_PATH))
         selfLintConfigs.keys shouldBe ruleIds.toSet()
         selfLintConfigs.forEach { (ruleId, options) ->
-            withClue(ruleId) { options["active"] shouldBe true }
+            withClue(ruleId) {
+                options["active"] shouldBe true
+                (options - STANDARD_RULE_KEYS) shouldBe (ruleConfigs.getValue(ruleId) - STANDARD_RULE_KEYS)
+            }
         }
     }
 

@@ -3,13 +3,16 @@ package me.haroldmartin.detektrules
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.resolution.successfulVariableAccessCall
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaKotlinPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
+import org.jetbrains.kotlin.analysis.api.symbols.KaSyntheticJavaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtIsExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
@@ -44,15 +47,34 @@ internal fun KaSession.definitionOf(expression: KtExpression): KtExpression {
 internal val KaType.declaredBound: KaType
     get() = (this as? KaFlexibleType)?.upperBound ?: this
 
+// The type an expression is known to have where it is evaluated, including smart casts even when the surrounding
+// call did not need them.
+internal fun KaSession.effectiveTypeOf(expression: KtExpression?, fallback: KaType): KaType {
+    val plain = expression?.let(KtPsiUtil::safeDeparenthesize)
+    return plain?.smartCastInfo?.smartCastType ?: plain?.expressionType ?: fallback
+}
+
+// Types that dominating `is` checks prove `target` implements, catching sibling intersection smart casts (such as
+// `list is MutableCollection<*>` at `list[1]`) that K2 does not materialize on calls matching the base type.
+internal fun KaSession.checkedTypesOf(conditions: Sequence<KnownCondition>, target: StableReference): Sequence<KaType> =
+    conditions.mapNotNull { known ->
+        val check = known.expression as? KtIsExpression
+        val isPositive = check != null && known.isMet != check.isNegated
+        check?.takeIf { isPositive && stableReference(it.leftHandSide) == target }?.typeReference?.type
+    }
+
 // The variable that a name refers to: a parameter, a local variable, or a property.
 internal fun KaSession.resolvedVariable(expression: KtExpression?): KaVariableSymbol? =
     (expression as? KtNameReferenceExpression)?.resolveToCall()?.run { successfulVariableAccessCall()?.symbol }
 
-// A plain `val` holds its initializer unless a custom getter, a delegate, or an override replaces it.
+// A plain `val` holds its initializer unless a custom getter, a delegate, an override, or an expect/external/Java
+// getter replaces it.
 internal val KaVariableSymbol.isStableVal: Boolean
     get() {
-        val isDelegated = (psi as? KtProperty)?.hasDelegate() == true
-        val isReplaceable = this is KaPropertySymbol &&
-            (modality != KaSymbolModality.FINAL || getter?.isNotDefault == true)
+        val isDelegated = (this as? KaKotlinPropertySymbol)?.isDelegated == true ||
+            (psi as? KtProperty)?.hasDelegate() == true
+        val isDynamicProperty = this is KaPropertySymbol &&
+            (modality != KaSymbolModality.FINAL || getter?.isNotDefault == true || isExpect || isExternal)
+        val isReplaceable = this is KaSyntheticJavaPropertySymbol || isDynamicProperty
         return isVal && !isDelegated && !isReplaceable
     }

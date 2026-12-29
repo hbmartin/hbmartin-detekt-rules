@@ -5,8 +5,10 @@ import dev.detekt.api.Entity
 import dev.detekt.api.Finding
 import dev.detekt.api.RequiresAnalysisApi
 import dev.detekt.api.Rule
+import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBlockExpression
@@ -18,7 +20,7 @@ import org.jetbrains.kotlin.psi.KtPropertyAccessor
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtThrowExpression
-import org.jetbrains.kotlin.psi.psiUtil.anyDescendantOfType
+import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 
 /**
  * Reports an override whose whole body throws. Code written against the supertype expects the
@@ -30,9 +32,10 @@ import org.jetbrains.kotlin.psi.psiUtil.anyDescendantOfType
  * is reported when it is a single `throw`, or a single call to a function that returns `Nothing`,
  * such as `error("unsupported")`. It is not reported when the body does anything else, when that
  * call is a safe call such as `handler?.fail()`, when a lambda passed to it returns from the member,
- * when the member is declared to return `Nothing` or overrides one that is, or when it is `TODO()`
- * or throws `NotImplementedError`, which mark unfinished code and are reported by detekt's
- * `NotImplementedDeclaration`.
+ * when it calls a non-throwing `Nothing` function such as `SharedFlow.collect` or
+ * `awaitCancellation()`, when the member is declared to return `Nothing` or overrides one that is,
+ * or when it is `TODO()` or throws `NotImplementedError`, which mark unfinished code and are
+ * reported by detekt's `NotImplementedDeclaration`.
  *
  * <noncompliant>
  * class ReadOnlyStore : Store {
@@ -81,7 +84,9 @@ class NoThrowOnlyOverride(config: Config) :
 
     private fun onlyThrows(member: KtCallableDeclaration, body: KtDeclarationWithBody): Boolean {
         val only = member.takeIf { it.hasModifier(KtTokens.OVERRIDE_KEYWORD) }?.let { soleExpression(body) }
-        return only != null && analyzeWithSession(only) { isDeliberateThrow(only) && !neverReturnsByContract(member) }
+        return only != null && analyzeWithSession(only) {
+            isDeliberateThrow(only, body) && !neverReturnsByContract(member)
+        }
     }
 }
 
@@ -98,24 +103,53 @@ private fun soleExpression(declaration: KtDeclarationWithBody): KtExpression? {
 // a `when` whose branches all `return` has type `Nothing` as well, and so does a call to an inline function that
 // loops forever while its lambda returns from the member. It is needed all the same: a safe call such as
 // `handler?.fail()` has type `Nothing?`, since it is skipped when the receiver is null. `TODO()` and
-// `NotImplementedError` mark unfinished code, which is another rule's subject.
-private fun KaSession.isDeliberateThrow(expression: KtExpression): Boolean {
+// `NotImplementedError` mark unfinished code, which is another rule's subject, and functions such as
+// `SharedFlow.collect` or `awaitCancellation()` suspend rather than throw.
+private fun KaSession.isDeliberateThrow(expression: KtExpression, body: KtDeclarationWithBody): Boolean {
     val thrown = (expression as? KtThrowExpression)?.thrownExpression?.expressionType?.fqNameString
     val called = expression.takeIf { it !is KtThrowExpression }?.let { resolvedCallableOf(it) } as? KaFunctionSymbol
     val isUnfinished = thrown == NOT_IMPLEMENTED_ERROR_FQ_NAME || called?.fqNameString == TODO_FQ_NAME
-    val isExempt = isUnfinished || expression.anyDescendantOfType<KtReturnExpression>()
-    val isNothingCall = called?.run { returnType.isNothingType } == true &&
+    val isNonThrowing = called != null && matchesOrOverrides(called, NON_THROWING_NOTHING_FQ_NAMES)
+    val isExempt = isUnfinished || isNonThrowing || returnsFromBody(expression, body)
+    val isNothingCall = called?.run { returnType.isNothingType && !returnType.isMarkedNullable } == true &&
         expression.expressionType?.run { isNothingType && !isMarkedNullable } == true
     return !isExempt && (expression is KtThrowExpression || isNothingCall)
 }
 
-// Whether the member promises never to return, by its own written type or through a member it overrides.
+// Only a return that targets the override itself can make the override complete normally; a labeled
+// `return@buildString` or an anonymous-function return inside a thrown message expression does not.
+@OptIn(KaExperimentalApi::class)
+private fun KaSession.returnsFromBody(expression: KtExpression, body: KtDeclarationWithBody): Boolean {
+    val target = body.symbol
+    return expression.collectDescendantsOfType<KtReturnExpression>().any { it.resolveSymbol() == target }
+}
+
+// Whether the member promises never to return, by its own written type or through a member it overrides (including a
+// generic supertype instantiated with `Nothing`, such as `Box<Nothing>`).
+@OptIn(KaExperimentalApi::class)
 private fun KaSession.neverReturnsByContract(member: KtCallableDeclaration): Boolean {
-    val isDeclaredNothing = member.typeReference?.run { type.isNothingType } == true
-    val overridden = (member.symbol as? KaCallableSymbol)?.allOverriddenSymbols.orEmpty()
-    return isDeclaredNothing || overridden.any { it.returnType.isNothingType }
+    val isDeclaredNothing = member.typeReference?.run { type.isNothingType && !type.isMarkedNullable } == true
+    val symbol = member.symbol as? KaCallableSymbol
+    val owner = symbol?.containingDeclaration as? KaClassSymbol
+    return isDeclaredNothing || symbol?.allOverriddenSymbols.orEmpty().any { overridden ->
+        val superOwner = overridden.containingDeclaration as? KaClassSymbol
+        val returnType = if (owner != null && superOwner != null) {
+            createInheritanceTypeSubstitutor(subClass = owner, superClass = superOwner)
+                ?.substitute(overridden.returnType)
+                ?: overridden.returnType
+        } else {
+            overridden.returnType
+        }
+        returnType.isNothingType && !returnType.isMarkedNullable
+    }
 }
 
 private const val TODO_FQ_NAME = "kotlin.TODO"
 
 private const val NOT_IMPLEMENTED_ERROR_FQ_NAME = "kotlin.NotImplementedError"
+
+private val NON_THROWING_NOTHING_FQ_NAMES = setOf(
+    "kotlinx.coroutines.flow.SharedFlow.collect",
+    "kotlinx.coroutines.awaitCancellation",
+    "kotlin.system.exitProcess",
+)

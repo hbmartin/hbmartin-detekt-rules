@@ -108,19 +108,29 @@ internal class NoDuplicateKeysInMapOfTest(private val env: KotlinEnvironmentCont
     }
 
     @Test
-    fun `reads keys from a qualified Pair and from named arguments`() {
+    fun `reads keys from a qualified Pair, named arguments, dot-qualified to, and companion objects`() {
         NoDuplicateKeysInMapOf(Config.empty).shouldReportMarkedLines(
             env,
             """
+            class Host { companion object }
             fun probe() {
                 println(
                     mapOf(
                         "http" to 80,
                         kotlin.Pair("http", 8080), // reported
                         Pair(second = 8081, first = "http"), // reported
+                        "http".to(8082), // reported
                         Pair(second = "http", first = "https"),
                         kotlin.Pair("ftp", 21),
                         Pair(first = "ssh", second = 22),
+                        "dns".to(53),
+                    ),
+                )
+                println(
+                    mapOf(
+                        Host to 1,
+                        Host to 2, // reported
+                        Host.Companion to 3, // reported
                     ),
                 )
             }
