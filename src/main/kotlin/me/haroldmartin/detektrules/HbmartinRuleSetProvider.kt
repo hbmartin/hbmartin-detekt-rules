@@ -33,6 +33,7 @@ class HbmartinRuleSetProvider : RuleSetProvider {
             ::NoLateinitVar,
             ::NoNotNullOperator,
             ::NoRunBlocking,
+            ::NoThrowOnlyOverride,
             ::NoUncheckedIndexing,
             ::NoVarsInConstructor,
             ::WhenBranchSingleLineOrBraces,

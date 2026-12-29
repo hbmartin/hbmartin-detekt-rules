@@ -962,6 +962,8 @@ HbmartinRuleSet:
     active: true
   NoRunBlocking:
     active: true
+  NoThrowOnlyOverride:
+    active: true
   NoUncheckedIndexing:
     active: true
   NoVarsInConstructor:

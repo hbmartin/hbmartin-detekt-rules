@@ -37,7 +37,7 @@ dependencies {
 
 The stable `2.0.0` ruleset is planned for the stable detekt 2 release.
 
-Add the [ruleset configuration](#configuration) to your detekt YAML and see [Upgrading from 1.x](#upgrading-from-1x) for migration steps. AvoidEnumValueOf, AvoidFirstOrLastOnList, AvoidMapGetValue, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoCallableReferenceToJavaClass, NoDeferredResultInPublicApi, NoDuplicateKeysInMapOf, and NoUncheckedIndexing need type resolution.
+Add the [ruleset configuration](#configuration) to your detekt YAML and see [Upgrading from 1.x](#upgrading-from-1x) for migration steps. AvoidEnumValueOf, AvoidFirstOrLastOnList, AvoidMapGetValue, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoCallableReferenceToJavaClass, NoDeferredResultInPublicApi, NoDuplicateKeysInMapOf, NoThrowOnlyOverride, and NoUncheckedIndexing need type resolution.
 
 ## Type Resolution
 
@@ -144,6 +144,8 @@ HbmartinRuleSet:
     active: true
   NoRunBlocking:
     active: true
+  NoThrowOnlyOverride:
+    active: true
   NoUncheckedIndexing:
     active: true
   NoVarsInConstructor:
@@ -227,6 +229,10 @@ Finds uses of `!!` to force unwrap. These are likely to lead to crashes, prefer 
 ### NoRunBlocking
 
 Finds calls to `runBlocking`, which blocks the current thread until its coroutine finishes and can deadlock or freeze the UI when used on a main thread. Prefer exposing suspend functions and launching coroutines from a structured `CoroutineScope`. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoRunBlockingTest.kt) for triggering and non-triggering examples.
+
+### NoThrowOnlyOverride
+
+Finds an `override fun`, or a getter or setter of an `override` property, whose whole body is a `throw`, or a call to a function that returns `Nothing` such as `error("unsupported")`. Code written against the supertype expects the member to work, so the failure moves from compile time to run time. Implement the member, or split the supertype so that classes which cannot support it do not have to declare it. Not reported: a body that does anything else, a member declared to return `Nothing` or overriding one that is, and `TODO()` or `throw NotImplementedError()`, which detekt's `NotImplementedDeclaration` covers. Test doubles often throw from members that a test does not use; detekt's `excludes` option can skip test sources. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoThrowOnlyOverrideTest.kt) for triggering and non-triggering examples.
 
 ### NoUncheckedIndexing
 
