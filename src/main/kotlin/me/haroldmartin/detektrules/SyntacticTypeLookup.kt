@@ -1,6 +1,7 @@
 package me.haroldmartin.detektrules
 
 import com.intellij.psi.PsiElement
+import me.haroldmartin.detektrules.EnclosingScope.Access
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassOrObject
@@ -31,7 +32,9 @@ import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
  *
  * A name imported from another file remains unresolved—for both plain and qualified references—even
  * if this file declares a type with that name, since nothing here shows what the imported symbol
- * declares. A superclass in another file is ignored for the same reason.
+ * declares. The same holds for an import that only may name a type of another file: a top-level name
+ * of this package that no type here has, or a protected type of this file used in a class whose
+ * superclass this file doesn't declare. A superclass in another file is ignored for the same reason.
  */
 internal fun KtUserType.resolveTypeInFile(): KtNamedDeclaration? = TypeLookup().resolve(this, EnclosingScope(this))
 
@@ -43,12 +46,15 @@ private class TypeLookup {
     @Suppress("AvoidMutableCollections")
     private val superclasses = mutableMapOf<KtClassOrObject, List<KtClass>>()
 
+    @Suppress("AvoidMutableCollections")
+    private val subclassesInQuestion = mutableSetOf<KtClassOrObject>()
+
     fun resolve(type: KtUserType, scope: EnclosingScope): KtNamedDeclaration? {
         val segments = type.qualifierSegments().orEmpty()
         val nestedNames = segments.drop(1)
         return segments.firstOrNull()?.let { name ->
             typesNamed(name, scope).firstNotNullOfOrNull { candidate ->
-                candidate.nestedType(nestedNames) { owner, member -> isMemberVisible(owner, member, reference = type) }
+                candidate.nestedType(nestedNames) { owner, member -> accessTo(owner, member, reference = type) }
             }
         }
     }
@@ -57,7 +63,7 @@ private class TypeLookup {
     fun typesNamed(name: String, scope: EnclosingScope): Sequence<KtNamedDeclaration> =
         generateSequence(scope) { it.outer() }.flatMap { enclosing ->
             val scopeTypes = enclosing.typesNamed(name) { owner, member ->
-                isMemberVisible(owner, member, reference = scope.element)
+                accessTo(owner, member, reference = scope.element)
             }
             scopeTypes.asSequence() + inheritedTypes(name, enclosing.element)
         }
@@ -68,34 +74,53 @@ private class TypeLookup {
             yieldAll(
                 superclassesOf(element).mapNotNull { superclass ->
                     superclass.visibleMemberType(name) { owner, member ->
-                        isMemberVisible(owner, member, reference = element)
+                        accessTo(owner, member, reference = element)
                     }
                 },
             )
         }
     }
 
-    private fun isMemberVisible(owner: KtClassOrObject, member: KtNamedDeclaration, reference: PsiElement): Boolean =
-        when {
-            member.isPrivate() -> {
-                // The class around a companion object can see its private members.
-                val privateScope = if ((owner as? KtObjectDeclaration)?.isCompanion() == true) {
-                    owner.containingClassOrObject
-                } else {
-                    owner
-                }
-                privateScope?.isAncestor(reference) == true
+    private fun accessTo(owner: KtClassOrObject, member: KtNamedDeclaration, reference: PsiElement): Access = when {
+        member.isPrivate() -> {
+            // The class around a companion object can see its private members.
+            val privateScope = if ((owner as? KtObjectDeclaration)?.isCompanion() == true) {
+                owner.containingClassOrObject
+            } else {
+                owner
             }
-
-            member.isProtected() -> {
-                owner.isAncestor(reference) ||
-                    reference.parentsWithSelf.filterIsInstance<KtClassOrObject>().any { owner in superclassesOf(it) }
-            }
-
-            else -> {
-                true
-            }
+            if (privateScope?.isAncestor(reference) == true) Access.VISIBLE else Access.HIDDEN
         }
+
+        member.isProtected() -> {
+            protectedAccess(owner, reference)
+        }
+
+        else -> {
+            Access.VISIBLE
+        }
+    }
+
+    // A class sees the protected members of its superclasses, and so do the classes inside it.
+    private fun protectedAccess(owner: KtClassOrObject, reference: PsiElement): Access {
+        val subclasses = reference.parentsWithSelf.filterIsInstance<KtClassOrObject>().toList()
+        return when {
+            owner.isAncestor(reference) || subclasses.any { owner in superclassesOf(it) } -> Access.VISIBLE
+            subclasses.any(::hasSuperclassOutOfSight) -> Access.UNKNOWN
+            else -> Access.HIDDEN
+        }
+    }
+
+    // A superclass that this file doesn't declare could extend any class in it. Circular code asks about the same
+    // class again before the answer is known.
+    private fun hasSuperclassOutOfSight(subclass: KtClassOrObject): Boolean = subclassesInQuestion.add(subclass) &&
+        findSuperclassOutOfSight(subclass).also { subclassesInQuestion.remove(subclass) }
+
+    private fun findSuperclassOutOfSight(subclass: KtClassOrObject): Boolean {
+        val last = superclassesOf(subclass).lastOrNull() ?: subclass
+        val scope = last.takeUnless { (it as? KtClass)?.isInterface() == true }?.let { EnclosingScope(it).outer() }
+        return scope != null && last.possibleSuperclassTypes().any { resolveClass(it, scope) == null }
+    }
 
     // Nearest first, as far as this file declares them.
     private fun superclassesOf(subclass: KtClassOrObject): List<KtClass> =
