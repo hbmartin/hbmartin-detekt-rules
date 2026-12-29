@@ -1044,6 +1044,109 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
+    fun `finds a typealias behind the import of a member from a supertype out of sight`() {
+        val code = """
+        package com.example
+
+        import com.example.Delayed.value as Value
+        import com.example.Direct.message as Message
+        import com.example.Qualified.inherited as Inherited
+        import com.example.Transitive.cause as Cause
+
+        typealias Cause = () -> Unit
+        typealias Inherited = () -> Unit
+        typealias Message = () -> Unit
+        typealias Value = () -> Unit
+
+        open class Defaults {
+            val inherited = 1
+        }
+
+        open class Failure : Throwable()
+
+        object Delayed : Lazy<Int> by lazy({ 1 })
+
+        object Direct : Throwable()
+
+        object Qualified : com.example.Defaults()
+
+        object Transitive : Failure()
+
+        fun superclassInAnotherFile(message: Message) = message()
+        fun transitiveSuperclassInAnotherFile(cause: Cause) = cause()
+        fun interfaceInAnotherFile(value: Value) = value()
+        fun packageQualifiedSuperclass(inherited: Inherited) = inherited()
+        val useImports = listOf(Cause, Inherited, Message, Value)
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "superclassInAnotherFile should not have callbacks: Message",
+            "transitiveSuperclassInAnotherFile should not have callbacks: Cause",
+            "interfaceInAnotherFile should not have callbacks: Value",
+            "packageQualifiedSuperclass should not have callbacks: Inherited",
+        )
+    }
+
+    @Test
+    fun `finds a typealias behind the import of a member that every object inherits`() {
+        val code = """
+        package com.example
+
+        import com.example.Plain.equals as Same
+        import com.example.Settings.hashCode as Hash
+        import com.example.Settings.toString as Render
+
+        typealias Hash = () -> Unit
+        typealias Render = () -> Unit
+        typealias Same = () -> Unit
+
+        interface Marker
+
+        object Plain
+
+        object Settings : Marker
+
+        fun hashImport(hash: Hash) = hash()
+        fun renderImport(render: Render) = render()
+        fun sameImport(same: Same) = same()
+        val useImports = listOf(Hash(), Render(), Same(null))
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "hashImport should not have callbacks: Hash",
+            "renderImport should not have callbacks: Render",
+            "sameImport should not have callbacks: Same",
+        )
+    }
+
+    @Test
+    fun `finds a superclass whose name is also the import of a member inherited from it`() {
+        val code = """
+        package com.example
+
+        import com.example.Settings.primaryProp as Defaults
+        import com.example.Settings.primaryProp as PrimaryProp
+
+        typealias PrimaryProp = () -> Unit
+
+        open class Defaults(val primaryProp: Int) {
+            typealias Done = () -> Unit
+        }
+
+        object Settings : Defaults(0)
+
+        fun memberImport(prop: PrimaryProp) = prop()
+        fun nestedInSuperclass(done: Defaults.Done) = done()
+        val useImports = listOf(Defaults, PrimaryProp)
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "memberImport should not have callbacks: PrimaryProp",
+            "nestedInSuperclass should not have callbacks: Defaults.Done",
+        )
+    }
+
+    @Test
     fun `does not judge a protected import where a superclass is out of sight`() {
         val code = """
         package com.example
@@ -1178,7 +1281,10 @@ inline fun myinline(function: () -> Unit) {
         fun normal(value: Value) = value()
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("normal should not have callbacks: Value")
+        findings.map { it.message } shouldBe listOf(
+            "circularObject should not have callbacks: Foo",
+            "normal should not have callbacks: Value",
+        )
     }
 
     @Test
