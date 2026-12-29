@@ -27,8 +27,9 @@ import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
  * declared in the same file. Like Kotlin, the lookup skips a nearer declaration that has no such
  * nested type visible from here. Package-qualified references remain unresolved.
  *
- * A name imported from another file remains unresolved, even if this file declares a type with that
- * name. A superclass in another file is ignored, since nothing here shows what it declares.
+ * A name imported from another file remains unresolved—for both plain and qualified references—even
+ * if this file declares a type with that name, since nothing here shows what the imported symbol
+ * declares. A superclass in another file is ignored for the same reason.
  */
 internal fun KtUserType.resolveTypeInFile(): KtNamedDeclaration? = TypeLookup().resolve(this, EnclosingScope(this))
 
@@ -99,14 +100,16 @@ private class TypeLookup {
         superclasses[subclass] ?: findSuperclasses(subclass)
 
     private fun findSuperclasses(subclass: KtClassOrObject): List<KtClass> {
+        val scope = subclass.takeUnless { (it as? KtClass)?.isInterface() == true }?.let { EnclosingScope(it).outer() }
+            ?: return emptyList()
         // Circular code asks for the same class again before the answer is known.
         superclasses[subclass] = emptyList()
-        val scope = EnclosingScope(subclass).outer() ?: return emptyList()
         // Not every superclass is called here, e.g. in an expect class or one with only secondary constructors.
         val superclass = subclass.superTypeListEntries.mapNotNull { it.typeAsUserType }.firstNotNullOfOrNull { type ->
-            resolveClass(type, scope)?.takeUnless { it.isInterface() }
+            resolveClass(type, scope)?.takeUnless { it.isInterface() || it == subclass }
         }
-        val found = listOfNotNull(superclass) + superclass?.let(::superclassesOf).orEmpty()
+        val found = (listOfNotNull(superclass) + superclass?.let(::superclassesOf).orEmpty())
+            .filterNot { it == subclass }
         superclasses[subclass] = found
         return found
     }

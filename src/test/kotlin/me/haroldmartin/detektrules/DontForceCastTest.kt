@@ -157,6 +157,51 @@ internal class DontForceCastTest {
     }
 
     @Test
+    fun `respects own type parameters, nested boundaries, and local subclasses with inheritance`() {
+        val code = """
+        open class Base {
+            class T(val id: Int)
+        }
+
+        class Outer<T> : Base() {
+            fun ownTypeParameter(value: Any?): T = value as T
+
+            inner class Inner {
+                fun outerTypeParameter(value: Any?): T = value as T
+            }
+
+            class Nested {
+                fun inheritedFromOuterBase(value: Any): Int = (value as T).id
+            }
+        }
+
+        fun <T> localAndAnonymous(value: Any): Int {
+            class Local : Base() {
+                fun read(): Int = (value as T).id
+            }
+
+            val anonymous = object : Base() {
+                fun read(): Int = (value as T).id
+            }
+
+            return Local().read() + anonymous.read()
+        }
+
+        // Compiles only if T is Outer's type parameter in Outer and Inner.
+        val own: String = Outer<String>().ownTypeParameter("x")
+        val inner: String = Outer<String>().Inner().outerTypeParameter("x")
+        """
+        val messages = DontForceCast(Config.empty).lint(code).map { it.message }
+        messages shouldBe listOf(
+            erasedMessage(cast = "value as T", typeParameter = "T"),
+            erasedMessage(cast = "value as T", typeParameter = "T"),
+            unsafeMessage("value as T"),
+            unsafeMessage("value as T"),
+            unsafeMessage("value as T"),
+        )
+    }
+
+    @Test
     fun `treats a type parameter as erased when a class in its scope has the same name`() {
         val code = """
         class WithNested<T> {
