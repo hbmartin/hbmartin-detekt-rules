@@ -28,10 +28,11 @@ import org.jetbrains.kotlin.psi.psiUtil.anyDescendantOfType
  *
  * The rule looks at `override fun` and at the getters and setters of `override` properties. The body
  * is reported when it is a single `throw`, or a single call to a function that returns `Nothing`,
- * such as `error("unsupported")`. It is not reported when the body does anything else, when a lambda
- * passed to that call returns from the member, when the member is declared to return `Nothing` or
- * overrides one that is, or when it is `TODO()` or throws `NotImplementedError`, which mark
- * unfinished code and are reported by detekt's `NotImplementedDeclaration`.
+ * such as `error("unsupported")`. It is not reported when the body does anything else, when that
+ * call is a safe call such as `handler?.fail()`, when a lambda passed to it returns from the member,
+ * when the member is declared to return `Nothing` or overrides one that is, or when it is `TODO()`
+ * or throws `NotImplementedError`, which mark unfinished code and are reported by detekt's
+ * `NotImplementedDeclaration`.
  *
  * <noncompliant>
  * class ReadOnlyStore : Store {
@@ -95,14 +96,17 @@ private fun soleExpression(declaration: KtDeclarationWithBody): KtExpression? {
 
 // A `throw`, or a call to a function that returns `Nothing`. The type of the expression is not enough to go by:
 // a `when` whose branches all `return` has type `Nothing` as well, and so does a call to an inline function that
-// loops forever while its lambda returns from the member. `TODO()` and `NotImplementedError` mark unfinished code,
-// which is another rule's subject.
+// loops forever while its lambda returns from the member. It is needed all the same: a safe call such as
+// `handler?.fail()` has type `Nothing?`, since it is skipped when the receiver is null. `TODO()` and
+// `NotImplementedError` mark unfinished code, which is another rule's subject.
 private fun KaSession.isDeliberateThrow(expression: KtExpression): Boolean {
     val thrown = (expression as? KtThrowExpression)?.thrownExpression?.expressionType?.fqNameString
     val called = expression.takeIf { it !is KtThrowExpression }?.let { resolvedCallableOf(it) } as? KaFunctionSymbol
     val isUnfinished = thrown == NOT_IMPLEMENTED_ERROR_FQ_NAME || called?.fqNameString == TODO_FQ_NAME
     val isExempt = isUnfinished || expression.anyDescendantOfType<KtReturnExpression>()
-    return !isExempt && (expression is KtThrowExpression || called?.run { returnType.isNothingType } == true)
+    val isNothingCall = called?.run { returnType.isNothingType } == true &&
+        expression.expressionType?.run { isNothingType && !isMarkedNullable } == true
+    return !isExempt && (expression is KtThrowExpression || isNothingCall)
 }
 
 // Whether the member promises never to return, by its own written type or through a member it overrides.
