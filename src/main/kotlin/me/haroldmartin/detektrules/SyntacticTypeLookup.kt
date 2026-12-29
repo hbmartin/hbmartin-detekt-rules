@@ -8,6 +8,7 @@ import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtSuperTypeCallEntry
+import org.jetbrains.kotlin.psi.KtSuperTypeEntry
 import org.jetbrains.kotlin.psi.KtTypeAlias
 import org.jetbrains.kotlin.psi.KtUserType
 import org.jetbrains.kotlin.psi.psiUtil.containingClassOrObject
@@ -32,8 +33,9 @@ import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
  *
  * A name imported from another file remains unresolved—for both plain and qualified references—even
  * if this file declares a type with that name, since nothing here shows what the imported symbol
- * declares. The same holds for an import that only may name a type of another file: a top-level name
- * of this package that no type here has, or a protected type of this file used in a class whose
+ * declares. The same holds when another file may still supply or expose a type for the import: a
+ * top-level name of this package that no type here has, a member name not found on a same-file type
+ * (which could name a subpackage), or a protected type of this file used in a class whose
  * superclass this file doesn't declare. A superclass in another file is ignored for the same reason.
  */
 internal fun KtUserType.resolveTypeInFile(): KtNamedDeclaration? = TypeLookup().resolve(this, EnclosingScope(this))
@@ -45,6 +47,9 @@ internal fun PsiElement.resolveUnqualifiedTypeInFile(name: String): KtNamedDecla
 private class TypeLookup {
     @Suppress("AvoidMutableCollections")
     private val superclasses = mutableMapOf<KtClassOrObject, List<KtClass>>()
+
+    @Suppress("AvoidMutableCollections")
+    private val supertypes = mutableMapOf<KtClassOrObject, List<KtClass>>()
 
     @Suppress("AvoidMutableCollections")
     private val subclassesInQuestion = mutableSetOf<KtClassOrObject>()
@@ -62,9 +67,11 @@ private class TypeLookup {
     // Every type with this name in this scope and the ones around it, nearest first.
     fun typesNamed(name: String, scope: EnclosingScope): Sequence<KtNamedDeclaration> =
         generateSequence(scope) { it.outer() }.flatMap { enclosing ->
-            val scopeTypes = enclosing.typesNamed(name) { owner, member ->
-                accessTo(owner, member, reference = scope.element)
-            }
+            val scopeTypes = enclosing.typesNamed(
+                name = name,
+                visibility = { owner, member -> accessTo(owner, member, reference = scope.element) },
+                supertypes = ::supertypesOf,
+            )
             scopeTypes.asSequence() + inheritedTypes(name, enclosing.element)
         }
 
@@ -122,6 +129,23 @@ private class TypeLookup {
         return scope != null && last.possibleSuperclassTypes().any { resolveClass(it, scope) == null }
     }
 
+    // All classes and interfaces this type extends or implements, as far as this file declares them.
+    private fun supertypesOf(type: KtClassOrObject): List<KtClass> {
+        val scope = EnclosingScope(type).outer()
+        if (type in supertypes || scope == null) return supertypes[type].orEmpty()
+        // Circular code asks for the same type again before the answer is known.
+        supertypes[type] = emptyList()
+        val direct = type.superTypeListEntries
+            .asSequence()
+            .mapNotNull { it.typeAsUserType }
+            .mapNotNull { resolveClass(it, scope) }
+            .filterNot { it == type }
+            .toList()
+        val found = (direct + direct.flatMap(::supertypesOf)).distinct().filterNot { it == type }
+        supertypes[type] = found
+        return found
+    }
+
     // Nearest first, as far as this file declares them.
     private fun superclassesOf(subclass: KtClassOrObject): List<KtClass> =
         superclasses[subclass] ?: findSuperclasses(subclass)
@@ -161,12 +185,18 @@ private fun KtUserType.qualifierSegments(): List<String>? {
     return if (reversed.any { it == null }) null else reversed.filterNotNull().asReversed()
 }
 
-// Only an expect class, or one whose constructors are all secondary, can name its superclass without calling it.
-// Elsewhere an uncalled type is an interface, even if this file has a class with the same name.
+// Only an expect class, or a non-enum class whose constructors are all secondary, can name its superclass without
+// calling it. Elsewhere (including `by` delegates and enums) an uncalled type is an interface, even if this file
+// has a class with the same name.
 private fun KtClassOrObject.possibleSuperclassTypes(): List<KtUserType> {
+    if ((this as? KtClass)?.isEnum() == true) return emptyList()
     val calls = superTypeListEntries.filterIsInstance<KtSuperTypeCallEntry>()
     val hasOnlySecondaryConstructors = secondaryConstructors.isNotEmpty() && primaryConstructor == null
-    val uncalled = if (hasOnlySecondaryConstructors || isExpect()) superTypeListEntries else emptyList()
+    val uncalled = if (hasOnlySecondaryConstructors || isExpect()) {
+        superTypeListEntries.filterIsInstance<KtSuperTypeEntry>()
+    } else {
+        emptyList()
+    }
     return calls.ifEmpty { uncalled }.mapNotNull { it.typeAsUserType }
 }
 
