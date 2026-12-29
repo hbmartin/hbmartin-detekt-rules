@@ -19,6 +19,7 @@ A third-party detekt rule set (`HbmartinRuleSet`) published to Maven Central as 
 
 ## Adding or changing a rule
 
+- Before writing a new rule, check that detekt doesn't already ship one for it. `config/detekt/detekt.yml` lists every detekt rule with its options, since the self-lint runs with `allRules = true`. Where a detekt rule covers most of the idea, recommend it in the README instead, as the "Named arguments" section does for `UnnamedParameterUse` and `NamedArguments`.
 - One class per file, file named after the rule. KDoc on the class with `<noncompliant>` and `<compliant>` blocks.
 - Every option is a `private val x by config(default)` annotated with `@Configuration("...")`.
 - Register the rule in `HbmartinRuleSetProvider` (alphabetical) and update the count in `HbmartinRuleSetProviderTest`.

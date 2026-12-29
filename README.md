@@ -260,6 +260,22 @@ Finds uses of `var` in a constructor. These are likely to lead to bugs, always u
 
 A stylistic rule that require that either a when expression be on a single line or use braces. Either case should have a single space after the arrow. [See here](src/test/kotlin/me/haroldmartin/detektrules/WhenBranchSingleLineOrBracesTest.kt) for triggering and non-triggering examples.
 
+## Named arguments
+
+This rule set has no rule for named arguments, because detekt's own rules cover them. Both are off by default and need [type resolution](#type-resolution):
+
+* [UnnamedParameterUse](https://detekt.dev/docs/rules/potential-bugs#unnamedparameteruse) finds a call that passes adjacent unnamed arguments whose types can stand in for each other, such as `resize(480, 640)` for `fun resize(height: Int, width: Int)`. Swapping those arguments still compiles.
+* [NamedArguments](https://detekt.dev/docs/rules/complexity#namedarguments) finds a call with more than `allowedArguments` arguments (3 by default) that are not all named.
+
+```yaml
+potential-bugs:
+  UnnamedParameterUse:
+    active: true
+complexity:
+  NamedArguments:
+    active: true
+```
+
 ## Upgrading from 1.x
 
 To try the beta, first migrate your build to detekt `2.0.0-alpha.8` and the `dev.detekt` Gradle plugin. See the [detekt migration guide](https://detekt.dev/changelog-2.0.0/).

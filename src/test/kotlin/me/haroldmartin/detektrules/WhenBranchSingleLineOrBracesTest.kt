@@ -52,6 +52,23 @@ internal class WhenBranchSingleLineOrBracesTest {
     }
 
     @Test
+    fun `does not report a nested when that starts on the line of the arrow`() {
+        val code = """
+        val a = 1
+        val b = 1
+        val c = when (a) {
+            1 -> "yes"
+            else -> when (b) {
+                1 -> "yes"
+                else -> "no"
+            }
+        }
+        """
+        val findings = WhenBranchSingleLineOrBraces(Config.empty).lint(code)
+        findings shouldHaveSize 0
+    }
+
+    @Test
     fun `report on branches on the same line with excess spacing`() {
         val code = """
         val a = 1
