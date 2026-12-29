@@ -6,6 +6,8 @@ import dev.detekt.api.Finding
 import dev.detekt.api.RequiresAnalysisApi
 import dev.detekt.api.Rule
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.resolution.KaFunctionCall
+import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
@@ -80,19 +82,19 @@ private fun KaSession.entryKey(entry: KtExpression): KtExpression? {
 }
 
 private fun KaSession.callEntryKey(call: KtCallExpression, receiver: KtExpression?): KtExpression? {
-    val function = resolvedFunction(call)
+    val resolved = resolvedFunctionCall(call)
+    val function = resolved?.symbol
     return when {
         function?.fqNameString == TO_FQ_NAME -> receiver
-        function is KaConstructorSymbol -> pairKey(call, function)
+        function is KaConstructorSymbol -> pairKey(resolved, function)
         else -> null
     }
 }
 
 // The argument for `first`, which named arguments can put after the value.
-private fun KaSession.pairKey(call: KtCallExpression, constructor: KaConstructorSymbol): KtExpression? {
+private fun pairKey(call: KaFunctionCall<*>, constructor: KaConstructorSymbol): KtExpression? {
     val constructed = constructor.containingClassId?.run { asSingleFqName().asString() }
-    val key = argumentsByParameter(call).firstOrNull { (parameter, _) -> parameter == PAIR_KEY_PARAMETER }?.second
-    return key.takeIf { constructed == PAIR_FQ_NAME }
+    return if (constructed == PAIR_FQ_NAME) call.argumentFor(PAIR_KEY_PARAMETER) else null
 }
 
 private const val TO_FQ_NAME = "kotlin.to"

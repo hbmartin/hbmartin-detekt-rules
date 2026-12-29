@@ -67,7 +67,7 @@ class AvoidEnumValueOf(config: Config) :
 }
 
 // The compiler gives every enum class a static `valueOf(String)`, and Java enums have the same method. An enum
-// from Java can declare other overloads, such as a lookup by number that returns null, and those are left alone.
+// from Java can declare other overloads, such as a lookup by number or `valueOf(String...)`, and those are left alone.
 private fun KaSession.isEnumLookup(callable: KaCallableSymbol): Boolean {
     val owner = (callable as? KaNamedFunctionSymbol)
         ?.takeIf { it.isStatic && it.name.asString() == VALUE_OF && it.hasOneStringParameter }
@@ -76,7 +76,7 @@ private fun KaSession.isEnumLookup(callable: KaCallableSymbol): Boolean {
 }
 
 private val KaNamedFunctionSymbol.hasOneStringParameter: Boolean
-    get() = valueParameters.singleOrNull()?.run { returnType.fqNameString } == STRING_FQ_NAME
+    get() = valueParameters.singleOrNull()?.run { !isVararg && returnType.fqNameString == STRING_FQ_NAME } == true
 
 private const val VALUE_OF = "valueOf"
 

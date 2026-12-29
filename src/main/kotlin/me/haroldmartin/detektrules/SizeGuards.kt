@@ -94,6 +94,8 @@ private val MUTABLE_COLLECTION_FQ_NAMES = setOf(
 
 private val CHAR_SEQUENCE_FQ_NAMES = setOf("kotlin.CharSequence")
 
+// Unsigned arrays (`UByteArray`, `UShortArray`, `UIntArray`, `ULongArray`) implement `Collection`, so their `size`
+// overrides `kotlin.collections.Collection.size` and is matched automatically.
 private val SIZE_FQ_NAMES = setOf(
     "kotlin.collections.Collection.size",
     "kotlin.CharSequence.length",
