@@ -130,8 +130,16 @@ internal class DontForceCastTest {
             class T(val id: Int)
         }
 
+        open class ProtectedBase {
+            protected class T(val id: Int)
+        }
+
         class Outer<T> {
             inner class Inheriting : Base() {
+                fun read(value: Any): Int = (value as T).id
+            }
+
+            inner class InheritingProtected : ProtectedBase() {
                 fun read(value: Any): Int = (value as T).id
             }
 
@@ -142,6 +150,7 @@ internal class DontForceCastTest {
         """
         val messages = DontForceCast(Config.empty).lint(code).map { it.message }
         messages shouldBe listOf(
+            unsafeMessage("value as T"),
             unsafeMessage("value as T"),
             erasedMessage(cast = "value as T", typeParameter = "T"),
         )
@@ -170,6 +179,12 @@ internal class DontForceCastTest {
             val reader = this.T()
         }
 
+        class OuterWithNonInner<T> {
+            class T {
+                fun read(value: Any?): T = value as T
+            }
+        }
+
         class NotGeneric {
             class T {
                 fun read(value: Any?): T = value as T
@@ -180,12 +195,14 @@ internal class DontForceCastTest {
         val nested: String = WithNested<String>().read("x")
         val companion: String = WithCompanion<String>().read("x")
         val inner: String = Outer<String>().reader.read("x")
+        val nonInner: OuterWithNonInner.T = OuterWithNonInner.T().read(OuterWithNonInner.T())
         """
         val messages = DontForceCast(Config.empty).lint(code).map { it.message }
         messages shouldBe listOf(
             erasedMessage(cast = "value as T", typeParameter = "T"),
             erasedMessage(cast = "value as T", typeParameter = "T"),
             erasedMessage(cast = "value as T", typeParameter = "T"),
+            unsafeMessage("value as T"),
             unsafeMessage("value as T"),
         )
     }

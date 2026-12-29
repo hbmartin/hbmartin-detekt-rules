@@ -347,23 +347,26 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
-    fun `looks past a private typealias that a qualified name can't see`() {
+    fun `looks past a private nested type that a qualified name can't see`() {
         val code = """
         object Screen {
             class Tapped {
                 val id = 1
             }
+            typealias Clicked = () -> Unit
         }
 
         class Outer {
             object Screen {
                 private typealias Tapped = () -> Unit
+                private class Clicked
                 private fun insideOwner(callback: Screen.Tapped) = callback()
             }
 
             class Host {
                 class Screen
                 fun pastPrivateAlias(tapped: Screen.Tapped) = tapped.id
+                fun pastPrivateClass(callback: Screen.Clicked) = callback()
             }
         }
 
@@ -378,7 +381,97 @@ inline fun myinline(function: () -> Unit) {
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings.map { it.message } shouldBe listOf(
             "insideOwner should not have callbacks: Screen.Tapped",
+            "pastPrivateClass should not have callbacks: Screen.Clicked",
             "aroundCompanion should not have callbacks: Tasks.Companion.Done",
+        )
+    }
+
+    @Test
+    fun `looks past a protected nested type that a qualified name can't see`() {
+        val code = """
+        object Screen {
+            class Tapped {
+                val id = 1
+            }
+            typealias Clicked = () -> Unit
+        }
+
+        class Outer {
+            open class Screen {
+                protected typealias Tapped = () -> Unit
+                protected class Clicked
+
+                fun insideOwner(callback: Screen.Tapped) = callback()
+
+                class Nested {
+                    fun insideOwnerNested(callback: Screen.Tapped) = callback()
+                }
+
+                companion object {
+                    fun insideOwnerCompanion(callback: Screen.Tapped) = callback()
+                }
+            }
+
+            class Host {
+                fun pastProtectedAlias(tapped: Screen.Tapped) = tapped.id
+                fun pastProtectedClass(callback: Screen.Clicked) = callback()
+            }
+
+            open class Sub : Screen() {
+                fun insideSub(callback: Screen.Tapped) = callback()
+
+                class Nested {
+                    fun insideSubNested(callback: Screen.Tapped) = callback()
+                }
+
+                companion object {
+                    fun insideSubCompanion(callback: Screen.Tapped) = callback()
+                }
+            }
+
+            class GrandSub : Sub() {
+                fun insideGrandSub(callback: Screen.Tapped) = callback()
+            }
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "insideOwner should not have callbacks: Screen.Tapped",
+            "insideOwnerNested should not have callbacks: Screen.Tapped",
+            "insideOwnerCompanion should not have callbacks: Screen.Tapped",
+            "pastProtectedClass should not have callbacks: Screen.Clicked",
+            "insideSub should not have callbacks: Screen.Tapped",
+            "insideSubNested should not have callbacks: Screen.Tapped",
+            "insideSubCompanion should not have callbacks: Screen.Tapped",
+            "insideGrandSub should not have callbacks: Screen.Tapped",
+        )
+    }
+
+    @Test
+    fun `does not let an enum entry hide a callback typealias`() {
+        val code = """
+        typealias Done = () -> Unit
+
+        enum class Status {
+            Done;
+
+            fun fromFile(callback: Done) = callback()
+        }
+
+        enum class WithCompanion {
+            Done;
+
+            companion object {
+                typealias Done = () -> Unit
+            }
+
+            fun fromCompanion(callback: Done) = callback()
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "fromFile should not have callbacks: Done",
+            "fromCompanion should not have callbacks: Done",
         )
     }
 
@@ -503,6 +596,7 @@ inline fun myinline(function: () -> Unit) {
         val code = """
         package com.example
 
+        import com.example.Base.ProtectedDone as SubDone
         import com.example.Done
         import com.example.Handler as Callback
         import com.example.Ui.Clicked
@@ -517,6 +611,14 @@ inline fun myinline(function: () -> Unit) {
             class Tapped(val id: Int)
         }
 
+        open class Base {
+            protected typealias ProtectedDone = () -> Unit
+        }
+
+        class Sub : Base() {
+            fun importedProtected(done: SubDone) = done()
+        }
+
         fun redundantImport(done: Done) = done()
         fun importAlias(callback: Callback) = callback()
         fun nestedAlias(clicked: Clicked) = clicked()
@@ -524,6 +626,7 @@ inline fun myinline(function: () -> Unit) {
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings.map { it.message } shouldBe listOf(
+            "importedProtected should not have callbacks: SubDone",
             "redundantImport should not have callbacks: Done",
             "importAlias should not have callbacks: Callback",
             "nestedAlias should not have callbacks: Clicked",
@@ -564,13 +667,25 @@ inline fun myinline(function: () -> Unit) {
     @Test
     fun `reports callbacks behind a typealias in a script`() {
         val code = """
+        import kotlin.collections.List as Imported
+        import Ui.Tapped as Tap
+
         typealias Handler = () -> Unit
+        typealias Imported<T> = (T) -> Unit
         typealias Name = String
 
         fun aliased(handler: Handler) = handler()
         fun declaredLater(onTap: Ui.Tapped) = onTap()
+        fun importedFromScript(onTap: Tap) = onTap()
+        fun hiddenByImport(items: Imported<String>) = items.size
         fun notACallback(name: Name) = name
         fun <Handler> typeParameter(handler: Handler) = handler
+
+        fun localShadowing() {
+            fun beforeLocal(handler: Handler) = handler()
+            class Handler
+            fun afterLocal(handler: Handler) = handler
+        }
 
         object Ui {
             typealias Tapped = () -> Unit
@@ -581,6 +696,8 @@ inline fun myinline(function: () -> Unit) {
         findings.map { it.message } shouldBe listOf(
             "aliased should not have callbacks: Handler",
             "declaredLater should not have callbacks: Ui.Tapped",
+            "importedFromScript should not have callbacks: Tap",
+            "beforeLocal should not have callbacks: Handler",
         )
     }
 
