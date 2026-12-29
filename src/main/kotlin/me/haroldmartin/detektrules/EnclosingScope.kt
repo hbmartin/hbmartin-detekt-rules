@@ -9,6 +9,7 @@ import org.jetbrains.kotlin.psi.KtEnumEntry
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtImportDirective
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
+import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtScript
 import org.jetbrains.kotlin.psi.KtTypeAlias
 import org.jetbrains.kotlin.psi.KtTypeParameter
@@ -20,8 +21,11 @@ internal class EnclosingScope(
     private val child: PsiElement? = null,
     private val areTypeParametersVisible: Boolean = true,
 ) {
+    // Whether a member can be used from a reference. UNKNOWN where that depends on a class this file doesn't declare.
+    enum class Access { VISIBLE, HIDDEN, UNKNOWN }
+
     fun interface Visibility {
-        fun isVisible(owner: KtClassOrObject, member: KtNamedDeclaration): Boolean
+        fun accessTo(owner: KtClassOrObject, member: KtNamedDeclaration): Access
     }
 
     fun outer(): EnclosingScope? = element.parent?.let { parent ->
@@ -75,26 +79,29 @@ internal fun KtNamedDeclaration.nestedType(
 internal fun KtClassOrObject.visibleMemberType(
     name: String,
     visibility: EnclosingScope.Visibility,
-): KtNamedDeclaration? = declarations.typesNamed(name).firstOrNull { visibility.isVisible(owner = this, member = it) }
+): KtNamedDeclaration? = declarations.typesNamed(name).firstOrNull {
+    visibility.accessTo(owner = this, member = it) == EnclosingScope.Access.VISIBLE
+}
 
-// An explicit import comes before the file's own declarations. One from another file could be of any type, so it hides
-// a declaration with the same name, while a non-type or inaccessible declaration in this file does not.
+// An explicit import comes before the file's own declarations. It hides a declaration with the same name unless this
+// file shows that it names no type that can be used here.
 private fun KtFile.importedOrDeclaredTypes(
     name: String,
     visibility: EnclosingScope.Visibility,
 ): List<KtNamedDeclaration> {
-    val imports = importDirectives.filter { it.importedName?.asString() == name }
-    val resolved = imports.map { resolveImport(it, visibility) }
-    val imported = resolved.mapNotNull { it.first }
-    val hasExternalImport = resolved.any { !it.second }
-    return if (imported.isEmpty() && hasExternalImport) {
+    val imports = importDirectives.filter { it.importedName?.asString() == name }.map { resolveImport(it, visibility) }
+    val imported = imports.mapNotNull { it.first }
+    val isEveryImportKnown = imports.all { it.second }
+    return if (imported.isEmpty() && !isEveryImportKnown) {
         emptyList()
     } else {
         imported + topLevelDeclarations.typesNamed(name)
     }
 }
 
-// Resolves a same-file import, returning (visibleType, isSameFile).
+// The visible type of this file that an import names, with whether this file shows everything the import can name.
+// It doesn't for a name from another package, nor for a top-level name of this package that no type here has: another
+// file can declare that type, even when this file has a function or property with the name.
 private fun KtFile.resolveImport(
     directive: KtImportDirective,
     visibility: EnclosingScope.Visibility,
@@ -105,15 +112,27 @@ private fun KtFile.resolveImport(
         .map { it.asString() }
         .takeIf { segments.take(packageSegments.size) == packageSegments }
         .orEmpty()
-    val first = names.firstOrNull() ?: return null to false
-    val topLevelTypes = topLevelDeclarations.typesNamed(first)
-    val isSameFile = if (names.size > 1) {
-        topLevelTypes.isNotEmpty()
-    } else {
-        topLevelTypes.isNotEmpty() || topLevelDeclarations.any { it is KtNamedDeclaration && it.name == first }
-    }
-    val target = topLevelTypes.firstNotNullOfOrNull { it.nestedType(names.drop(1), visibility) }
-    return target to isSameFile
+    val owners = names.firstOrNull()?.let { topLevelDeclarations.typesNamed(it) }.orEmpty()
+    val memberNames = names.drop(1)
+    val type = owners.firstNotNullOfOrNull { it.nestedType(memberNames, visibility) }
+    val possibleType = owners.firstNotNullOfOrNull { it.nestedType(memberNames, visibility.orUnknown()) }
+    val isSureToNameNoType = possibleType == null && owners.any { it.hasMember(memberNames) }
+    return type to (type != null || isSureToNameNoType)
+}
+
+// Whether this type has a member of any kind and visibility at the end of these names. An import can't name a type that
+// an object inherits, so a name the object doesn't declare is taken for a function or property of a supertype, in
+// this file or another. Where the type has no member, the import can go to a package with the type's name.
+private fun KtNamedDeclaration.hasMember(names: List<String>): Boolean {
+    val owner = nestedType(names.dropLast(1)) { _, _ -> EnclosingScope.Access.VISIBLE } as? KtClassOrObject
+    val members = owner?.declarations.orEmpty().filterIsInstance<KtNamedDeclaration>()
+    val isObjectWithSupertypes = owner is KtObjectDeclaration && owner.superTypeListEntries.isNotEmpty()
+    return names.isNotEmpty() && (isObjectWithSupertypes || members.any { it.name == names.lastOrNull() })
+}
+
+// Counts a member as visible unless it is sure to be hidden.
+private fun EnclosingScope.Visibility.orUnknown() = EnclosingScope.Visibility { owner, member ->
+    accessTo(owner, member).takeIf { it == EnclosingScope.Access.HIDDEN } ?: EnclosingScope.Access.VISIBLE
 }
 
 private val KtFile.topLevelDeclarations: List<KtDeclaration>

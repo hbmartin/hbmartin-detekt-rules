@@ -707,6 +707,12 @@ inline fun myinline(function: () -> Unit) {
             class WithoutSuperclass : Contract {
                 fun withoutSuperclass(done: Done) = done()
             }
+
+            class WithBothConstructors(val id: Int) : Contract {
+                constructor() : this(0)
+
+                fun withBothConstructors(done: Done) = done()
+            }
         }
 
         class Inheriting : Contract() {
@@ -717,6 +723,7 @@ inline fun myinline(function: () -> Unit) {
         findings.map { it.message } shouldBe listOf(
             "beforeSuperclass should not have callbacks: Done",
             "withoutSuperclass should not have callbacks: Done",
+            "withBothConstructors should not have callbacks: Done",
         )
     }
 
@@ -749,6 +756,33 @@ inline fun myinline(function: () -> Unit) {
             "nested should not have callbacks: Tapped",
             "host should not have callbacks: Tapped",
         )
+    }
+
+    @Test
+    fun `stops at a class that extends its own nested class behind a protected import`() {
+        val code = """
+        package com.example
+
+        import com.example.Base.Missing
+        import com.example.Base.Row
+
+        typealias Row = () -> Unit
+
+        open class Base {
+            protected open class Missing
+            protected class Row
+        }
+
+        open class Outer : Outer.Nested() {
+            open class Nested : Missing()
+
+            fun circular(row: Row) = row()
+        }
+
+        fun outsideAnyClass(row: Row) = row()
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("outsideAnyClass should not have callbacks: Row")
     }
 
     @Test
@@ -894,13 +928,178 @@ inline fun myinline(function: () -> Unit) {
         findings.map { it.message } shouldBe listOf(
             "privateImportInsideOwner should not have callbacks: OwnerDone",
             "enumEntryImport should not have callbacks: Done",
-            "topLevelFunImport should not have callbacks: FunHandler",
             "memberPropImport should not have callbacks: PropHandler",
             "privateImportOutsideOwner should not have callbacks: PrivateClass",
             "protectedImportOutsideSub should not have callbacks: ProtectedClass",
             "importAliasQualifier should not have callbacks: RenamedUi.Clicked",
             "companionImport should not have callbacks: CompanionDone",
             "namedCompanionImport should not have callbacks: NamedCompanionDone",
+        )
+    }
+
+    @Test
+    fun `does not take a class from another file of the package for a same-file function`() {
+        val code = """
+        package me.haroldmartin.detektrules
+
+        import me.haroldmartin.detektrules.ImportedStatus.Done
+        import me.haroldmartin.detektrules.ParentInAnotherFile as Parent
+
+        typealias Done = () -> Unit
+        typealias Parent = () -> Unit
+
+        enum class ImportedStatus { Done }
+
+        fun ParentInAnotherFile(marker: Unit) = marker
+
+        fun classInAnotherFileOfThePackage(parent: Parent = Parent()) = parent
+        fun enumEntryImport(done: Done) = done()
+        val useImports = listOf(Done, Parent(Unit))
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf("enumEntryImport should not have callbacks: Done")
+    }
+
+    @Test
+    fun `does not take a class from a package for the member of a same-file type`() {
+        val code = """
+        package me.haroldmartin
+
+        import me.haroldmartin.Settings.value as Value
+        import me.haroldmartin.detektrules.ParentInAnotherFile as Parent
+
+        typealias Parent = () -> Unit
+        typealias Value = () -> Unit
+
+        object detektrules
+
+        object Settings {
+            const val value = 1
+        }
+
+        fun classInPackageNamedLikeAType(parent: Parent = Parent()) = parent
+        fun memberPropertyImport(value: Value) = value()
+        val useImports = listOf(Value, detektrules)
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf("memberPropertyImport should not have callbacks: Value")
+    }
+
+    @Test
+    fun `finds a typealias behind the import of a member that an object inherits`() {
+        val code = """
+        package com.example
+
+        import com.example.Labelled.label as Label
+        import com.example.Settings.inherited as Inherited
+        import com.example.Tasks.Companion.inherited as CompanionInherited
+
+        typealias CompanionInherited = () -> Unit
+        typealias Inherited = () -> Unit
+        typealias Label = () -> Unit
+
+        interface HasLabel {
+            val label: String get() = ""
+        }
+
+        open class Defaults {
+            val inherited = 1
+        }
+
+        object Labelled : HasLabel
+
+        object Settings : Defaults()
+
+        class Tasks {
+            companion object : Defaults()
+        }
+
+        fun superclassMemberImport(inherited: Inherited) = inherited()
+        fun interfaceMemberImport(label: Label) = label()
+        fun companionMemberImport(inherited: CompanionInherited) = inherited()
+        val useImports = listOf(Inherited, Label, CompanionInherited)
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "superclassMemberImport should not have callbacks: Inherited",
+            "interfaceMemberImport should not have callbacks: Label",
+            "companionMemberImport should not have callbacks: CompanionInherited",
+        )
+    }
+
+    @Test
+    fun `does not judge a protected import where a superclass is out of sight`() {
+        val code = """
+        package com.example
+
+        import com.example.Base.Row
+        import com.example.Final.Locked
+        import me.haroldmartin.detektrules.ParentInAnotherFile
+
+        typealias Locked = () -> Unit
+        typealias Row = () -> Unit
+
+        interface Marker
+
+        open class Other
+
+        open class Base {
+            protected class Row(val id: Int)
+        }
+
+        class Final {
+            protected class Locked
+        }
+
+        class PackageQualified : com.example.Base() {
+            private fun packageQualifiedSuperclass(row: Row) = row.id
+        }
+
+        class InAnotherFile : ParentInAnotherFile() {
+            fun superclassInAnotherFile(row: Row) = row()
+            fun protectedInFinalClass(locked: Locked) = locked()
+
+            class Nested {
+                fun insideSuperclassInAnotherFile(row: Row) = row()
+            }
+        }
+
+        class Uncalled : ParentInAnotherFile {
+            constructor() : super()
+
+            fun uncalledSuperclassInAnotherFile(row: Row) = row()
+        }
+
+        class UncalledInterface : Marker {
+            constructor()
+
+            fun uncalledInterface(row: Row) = row()
+        }
+
+        class UncalledAfterPrimary(val id: Int) : ParentInAnotherFile.Contract {
+            constructor() : this(0)
+
+            fun uncalledAfterPrimaryConstructor(row: Row) = row()
+        }
+
+        class Unrelated : Other(), Marker {
+            fun unrelatedSuperclass(row: Row) = row()
+        }
+
+        interface Contract : ParentInAnotherFile.Contract {
+            fun insideInterface(row: Row) = row()
+        }
+
+        fun outsideAnyClass(row: Row) = row()
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "protectedInFinalClass should not have callbacks: Locked",
+            "uncalledInterface should not have callbacks: Row",
+            "uncalledAfterPrimaryConstructor should not have callbacks: Row",
+            "unrelatedSuperclass should not have callbacks: Row",
+            "insideInterface should not have callbacks: Row",
+            "outsideAnyClass should not have callbacks: Row",
         )
     }
 
