@@ -22,13 +22,15 @@ import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
  * receiver is explicit, a safe call, or implicit (e.g. inside `with(list) { }` or an extension
  * function), as are bound and unbound callable references such as `List<Int>::first`. Same-named
  * functions outside the standard library are not reported. The set of forbidden accessors is
- * configurable via the `methods` option.
+ * configurable via the `methods` option. `random` is not a default, since it would report
+ * `(1..6).random()`.
  *
  * <noncompliant>
  * val first = listOf(1, 2).first()
  * val initial = "name".first()
  * val heads = listOf(listOf(1)).map(List<Int>::first)
  * fun List<Int>.biggest() = max()
+ * val longest = names.maxOf { it.length }
  * </noncompliant>
  *
  * <compliant>
@@ -36,6 +38,7 @@ import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
  * val initial = "name".firstOrNull()
  * val heads = listOf(listOf(1)).map(List<Int>::firstOrNull)
  * fun List<Int>.biggest() = maxOrNull()
+ * val longest = names.maxOfOrNull { it.length }
  * </compliant>
  */
 class AvoidFirstOrLastOnList(config: Config) :
@@ -97,6 +100,15 @@ private val DEFAULT_THROWING_ACCESSORS = listOf(
     "min",
     "maxBy",
     "minBy",
+    "maxWith",
+    "minWith",
+    "maxOf",
+    "minOf",
+    "maxOfWith",
+    "minOfWith",
+    "firstNotNullOf",
+    "reduceIndexed",
+    "reduceRightIndexed",
 )
 
 private val STDLIB_ACCESSOR_PACKAGES = setOf(

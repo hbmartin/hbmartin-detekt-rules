@@ -5,6 +5,7 @@ import dev.detekt.test.junit.KotlinCoreEnvironmentTest
 import dev.detekt.test.TestConfig
 import dev.detekt.test.lintWithContext
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import dev.detekt.test.utils.KotlinEnvironmentContainer
 import org.junit.jupiter.api.Test
@@ -394,5 +395,54 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
         """
         val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 2
+    }
+
+    @Test
+    fun `reports selector, comparator, and indexed accessors that throw on an empty receiver`() {
+        val code = """
+        fun probe(xs: List<Int>, names: Sequence<String>) {
+            println(xs.maxOf { it * 2 })
+            println(xs.minOf { it * 2 })
+            println(xs.maxOfWith(naturalOrder()) { it * 2 })
+            println(xs.minOfWith(naturalOrder()) { it * 2 })
+            println(xs.maxWith(naturalOrder()))
+            println(xs.minWith(naturalOrder()))
+            println(names.firstNotNullOf { it.toIntOrNull() })
+            println(xs.reduceIndexed { index, acc, x -> acc + x + index })
+            println(xs.reduceRightIndexed { index, x, acc -> acc + x + index })
+            println(maxOf(1, 2))
+            println(minOf(1, 2))
+            println(xs.maxOfOrNull { it * 2 })
+            println(names.firstNotNullOfOrNull { it.toIntOrNull() })
+            println(mapOf(1 to 2).maxOf { it.value })
+        }
+        """
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        findings.map { it.message.substringBefore(" instead") } shouldBe listOf(
+            "Use .maxOfOrNull { ... }",
+            "Use .minOfOrNull { ... }",
+            "Use .maxOfWithOrNull { ... }",
+            "Use .minOfWithOrNull { ... }",
+            "Use .maxWithOrNull(...)",
+            "Use .minWithOrNull(...)",
+            "Use .firstNotNullOfOrNull { ... }",
+            "Use .reduceIndexedOrNull { ... }",
+            "Use .reduceRightIndexedOrNull { ... }",
+        )
+    }
+
+    @Test
+    fun `does not report random unless configured`() {
+        val code = """
+        val roll = (1..6).random()
+        val pick = listOf(1).random()
+        val shouldError = listOf(1).first()
+        """
+        val defaults = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        defaults.map { it.message.substringBefore(" instead") } shouldBe listOf("Use .firstOrNull()")
+
+        val configured = AvoidFirstOrLastOnList(TestConfig("methods" to listOf("random"))).lintWithContext(env, code)
+        configured.map { it.message.substringBefore(" instead") } shouldBe
+            listOf("Use .randomOrNull()", "Use .randomOrNull()")
     }
 }

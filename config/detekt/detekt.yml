@@ -898,6 +898,15 @@ HbmartinRuleSet:
       - 'min'
       - 'maxBy'
       - 'minBy'
+      - 'maxWith'
+      - 'minWith'
+      - 'maxOf'
+      - 'minOf'
+      - 'maxOfWith'
+      - 'minOfWith'
+      - 'firstNotNullOf'
+      - 'reduceIndexed'
+      - 'reduceRightIndexed'
   AvoidGlobalScope:
     active: true
   AvoidMutableCollections:
