@@ -79,17 +79,22 @@ private fun KaSession.optionName(option: KtExpression): String? {
 private fun KaSession.definition(expression: KtExpression?): KtExpression? =
     expression?.let { withoutNullChecks(definitionOf(withoutNullChecks(it))) }
 
-// `match!!` and `match ?: return` yield the match itself wherever the code goes on.
+// `match!!` and `match ?: return` yield the match itself wherever the code goes on. So does `match ?: handler?.fail()`
+// where it is not null, since a fallback of type `Nothing?` has no other value to give.
 private tailrec fun KaSession.withoutNullChecks(expression: KtExpression): KtExpression {
     val plain = KtPsiUtil.safeDeparenthesize(expression)
     val isElvis = plain is KtBinaryExpression && plain.operationToken == KtTokens.ELVIS
     val inner = when {
         plain is KtPostfixExpression && plain.operationToken == KtTokens.EXCLEXCL -> plain.baseExpression
-        plain is KtBinaryExpression && isElvis && alwaysExits(plain.right) -> plain.left
+        plain is KtBinaryExpression && isElvis && yieldsNoValue(plain.right) -> plain.left
         else -> null
     }
     return if (inner == null) plain else withoutNullChecks(inner)
 }
+
+// `isNothingType` holds for `Nothing?` as well.
+private fun KaSession.yieldsNoValue(fallback: KtExpression?): Boolean =
+    alwaysExits(fallback) || fallback?.expressionType?.isNothingType == true
 
 private val KaFunctionSymbol.isRegexConstructor: Boolean
     get() = this is KaConstructorSymbol &&

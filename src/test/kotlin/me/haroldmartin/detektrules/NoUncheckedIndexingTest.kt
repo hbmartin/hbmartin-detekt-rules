@@ -592,6 +592,99 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
     }
 
     @Test
+    fun `trusts a type parameter smart-cast to String but not to a mutable type`() {
+        NoUncheckedIndexing(Config.empty).shouldReportMarkedLines(
+            env,
+            """
+            class Holder<T>(private val value: T) {
+                fun initial() = if (value is String && value.isNotEmpty()) value[0] else null
+            }
+            fun <T, S : CharSequence> generic(items: List<T>, item: T, text: S) {
+                for (x in items) if (x is String && x.isNotEmpty()) println(x[0])
+                if (item is String && item.length > 1) println(item[1])
+                if (item is String && item.length > 1) println(item[2]) // reported
+                if (item is CharSequence && item.length > 1) println(item[1]) // reported
+                if (item is MutableList<*> && item.size > 1) println(item[1]) // reported
+                if (text is String && text.length > 1) println(text[1])
+                if (text.length > 1) println(text[1]) // reported
+            }
+            """,
+        )
+    }
+
+    @Test
+    fun `reports a receiver that an enclosing when shows to be mutable`() {
+        NoUncheckedIndexing(Config.empty).shouldReportMarkedLines(
+            env,
+            """
+            fun matched(list: List<Int>, other: List<Int>) {
+                when (list) {
+                    is MutableCollection<*> if list.size > 1 -> println(list[1]) // reported
+                    else -> Unit
+                }
+                when (list) {
+                    is MutableCollection<*> -> if (list.size > 1) println(list[1]) // reported
+                    else -> if (list.size > 1) println(list[1])
+                }
+                when (list) {
+                    !is MutableCollection<*> -> if (list.size > 1) println(list[1])
+                    else -> if (list.size > 1) println(list[1]) // reported
+                }
+                when (val named = list) {
+                    is MutableCollection<*> if named.size > 1 -> println(named[1]) // reported
+                    is MutableCollection<*> if list.size > 1 -> println(list[1]) // reported
+                    else -> Unit
+                }
+                when (other) {
+                    is MutableCollection<*> if list.size > 1 -> println(list[1])
+                    else -> Unit
+                }
+            }
+            fun notKnown(list: List<Int>, flag: Boolean) {
+                when (list) {
+                    !is MutableCollection<*> if flag -> Unit
+                    else -> if (list.size > 1) println(list[1])
+                }
+                when (list) {
+                    is RandomAccess, is MutableCollection<*> -> if (list.size > 1) println(list[1])
+                    else -> println(list[1]) // reported
+                }
+            }
+            """,
+        )
+    }
+
+    @Test
+    fun `does not take a safe call or a null for leaving the block`() {
+        NoUncheckedIndexing(Config.empty).shouldReportMarkedLines(
+            env,
+            """
+            class Handler {
+                fun fail(): Nothing = throw IllegalStateException()
+            }
+            fun plain(xs: List<Int>, ys: List<Int>, handler: Handler?, sure: Handler) {
+                if (xs.size < 2) handler?.fail()
+                println(xs[1]) // reported
+                if (ys.size < 2) sure.fail()
+                println(ys[1])
+            }
+            fun chain(xs: List<Int>, ys: List<Int>, skip: Boolean, handler: Handler?, sure: Handler) {
+                if (skip) return else if (xs.size < 2) handler?.fail()
+                println(xs[1]) // reported
+                if (skip) return else if (ys.size < 2) sure.fail()
+                println(ys[1])
+            }
+            fun nullBranch(xs: List<Int>) {
+                if (xs.size < 2) {
+                    null
+                }
+                println(xs[1]) // reported
+            }
+            """,
+        )
+    }
+
+    @Test
     fun `handles else-if exit chains, qualified and named require, and when guard conditions`() {
         NoUncheckedIndexing(Config.empty).shouldReportMarkedLines(
             env,
@@ -625,6 +718,27 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
                     is String if xs.size >= 2 -> println(xs[1])
                     else -> println(xs[1]) // reported
                 }
+            }
+            """,
+        )
+    }
+
+    @Test
+    fun `follows a match through an elvis fallback that can only be null`() {
+        NoUncheckedIndexing(Config.empty).shouldReportMarkedLines(
+            env,
+            """
+            class Handler {
+                fun fail(): Nothing = throw IllegalStateException()
+            }
+            fun parse(input: String, handler: Handler?, other: MatchResult?) {
+                val safeCall = Regex("(a)").find(input) ?: handler?.fail()
+                if (safeCall != null) {
+                    println(safeCall.groupValues[1])
+                    println(safeCall.groupValues[2]) // reported
+                }
+                val replaced = Regex("(a)").find(input) ?: other
+                if (replaced != null) println(replaced.groupValues[1]) // reported
             }
             """,
         )

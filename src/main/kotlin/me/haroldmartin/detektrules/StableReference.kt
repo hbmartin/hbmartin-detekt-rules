@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaSyntheticJavaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
 import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtIsExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
@@ -54,14 +55,24 @@ internal fun KaSession.effectiveTypeOf(expression: KtExpression?, fallback: KaTy
     return plain?.smartCastInfo?.smartCastType ?: plain?.expressionType ?: fallback
 }
 
-// Types that dominating `is` checks prove `target` implements, catching sibling intersection smart casts (such as
-// `list is MutableCollection<*>` at `list[1]`) that K2 does not materialize on calls matching the base type.
-internal fun KaSession.checkedTypesOf(conditions: Sequence<KnownCondition>, target: StableReference): Sequence<KaType> =
-    conditions.mapNotNull { known ->
-        val check = known.expression as? KtIsExpression
-        val isPositive = check != null && known.isMet != check.isNegated
-        check?.takeIf { isPositive && stableReference(it.leftHandSide) == target }?.typeReference?.type
+// Types that dominating `is` checks and `when` patterns prove `target` implements, catching sibling intersection smart
+// casts (such as `list is MutableCollection<*>` at `list[1]`) that K2 does not materialize on calls matching the base
+// type.
+internal fun KaSession.checkedTypesOf(element: KtElement, target: StableReference): Sequence<KaType> {
+    val checked = dominatingConditions(element).mapNotNull { known ->
+        (known.expression as? KtIsExpression)
+            ?.takeIf { known.isMet != it.isNegated && stableReference(it.leftHandSide) == target }
+            ?.typeReference
     }
+    val matched = dominatingPatterns(element)
+        .filter { known -> known.isMet != known.pattern.isNegated && isSubject(known.subject, target) }
+        .mapNotNull { it.pattern.typeReference }
+    return (checked + matched).map { it.type }
+}
+
+// `when (val named = list)` shows the type of both `named` and `list`.
+private fun KaSession.isSubject(subject: KtExpression, target: StableReference): Boolean =
+    stableReference(subject.subjectValue) == target || (subject as? KtProperty)?.symbol == target.variable
 
 // The variable that a name refers to: a parameter, a local variable, or a property.
 internal fun KaSession.resolvedVariable(expression: KtExpression?): KaVariableSymbol? =
