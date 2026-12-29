@@ -481,6 +481,42 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
     }
 
     @Test
+    fun `does not report reads from unsigned arrays behind a size check`() {
+        val code = """
+        @OptIn(ExperimentalUnsignedTypes::class)
+        fun unsigned(bytes: UByteArray, ints: UIntArray) {
+            if (bytes.size > 1) println(bytes[1])
+            if (ints.isNotEmpty()) println(ints[0])
+            println(bytes[2])
+            println(ints[1])
+        }
+        """
+        reported(code) shouldBe listOf("bytes[2]", "ints[1]")
+    }
+
+    @Test
+    fun `reads the pattern and the options of a regular expression from named arguments`() {
+        val code = """
+        fun parse(input: String): String? {
+            val okNamed = Regex(pattern = "(a)").find(input) ?: return null
+            val okReordered = Regex(option = RegexOption.IGNORE_CASE, pattern = "(a)(b)").find(input) ?: return null
+            val okExtension = "(a)".toRegex(option = RegexOption.MULTILINE).find(input) ?: return null
+            val badLiteral = Regex(option = RegexOption.LITERAL, pattern = "(a)").find(input) ?: return null
+            val badComments = "(a)".toRegex(options = setOf(RegexOption.COMMENTS)).find(input) ?: return null
+            println(okNamed.groupValues[1] + okReordered.groupValues[2] + okExtension.groupValues[1])
+            println(okNamed.groupValues[2])
+            println(badLiteral.groupValues[1])
+            return badComments.groupValues[1]
+        }
+        """
+        reported(code) shouldBe listOf(
+            "okNamed.groupValues[2]",
+            "badLiteral.groupValues[1]",
+            "badComments.groupValues[1]",
+        )
+    }
+
+    @Test
     fun `does not report regular expression groups that the constant pattern has`() {
         val code = """
         private val SIZE = Regex("(\\d+)([kKmM])?")

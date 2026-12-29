@@ -41,15 +41,16 @@ private fun KaSession.constantPattern(regex: KtExpression): String? {
     val qualified = source as? KtQualifiedExpression
     val call = (qualified?.selectorExpression ?: source) as? KtCallExpression
     val function = call?.let { resolvedFunction(it) }
-    val arguments = call?.valueArguments.orEmpty()
-    val isConstructor = function?.isRegexConstructor == true
+    val arguments = call?.let { argumentsByParameter(it) }.orEmpty()
+    val (patterns, options) = arguments.partition { (parameter, _) -> parameter == PATTERN_PARAMETER }
     val pattern = when {
-        isConstructor -> arguments.firstOrNull()?.getArgumentExpression()
+        function?.isRegexConstructor == true -> patterns.singleOrNull()?.second
         function?.fqNameString == TO_REGEX_FQ_NAME -> qualified?.receiverExpression
         else -> null
     }
-    val options = arguments.drop(if (isConstructor) 1 else 0)
-    val hasWrittenGroups = arguments.none { it.isNamed() } && options.all { keepsGroups(it.getArgumentExpression()) }
+    // An argument that is bound to no parameter could be an option that nothing here has looked at.
+    val isFullyRead = arguments.size == call?.run { valueArguments.size }
+    val hasWrittenGroups = isFullyRead && options.all { (_, option) -> keepsGroups(option) }
     return pattern?.takeIf { hasWrittenGroups }?.let { KtPsiUtil.safeDeparenthesize(it).evaluate() }?.value as? String
 }
 
@@ -96,6 +97,9 @@ private fun groupCount(pattern: String): Int? =
 private const val REGEX_FQ_NAME = "kotlin.text.Regex"
 
 private const val TO_REGEX_FQ_NAME = "kotlin.text.toRegex"
+
+// The parameter of every `Regex` constructor that takes the pattern. The others take options.
+private const val PATTERN_PARAMETER = "pattern"
 
 private const val SET_OF_FQ_NAME = "kotlin.collections.setOf"
 
