@@ -707,6 +707,12 @@ inline fun myinline(function: () -> Unit) {
             class WithoutSuperclass : Contract {
                 fun withoutSuperclass(done: Done) = done()
             }
+
+            class WithBothConstructors(val id: Int) : Contract {
+                constructor() : this(0)
+
+                fun withBothConstructors(done: Done) = done()
+            }
         }
 
         class Inheriting : Contract() {
@@ -717,6 +723,7 @@ inline fun myinline(function: () -> Unit) {
         findings.map { it.message } shouldBe listOf(
             "beforeSuperclass should not have callbacks: Done",
             "withoutSuperclass should not have callbacks: Done",
+            "withBothConstructors should not have callbacks: Done",
         )
     }
 
@@ -979,13 +986,57 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
+    fun `finds a typealias behind the import of a member that an object inherits`() {
+        val code = """
+        package com.example
+
+        import com.example.Labelled.label as Label
+        import com.example.Settings.inherited as Inherited
+        import com.example.Tasks.Companion.inherited as CompanionInherited
+
+        typealias CompanionInherited = () -> Unit
+        typealias Inherited = () -> Unit
+        typealias Label = () -> Unit
+
+        interface HasLabel {
+            val label: String get() = ""
+        }
+
+        open class Defaults {
+            val inherited = 1
+        }
+
+        object Labelled : HasLabel
+
+        object Settings : Defaults()
+
+        class Tasks {
+            companion object : Defaults()
+        }
+
+        fun superclassMemberImport(inherited: Inherited) = inherited()
+        fun interfaceMemberImport(label: Label) = label()
+        fun companionMemberImport(inherited: CompanionInherited) = inherited()
+        val useImports = listOf(Inherited, Label, CompanionInherited)
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "superclassMemberImport should not have callbacks: Inherited",
+            "interfaceMemberImport should not have callbacks: Label",
+            "companionMemberImport should not have callbacks: CompanionInherited",
+        )
+    }
+
+    @Test
     fun `does not judge a protected import where a superclass is out of sight`() {
         val code = """
         package com.example
 
         import com.example.Base.Row
+        import com.example.Final.Locked
         import me.haroldmartin.detektrules.ParentInAnotherFile
 
+        typealias Locked = () -> Unit
         typealias Row = () -> Unit
 
         interface Marker
@@ -996,12 +1047,17 @@ inline fun myinline(function: () -> Unit) {
             protected class Row(val id: Int)
         }
 
+        class Final {
+            protected class Locked
+        }
+
         class PackageQualified : com.example.Base() {
             private fun packageQualifiedSuperclass(row: Row) = row.id
         }
 
         class InAnotherFile : ParentInAnotherFile() {
             fun superclassInAnotherFile(row: Row) = row()
+            fun protectedInFinalClass(locked: Locked) = locked()
 
             class Nested {
                 fun insideSuperclassInAnotherFile(row: Row) = row()
@@ -1020,6 +1076,12 @@ inline fun myinline(function: () -> Unit) {
             fun uncalledInterface(row: Row) = row()
         }
 
+        class UncalledAfterPrimary(val id: Int) : ParentInAnotherFile.Contract {
+            constructor() : this(0)
+
+            fun uncalledAfterPrimaryConstructor(row: Row) = row()
+        }
+
         class Unrelated : Other(), Marker {
             fun unrelatedSuperclass(row: Row) = row()
         }
@@ -1032,7 +1094,9 @@ inline fun myinline(function: () -> Unit) {
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings.map { it.message } shouldBe listOf(
+            "protectedInFinalClass should not have callbacks: Locked",
             "uncalledInterface should not have callbacks: Row",
+            "uncalledAfterPrimaryConstructor should not have callbacks: Row",
             "unrelatedSuperclass should not have callbacks: Row",
             "insideInterface should not have callbacks: Row",
             "outsideAnyClass should not have callbacks: Row",

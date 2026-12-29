@@ -9,6 +9,7 @@ import org.jetbrains.kotlin.psi.KtEnumEntry
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtImportDirective
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
+import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtScript
 import org.jetbrains.kotlin.psi.KtTypeAlias
 import org.jetbrains.kotlin.psi.KtTypeParameter
@@ -115,16 +116,18 @@ private fun KtFile.resolveImport(
     val memberNames = names.drop(1)
     val type = owners.firstNotNullOfOrNull { it.nestedType(memberNames, visibility) }
     val possibleType = owners.firstNotNullOfOrNull { it.nestedType(memberNames, visibility.orUnknown()) }
-    val isSureToNameNoType = possibleType == null && owners.any { it.declares(memberNames) }
+    val isSureToNameNoType = possibleType == null && owners.any { it.hasMember(memberNames) }
     return type to (type != null || isSureToNameNoType)
 }
 
-// Whether this type has a member of any kind and visibility at the end of these names. Where it has none, the import
-// can go to a package with the type's name.
-private fun KtNamedDeclaration.declares(names: List<String>): Boolean {
+// Whether this type has a member of any kind and visibility at the end of these names. An import can't name a type that
+// an object inherits, so a name the object doesn't declare is taken for a function or property of a supertype, in
+// this file or another. Where the type has no member, the import can go to a package with the type's name.
+private fun KtNamedDeclaration.hasMember(names: List<String>): Boolean {
     val owner = nestedType(names.dropLast(1)) { _, _ -> EnclosingScope.Access.VISIBLE } as? KtClassOrObject
     val members = owner?.declarations.orEmpty().filterIsInstance<KtNamedDeclaration>()
-    return names.isNotEmpty() && members.any { it.name == names.lastOrNull() }
+    val isObjectWithSupertypes = owner is KtObjectDeclaration && owner.superTypeListEntries.isNotEmpty()
+    return names.isNotEmpty() && (isObjectWithSupertypes || members.any { it.name == names.lastOrNull() })
 }
 
 // Counts a member as visible unless it is sure to be hidden.

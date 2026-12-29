@@ -106,7 +106,7 @@ private class TypeLookup {
         val subclasses = reference.parentsWithSelf.filterIsInstance<KtClassOrObject>().toList()
         return when {
             owner.isAncestor(reference) || subclasses.any { owner in superclassesOf(it) } -> Access.VISIBLE
-            subclasses.any(::hasSuperclassOutOfSight) -> Access.UNKNOWN
+            owner.canHaveSubclasses() && subclasses.any(::hasSuperclassOutOfSight) -> Access.UNKNOWN
             else -> Access.HIDDEN
         }
     }
@@ -165,9 +165,14 @@ private fun KtUserType.qualifierSegments(): List<String>? {
 // Elsewhere an uncalled type is an interface, even if this file has a class with the same name.
 private fun KtClassOrObject.possibleSuperclassTypes(): List<KtUserType> {
     val calls = superTypeListEntries.filterIsInstance<KtSuperTypeCallEntry>()
-    val uncalled = if (secondaryConstructors.isEmpty() && !isExpect()) emptyList() else superTypeListEntries
+    val hasOnlySecondaryConstructors = secondaryConstructors.isNotEmpty() && primaryConstructor == null
+    val uncalled = if (hasOnlySecondaryConstructors || isExpect()) superTypeListEntries else emptyList()
     return calls.ifEmpty { uncalled }.mapNotNull { it.typeAsUserType }
 }
+
+// A final class has no subclasses, in this file or another.
+private fun KtClassOrObject.canHaveSubclasses(): Boolean =
+    hasModifier(KtTokens.OPEN_KEYWORD) || hasModifier(KtTokens.ABSTRACT_KEYWORD) || hasModifier(KtTokens.SEALED_KEYWORD)
 
 // The members of an expect class are expect declarations without the modifier.
 private fun KtClassOrObject.isExpect(): Boolean =
