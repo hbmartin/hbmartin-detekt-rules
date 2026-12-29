@@ -37,7 +37,7 @@ dependencies {
 
 The stable `2.0.0` ruleset is planned for the stable detekt 2 release.
 
-Add the [ruleset configuration](#configuration) to your detekt YAML and see [Upgrading from 1.x](#upgrading-from-1x) for migration steps. AvoidEnumValueOf, AvoidFirstOrLastOnList, AvoidMapGetValue, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoDeferredResultInPublicApi, and NoUncheckedIndexing need type resolution.
+Add the [ruleset configuration](#configuration) to your detekt YAML and see [Upgrading from 1.x](#upgrading-from-1x) for migration steps. AvoidEnumValueOf, AvoidFirstOrLastOnList, AvoidMapGetValue, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoCallableReferenceToJavaClass, NoDeferredResultInPublicApi, and NoUncheckedIndexing need type resolution.
 
 ## Type Resolution
 
@@ -124,6 +124,8 @@ HbmartinRuleSet:
     active: true
     # regexes of mutable type names allowed to be exposed publicly
     allowedTypes: []
+  NoCallableReferenceToJavaClass:
+    active: true
   NoCallbacksInFunctions:
     active: true
     ignoreAnnotated: ['Composable']
@@ -196,6 +198,10 @@ Finds uses of `as` to force cast. These are likely to lead to crashes, especiall
 ### MutableTypeShouldBePrivate
 
 Finds publicly exposed mutable types e.g. `MutableStateFlow<>`: public, protected, or internal properties and `val`/`var` constructor parameters whose declared or inferred type is a `Mutable*` type or a subtype of one (e.g. `ArrayList`, when the JDK is on detekt's classpath). These are likely to lead to bugs, prefer to expose a non-mutable `Flow` (e.g. with `_mutableStateFlow.asStateFlow()`) or other non-mutable type. Locals, private declarations, and members of private classes are exempt. A Java class that can only be iterated, such as `java.nio.file.Path`, is not reported: Kotlin maps `java.lang.Iterable` to `MutableIterable`, which says nothing about whether the class can be changed. Overrides are reported when they introduce mutable exposure that an inherited declaration does not already account for. The `allowedTypes` regexes match simple or fully qualified type names, typealiases, and import aliases used in explicit type annotations. [See here](src/test/kotlin/me/haroldmartin/detektrules/MutableTypeShouldBePrivateTest.kt) for triggering and non-triggering examples.
+
+### NoCallableReferenceToJavaClass
+
+Finds `Foo::javaClass` and `foo::javaClass`. These are references to the `javaClass` property rather than classes, so `Foo::javaClass.name` is the string `"javaClass"`. Use `Foo::class.java` for the class, or `foo.javaClass` for an object's class. A reference is not reported where a function or a Java functional interface is expected, as in `items.map(Any::javaClass)`, and neither is a member that a class declares under the name `javaClass`. The Kotlin 2.5 compiler warns about `::javaClass` itself and says that it becomes an error in language version 2.6, so this rule is for projects that compile with an older Kotlin. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoCallableReferenceToJavaClassTest.kt) for triggering and non-triggering examples.
 
 ### NoCallbacksInFunctions
 Finds uses of callbacks in functions, including nullable ones such as `onDone: (() -> Unit)? = null`. A callback declared through a typealias is not found, because the rule works without type resolution. This can lead to a mixed concurrency paradigm and are likely to lead to bugs or stalled threads, prefer to use a suspend function instead. Use the `ignoreAnnotated` configuration to allow callbacks in `@Composable` functions. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoCallbacksInFunctionsTest.kt) for triggering and non-triggering examples.

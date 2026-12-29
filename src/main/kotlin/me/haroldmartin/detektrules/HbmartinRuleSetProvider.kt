@@ -26,6 +26,7 @@ class HbmartinRuleSetProvider : RuleSetProvider {
             ::AvoidVarsExceptWithDelegate,
             ::DontForceCast,
             ::MutableTypeShouldBePrivate,
+            ::NoCallableReferenceToJavaClass,
             ::NoCallbacksInFunctions,
             ::NoDeferredResultInPublicApi,
             ::NoLateinitVar,
