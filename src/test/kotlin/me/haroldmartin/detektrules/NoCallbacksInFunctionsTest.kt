@@ -1767,6 +1767,67 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
+    fun `finds the same typealias from every scope when imports that depend on each other name unseen classes`() {
+        val code = """
+        package com.example
+
+        import com.example.Container.Settings.value as Value
+        import com.example.Other.message as Message
+        import com.example.Other.message as UnseenMessage
+        import com.example.Shadow.MarkerType as ImportedMarker
+        import com.example.Shadow.ParentType as ImportedParent
+        import com.example.Unseen.ClassInPackage as Imported
+
+        typealias Message = () -> Unit
+        typealias Value = () -> Unit
+
+        open class ImportedMarker : ImportedParent() {
+            open class Parent
+        }
+
+        open class ImportedParent {
+            val MarkerType = 1
+        }
+
+        open class Parent {
+            val value = 1
+        }
+
+        object Shadow : ImportedMarker()
+
+        class Container : ImportedMarker() {
+            object Settings : Parent()
+        }
+
+        class Host : ImportedParent() {
+            fun insideSubclass(value: Value) = value()
+        }
+
+        open class Imported
+
+        open class UnseenMessage
+
+        object Other : Imported()
+
+        object Unseen : UnseenMessage()
+
+        class UnseenHost : Imported() {
+            fun insideUnseenSubclass(message: Message) = message()
+        }
+
+        fun outsideSubclass(value: Value) = value()
+        fun outsideUnseenSubclass(message: Message) = message()
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf(
+            "insideSubclass should not have callbacks: Value",
+            "insideUnseenSubclass should not have callbacks: Message",
+            "outsideSubclass should not have callbacks: Value",
+            "outsideUnseenSubclass should not have callbacks: Message",
+        )
+    }
+
+    @Test
     fun `finds a superclass behind the import of a member from a supertype out of sight`() {
         val code = """
         package com.example
