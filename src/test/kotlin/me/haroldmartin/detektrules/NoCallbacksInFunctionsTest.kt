@@ -1380,6 +1380,90 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
+    fun `finds callbacks across overlapping interfaces with mutually imported supertype names`() {
+        val code = """
+        package com.example
+
+        import com.example.Consumer.callbackMarker as Callback
+        import com.example.Consumer.middleMark as Middle
+        import com.example.Provider.leafMark as Leaf
+        import com.example.Provider.rootMark as Root
+
+        typealias Callback = () -> Unit
+
+        interface Root {
+            val rootMark: Int get() = 1
+        }
+
+        interface Middle : Root {
+            val leafMark: Int get() = 1
+            val callbackMarker: Int get() = 1
+        }
+
+        interface Leaf : Middle {
+            val middleMark: Int get() = 1
+        }
+
+        object Provider : Leaf
+
+        object Consumer : Middle, Leaf
+
+        fun overlappingInterfaces(callback: Callback) = callback()
+        val useImports = listOf(Callback, Leaf, Middle, Root)
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "overlappingInterfaces should not have callbacks: Callback",
+        )
+    }
+
+    @Test
+    fun `verifies assumptions discovered during verification before accepting a speculative supertype`() {
+        val code = """
+        package com.example
+
+        import com.example.Peer.middleMarker as Middle
+        import com.example.Provider.MissingTagged as Tagged
+        import com.example.Provider.candidateMarker as Candidate
+        import com.example.Target.MissingRoot as Root
+        import com.example.Target.Result
+        import com.example.Ui.value as Value
+
+        typealias Result = () -> Unit
+        typealias Value = () -> Unit
+
+        interface Root
+
+        interface Candidate {
+            val Result: Int get() = 1
+        }
+
+        interface Middle : Root {
+            val candidateMarker: Int get() = 1
+        }
+
+        interface Tagged {
+            val middleMarker: Int get() = 1
+        }
+
+        object Target : Candidate
+
+        object Provider : Middle
+
+        object Peer : Tagged, Root
+
+        object Ui {
+            const val value = 1
+        }
+
+        fun externalResult(result: Result) = result()
+        fun normal(value: Value) = value()
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("normal should not have callbacks: Value")
+    }
+
+    @Test
     fun `does not judge a protected import where a superclass is out of sight`() {
         val code = """
         package com.example
