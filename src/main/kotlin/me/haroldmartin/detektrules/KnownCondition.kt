@@ -37,11 +37,12 @@ internal fun KaSession.dominatingConditions(element: KtElement): Sequence<KnownC
         }
     }
 
-// Whether evaluating the expression always leaves the block it is in, as `return`, `throw`, and `error()` do.
+// Whether evaluating the expression always leaves the block it is in, as `return`, `throw`, and `error()` do. A safe
+// call such as `handler?.fail()` has type `Nothing?`, since the code goes on when the receiver is null.
 internal fun KaSession.alwaysExits(expression: KtExpression?): Boolean {
     val last = if (expression is KtBlockExpression) expression.statements.lastOrNull() else expression
     val isJump = JUMPS.any { it.isInstance(last) }
-    return isJump || last?.expressionType?.isNothingType == true
+    return isJump || last?.expressionType?.run { isNothingType && !isMarkedNullable } == true
 }
 
 private val JUMPS = listOf(

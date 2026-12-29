@@ -19,14 +19,17 @@ internal fun dominatingSubjects(element: KtElement): Sequence<KnownSubject> =
     element.parents.filterIsInstance<KtWhenEntry>().mapNotNull { entry ->
         val subject = (entry.parent as? KtWhenExpression)?.subjectExpression
         val candidates = entry.conditions.map { it.plainExpression }
-        val isAfterMatch = entry.expression?.isAncestor(element) == true || entry.guard?.isAncestor(element) == true
-        val isKnown = isAfterMatch && candidates.isNotEmpty() && null !in candidates
+        val isKnown = entry.isMatchedBefore(element) && candidates.isNotEmpty() && null !in candidates
         subject?.takeIf { isKnown }?.let { KnownSubject(it.subjectValue, candidates.filterNotNull()) }
     }
+
+// The body and the guard of an entry are evaluated only after one of its conditions matched.
+internal fun KtWhenEntry.isMatchedBefore(element: KtElement): Boolean =
+    expression?.isAncestor(element) == true || guard?.isAncestor(element) == true
 
 internal val KtWhenCondition.plainExpression: KtExpression?
     get() = (this as? KtWhenConditionWithExpression)?.expression
 
 // `when (val size = xs.size)` has the declaration as its subject.
-private val KtExpression.subjectValue: KtExpression
+internal val KtExpression.subjectValue: KtExpression
     get() = (this as? KtProperty)?.initializer ?: this

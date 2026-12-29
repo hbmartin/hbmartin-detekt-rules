@@ -157,6 +157,23 @@ internal class AvoidMapGetValueTest(private val env: KotlinEnvironmentContainer)
                 println(table.getValue(key)) // reported
                 if (key in table) println("late")
             }
+            class Handler {
+                fun fail(): Nothing = throw IllegalStateException()
+            }
+            fun afterSafeCall(table: Map<String, Int>, skip: Boolean, handler: Handler?, sure: Handler) {
+                if ("a" !in table) handler?.fail()
+                println(table.getValue("a")) // reported
+                if (skip) return else if ("b" !in table) handler?.fail()
+                println(table.getValue("b")) // reported
+                if (skip) return else if ("c" !in table) sure.fail()
+                println(table.getValue("c"))
+            }
+            fun matched(table: Map<String, Int>, key: String) {
+                when (table) {
+                    is MutableMap<*, *> if key in table -> println(table.getValue(key)) // reported
+                    else -> if (key in table) println(table.getValue(key))
+                }
+            }
             class Holder(var changing: Map<String, Int>) {
                 fun read(key: String): Int = if (key in changing) changing.getValue(key) else 0 // reported
             }
