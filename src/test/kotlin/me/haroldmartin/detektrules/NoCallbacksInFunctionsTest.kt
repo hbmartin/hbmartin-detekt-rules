@@ -988,42 +988,83 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
-    fun `takes a capitalized import for a class only where no supertype in the file has the member`() {
+    fun `does not take a subpackage class for a member of an object with an out-of-sight supertype or private base member`() {
         val code = """
         package me.haroldmartin
 
         import me.haroldmartin.Limits.MAX as Max
+        import me.haroldmartin.Settings.value as Value
         import me.haroldmartin.detektrules.ParentInAnotherFile as Parent
-        import me.haroldmartin.Failure.message as Message
 
         typealias Max = () -> Unit
-        typealias Message = () -> Unit
         typealias Parent = () -> Unit
+        typealias Value = () -> Unit
 
         open class Bounds {
             val MAX = 1
         }
 
-        object Failure : Throwable()
-
-        object Limits : Bounds(), Comparable<Int> {
-            override fun compareTo(other: Int) = 0
+        open class PrivateBase(private val ParentInAnotherFile: Int = 0) {
+            fun keepPrivateUsed() = ParentInAnotherFile
         }
 
-        object detektrules : Comparable<Int> {
-            override fun compareTo(other: Int) = 0
+        object Limits : Bounds(), Comparable<Int> {
+            override fun compareTo(other: Int): Int = 0
+        }
+
+        object detektrules : PrivateBase(), Comparable<Int> {
+            override fun compareTo(other: Int): Int = 0
+        }
+
+        object Settings {
+            const val value = 1
         }
 
         fun classInPackageNamedLikeAType(parent: Parent = Parent()) = parent
         fun capitalizedMemberImport(max: Max) = max()
-        fun memberFromAnotherFileImport(message: Message) = message()
-        val useImports = listOf(Max, Message, detektrules)
+        fun memberPropertyImport(value: Value) = value()
+        val useImports = listOf(Max, Value, detektrules)
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings.map { it.message } shouldBe listOf(
             "capitalizedMemberImport should not have callbacks: Max",
-            "memberFromAnotherFileImport should not have callbacks: Message",
+            "memberPropertyImport should not have callbacks: Value",
         )
+    }
+
+    @Test
+    fun `does not let an unverified import cycle poison a subpackage-shadowing object's supertypes`() {
+        val code = """
+        package me.haroldmartin
+
+        import me.haroldmartin.Settings.value as Value
+        import me.haroldmartin.detektrules.AvoidGlobalScope as Scope
+        import me.haroldmartin.detektrules.ParentInAnotherFile as Defaults
+
+        typealias Scope = () -> Unit
+        typealias Value = () -> Unit
+
+        open class Defaults {
+            val AvoidGlobalScope = 1
+            typealias Contract = () -> Unit
+        }
+
+        object detektrules : Defaults() {
+            fun inside(contract: Contract): me.haroldmartin.detektrules.ParentInAnotherFile.Contract = contract
+        }
+
+        object Settings {
+            const val value = 1
+        }
+
+        fun shadowedScope(scope: Scope) = scope
+        fun shadowedContract(contract: Defaults.Contract) = contract
+        fun memberPropertyImport(value: Value) = value()
+        val checkSupertype: me.haroldmartin.detektrules.ParentInAnotherFile = detektrules
+        val useImports = listOf(Value, checkSupertype)
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf("memberPropertyImport should not have callbacks: Value")
     }
 
     @Test
@@ -1083,16 +1124,19 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
-    fun `finds a typealias behind the import of a member from a supertype out of sight`() {
+    fun `resolves package-qualified same-file object supertypes and leaves out-of-sight ones unresolved`() {
         val code = """
         package com.example
 
         import com.example.Delayed.value as Value
         import com.example.Direct.message as Message
         import com.example.Qualified.inherited as Inherited
+        import com.example.QualifiedAlias.inherited as AliasedInherited
         import com.example.Transitive.cause as Cause
 
+        typealias AliasedInherited = () -> Unit
         typealias Cause = () -> Unit
+        typealias DefaultsAlias = Defaults
         typealias Inherited = () -> Unit
         typealias Message = () -> Unit
         typealias Value = () -> Unit
@@ -1109,20 +1153,21 @@ inline fun myinline(function: () -> Unit) {
 
         object Qualified : com.example.Defaults()
 
+        object QualifiedAlias : com.example.DefaultsAlias()
+
         object Transitive : Failure()
 
         fun superclassInAnotherFile(message: Message) = message()
         fun transitiveSuperclassInAnotherFile(cause: Cause) = cause()
         fun interfaceInAnotherFile(value: Value) = value()
         fun packageQualifiedSuperclass(inherited: Inherited) = inherited()
-        val useImports = listOf(Cause, Inherited, Message, Value)
+        fun packageQualifiedAliasedSuperclass(inherited: AliasedInherited) = inherited()
+        val useImports = listOf(AliasedInherited, Cause, Inherited, Message, Value)
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings.map { it.message } shouldBe listOf(
-            "superclassInAnotherFile should not have callbacks: Message",
-            "transitiveSuperclassInAnotherFile should not have callbacks: Cause",
-            "interfaceInAnotherFile should not have callbacks: Value",
             "packageQualifiedSuperclass should not have callbacks: Inherited",
+            "packageQualifiedAliasedSuperclass should not have callbacks: AliasedInherited",
         )
     }
 
@@ -1134,7 +1179,9 @@ inline fun myinline(function: () -> Unit) {
         import com.example.Plain.equals as Same
         import com.example.Settings.hashCode as Hash
         import com.example.Settings.toString as Render
+        import com.example.Tasks.Companion.toString as CompanionRender
 
+        typealias CompanionRender = () -> Unit
         typealias Hash = () -> Unit
         typealias Render = () -> Unit
         typealias Same = () -> Unit
@@ -1145,16 +1192,22 @@ inline fun myinline(function: () -> Unit) {
 
         object Settings : Marker
 
+        class Tasks {
+            companion object
+        }
+
         fun hashImport(hash: Hash) = hash()
         fun renderImport(render: Render) = render()
         fun sameImport(same: Same) = same()
-        val useImports = listOf(Hash(), Render(), Same(null))
+        fun companionRenderImport(render: CompanionRender) = render()
+        val useImports = listOf(Hash(), Render(), Same(null), CompanionRender())
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings.map { it.message } shouldBe listOf(
             "hashImport should not have callbacks: Hash",
             "renderImport should not have callbacks: Render",
             "sameImport should not have callbacks: Same",
+            "companionRenderImport should not have callbacks: CompanionRender",
         )
     }
 
@@ -1163,13 +1216,18 @@ inline fun myinline(function: () -> Unit) {
         val code = """
         package com.example
 
+        import com.example.Chain.rootProp as Root
+        import com.example.Chain.rootProp as RootProp
+        import com.example.First.firstProp as SecondBase
         import com.example.Limits.MAX as Bounds
         import com.example.Limits.MAX as Max
+        import com.example.Second.secondProp as FirstBase
         import com.example.Settings.primaryProp as Defaults
         import com.example.Settings.primaryProp as PrimaryProp
 
         typealias Max = () -> Unit
         typealias PrimaryProp = () -> Unit
+        typealias RootProp = () -> Unit
 
         open class Bounds {
             val MAX = 1
@@ -1179,20 +1237,51 @@ inline fun myinline(function: () -> Unit) {
             typealias Done = () -> Unit
         }
 
+        open class Root(val rootProp: Int) {
+            typealias Leaf = () -> Unit
+        }
+
+        open class Middle : Root(0)
+
+        open class FirstBase(val firstProp: Int) {
+            typealias FirstDone = () -> Unit
+        }
+
+        open class SecondBase(val secondProp: Int) {
+            typealias SecondDone = () -> Unit
+        }
+
         object Limits : Bounds()
 
-        object Settings : Defaults(0)
+        object Settings : Defaults(0) {
+            fun inheritedInsideObject(done: Done) = done()
+        }
+
+        object Chain : Middle()
+
+        object First : FirstBase(0)
+
+        object Second : SecondBase(0)
 
         fun memberImport(prop: PrimaryProp) = prop()
         fun capitalizedMemberImport(max: Max) = max()
         fun nestedInSuperclass(done: Defaults.Done) = done()
-        val useImports = listOf(Bounds, Defaults, Max, PrimaryProp)
+        fun transitiveMemberImport(prop: RootProp) = prop()
+        fun nestedInTransitiveRoot(leaf: Root.Leaf) = leaf()
+        fun mutualFirst(done: FirstBase.FirstDone) = done()
+        fun mutualSecond(done: SecondBase.SecondDone) = done()
+        val useImports = listOf(Bounds, Defaults, Max, PrimaryProp, Root, RootProp, FirstBase, SecondBase)
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings.map { it.message } shouldBe listOf(
+            "inheritedInsideObject should not have callbacks: Done",
             "memberImport should not have callbacks: PrimaryProp",
             "capitalizedMemberImport should not have callbacks: Max",
             "nestedInSuperclass should not have callbacks: Defaults.Done",
+            "transitiveMemberImport should not have callbacks: RootProp",
+            "nestedInTransitiveRoot should not have callbacks: Root.Leaf",
+            "mutualFirst should not have callbacks: FirstBase.FirstDone",
+            "mutualSecond should not have callbacks: SecondBase.SecondDone",
         )
     }
 
@@ -1230,6 +1319,14 @@ inline fun myinline(function: () -> Unit) {
 
         class PackageQualified : com.example.Base() {
             private fun packageQualifiedSuperclass(row: Row) = row.id
+        }
+
+        class PackageQualifiedOtherPackage : me.haroldmartin.detektrules.ParentInAnotherFile() {
+            fun externalPackageQualifiedSuperclass(row: Row) = row()
+        }
+
+        class PackageQualifiedUnrelated : com.example.Other() {
+            fun samePackageQualifiedUnrelatedSuperclass(row: Row) = row()
         }
 
         open class InAnotherFile : ParentInAnotherFile() {
@@ -1294,6 +1391,7 @@ inline fun myinline(function: () -> Unit) {
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings.map { it.message } shouldBe listOf(
+            "samePackageQualifiedUnrelatedSuperclass should not have callbacks: Row",
             "privateInOutOfSightSubclass should not have callbacks: Secret",
             "protectedInFinalClass should not have callbacks: Locked",
             "uncalledInterface should not have callbacks: Row",
@@ -1313,8 +1411,10 @@ inline fun myinline(function: () -> Unit) {
         package com.example
 
         import com.example.O.Foo
+        import com.example.SelfAlias.Bar
         import com.example.Ui.value as Value
 
+        typealias Bar = () -> Unit
         typealias Foo = () -> Unit
         typealias Value = () -> Unit
 
@@ -1323,13 +1423,49 @@ inline fun myinline(function: () -> Unit) {
 
         object O : A, Foo
 
+        object SelfAlias : Bar
+
         object Ui {
             const val value = 1
         }
 
         fun circularObject(foo: Foo) = foo()
+        fun selfAliasObject(bar: Bar) = bar()
         fun normal(value: Value) = value()
         """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("normal should not have callbacks: Value")
+    }
+
+    @Test
+    fun `caches unknown object supertypes across chained member imports without exponential work`() {
+        val depth = 25
+        val imports = (2..depth).flatMap { index ->
+            listOf(
+                "import com.example.O$index.x as A$index",
+                "import com.example.O$index.y as B$index",
+            )
+        }
+        val interfaces = (2..depth).flatMap { index ->
+            listOf("interface A$index", "interface B$index")
+        }
+        val objects = (1 until depth).map { index ->
+            val next = index + 1
+            "object O$index : A$next, B$next, Comparable<Int> { override fun compareTo(other: Int) = 0 }"
+        } + "object O$depth : Comparable<Int> { override fun compareTo(other: Int) = 0 }"
+        val code = buildString {
+            appendLine("package com.example")
+            appendLine("import com.example.O1.x as Trigger")
+            appendLine("import com.example.Ui.value as Value")
+            imports.forEach(::appendLine)
+            appendLine("typealias Trigger = () -> Unit")
+            appendLine("typealias Value = () -> Unit")
+            interfaces.forEach(::appendLine)
+            objects.forEach(::appendLine)
+            appendLine("object Ui { const val value = 1 }")
+            appendLine("fun chained(trigger: Trigger) = trigger()")
+            appendLine("fun normal(value: Value) = value()")
+        }
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
         findings.map { it.message } shouldBe listOf("normal should not have callbacks: Value")
     }
