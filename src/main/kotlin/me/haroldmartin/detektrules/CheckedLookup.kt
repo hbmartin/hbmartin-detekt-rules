@@ -17,7 +17,11 @@ internal class CheckedLookup {
     }
 
     // Whether an object inherits a member, as long as these other assumptions are right.
-    private data class Check(val isInherited: Boolean, val assumptions: Set<ObjectMember>)
+    private data class Check(
+        val isInherited: Boolean,
+        val assumptions: Set<ObjectMember>,
+        val superclassAssumptions: Set<ObjectMember>,
+    )
 
     tailrec fun resolve(
         segments: List<String>,
@@ -52,17 +56,22 @@ internal class CheckedLookup {
         return Check(
             isInherited = supertypes.any { it?.declaresCallable(member.name) ?: !member.isCapitalized },
             assumptions = lookup.assumptions,
+            superclassAssumptions = lookup.superclassAssumptions,
         )
     }
 
     // A check can fail just because it relies on another assumption that is wrong. That one has to go first. Where
-    // failed checks rely on each other, a capitalized name is the more likely one to be wrong.
+    // failed checks rely on each other, one that decides a superclass goes first, since only a superclass can bring in
+    // a nested type that hides the right one from the others. After that, a capitalized name is the more likely one to
+    // be wrong.
     private fun Map<ObjectMember, Check>.wrongAssumptions(): List<ObjectMember> {
         val failed = filterValues { !it.isInherited }.mapValues { (member) -> reliedOnBy(member) }
         val independent = failed.keys.filter { member ->
             failed[member].orEmpty().all { it !in failed || member in failed[it].orEmpty() }
         }
-        return independent.filter { it.isCapitalized }.ifEmpty { independent }
+        val forSuperclasses = values.flatMap { it.superclassAssumptions }.toSet()
+        val first = independent.filter { it in forSuperclasses }.ifEmpty { independent }
+        return first.filter { it.isCapitalized }.ifEmpty { first }
     }
 
     // Every assumption that this check relies on, directly or through other checks.
