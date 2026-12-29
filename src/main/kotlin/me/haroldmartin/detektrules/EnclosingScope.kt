@@ -29,7 +29,7 @@ internal class EnclosingScope(
         fun accessTo(owner: KtClassOrObject, member: KtNamedDeclaration): Access
     }
 
-    // Whether an object inherits a non-type member with this name from same-file supertypes.
+    // Whether an object inherits a non-type member with this name from a supertype other than Any.
     fun interface Supertypes {
         fun hasInheritedCallable(owner: KtObjectDeclaration, name: String): Boolean
     }
@@ -142,8 +142,8 @@ private fun KtFile.resolveImport(
 }
 
 // Whether this type has a member at the end of these names: any declaration directly on the type, or a non-type
-// member that an object (including a companion object) inherits from Any or from same-file supertypes. This is a
-// syntactic heuristic—when no member is found here, the import may instead target a subpackage with the type's name.
+// member that an object (including a companion object) inherits. This is a syntactic heuristic—when no member is
+// found here, the import may instead target a subpackage with the type's name.
 private fun KtNamedDeclaration.hasMember(names: List<String>, supertypes: EnclosingScope.Supertypes): Boolean {
     val owner = nestedType(names.dropLast(1)) { _, _ -> EnclosingScope.Access.VISIBLE } as? KtClassOrObject
     val targetName = names.lastOrNull() ?: return false

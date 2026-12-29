@@ -7,6 +7,8 @@ import dev.detekt.test.utils.compileContentForTest
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertTimeoutPreemptively
+import java.time.Duration
 
 internal class NoCallbacksInFunctionsTest {
     @Test
@@ -1181,7 +1183,7 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
-    fun `resolves package-qualified same-file object supertypes and leaves out-of-sight ones unresolved`() {
+    fun `finds a typealias behind the import of a member from a package-qualified or out-of-sight supertype`() {
         val code = """
         package com.example
 
@@ -1223,6 +1225,9 @@ inline fun myinline(function: () -> Unit) {
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings.map { it.message } shouldBe listOf(
+            "superclassInAnotherFile should not have callbacks: Message",
+            "transitiveSuperclassInAnotherFile should not have callbacks: Cause",
+            "interfaceInAnotherFile should not have callbacks: Value",
             "packageQualifiedSuperclass should not have callbacks: Inherited",
             "packageQualifiedAliasedSuperclass should not have callbacks: AliasedInherited",
         )
@@ -1549,8 +1554,8 @@ inline fun myinline(function: () -> Unit) {
         val depth = 25
         val imports = (2..depth).flatMap { index ->
             listOf(
-                "import com.example.O$index.x as A$index",
-                "import com.example.O$index.y as B$index",
+                "import com.example.O$index.X as A$index",
+                "import com.example.O$index.Y as B$index",
             )
         }
         val interfaces = (2..depth).flatMap { index ->
@@ -1562,7 +1567,7 @@ inline fun myinline(function: () -> Unit) {
         } + "object O$depth : Comparable<Int> { override fun compareTo(other: Int) = 0 }"
         val code = buildString {
             appendLine("package com.example")
-            appendLine("import com.example.O1.x as Trigger")
+            appendLine("import com.example.O1.X as Trigger")
             appendLine("import com.example.Ui.value as Value")
             imports.forEach(::appendLine)
             appendLine("typealias Trigger = () -> Unit")
@@ -1573,8 +1578,134 @@ inline fun myinline(function: () -> Unit) {
             appendLine("fun chained(trigger: Trigger) = trigger()")
             appendLine("fun normal(value: Value) = value()")
         }
-        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        val findings = assertTimeoutPreemptively(Duration.ofSeconds(30)) {
+            NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        }
         findings.map { it.message } shouldBe listOf("normal should not have callbacks: Value")
+    }
+
+    @Test
+    fun `follows a cycle of member imports without exponential work`() {
+        val depth = 25
+        val code = buildString {
+            appendLine("package com.example")
+            (1..depth).forEach { index ->
+                appendLine("import com.example.O$index.x as A$index")
+                appendLine("import com.example.O$index.y as B$index")
+            }
+            appendLine("import com.example.O1.x as Trigger")
+            appendLine("typealias Trigger = () -> Unit")
+            (1..depth).forEach { index ->
+                val next = index % depth + 1
+                appendLine("interface A$index { val x: Int get() = $index }")
+                appendLine("interface B$index { val y: Int get() = $index }")
+                appendLine("object O$index : A$next, B$next")
+            }
+            appendLine("fun chained(trigger: Trigger) = trigger()")
+            appendLine("val useImports = listOf(Trigger, ${(1..depth).joinToString { "A$it, B$it" }})")
+        }
+        val findings = assertTimeoutPreemptively(Duration.ofSeconds(30)) {
+            NoCallbacksInFunctions(Config.empty).lint(code)
+        }
+        findings.map { it.message } shouldBe listOf("chained should not have callbacks: Trigger")
+    }
+
+    @Test
+    fun `finds a superclass behind the import of a member of an object that shares an ancestor with another`() {
+        val code = """
+        package com.example
+
+        import com.example.Chain.rootProp as Root
+        import com.example.Other.rootProp as RootProp
+        import com.example.Other.rootProp as Top
+
+        typealias RootProp = () -> Unit
+        typealias Row = () -> Unit
+
+        open class Root(val rootProp: Int)
+
+        open class Middle : Root(0)
+
+        open class Top {
+            class Row(val id: Int)
+        }
+
+        object Chain : Middle()
+
+        object Other : Middle()
+
+        class Sub : Top() {
+            fun classInSuperclass(row: Row) = row.id
+        }
+
+        fun sharedAncestor(prop: RootProp) = prop()
+        fun outsideSubclass(row: Row) = row()
+        val useImports = listOf(Root, RootProp, Top)
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "sharedAncestor should not have callbacks: RootProp",
+            "outsideSubclass should not have callbacks: Row",
+        )
+    }
+
+    @Test
+    fun `finds a superclass behind the import of a member of an object nested in its subclass`() {
+        val code = """
+        package com.example
+
+        import com.example.Outer.Settings.prop as Base
+        import com.example.Outer.Settings.prop as Prop
+
+        typealias Prop = () -> Unit
+        typealias Row = () -> Unit
+
+        open class Base {
+            class Row(val id: Int)
+            open class Nested(val prop: Int)
+        }
+
+        class Outer : Base() {
+            object Settings : Nested(0)
+
+            fun classInSuperclass(row: Row) = row.id
+            fun insideSubclass(prop: Prop) = prop()
+        }
+
+        fun outsideSubclass(prop: Prop) = prop()
+        val useImports = listOf(Base, Prop)
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "insideSubclass should not have callbacks: Prop",
+            "outsideSubclass should not have callbacks: Prop",
+        )
+    }
+
+    @Test
+    fun `finds a superclass behind the import of a member from a supertype out of sight`() {
+        val code = """
+        package com.example
+
+        import com.example.Failure.message as Base
+
+        typealias Row = () -> Unit
+
+        open class Base {
+            class Row(val id: Int)
+        }
+
+        object Failure : Throwable()
+
+        class Sub : Base() {
+            fun classInSuperclass(row: Row) = row.id
+        }
+
+        fun outsideSubclass(row: Row) = row()
+        val useImport = Base
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
     }
 
     @Test

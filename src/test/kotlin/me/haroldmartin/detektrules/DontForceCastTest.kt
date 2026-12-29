@@ -303,6 +303,69 @@ internal class DontForceCastTest {
             erasedMessage(cast = "value as T", typeParameter = "T"),
         )
     }
+
+    @Test
+    fun `finds a superclass behind the import of a member that an object inherits from an indirect or unseen supertype`() {
+        val code = """
+        package com.example
+
+        import com.example.Chain.rootProp as Root
+        import com.example.Failure.message as Unseen
+        import com.example.Other.rootProp as Shared
+        import com.example.Outer.Settings.prop as Enclosing
+
+        open class Root(val rootProp: Int)
+
+        open class Middle : Root(0)
+
+        open class Shared {
+            class T(val id: Int)
+        }
+
+        open class Unseen {
+            class T(val id: Int)
+        }
+
+        open class Enclosing {
+            class T(val id: Int)
+            open class Nested(val prop: Int)
+        }
+
+        object Chain : Middle()
+
+        object Other : Middle()
+
+        object Failure : Throwable()
+
+        class Outer<T> : Enclosing() {
+            object Settings : Nested(0)
+
+            inner class SharedAncestor : Shared() {
+                fun read(shared: Any): Int = (shared as T).id
+            }
+
+            inner class UnseenSupertype : Unseen() {
+                fun read(unseen: Any): Int = (unseen as T).id
+            }
+
+            inner class NestedObject : Enclosing() {
+                fun read(nested: Any): Int = (nested as T).id
+            }
+        }
+
+        class Erased<T> {
+            fun read(value: Any?): T = value as T
+        }
+
+        val useImports = listOf(Root, Unseen, Shared, Enclosing)
+        """
+        DontForceCast(Config.empty).lint(code).map { it.message } shouldBe listOf(
+            unsafeMessage("shared as T"),
+            unsafeMessage("unseen as T"),
+            unsafeMessage("nested as T"),
+            erasedMessage(cast = "value as T", typeParameter = "T"),
+        )
+    }
 }
 
 private fun unsafeMessage(cast: String) = "`$cast` uses an unsafe cast, safely cast with as? instead."
