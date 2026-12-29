@@ -988,6 +988,45 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
+    fun `takes a capitalized import for a class only where no supertype in the file has the member`() {
+        val code = """
+        package me.haroldmartin
+
+        import me.haroldmartin.Limits.MAX as Max
+        import me.haroldmartin.detektrules.ParentInAnotherFile as Parent
+        import me.haroldmartin.Failure.message as Message
+
+        typealias Max = () -> Unit
+        typealias Message = () -> Unit
+        typealias Parent = () -> Unit
+
+        open class Bounds {
+            val MAX = 1
+        }
+
+        object Failure : Throwable()
+
+        object Limits : Bounds(), Comparable<Int> {
+            override fun compareTo(other: Int) = 0
+        }
+
+        object detektrules : Comparable<Int> {
+            override fun compareTo(other: Int) = 0
+        }
+
+        fun classInPackageNamedLikeAType(parent: Parent = Parent()) = parent
+        fun capitalizedMemberImport(max: Max) = max()
+        fun memberFromAnotherFileImport(message: Message) = message()
+        val useImports = listOf(Max, Message, detektrules)
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "capitalizedMemberImport should not have callbacks: Max",
+            "memberFromAnotherFileImport should not have callbacks: Message",
+        )
+    }
+
+    @Test
     fun `finds a typealias behind the import of a member that an object inherits`() {
         val code = """
         package com.example
@@ -1124,24 +1163,35 @@ inline fun myinline(function: () -> Unit) {
         val code = """
         package com.example
 
+        import com.example.Limits.MAX as Bounds
+        import com.example.Limits.MAX as Max
         import com.example.Settings.primaryProp as Defaults
         import com.example.Settings.primaryProp as PrimaryProp
 
+        typealias Max = () -> Unit
         typealias PrimaryProp = () -> Unit
+
+        open class Bounds {
+            val MAX = 1
+        }
 
         open class Defaults(val primaryProp: Int) {
             typealias Done = () -> Unit
         }
 
+        object Limits : Bounds()
+
         object Settings : Defaults(0)
 
         fun memberImport(prop: PrimaryProp) = prop()
+        fun capitalizedMemberImport(max: Max) = max()
         fun nestedInSuperclass(done: Defaults.Done) = done()
-        val useImports = listOf(Defaults, PrimaryProp)
+        val useImports = listOf(Bounds, Defaults, Max, PrimaryProp)
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings.map { it.message } shouldBe listOf(
             "memberImport should not have callbacks: PrimaryProp",
+            "capitalizedMemberImport should not have callbacks: Max",
             "nestedInSuperclass should not have callbacks: Defaults.Done",
         )
     }
@@ -1281,10 +1331,7 @@ inline fun myinline(function: () -> Unit) {
         fun normal(value: Value) = value()
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf(
-            "circularObject should not have callbacks: Foo",
-            "normal should not have callbacks: Value",
-        )
+        findings.map { it.message } shouldBe listOf("normal should not have callbacks: Value")
     }
 
     @Test

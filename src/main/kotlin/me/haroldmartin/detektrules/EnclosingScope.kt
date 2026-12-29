@@ -28,9 +28,9 @@ internal class EnclosingScope(
         fun accessTo(owner: KtClassOrObject, member: KtNamedDeclaration): Access
     }
 
-    // All supertypes, or null where they aren't all known.
+    // All supertypes, with null for each one this file doesn't declare. No list while the answer is being worked out.
     fun interface Supertypes {
-        fun supertypesOf(type: KtClassOrObject): List<KtClass>?
+        fun supertypesOf(type: KtClassOrObject): List<KtClass?>?
     }
 
     fun outer(): EnclosingScope? = element.parent?.let { parent ->
@@ -141,9 +141,13 @@ private fun KtNamedDeclaration.hasMember(names: List<String>, supertypes: Enclos
         (owner as? KtObjectDeclaration)?.inheritsCallable(targetName, supertypes) == true
 }
 
-// Every object inherits the members of Any. Where a supertype isn't known, the name is taken for one of its members.
-private fun KtObjectDeclaration.inheritsCallable(name: String, supertypes: EnclosingScope.Supertypes): Boolean =
-    name in ANY_MEMBERS || supertypes.supertypesOf(this)?.any { it.declaresCallable(name) } != false
+// Every object inherits the members of Any. The members of a supertype in another file aren't known: a name is taken
+// for one of them unless it's capitalized. Then it's more likely a class in a package with the object's name.
+private fun KtObjectDeclaration.inheritsCallable(name: String, supertypes: EnclosingScope.Supertypes): Boolean {
+    val isCapitalized = name.firstOrNull()?.isUpperCase() == true
+    return name in ANY_MEMBERS ||
+        supertypes.supertypesOf(this)?.any { it?.declaresCallable(name) ?: !isCapitalized } != false
+}
 
 private val ANY_MEMBERS = setOf("equals", "hashCode", "toString")
 
