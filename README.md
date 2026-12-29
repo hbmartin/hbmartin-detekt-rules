@@ -37,7 +37,7 @@ dependencies {
 
 The stable `2.0.0` ruleset is planned for the stable detekt 2 release.
 
-Add the [ruleset configuration](#configuration) to your detekt YAML and see [Upgrading from 1.x](#upgrading-from-1x) for migration steps. AvoidFirstOrLastOnList, AvoidMapGetValue, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoDeferredResultInPublicApi, and NoUncheckedIndexing need type resolution.
+Add the [ruleset configuration](#configuration) to your detekt YAML and see [Upgrading from 1.x](#upgrading-from-1x) for migration steps. AvoidEnumValueOf, AvoidFirstOrLastOnList, AvoidMapGetValue, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoDeferredResultInPublicApi, and NoUncheckedIndexing need type resolution.
 
 ## Type Resolution
 
@@ -63,6 +63,8 @@ Add below to your `detekt.yml` and modify to suit your needs. In addition to the
 
 ```yaml
 HbmartinRuleSet:
+  AvoidEnumValueOf:
+    active: true
   AvoidFirstOrLastOnList:
     active: true
     # accessors to forbid; each must have an *OrNull equivalent
@@ -147,6 +149,10 @@ HbmartinRuleSet:
 ```
 
 ## Rules
+
+### AvoidEnumValueOf
+
+Finds an enum entry being looked up by name with `valueOf`, which throws `IllegalArgumentException` when no entry has that name: `Color.valueOf(name)` on Kotlin and Java enums, `enumValueOf<Color>(name)`, `java.lang.Enum.valueOf(type, name)`, and callable references such as `names.map(Color::valueOf)`. The name usually comes from outside the program, so prefer `Color.entries.firstOrNull { it.name == name }` and handle the missing case. Other functions named `valueOf`, such as `BigInteger.valueOf`, are not reported. [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidEnumValueOfTest.kt) for triggering and non-triggering examples.
 
 ### AvoidFirstOrLastOnList
 

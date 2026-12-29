@@ -885,6 +885,8 @@ style:
       - 'java.util.*'
 
 HbmartinRuleSet:
+  AvoidEnumValueOf:
+    active: true
   AvoidFirstOrLastOnList:
     active: true
     methods:

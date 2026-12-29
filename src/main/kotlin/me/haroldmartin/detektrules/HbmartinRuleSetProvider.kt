@@ -17,6 +17,7 @@ class HbmartinRuleSetProvider : RuleSetProvider {
     override fun instance(): RuleSet = RuleSet(
         ruleSetId,
         listOf(
+            ::AvoidEnumValueOf,
             ::AvoidFirstOrLastOnList,
             ::AvoidGlobalScope,
             ::AvoidMapGetValue,
