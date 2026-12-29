@@ -11,8 +11,6 @@ import org.jetbrains.kotlin.analysis.api.resolution.successfulCallOrNull
 import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
 import org.jetbrains.kotlin.analysis.api.resolution.successfulVariableAccessCall
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
-import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
-import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtArrayAccessExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpression
@@ -32,6 +30,20 @@ import org.jetbrains.kotlin.psi.KtUnaryExpression
  * with a default getter initialized with a constant string. Index `0` on the result of `split()` or
  * `lines()` is also exempt because these calls always return at least one element.
  *
+ * A read is not reported either when a size check that control has to pass first shows that the
+ * index exists. The check can be an earlier operand of `&&` or `||`, as in
+ * `xs.size == 2 && xs[1] > 0`, an enclosing `if` or `when` branch, or an earlier statement that
+ * leaves the block otherwise, such as `if (xs.size < 2) return` or `require(xs.size >= 2)`. It has to
+ * compare `size` or `length` with a constant, or call `isEmpty()`, `isNotEmpty()`, or a similar
+ * function, on the same parameter, local `val`, or final `val` property, read by its bare name. The
+ * receiver has to be an array, a `String`, or a read-only `List`, since anything else can shrink
+ * after the check. `lastIndex`, `indices`, and the `else` entry of a `when` with a subject are not
+ * recognized.
+ *
+ * `match.groupValues[0]` is never reported, and a higher group is not reported when the match comes
+ * straight from `find`, `matchEntire`, or `matchAt` on a `Regex` whose constant pattern has that
+ * group.
+ *
  * <noncompliant>
  * val command = args[0]
  * val initial = name[0]
@@ -40,6 +52,7 @@ import org.jetbrains.kotlin.psi.KtUnaryExpression
  * <compliant>
  * val command = args.firstOrNull()
  * val option = args.getOrNull(1)
+ * val pair = if (args.size == 2) args[0] to args[1] else null
  * </compliant>
  */
 class NoUncheckedIndexing(config: Config) :
@@ -66,8 +79,16 @@ class NoUncheckedIndexing(config: Config) :
             !isWritten(expression) &&
             isStdlibIndexedGet(expression) &&
             !hasInBoundsConstantString(expression, index) &&
-            !(index == 0 && isOnNonEmptyResult(expression))
+            !(index == 0 && isOnNonEmptyResult(expression)) &&
+            !isChecked(expression, index)
         return index.takeIf { isUnchecked }
+    }
+
+    // A size check on the receiver that control has to pass first, or a regular expression group that the pattern
+    // is known to have.
+    private fun KaSession.isChecked(expression: KtArrayAccessExpression, index: Int): Boolean {
+        val minimumSize = provenMinimumSize(access = expression, receiver = expression.arrayExpression)
+        return index in 0..<minimumSize || isKnownRegexGroup(expression, index)
     }
 
     // Literals, folded arithmetic, and `const val`s count as constant, but plain `val`s don't.
@@ -94,13 +115,8 @@ class NoUncheckedIndexing(config: Config) :
         val variable = (reference as? KtNameReferenceExpression)
             ?.resolveToCall()
             ?.run { successfulVariableAccessCall()?.symbol }
-            ?.takeIf { it.isVal }
-        val isStable = if (variable is KaPropertySymbol) {
-            variable.modality == KaSymbolModality.FINAL && variable.getter?.isNotDefault != true
-        } else {
-            variable != null
-        }
-        val initializer = (variable?.psi as? KtProperty)?.initializer?.takeIf { isStable }
+            ?.takeIf { it.isStableVal }
+        val initializer = (variable?.psi as? KtProperty)?.initializer
         return initializer?.let(KtPsiUtil::safeDeparenthesize)?.evaluate()?.value as? String
     }
 

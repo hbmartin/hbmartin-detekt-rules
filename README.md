@@ -204,7 +204,19 @@ Finds calls to `runBlocking`, which blocks the current thread until its coroutin
 
 ### NoUncheckedIndexing
 
-Finds reads from a `List`, an array, or a `CharSequence` (e.g. a `String`) at a constant index, e.g. `args[0]` or `name[0]`. These throw `IndexOutOfBoundsException` when the collection is too short, prefer `.getOrNull(index)` or `.firstOrNull()` and handle the `null` case. Indices computed at runtime, `Map` lookups, custom `get` operators, writes, in-bounds indices into a string literal, a `const val`, or a local `val` or a final property with a default getter initialized with a constant string, and index `0` on the result of `split()` or `lines()` (which never return an empty list) are not reported. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoUncheckedIndexingTest.kt) for triggering and non-triggering examples.
+Finds reads from a `List`, an array, or a `CharSequence` (e.g. a `String`) at a constant index, e.g. `args[0]` or `name[0]`. These throw `IndexOutOfBoundsException` when the collection is too short, prefer `.getOrNull(index)` or `.firstOrNull()` and handle the `null` case. Indices computed at runtime, `Map` lookups, custom `get` operators, writes, in-bounds indices into a string literal, a `const val`, or a local `val` or a final property with a default getter initialized with a constant string, and index `0` on the result of `split()` or `lines()` (which never return an empty list) are not reported.
+
+A read is also not reported when a size check that control has to pass first shows that the index exists:
+
+* an earlier operand of `&&` or `||`, as in `xs.size == 2 && xs[1] > 0` or `xs.isEmpty() || xs[0] > 0`;
+* an enclosing `if` or `when` branch, as in `if (xs.size > 1) xs[1]` or `when (args.size) { 2 -> args[1] }`;
+* an earlier statement that leaves the block otherwise, as in `if (xs.size < 2) return`, `require(xs.size >= 2)`, or `check(xs.isNotEmpty())`.
+
+The check has to compare `size` or `length` with a constant, or call `isEmpty()`, `isNotEmpty()`, `isBlank()`, or a similar function, on the same parameter, local `val`, or final `val` property, read by its bare name. The receiver has to be an array, a `String`, or a read-only `List`: a `var`, a `MutableList`, or a `StringBuilder` can shrink after the check, so reads from those are still reported. `lastIndex`, `indices`, and the `else` entry of a `when` with a subject are not recognized.
+
+`match.groupValues[0]` is never reported. A higher group is not reported when the match comes straight from `find`, `matchEntire`, or `matchAt` on a `Regex` whose constant pattern has that group, as in `val m = Regex("(\\d+)-(\\d+)").find(text) ?: return` followed by `m.groupValues[2]`. A match from `findAll`, a lambda parameter, or a pattern built at run time is still reported.
+
+[See here](src/test/kotlin/me/haroldmartin/detektrules/NoUncheckedIndexingTest.kt) for triggering and non-triggering examples.
 
 ### NoVarsInConstructor
 
