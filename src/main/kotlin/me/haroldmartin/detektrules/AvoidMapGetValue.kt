@@ -109,8 +109,14 @@ private fun KaSession.isKeyChecked(call: KtCallExpression): Boolean {
         !declaredIsOrExtendsAnyOf(effectiveTypeOf(receiver, ref.variable.returnType), MUTABLE_MAP_FQ_NAMES)
     } ?: return false
     val key = call.valueArguments.singleOrNull()?.getArgumentExpression()?.let { valueIdentity(it) }
-    val isGuarded = key != null && dominatingConditions(call).any { checkedKey(it, map) == key }
-    val isMutableByCheck = isGuarded && isCheckedAsAnyOf(call, map, MUTABLE_MAP_FQ_NAMES)
+    val conditions = if (key != null) dominatingConditions(call).toList() else emptyList()
+    val isGuarded = key != null && conditions.any { checkedKey(it, map) == key }
+    val isMutableByCheck = isGuarded && isCheckedAsAnyOf(
+        element = call,
+        target = map,
+        fqNames = MUTABLE_MAP_FQ_NAMES,
+        conditions = conditions,
+    )
     return isGuarded && !isMutableByCheck
 }
 

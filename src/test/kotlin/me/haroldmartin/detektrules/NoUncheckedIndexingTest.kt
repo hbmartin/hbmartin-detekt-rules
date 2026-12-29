@@ -3,10 +3,13 @@ package me.haroldmartin.detektrules
 import dev.detekt.api.Config
 import dev.detekt.test.junit.KotlinCoreEnvironmentTest
 import dev.detekt.test.lintWithContext
+import dev.detekt.test.utils.KotlinEnvironmentContainer
+import dev.detekt.test.utils.compileContentForTest
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
-import dev.detekt.test.utils.KotlinEnvironmentContainer
+import org.jetbrains.kotlin.psi.KtArrayAccessExpression
+import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.junit.jupiter.api.Test
 
 @KotlinCoreEnvironmentTest
@@ -738,6 +741,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
         NoUncheckedIndexing(Config.empty).shouldReportMarkedLines(
             env,
             """
+            typealias MutableInts = MutableCollection<Int>
             fun statement(list: List<Int>, other: List<Int>) {
                 list as MutableCollection<*>
                 if (list.size > 1) println(list[1]) // reported
@@ -759,13 +763,114 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
                 println("size: " + (list as MutableCollection<*>).size)
                 if (list.size > 1) println(list[1]) // reported
             }
-            fun condition(list: List<Int>, flag: Boolean) {
+            fun condition(list: List<Int>) {
                 if ((list as MutableCollection<*>).remove(1) && list.size > 1) println(list[1]) // reported
+            }
+            fun afterIf(list: List<Int>) {
+                if ((list as MutableCollection<*>).isEmpty()) println("empty")
+                if (list.size > 1) println(list[1]) // reported
+            }
+            fun negatedOrExit(list: List<Int>, flag: Boolean) {
+                if (flag || (list as MutableCollection<*>).isEmpty()) return
+                if (list.size > 1) println(list[1]) // reported
             }
             fun leavingSafeCast(list: List<Int>) {
                 val mutable = (list as? MutableCollection<*>) ?: return
                 mutable.clear()
                 if (list.size > 1) println(list[1]) // reported
+            }
+            fun unparenthesizedAndThrowingSafeCast(list: List<Int>, other: List<Int>) {
+                @Suppress("UNCHECKED_CAST")
+                val a = list as? MutableInts ?: throw IllegalStateException()
+                val b = other as? MutableCollection<*> ?: error("not mutable")
+                println(a.size + b.size)
+                if (list.size > 1) println(list[1]) // reported
+                if (other.size > 1) println(other[1]) // reported
+            }
+            fun nullableAndChainedCasts(list: List<Int>, maybe: List<Int>?, asserted: List<Int>?) {
+                val chained = (list as Collection<Int>) as MutableCollection<*>
+                println(chained.size)
+                if (list.size > 1) println(list[1]) // reported
+                maybe as MutableCollection<*>?
+                if (maybe != null && maybe.size > 1) println(maybe[1]) // reported
+                (asserted!! as MutableCollection<*>).clear()
+                if (asserted.size > 1) println(asserted[1]) // reported
+            }
+            """,
+        )
+    }
+
+    @Test
+    fun `reports a receiver proven mutable by enclosing constructs and safe-cast idioms`() {
+        NoUncheckedIndexing(Config.empty).shouldReportMarkedLines(
+            env,
+            """
+            fun whenAndLoops(a: List<Int>, b: List<Int>, c: List<Int>) {
+                when (val m = a as MutableCollection<*>) {
+                    else -> {
+                        m.clear()
+                        if (a.size > 1) println(a[1]) // reported
+                    }
+                }
+                if (a.size > 1) println(a[1]) // reported
+                for (x in b as MutableCollection<*>) {
+                    if (b.size > 1) println(b[1]) // reported
+                }
+                if (b.size > 1) println(b[1]) // reported
+                while ((c as MutableCollection<*>).remove(0)) {
+                    if (c.size > 1) println(c[1]) // reported
+                }
+                if (c.size > 1) println(c[1]) // reported
+            }
+            fun sameStatement(list: List<Int>) {
+                if (list.size > 1) {
+                    (list as MutableCollection<*>).also {
+                        it.clear()
+                        println(list[1]) // reported
+                    }
+                }
+            }
+            fun expressionBody(list: List<Int>): Int =
+                if (list.size > 1) (list as MutableCollection<*>).remove(0).let { list[1] } else 0 // reported
+            fun earlierArgAndTemplate(a: List<Int>, b: List<Int>) {
+                if (a.size > 1) println(Pair((a as MutableCollection<*>).clear(), a[1])) // reported
+                if (b.size > 1) println("${'$'}{(b as MutableCollection<*>).clear()}${'$'}{b[1]}") // reported
+            }
+            fun safeCastIdioms(a: List<Int>, b: List<Int>, c: List<Int>, d: List<Int>) {
+                (a as? MutableCollection<*>)?.clear() ?: return
+                if (a.size > 1) println(a[1]) // reported
+                (b as? MutableCollection<*>)!!.clear()
+                if (b.size > 1) println(b[1]) // reported
+                requireNotNull(c as? MutableCollection<*>).clear()
+                if (c.size > 1) println(c[1]) // reported
+                checkNotNull(lazyMessage = { "not mutable" }, value = (d as? MutableCollection<*>)?.clear())
+                if (d.size > 1) println(d[1]) // reported
+            }
+            fun safeCastScopeAndNullChecks(a: List<Int>, b: List<Int>, c: List<Int>) {
+                (a as? MutableCollection<*>)?.let {
+                    it.clear()
+                    if (a.size > 1) println(a[1]) // reported
+                }
+                if ((b as? MutableCollection<*>) != null && b.size > 1) println(b[1]) // reported
+                val m = c as? MutableCollection<*>
+                if (m != null) {
+                    m.clear()
+                    if (c.size > 1) println(c[1]) // reported
+                }
+                if (c.size > 1) println(c[1])
+            }
+            fun localAliasGuards(a: List<Int>, b: List<Int>, c: List<Int>) {
+                val ma = a as? MutableCollection<*>
+                if (ma == null) return
+                if (a.size > 1) println(a[1]) // reported
+                val mb = b as? MutableCollection<*>
+                mb?.let {
+                    it.clear()
+                    if (b.size > 1) println(b[1]) // reported
+                }
+                val mc = c as? MutableCollection<*>
+                requireNotNull(mc)
+                if (c.size > 1) println(c[1]) // reported
             }
             """,
         )
@@ -776,19 +881,61 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
         NoUncheckedIndexing(Config.empty).shouldReportMarkedLines(
             env,
             """
-            fun safeCast(list: List<Int>) {
+            class Handler {
+                fun fail(): Nothing = throw IllegalStateException()
+            }
+            fun Any?.orMarker(): Any? = this ?: "fallback"
+            fun requireNotNull(ignored: Any?) = Unit
+            class Box(val list: List<Int>) {
+                val m = list as? MutableCollection<*>
+                fun readOther(other: Box) {
+                    if (other.m != null && list.size > 1) println(list[1])
+                    println(list[2]) // reported
+                }
+            }
+            fun safeCast(list: List<Int>, handler: Handler?, maybe: Int?) {
                 (list as? MutableCollection<*>)?.clear()
                 val size = (list as? MutableCollection<*> ?: emptyList<Int>()).size
-                if (list.size > size) println(list[1]) // reported
+                val kept = (list as? MutableCollection<*>) ?: handler?.fail()
+                val dotPreserved = ((list as? MutableCollection<*>)?.size).orMarker() ?: return
+                val nullableChained = (list as? String) as MutableCollection<*>?
+                val fallback = (list as? MutableCollection<*>) ?: run {
+                    if (list.size > 1) println(list[1])
+                    emptyList<Int>()
+                }
+                requireNotNull(list as? MutableCollection<*>)
+                println(kept.hashCode() + dotPreserved.hashCode() + nullableChained.hashCode() + fallback.size)
+                val shortCircuitElvis = maybe ?: (list as MutableCollection<*>).size
+                if (list.size > size + shortCircuitElvis) println(list[1]) // reported
                 if (list.size > 1) println(list[1])
             }
             fun branches(list: List<Int>, flag: Boolean, other: MutableList<Int>?) {
                 if (flag) (list as MutableCollection<*>).clear()
                 when { flag -> (list as MutableCollection<*>).clear() }
                 while (list.isEmpty()) (list as MutableCollection<*>).clear()
+                do {
+                    if (flag) break
+                    (list as MutableCollection<*>).clear()
+                } while (false)
                 println(flag && (list as MutableCollection<*>).isEmpty())
+                println(flag || (list as MutableCollection<*>).isEmpty())
+                if (flag || (list as MutableCollection<*>).isEmpty()) {
+                    if (list.size > 1) println(list[1])
+                }
                 other?.addAll(list as MutableCollection<Int>)
                 if (list.size > 1) println(list[1])
+                println(list[2]) // reported
+            }
+            fun shadowedAndMutableAlias(list: List<Int>) {
+                val m = list as? MutableCollection<*>
+                run {
+                    val m: Any? = "shadow"
+                    if (m != null && list.size > 1) println(list[1])
+                }
+                var reassigned = list as? MutableCollection<*>
+                reassigned = mutableListOf(1)
+                if (reassigned != null && list.size > 1) println(list[1])
+                println(m.hashCode())
                 println(list[2]) // reported
             }
             fun notRun(list: List<Int>) {
@@ -815,6 +962,45 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
             }
             """,
         )
+    }
+
+    @Test
+    fun `handles deeply nested earlier expressions without overflowing the stack`() {
+        val deepSum = List(400) { "1" }.joinToString(" + ")
+        val code = """
+        fun deep(list: List<Int>) {
+            val total = $deepSum
+            if (list.size > 1) println(list[1] + total)
+            println(list[2]) // reported
+        }
+        """
+        NoUncheckedIndexing(Config.empty).shouldReportMarkedLines(env, code)
+    }
+
+    @Test
+    fun `does not treat earlier script statements as dominating hoisted script declarations`() {
+        val scriptCode = """
+        val list: List<Int> = listOf(1, 2)
+        read()
+        (list as MutableCollection<*>).clear()
+        val topRead = if (list.size > 1) list[1] else 0
+        val getterRead: Int
+            get() = if (list.size > 1) list[1] else 0
+        fun read() {
+            if (list.size > 1) println(list[1])
+        }
+        class Reader {
+            fun read() {
+                if (list.size > 1) println(list[1])
+            }
+        }
+        """.trimIndent()
+        val script = compileContentForTest(scriptCode, "dummy.kts")
+        val block = requireNotNull(script.script).blockExpression
+        val accesses = script.collectDescendantsOfType<KtArrayAccessExpression>()
+        accesses.map { access ->
+            earlierStatementsIn(block, access).any { "MutableCollection" in it.text }
+        } shouldBe listOf(true, false, false, false)
     }
 
     @Test

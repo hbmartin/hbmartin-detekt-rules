@@ -7,14 +7,18 @@ import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtBreakExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtContinueExpression
 import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtIfExpression
+import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtPrefixExpression
+import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtReturnExpression
+import org.jetbrains.kotlin.psi.KtScript
 import org.jetbrains.kotlin.psi.KtThrowExpression
 import org.jetbrains.kotlin.psi.KtWhenEntry
 import org.jetbrains.kotlin.psi.KtWhenExpression
@@ -37,6 +41,18 @@ internal fun KaSession.dominatingConditions(element: KtElement): Sequence<KnownC
             else -> emptySequence()
         }
     }
+
+// Earlier statements in `block` before `element`. In a `.kts` script, a top-level function, class, or property
+// accessor can be called from above its declaration, so earlier script statements do not dominate its body.
+internal fun earlierStatementsIn(block: KtBlockExpression, element: KtElement): Sequence<KtExpression> {
+    val holder = if (block.parent is KtScript) block.statements.firstOrNull { it.isAncestor(element) } else null
+    val isHoisted = when (holder) {
+        is KtNamedFunction, is KtClassOrObject -> true
+        is KtProperty -> holder.accessors.any { it.isAncestor(element) }
+        else -> false
+    }
+    return if (isHoisted) emptySequence() else block.statements.asSequence().takeWhile { !it.isAncestor(element) }
+}
 
 // Whether evaluating the expression always leaves the block it is in, as `return`, `throw`, and `error()` do. A safe
 // call such as `handler?.fail()` has type `Nothing?`, since the code goes on when the receiver is null.
@@ -90,7 +106,7 @@ private fun entryConditions(entry: KtWhenEntry, element: KtElement): Sequence<Kn
 
 // Statements after `if (c) return` run only when `c` was not met, and those after `require(c)` only when it was.
 private fun KaSession.earlierStatementConditions(block: KtBlockExpression, element: KtElement) =
-    block.statements.asSequence().takeWhile { !it.isAncestor(element) }.flatMap { statement ->
+    earlierStatementsIn(block, element).flatMap { statement ->
         when (val plain = KtPsiUtil.safeDeparenthesize(statement)) {
             is KtIfExpression -> exitConditions(plain)
             is KtCallExpression -> requiredConditions(plain)
