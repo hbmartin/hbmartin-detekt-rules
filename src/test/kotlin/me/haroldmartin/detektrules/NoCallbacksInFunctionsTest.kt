@@ -687,6 +687,40 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
+    fun `does not take an interface from another file for a superclass`() {
+        val code = """
+        import me.haroldmartin.detektrules.ParentInAnotherFile
+
+        typealias Done = () -> Unit
+
+        open class Contract {
+            class Done
+        }
+
+        open class Base
+
+        open class Host : ParentInAnotherFile() {
+            class BeforeSuperclass : Contract, Base() {
+                fun beforeSuperclass(done: Done) = done()
+            }
+
+            class WithoutSuperclass : Contract {
+                fun withoutSuperclass(done: Done) = done()
+            }
+        }
+
+        class Inheriting : Contract() {
+            fun inherited(done: Done) = done
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "beforeSuperclass should not have callbacks: Done",
+            "withoutSuperclass should not have callbacks: Done",
+        )
+    }
+
+    @Test
     fun `stops at circular superclasses and typealiases`() {
         val code = """
         typealias Tapped = () -> Unit
