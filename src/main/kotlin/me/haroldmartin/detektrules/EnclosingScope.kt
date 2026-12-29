@@ -28,8 +28,9 @@ internal class EnclosingScope(
         fun accessTo(owner: KtClassOrObject, member: KtNamedDeclaration): Access
     }
 
+    // All supertypes, or null where they aren't all known.
     fun interface Supertypes {
-        fun supertypesOf(type: KtClassOrObject): List<KtClass>
+        fun supertypesOf(type: KtClassOrObject): List<KtClass>?
     }
 
     fun outer(): EnclosingScope? = element.parent?.let { parent ->
@@ -130,23 +131,25 @@ private fun KtFile.resolveImport(
 }
 
 // Whether this type has a member at the end of these names: any declaration directly on the type, or a non-type
-// member that an object (including a companion object) inherits from same-file supertypes. This is a syntactic
-// heuristic—when no member is found here, the import may instead target a subpackage with the type's name.
+// member that an object (including a companion object) inherits. This is a syntactic heuristic—when no member is
+// found here, the import may instead target a subpackage with the type's name.
 private fun KtNamedDeclaration.hasMember(names: List<String>, supertypes: EnclosingScope.Supertypes): Boolean {
     val owner = nestedType(names.dropLast(1)) { _, _ -> EnclosingScope.Access.VISIBLE } as? KtClassOrObject
     val targetName = names.lastOrNull() ?: return false
-    val directMembers = owner?.declarations.orEmpty().asSequence().filterIsInstance<KtNamedDeclaration>()
-    val inheritedCallables = (owner as? KtObjectDeclaration)?.let(supertypes::supertypesOf)
-        .orEmpty()
-        .asSequence()
-        .flatMap { it.memberDeclarations() }
-        .filterIsInstance<KtNamedDeclaration>()
-        .filterNot { it.isTypeDeclaration }
-    return (directMembers + inheritedCallables).any { it.name == targetName }
+    val directMembers = owner?.declarations.orEmpty().filterIsInstance<KtNamedDeclaration>()
+    return directMembers.any { it.name == targetName } ||
+        (owner as? KtObjectDeclaration)?.inheritsCallable(targetName, supertypes) == true
 }
 
-private fun KtClassOrObject.memberDeclarations(): List<KtDeclaration> =
-    declarations + primaryConstructorParameters.filter { it.hasValOrVar() }
+// Every object inherits the members of Any. Where a supertype isn't known, the name is taken for one of its members.
+private fun KtObjectDeclaration.inheritsCallable(name: String, supertypes: EnclosingScope.Supertypes): Boolean =
+    name in ANY_MEMBERS || supertypes.supertypesOf(this)?.any { it.declaresCallable(name) } != false
+
+private val ANY_MEMBERS = setOf("equals", "hashCode", "toString")
+
+private fun KtClass.declaresCallable(name: String): Boolean =
+    (declarations + primaryConstructorParameters.filter { it.hasValOrVar() })
+        .any { it is KtNamedDeclaration && !it.isTypeDeclaration && it.name == name }
 
 // Counts a member as visible unless it is sure to be hidden.
 private fun EnclosingScope.Visibility.orUnknown() = EnclosingScope.Visibility { owner, member ->
