@@ -3,9 +3,13 @@ package me.haroldmartin.detektrules
 import dev.detekt.api.Config
 import dev.detekt.test.junit.KotlinCoreEnvironmentTest
 import dev.detekt.test.lintWithContext
+import dev.detekt.test.utils.KotlinAnalysisApiEngine
 import dev.detekt.test.utils.KotlinEnvironmentContainer
 import io.kotest.matchers.shouldBe
+import org.jetbrains.kotlin.config.LanguageVersionSettingsImpl
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
 
 @KotlinCoreEnvironmentTest
 internal class AvoidEnumValueOfTest(private val env: KotlinEnvironmentContainer) {
@@ -44,6 +48,39 @@ internal class AvoidEnumValueOfTest(private val env: KotlinEnvironmentContainer)
             }
             """,
         )
+    }
+
+    // A generated protobuf enum has such an overload: it looks an entry up by number and returns null for no match.
+    @Test
+    fun `reports only the lookup by name on a Java enum that declares another valueOf`(@TempDir directory: Path) {
+        val jar = compileJavaFixture(
+            env = env,
+            directory = directory,
+            className = "Level",
+            source = """
+                package fixture;
+                public enum Level {
+                    LOW, HIGH;
+                    public static Level valueOf(int number) { return number == 0 ? LOW : null; }
+                }
+            """.trimIndent(),
+        )
+        val code = """
+            import fixture.Level
+            fun probe(name: String, names: List<String>, numbers: List<Int>) {
+                println(Level.valueOf(name)) // reported
+                println(Level.valueOf(1))
+                println(names.map(Level::valueOf)) // reported
+                println(numbers.map(Level::valueOf))
+            }
+        """.trimIndent()
+        val settings = LanguageVersionSettingsImpl.DEFAULT
+        val findings = KotlinAnalysisApiEngine().use { engine ->
+            val classpath = env.jvmClasspathRoots + listOf(jar)
+            val file = engine.compile(code, emptyList(), env.javaSourceRoots, classpath, false, settings)
+            AvoidEnumValueOf(Config.empty).visitFile(file, settings)
+        }
+        findings.map { it.entity.location.source.line } shouldBe listOf(3, 5)
     }
 
     @Test
