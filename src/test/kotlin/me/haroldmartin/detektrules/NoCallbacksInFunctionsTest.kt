@@ -636,14 +636,41 @@ inline fun myinline(function: () -> Unit) {
     @Test
     fun `finds the types that an expect class inherits`() {
         val code = """
+        package com.example
+
+        import com.example.Callback as Handler
+
+        typealias Callback = () -> Unit
         typealias Tapped = () -> Unit
 
-        expect open class Base {
-            class Tapped
+        interface Contract {
+            class Handler
         }
 
-        expect class Child : Base {
+        expect open class Base {
+            class Handler
+            class Tapped
+            typealias Done = () -> Unit
+        }
+
+        expect class Child : Contract, Base {
             fun inherited(tapped: Tapped)
+            fun inheritedOverImport(handler: Handler)
+            fun inheritedAlias(done: Done)
+        }
+
+        expect class Scope {
+            open class InnerBase {
+                class Handler
+            }
+
+            class NestedChild : InnerBase {
+                fun nestedInherited(handler: Handler)
+            }
+
+            class FromInterface : Contract {
+                fun notInheritedFromInterface(handler: Handler)
+            }
         }
 
         expect class Other {
@@ -652,7 +679,11 @@ inline fun myinline(function: () -> Unit) {
         """
         // Expect declarations compile only in a multiplatform project.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("notInherited should not have callbacks: Tapped")
+        findings.map { it.message } shouldBe listOf(
+            "inheritedAlias should not have callbacks: Done",
+            "notInheritedFromInterface should not have callbacks: Handler",
+            "notInherited should not have callbacks: Tapped",
+        )
     }
 
     @Test
@@ -687,19 +718,183 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
+    fun `respects companion objects, private middle classes, and imports alongside inheritance`() {
+        val code = """
+        import kotlin.collections.List as Done
+
+        typealias Tapped = () -> Unit
+
+        open class GrandBase {
+            class Tapped(val grand: Int)
+        }
+
+        open class Middle : GrandBase() {
+            private class Tapped(val mid: Int)
+        }
+
+        open class WithCompanion {
+            companion object {
+                class Tapped(val baseCompanion: Int)
+            }
+        }
+
+        open class Base {
+            class Tapped(val base: Int)
+            typealias Done = () -> Unit
+        }
+
+        class FromGrandBase : Middle() {
+            fun pastPrivateMiddle(tapped: Tapped) = tapped.grand
+        }
+
+        class FromSuperCompanion : WithCompanion() {
+            fun notInheritedFromSuperCompanion(tapped: Tapped) = tapped()
+        }
+
+        class OwnCompanionOverridesInheritedClass : Base() {
+            companion object {
+                typealias Tapped = () -> Unit
+            }
+
+            fun companionAliasWins(tapped: Tapped) = tapped()
+        }
+
+        class OwnCompanionOverridesInheritedAlias : Base() {
+            companion object {
+                class Done(val ownCompanion: Int)
+            }
+
+            fun companionClassWins(done: Done) = done.ownCompanion
+        }
+
+        interface SuperContract {
+            class Tapped
+        }
+
+        interface SubContract : SuperContract {
+            fun notInheritedFromSuperInterface(tapped: Tapped) = tapped()
+        }
+
+        class InheritedBeatsExternalImport : Base() {
+            fun inheritedAliasWins(done: Done) = done()
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "notInheritedFromSuperCompanion should not have callbacks: Tapped",
+            "companionAliasWins should not have callbacks: Tapped",
+            "notInheritedFromSuperInterface should not have callbacks: Tapped",
+            "inheritedAliasWins should not have callbacks: Done",
+        )
+    }
+
+    @Test
+    fun `handles same-file non-type, private, protected, companion, and qualifier imports`() {
+        val code = """
+        package com.example
+
+        import com.example.Base.ProtectedClass
+        import com.example.NamedTasks.Helpers.NamedCompanionDone
+        import com.example.Status.Done
+        import com.example.Status.Dual
+        import com.example.Tasks.Companion.CompanionDone
+        import com.example.Ui as RenamedUi
+        import com.example.Ui.PrivateClass
+        import com.example.Ui.PrivateDone as OwnerDone
+        import com.example.Ui.value as PropHandler
+        import com.example.helper as FunHandler
+        import kotlin.collections.List as Dual
+
+        typealias Done = () -> Unit
+        typealias Dual<T> = (T) -> Unit
+        typealias FunHandler = () -> Unit
+        typealias PropHandler = () -> Unit
+        typealias PrivateClass = () -> Unit
+        typealias ProtectedClass = () -> Unit
+
+        fun helper() = Unit
+
+        enum class Status { Done, Dual }
+
+        object Ui {
+            const val value = 1
+            typealias Clicked = () -> Unit
+            private typealias PrivateDone = () -> Unit
+            private class PrivateClass(val id: Int)
+
+            private fun privateImportInsideOwner(done: OwnerDone) = done()
+        }
+
+        class Tasks {
+            companion object {
+                typealias CompanionDone = () -> Unit
+            }
+        }
+
+        class NamedTasks {
+            companion object Helpers {
+                typealias NamedCompanionDone = () -> Unit
+            }
+        }
+
+        open class Base {
+            protected class ProtectedClass(val id: Int)
+        }
+
+        class Sub : Base() {
+            protected fun protectedImportInsideSub(item: ProtectedClass) = item.id
+        }
+
+        fun enumEntryImport(done: Done) = done()
+        fun externalBeatsEnumEntryImport(dual: Dual<String>) = dual.size
+        fun topLevelFunImport(handler: FunHandler) = handler()
+        fun memberPropImport(handler: PropHandler) = handler()
+        fun privateImportOutsideOwner(handler: PrivateClass) = handler()
+        fun protectedImportOutsideSub(handler: ProtectedClass) = handler()
+        fun importAliasQualifier(clicked: RenamedUi.Clicked) = clicked()
+        fun companionImport(done: CompanionDone) = done()
+        fun namedCompanionImport(done: NamedCompanionDone) = done()
+        val useEnumValues = listOf(Done, Dual)
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "privateImportInsideOwner should not have callbacks: OwnerDone",
+            "enumEntryImport should not have callbacks: Done",
+            "topLevelFunImport should not have callbacks: FunHandler",
+            "memberPropImport should not have callbacks: PropHandler",
+            "privateImportOutsideOwner should not have callbacks: PrivateClass",
+            "protectedImportOutsideSub should not have callbacks: ProtectedClass",
+            "importAliasQualifier should not have callbacks: RenamedUi.Clicked",
+            "companionImport should not have callbacks: CompanionDone",
+            "namedCompanionImport should not have callbacks: NamedCompanionDone",
+        )
+    }
+
+    @Test
     fun `reports callbacks behind a typealias in a script`() {
         val code = """
         import kotlin.collections.List as Imported
+        import kotlin.collections.Map as Screen
+        import Status.Done
         import Ui.Tapped as Tap
 
+        typealias Done = () -> Unit
         typealias Handler = () -> Unit
         typealias Imported<T> = (T) -> Unit
         typealias Name = String
 
+        enum class Status { Done }
+
+        object Screen {
+            typealias Entry<K, V> = (K) -> V
+        }
+
         fun aliased(handler: Handler) = handler()
         fun declaredLater(onTap: Ui.Tapped) = onTap()
         fun importedFromScript(onTap: Tap) = onTap()
+        fun importedEnumEntry(done: Done) = done()
         fun hiddenByImport(items: Imported<String>) = items.size
+        fun hiddenQualifier(entry: Screen.Entry<String, Int>) = entry.key
         fun notACallback(name: Name) = name
         fun <Handler> typeParameter(handler: Handler) = handler
 
@@ -719,6 +914,7 @@ inline fun myinline(function: () -> Unit) {
             "aliased should not have callbacks: Handler",
             "declaredLater should not have callbacks: Ui.Tapped",
             "importedFromScript should not have callbacks: Tap",
+            "importedEnumEntry should not have callbacks: Done",
             "beforeLocal should not have callbacks: Handler",
         )
     }
