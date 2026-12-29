@@ -993,15 +993,23 @@ inline fun myinline(function: () -> Unit) {
         package me.haroldmartin
 
         import me.haroldmartin.Limits.MAX as Max
+        import me.haroldmartin.ReversedLimits.MAX as ReversedMax
         import me.haroldmartin.Settings.value as Value
+        import me.haroldmartin.TransitiveLimits.MAX as TransitiveMax
         import me.haroldmartin.detektrules.ParentInAnotherFile as Parent
 
         typealias Max = () -> Unit
         typealias Parent = () -> Unit
+        typealias ReversedMax = () -> Unit
+        typealias TransitiveMax = () -> Unit
         typealias Value = () -> Unit
 
         open class Bounds {
             val MAX = 1
+        }
+
+        open class TransitiveBounds : Comparable<Int>, Bounds() {
+            override fun compareTo(other: Int): Int = 0
         }
 
         open class PrivateBase(private val ParentInAnotherFile: Int = 0) {
@@ -1011,6 +1019,12 @@ inline fun myinline(function: () -> Unit) {
         object Limits : Bounds(), Comparable<Int> {
             override fun compareTo(other: Int): Int = 0
         }
+
+        object ReversedLimits : Comparable<Int>, Bounds() {
+            override fun compareTo(other: Int): Int = 0
+        }
+
+        object TransitiveLimits : TransitiveBounds()
 
         object detektrules : PrivateBase(), Comparable<Int> {
             override fun compareTo(other: Int): Int = 0
@@ -1022,12 +1036,16 @@ inline fun myinline(function: () -> Unit) {
 
         fun classInPackageNamedLikeAType(parent: Parent = Parent()) = parent
         fun capitalizedMemberImport(max: Max) = max()
+        fun reversedSupertypeOrder(max: ReversedMax) = max()
+        fun transitiveMixedSupertypes(max: TransitiveMax) = max()
         fun memberPropertyImport(value: Value) = value()
-        val useImports = listOf(Max, Value, detektrules)
+        val useImports = listOf(Max, ReversedMax, TransitiveMax, Value, detektrules)
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings.map { it.message } shouldBe listOf(
             "capitalizedMemberImport should not have callbacks: Max",
+            "reversedSupertypeOrder should not have callbacks: ReversedMax",
+            "transitiveMixedSupertypes should not have callbacks: TransitiveMax",
             "memberPropertyImport should not have callbacks: Value",
         )
     }
@@ -1065,6 +1083,45 @@ inline fun myinline(function: () -> Unit) {
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings.map { it.message } shouldBe listOf("memberPropertyImport should not have callbacks: Value")
+    }
+
+    @Test
+    fun `does not poison shared superclasses behind an unverified subpackage import cycle`() {
+        val code = """
+        package me.haroldmartin
+
+        import me.haroldmartin.Other.declaredOnMid as MidMember
+        import me.haroldmartin.detektrules.AvoidGlobalScope as Scope
+        import me.haroldmartin.detektrules.ParentInAnotherFile as Defaults
+
+        typealias MidMember = () -> Unit
+        typealias Scope = () -> Unit
+
+        open class Defaults {
+            val AvoidGlobalScope = 1
+            typealias Contract = () -> Unit
+        }
+
+        open class SharedMid : Defaults() {
+            val declaredOnMid = 1
+        }
+
+        object detektrules : SharedMid() {
+            fun inside(contract: Contract): me.haroldmartin.detektrules.ParentInAnotherFile.Contract = contract
+        }
+
+        object Other : SharedMid()
+
+        fun shadowedScope(scope: Scope) = scope
+        fun shadowedContract(contract: Defaults.Contract) = contract
+        fun inheritedFromMid(member: MidMember) = member()
+        val checkSupertype: me.haroldmartin.detektrules.ParentInAnotherFile = detektrules
+        val useImports = listOf(MidMember, checkSupertype, Other)
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "inheritedFromMid should not have callbacks: MidMember",
+        )
     }
 
     @Test
@@ -1224,13 +1281,19 @@ inline fun myinline(function: () -> Unit) {
         import com.example.Second.secondProp as FirstBase
         import com.example.Settings.primaryProp as Defaults
         import com.example.Settings.primaryProp as PrimaryProp
+        import com.example.SharedFirst.SHARED_MAX as SharedRoot
+        import com.example.SharedSecond.SHARED_MAX as SharedMax
+        import com.example.SharedSecond.sharedProp as SharedProp
 
         typealias Max = () -> Unit
         typealias PrimaryProp = () -> Unit
         typealias RootProp = () -> Unit
+        typealias SharedMax = () -> Unit
+        typealias SharedProp = () -> Unit
 
         open class Bounds {
             val MAX = 1
+            typealias Done = () -> Unit
         }
 
         open class Defaults(val primaryProp: Int) {
@@ -1242,6 +1305,13 @@ inline fun myinline(function: () -> Unit) {
         }
 
         open class Middle : Root(0)
+
+        open class SharedRoot(val sharedProp: Int) {
+            val SHARED_MAX = 1
+            typealias SharedDone = () -> Unit
+        }
+
+        open class SharedMid : SharedRoot(0)
 
         open class FirstBase(val firstProp: Int) {
             typealias FirstDone = () -> Unit
@@ -1259,6 +1329,10 @@ inline fun myinline(function: () -> Unit) {
 
         object Chain : Middle()
 
+        object SharedFirst : SharedMid()
+
+        object SharedSecond : SharedMid()
+
         object First : FirstBase(0)
 
         object Second : SecondBase(0)
@@ -1266,11 +1340,27 @@ inline fun myinline(function: () -> Unit) {
         fun memberImport(prop: PrimaryProp) = prop()
         fun capitalizedMemberImport(max: Max) = max()
         fun nestedInSuperclass(done: Defaults.Done) = done()
+        fun nestedInCapitalizedSuperclass(done: Bounds.Done) = done()
         fun transitiveMemberImport(prop: RootProp) = prop()
         fun nestedInTransitiveRoot(leaf: Root.Leaf) = leaf()
+        fun sharedSuperclassCapitalizedImport(max: SharedMax) = max()
+        fun sharedSuperclassMemberImport(prop: SharedProp) = prop()
+        fun nestedInSharedSuperclass(done: SharedRoot.SharedDone) = done()
         fun mutualFirst(done: FirstBase.FirstDone) = done()
         fun mutualSecond(done: SecondBase.SecondDone) = done()
-        val useImports = listOf(Bounds, Defaults, Max, PrimaryProp, Root, RootProp, FirstBase, SecondBase)
+        val useImports = listOf(
+            Bounds,
+            Defaults,
+            Max,
+            PrimaryProp,
+            Root,
+            RootProp,
+            SharedRoot,
+            SharedMax,
+            SharedProp,
+            FirstBase,
+            SecondBase,
+        )
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings.map { it.message } shouldBe listOf(
@@ -1278,8 +1368,12 @@ inline fun myinline(function: () -> Unit) {
             "memberImport should not have callbacks: PrimaryProp",
             "capitalizedMemberImport should not have callbacks: Max",
             "nestedInSuperclass should not have callbacks: Defaults.Done",
+            "nestedInCapitalizedSuperclass should not have callbacks: Bounds.Done",
             "transitiveMemberImport should not have callbacks: RootProp",
             "nestedInTransitiveRoot should not have callbacks: Root.Leaf",
+            "sharedSuperclassCapitalizedImport should not have callbacks: SharedMax",
+            "sharedSuperclassMemberImport should not have callbacks: SharedProp",
+            "nestedInSharedSuperclass should not have callbacks: SharedRoot.SharedDone",
             "mutualFirst should not have callbacks: FirstBase.FirstDone",
             "mutualSecond should not have callbacks: SecondBase.SecondDone",
         )
@@ -1411,17 +1505,25 @@ inline fun myinline(function: () -> Unit) {
         package com.example
 
         import com.example.O.Foo
+        import com.example.PureCircular.declared as Declared
+        import com.example.PureCircular.missing as Missing
         import com.example.SelfAlias.Bar
         import com.example.Ui.value as Value
 
         typealias Bar = () -> Unit
+        typealias Declared = () -> Unit
         typealias Foo = () -> Unit
+        typealias Missing = () -> Unit
         typealias Value = () -> Unit
 
         interface A : B
-        interface B : A
+        interface B : A {
+            val declared: Int get() = 1
+        }
 
         object O : A, Foo
+
+        object PureCircular : A
 
         object SelfAlias : Bar
 
@@ -1430,11 +1532,16 @@ inline fun myinline(function: () -> Unit) {
         }
 
         fun circularObject(foo: Foo) = foo()
+        fun circularDeclaredMember(declared: Declared) = declared()
+        fun circularMissingMember(missing: Missing) = missing()
         fun selfAliasObject(bar: Bar) = bar()
         fun normal(value: Value) = value()
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("normal should not have callbacks: Value")
+        findings.map { it.message } shouldBe listOf(
+            "circularDeclaredMember should not have callbacks: Declared",
+            "normal should not have callbacks: Value",
+        )
     }
 
     @Test

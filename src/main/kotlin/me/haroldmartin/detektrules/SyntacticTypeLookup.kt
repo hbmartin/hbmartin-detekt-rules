@@ -52,11 +52,7 @@ private class TypeLookup {
     @Suppress("AvoidMutableCollections")
     private val superclasses = mutableMapOf<KtClassOrObject, List<KtClass>>()
 
-    @Suppress("AvoidMutableCollections")
-    private val supertypes = mutableMapOf<KtClassOrObject, List<KtClass>>()
-
-    @Suppress("AvoidMutableCollections")
-    private val supertypesStack = mutableListOf<PendingSupertypes>()
+    private val supertypeLookup = SupertypeLookup()
 
     @Suppress("AvoidMutableCollections")
     private val subclassesInQuestion = mutableSetOf<KtClassOrObject>()
@@ -77,7 +73,7 @@ private class TypeLookup {
             val scopeTypes = enclosing.typesNamed(
                 name = name,
                 visibility = { owner, member -> accessTo(owner, member, reference = scope.element) },
-                supertypes = ::hasInheritedCallable,
+                supertypes = supertypeLookup::hasInheritedCallable,
             )
             scopeTypes.asSequence() + inheritedTypes(name, enclosing.element)
         }
@@ -136,66 +132,6 @@ private class TypeLookup {
         return isOutOfSight
     }
 
-    // When an object imports an inherited member under a superclass's name, resolving that superclass asks about the
-    // same object while it is still on supertypesStack. Speculatively accept the name once and verify it in
-    // findSupertypes once the object's same-file supertypes are collected; unverified names are rejected and retried.
-    private fun hasInheritedCallable(owner: KtObjectDeclaration, name: String): Boolean {
-        val pending = supertypesStack.firstOrNull { it.type == owner }
-            ?: return supertypesOf(owner).any { it.declaresCallable(name) }
-        supertypesStack.lastOrNull()?.run { openDependencies.add(owner) }
-        val isAllowed = name !in pending.rejectedMembers
-        if (isAllowed) pending.assumedMembers.add(name)
-        return isAllowed
-    }
-
-    // All classes and interfaces this type extends or implements, as far as this file declares them.
-    private fun supertypesOf(type: KtClassOrObject): List<KtClass> {
-        val cached = supertypes[type]
-        val scope = EnclosingScope(type).outer()
-        return when {
-            cached != null -> {
-                cached
-            }
-
-            scope == null -> {
-                emptyList()
-            }
-
-            supertypesStack.any { it.type == type } -> {
-                supertypesStack.lastOrNull()?.run { openDependencies.add(type) }
-                emptyList()
-            }
-
-            else -> {
-                findSupertypes(type, scope)
-            }
-        }
-    }
-
-    private fun findSupertypes(type: KtClassOrObject, scope: EnclosingScope): List<KtClass> {
-        val pending = PendingSupertypes(type)
-        supertypesStack.add(pending)
-        while (true) {
-            pending.clearPass()
-            val direct = type.superTypeListEntries
-                .asSequence()
-                .mapNotNull { it.typeAsUserType }
-                .mapNotNull { resolveClass(it, scope) }
-                .filterNot { it == type }
-                .toList()
-            val found = (direct + direct.flatMap(::supertypesOf)).distinct().filterNot { it == type }
-            val invalid = pending.assumedMembers.filterNot { name -> found.any { it.declaresCallable(name) } }
-            if (invalid.isEmpty()) {
-                supertypesStack.removeLastOrNull()
-                pending.openDependencies.remove(type)
-                supertypesStack.lastOrNull()?.run { openDependencies.addAll(pending.openDependencies) }
-                if (pending.openDependencies.isEmpty()) supertypes[type] = found
-                return found
-            }
-            pending.rejectedMembers.addAll(invalid)
-        }
-    }
-
     // Nearest first, as far as this file declares them.
     private fun superclassesOf(subclass: KtClassOrObject): List<KtClass> {
         val cached = superclasses[subclass]
@@ -210,10 +146,10 @@ private class TypeLookup {
             }
             val found = (listOfNotNull(superclass) + superclass?.let(::superclassesOf).orEmpty())
                 .filterNot { it == subclass }
-            if (supertypesStack.all { it.assumedMembers.isEmpty() }) {
-                superclasses[subclass] = found
-            } else {
+            if (supertypeLookup.hasAssumedMembers) {
                 superclasses.remove(subclass)
+            } else {
+                superclasses[subclass] = found
             }
             found
         }
@@ -243,15 +179,125 @@ private class TypeLookup {
         }
     }
 
+    // Resolves same-file supertypes for inherited-callable checks. When resolving a supertype re-enters either the
+    // queried object or an unfinished shared ancestor on the stack, speculatively accept the member once on the
+    // outermost open dependency and verify it once that ancestor's supertypes are collected; unverified assumptions
+    // are rejected and retried without polluting caches.
+    @Suppress("AvoidMutableCollections")
+    private inner class SupertypeLookup {
+        private val cached = mutableMapOf<KtClassOrObject, List<KtClass>>()
+        private val tentative = mutableMapOf<KtClassOrObject, List<KtClass>>()
+        private val stack = mutableListOf<PendingSupertypes>()
+
+        val hasAssumedMembers: Boolean
+            get() = stack.any { it.assumedMembers.isNotEmpty() }
+
+        fun hasInheritedCallable(owner: KtObjectDeclaration, name: String): Boolean {
+            val directPending = stack.firstOrNull { it.type == owner }
+            if (directPending != null) {
+                stack.lastOrNull()?.openDependencies?.add(owner)
+                return assumeOrReject(directPending, owner, name)
+            }
+            val (found, openDeps) = supertypesOf(owner)
+            val anchor = stack.firstOrNull { it.type in openDeps }
+            return when {
+                found.any { it.declaresCallable(name) } -> true
+                anchor != null -> assumeOrReject(anchor, owner, name)
+                else -> false
+            }
+        }
+
+        private fun assumeOrReject(pending: PendingSupertypes, owner: KtObjectDeclaration, name: String): Boolean {
+            val assumption = owner to name
+            val isAllowed = assumption !in pending.rejectedMembers
+            if (isAllowed) pending.assumedMembers.add(assumption)
+            return isAllowed
+        }
+
+        // All classes and interfaces this type extends or implements, as far as this file declares them, paired with
+        // any unfinished stack ancestors the result depends on.
+        private fun supertypesOf(type: KtClassOrObject): Pair<List<KtClass>, Set<KtClassOrObject>> {
+            val resolved = cached[type]
+            val tentativeFound = tentative[type]
+            val scope = EnclosingScope(type).outer()
+            return when {
+                resolved != null -> {
+                    resolved to emptySet()
+                }
+
+                tentativeFound != null -> {
+                    stack.lastOrNull()?.openDependencies?.add(type)
+                    tentativeFound to setOf(type)
+                }
+
+                scope == null -> {
+                    emptyList<KtClass>() to emptySet()
+                }
+
+                stack.any { it.type == type } -> {
+                    stack.lastOrNull()?.openDependencies?.add(type)
+                    emptyList<KtClass>() to setOf(type)
+                }
+
+                else -> {
+                    findSupertypes(type, scope)
+                }
+            }
+        }
+
+        private fun findSupertypes(
+            type: KtClassOrObject,
+            scope: EnclosingScope,
+        ): Pair<List<KtClass>, Set<KtClassOrObject>> {
+            val pending = PendingSupertypes(type)
+            stack.add(pending)
+            while (true) {
+                pending.clearPass()
+                val direct = type.superTypeListEntries
+                    .asSequence()
+                    .mapNotNull { it.typeAsUserType }
+                    .mapNotNull { resolveClass(it, scope) }
+                    .filterNot { it == type }
+                    .toList()
+                val found = (direct + direct.flatMap { supertypesOf(it).first })
+                    .distinct()
+                    .filterNot { it == type }
+                val invalid = invalidAssumptions(type, found, pending.assumedMembers.toList())
+                if (invalid.isEmpty()) {
+                    stack.removeLastOrNull()
+                    pending.openDependencies.remove(type)
+                    val remainingOpen = pending.openDependencies.toSet()
+                    stack.lastOrNull()?.openDependencies?.addAll(remainingOpen)
+                    if (remainingOpen.isEmpty()) cached[type] = found
+                    return found to remainingOpen
+                }
+                pending.rejectedMembers.addAll(invalid)
+            }
+        }
+
+        private fun invalidAssumptions(
+            type: KtClassOrObject,
+            found: List<KtClass>,
+            assumed: List<Pair<KtObjectDeclaration, String>>,
+        ): List<Pair<KtObjectDeclaration, String>> {
+            if (assumed.isEmpty()) return emptyList()
+            tentative[type] = found
+            return try {
+                assumed.filter { (owner, name) ->
+                    val ownerSupertypes = if (owner == type) found else supertypesOf(owner).first
+                    ownerSupertypes.none { it.declaresCallable(name) }
+                }
+            } finally {
+                tentative.remove(type)
+            }
+        }
+    }
+
+    @Suppress("AvoidMutableCollections")
     private class PendingSupertypes(val type: KtClassOrObject) {
-        @Suppress("AvoidMutableCollections")
         val openDependencies = mutableSetOf<KtClassOrObject>()
-
-        @Suppress("AvoidMutableCollections")
-        val assumedMembers = mutableSetOf<String>()
-
-        @Suppress("AvoidMutableCollections")
-        val rejectedMembers = mutableSetOf<String>()
+        val assumedMembers = mutableSetOf<Pair<KtObjectDeclaration, String>>()
+        val rejectedMembers = mutableSetOf<Pair<KtObjectDeclaration, String>>()
 
         fun clearPass() {
             assumedMembers.clear()
