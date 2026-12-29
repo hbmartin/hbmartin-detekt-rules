@@ -1,0 +1,86 @@
+package me.haroldmartin.detektrules
+
+import com.intellij.psi.PsiElement
+import org.jetbrains.kotlin.psi.KtClass
+import org.jetbrains.kotlin.psi.KtClassOrObject
+import org.jetbrains.kotlin.psi.KtNamedDeclaration
+import org.jetbrains.kotlin.psi.KtObjectDeclaration
+
+// Whether an object inherits the member that an import names can depend on that same import, as it does for
+// `import com.example.Settings.value as Base` next to `object Settings : Base()`. So a lookup assumes that the object
+// inherits the member. This checks each assumption on its own, and repeats the lookup without the wrong ones.
+internal class CheckedLookup {
+    // A member that an import looks for on an object.
+    data class ObjectMember(val owner: KtObjectDeclaration, val name: String) {
+        val isCapitalized: Boolean
+            get() = name.firstOrNull()?.isUpperCase() == true
+    }
+
+    // Whether an object inherits a member, as long as these other assumptions are right.
+    private data class Check(val isInherited: Boolean, val assumptions: Set<ObjectMember>)
+
+    tailrec fun resolve(
+        segments: List<String>,
+        reference: PsiElement,
+        wrongAssumptions: Set<ObjectMember> = emptySet(),
+    ): KtNamedDeclaration? {
+        val lookup = TypeLookup(wrongAssumptions)
+        val found = lookup.resolve(segments, reference, EnclosingScope(reference))
+        val newlyWrong = checkAll(lookup.assumptions, wrongAssumptions).wrongAssumptions()
+        return if (newlyWrong.isEmpty()) found else resolve(segments, reference, wrongAssumptions + newlyWrong)
+    }
+
+    // Checks these assumptions and the ones that their checks make in turn.
+    private fun checkAll(
+        assumptions: Set<ObjectMember>,
+        wrongAssumptions: Set<ObjectMember>,
+    ): Map<ObjectMember, Check> = buildMap {
+        fun addCheck(member: ObjectMember) {
+            if (member in this) return
+            val check = check(member, wrongAssumptions)
+            put(member, check)
+            check.assumptions.forEach(::addCheck)
+        }
+        assumptions.forEach(::addCheck)
+    }
+
+    // The members of a supertype in another file aren't known: a name is taken for one of them unless it's capitalized.
+    // Then it's more likely a class in a package with the object's name.
+    private fun check(member: ObjectMember, wrongAssumptions: Set<ObjectMember>): Check {
+        val lookup = TypeLookup(wrongAssumptions)
+        val supertypes = lookup.supertypesOf(member.owner)
+        return Check(
+            isInherited = supertypes.any { it?.declaresCallable(member.name) ?: !member.isCapitalized },
+            assumptions = lookup.assumptions,
+        )
+    }
+
+    // A check can fail just because it relies on another assumption that is wrong. That one has to go first. Where
+    // failed checks rely on each other, a capitalized name is the more likely one to be wrong.
+    private fun Map<ObjectMember, Check>.wrongAssumptions(): List<ObjectMember> {
+        val failed = filterValues { !it.isInherited }.mapValues { (member) -> reliedOnBy(member) }
+        val independent = failed.keys.filter { member ->
+            failed[member].orEmpty().all { it !in failed || member in failed[it].orEmpty() }
+        }
+        return independent.filter { it.isCapitalized }.ifEmpty { independent }
+    }
+
+    // Every assumption that this check relies on, directly or through other checks.
+    private fun Map<ObjectMember, Check>.reliedOnBy(member: ObjectMember): Set<ObjectMember> = buildSet {
+        fun addAssumptionsOf(checked: ObjectMember) {
+            get(checked)?.assumptions.orEmpty().forEach { if (add(it)) addAssumptionsOf(it) }
+        }
+        addAssumptionsOf(member)
+    }
+
+    // All classes and interfaces this object extends or implements, with null for any that this file doesn't declare.
+    private fun TypeLookup.supertypesOf(owner: KtObjectDeclaration): Set<KtClass?> = buildSet {
+        fun addSupertypesOf(type: KtClassOrObject) {
+            val scope = EnclosingScope(type).outer() ?: return
+            type.superTypeListEntries
+                .map { entry -> entry.typeAsUserType?.let { resolveClass(it, scope) } }
+                .forEach { supertype -> if (add(supertype) && supertype != null) addSupertypesOf(supertype) }
+        }
+        addSupertypesOf(owner)
+    }
+}
