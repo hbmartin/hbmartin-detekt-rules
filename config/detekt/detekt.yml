@@ -934,6 +934,7 @@ HbmartinRuleSet:
       - 'toBooleanStrict'
   AvoidVarsExceptWithDelegate:
     active: true
+    allowPrivateAndLocal: false
     allowedDelegates:
       - 'remember\w*'
       - 'mutableState\w*'

@@ -29,14 +29,13 @@ import org.jetbrains.kotlin.psi.KtUserType
 /**
  * Reports properties and `val`/`var` constructor parameters that are visible outside their file or
  * class (public, protected, or internal) whose declared or inferred type is a `Mutable*` type, e.g.
- * `MutableStateFlow` or `MutableList`, or a subtype of one, e.g. `ArrayList`. Mutation by consumers
+ * `MutableStateFlow` or `MutableList`, or a subtype of one, e.g. `ArrayList`. Java classes that are
+ * only `Iterable` or `Iterator`, such as `java.nio.file.Path`, are not reported. Mutation by consumers
  * can lead to unexpected behavior, so prefer exposing a read-only type instead, e.g. with
  * `_mutableStateFlow.asStateFlow()`. An override is reported when it exposes mutability that is not
  * already covered by an inherited declaration. Local variables, private declarations, and members of
  * private or local classes are exempt. Types matching a regex in `allowedTypes` are permitted,
- * including import aliases in explicit type annotations. A Java class that can only be iterated,
- * e.g. `java.nio.file.Path`, is not reported, although Kotlin maps `java.lang.Iterable` to
- * `MutableIterable`.
+ * including import aliases in explicit type annotations.
  *
  * <noncompliant>
  * val state = MutableStateFlow(0)
@@ -152,16 +151,10 @@ private tailrec fun KtTypeElement?.writtenTypeName(): String? = when (this) {
 private val KaClassLikeSymbol.isMutableNamed: Boolean
     get() = this is KaClassSymbol && name?.run { asString().startsWith("Mutable") } == true
 
-// `MutableIterable` and `MutableIterator` are left out when only a Java class names them, since Kotlin gives one of
-// them to every Java class that can be iterated, e.g. `java.nio.file.Path`.
-private fun KaSession.mutableSupertypes(type: KaType): List<KaClassSymbol> {
-    val named = type.allSupertypes
-        .mapNotNull { it.lowerBoundIfFlexible().expandedSymbol }
-        .filter { it.isMutableNamed }
-        .toList()
-    val isJavaInherited = named.any { it.isJavaMappedIteration } && !declaresMutableIteration(type)
-    return if (isJavaInherited) named.filterNot { it.isJavaMappedIteration } else named
-}
+private fun KaSession.mutableSupertypes(type: KaType): List<KaClassSymbol> = mutabilitySupertypes(type)
+    .mapNotNull { it.lowerBoundIfFlexible().expandedSymbol }
+    .filter { it.isMutableNamed }
+    .toList()
 
 private fun KaSession.isMutable(type: KaType): Boolean =
     type.expandedSymbol?.isMutableNamed == true || mutableSupertypes(type).isNotEmpty()

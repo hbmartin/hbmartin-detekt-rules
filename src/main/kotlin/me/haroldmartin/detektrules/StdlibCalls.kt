@@ -13,10 +13,12 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaJavaFieldSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
 import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
 import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtElement
@@ -82,6 +84,38 @@ internal val KaCallableSymbol.fqNameString: String?
 
 internal fun KaSession.isOrExtendsAnyOf(type: KaType, fqNames: Set<String>): Boolean =
     type.fqNameString in fqNames || type.allSupertypes.any { it.fqNameString in fqNames }
+
+private val JAVA_ORIGINS = setOf(KaSymbolOrigin.JAVA_SOURCE, KaSymbolOrigin.JAVA_LIBRARY)
+
+// `Iterable.iterator()` with no Kotlin override. A Java type that doesn't redeclare it inherits the member that
+// Kotlin maps it to.
+internal fun KaSession.isJavaIterator(callable: KaCallableSymbol): Boolean {
+    val original = callable.fakeOverrideOriginal
+    val isFromJava = original.origin in JAVA_ORIGINS || original.fqNameString in ITERATOR_FUNCTION_FQ_NAMES
+    return isFromJava && matchesOrOverrides(callable, ITERATOR_FUNCTION_FQ_NAMES)
+}
+
+private val ITERATOR_FUNCTION_FQ_NAMES = setOf("kotlin.collections.MutableIterable.iterator")
+
+private val JAVA_ITERATION_VIEWS = setOf("kotlin.collections.MutableIterable", "kotlin.collections.MutableIterator")
+
+// The supertypes that say something about mutability. Java has one `Iterable` and one `Iterator`, which Kotlin reads
+// as `MutableIterable` and `MutableIterator` supertypes of every Java class implementing them, e.g.
+// `java.nio.file.Path`. Those two count only when a Kotlin declaration names them as a direct supertype.
+internal fun KaSession.mutabilitySupertypes(type: KaType): Sequence<KaType> {
+    val subtypes by lazy(LazyThreadSafetyMode.NONE) { (sequenceOf(type) + type.allSupertypes).toList() }
+    return type.allSupertypes.filter { supertype ->
+        val name = supertype.fqNameString
+        name !in JAVA_ITERATION_VIEWS || subtypes.any { subtype ->
+            val unwrapped = subtype.unwrap()
+            val origin = (unwrapped as? KaTypeParameterType)?.run { symbol.origin } ?: unwrapped.expandedSymbol?.origin
+            origin !in JAVA_ORIGINS && subtype.directSupertypes.any { direct ->
+                val isUpperMatched = direct !is KaFlexibleType || direct.upperBound.fqNameString == name
+                direct.fqNameString == name && isUpperMatched
+            }
+        }
+    }
+}
 
 internal val KaType.fqNameString: String?
     get() = when (this) {

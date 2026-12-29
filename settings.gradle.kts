@@ -6,6 +6,14 @@ rootProject.name = "hbmartin-detekt-rules"
 
 dependencyResolutionManagement {
     repositories {
+        // Only realCodeTest needs these, to resolve the types that the Android app it lints uses.
+        exclusiveContent {
+            forRepository { google() }
+            filter {
+                includeGroupAndSubgroups("androidx")
+                includeGroup("com.google.android.material")
+            }
+        }
         mavenCentral()
     }
 }

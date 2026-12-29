@@ -4,7 +4,7 @@
 [![PR Checks](https://github.com/hbmartin/hbmartin-detekt-rules/actions/workflows/pre-merge.yml/badge.svg)](https://github.com/hbmartin/hbmartin-detekt-rules/actions/workflows/pre-merge.yml)
 [![Coverage Status](https://coveralls.io/repos/github/hbmartin/hbmartin-detekt-rules/badge.svg?branch=main)](https://coveralls.io/github/hbmartin/hbmartin-detekt-rules?branch=main)
 [![CodeFactor](https://www.codefactor.io/repository/github/hbmartin/hbmartin-detekt-rules/badge)](https://www.codefactor.io/repository/github/hbmartin/hbmartin-detekt-rules)
-[![Maintainability Rating](https://sonarcloud.io/api/project_badges/measure?project=hbmartin_hbmartin-detekt-rules&metric=sqale_rating)](https://sonarcloud.io/dashboard?id=hbmartin_intellij-build-webhook-notifier)
+[![Maintainability Rating](https://sonarcloud.io/api/project_badges/measure?project=hbmartin_hbmartin-detekt-rules&metric=sqale_rating)](https://sonarcloud.io/dashboard?id=hbmartin_hbmartin-detekt-rules)
 [![Maven Central Version](https://img.shields.io/maven-central/v/me.haroldmartin/hbmartin-detekt-rules)](https://central.sonatype.com/artifact/me.haroldmartin/hbmartin-detekt-rules)
 [![KDoc](https://img.shields.io/badge/KDoc-GitHub%20Pages-blue)](https://hbmartin.github.io/hbmartin-detekt-rules/)
 
@@ -115,6 +115,8 @@ HbmartinRuleSet:
       - 'toBooleanStrict'
   AvoidVarsExceptWithDelegate:
     active: true
+    # set true to allow vars in private declarations and local scopes (function, lambda, accessor, and init bodies)
+    allowPrivateAndLocal: false
     allowedDelegates:
       - 'remember\w*'
       - 'mutableState\w*'
@@ -178,7 +180,7 @@ A call is also not reported when a check that control has to pass first shows th
 
 Reports definitely mutable collection types, expressions that produce mutable collections, and declarations that alias them. Prefer read-only collections and functional transformations. Run this rule with type resolution, for example with `detektMain`.
 
-* **Scope.** By default the rule checks all scopes. Set `allowPrivateAndLocal: true` to allow private declarations and local work while checking exposed signatures. Both modes allow mutation in the lambda bodies of Kotlin's `buildList`, `buildSet`, `buildMap` and kotlinx.collections.immutable's `mutate`. Java platform types must be mutable at both bounds to qualify. A Java class that can only be iterated, such as `java.nio.file.Path`, is not reported, although Kotlin gives it a `MutableIterable` supertype.
+* **Scope.** By default the rule checks all scopes. Set `allowPrivateAndLocal: true` to allow private declarations and local work while checking exposed signatures. Both modes allow mutation in the lambda bodies of Kotlin's `buildList`, `buildSet`, `buildMap` and kotlinx.collections.immutable's `mutate`. Java platform types must be mutable at both bounds to qualify. Java classes that are only `Iterable` or `Iterator`, such as `java.nio.file.Path` and `java.util.ServiceLoader`, do not qualify, nor do Java `Iterable.iterator()` calls on sources that do not qualify (unless overridden in Kotlin).
 * **Signatures.** Both modes check nested type arguments, callback inputs and results, aliases, bounded stars and delegated properties. Written types, initializers, standard `by lazy` expressions and directly returned callbacks take precedence. The declaration name receives one finding listing the remaining positions. With local use allowed, `fun handlers() = listOf({ xs: MutableList<Int> -> xs.size })` reports on `handlers`. Widening the element to `Any` or returning only the size removes that exposure.
 * **Repeated uses.** A reported or explicitly accepted binding covers later uses. The rule follows stable reads of local or final `val` declarations in the same file and requires all possible sources to be covered. A view such as `keys` or `subList` shares a source. A copy such as `toMutableList()` creates another. Known forwarding calls include `also`, `let`, `run`, `with`, `use`, `fold` and `withContext`. For an opaque helper, even an inline one, the callback body and the returned collection are checked independently.
 * **Suppression.** Suppressing a declaration or its written type accepts the binding. Suppressing only a factory, getter body, callback or cast can move the finding to the first visible use. Suppressing one active rule instance can cause another instance to report an outer use.
@@ -193,22 +195,22 @@ Finds standard library `String` conversions such as `.toInt()` that throw `Numbe
 
 ### AvoidVarsExceptWithDelegate
 
-Finds uses of mutable `var` fields. These are highly likely to lead to bugs, prefer to use a `Flow` or some reactive type for any mutable state. There is an exception made for `var`s which are implemented with the [delegation pattern](https://kotlinlang.org/docs/delegation.html), which is particularly common when using Compose. [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidVarsExceptWithDelegateTest.kt) for triggering and non-triggering examples.
+Finds uses of mutable `var` fields. These are highly likely to lead to bugs, prefer to use a `Flow` or some reactive type for any mutable state. There is an exception made for `var`s which are implemented with the [delegation pattern](https://kotlinlang.org/docs/delegation.html), which is particularly common when using Compose. Set `allowPrivateAndLocal: true` to also allow private and local `var`s. A `var` with only a private setter is still reported. So is an `override var` in an object literal that is the value of a non-private property or a delegation target. `lateinit var`s are left to [NoLateinitVar](#nolateinitvar). [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidVarsExceptWithDelegateTest.kt) for triggering and non-triggering examples.
 
 ### DontForceCast
 
-Finds uses of `as` to force cast. These are likely to lead to crashes, especially in unforeseen circumstances, prefer to safely cast with `as?` instead. [See here](src/test/kotlin/me/haroldmartin/detektrules/DontForceCastTest.kt) for triggering and non-triggering examples.
+Finds uses of `as` to force cast. These are likely to lead to crashes, especially in unforeseen circumstances, prefer to safely cast with `as?` instead. When the target is a type parameter that isn't `reified`, as in `value as T`, the type is erased at runtime and `as?` can't check it either. The finding then suggests a `reified` type parameter or `KClass.safeCast`. [See here](src/test/kotlin/me/haroldmartin/detektrules/DontForceCastTest.kt) for triggering and non-triggering examples.
 
 ### MutableTypeShouldBePrivate
 
-Finds publicly exposed mutable types e.g. `MutableStateFlow<>`: public, protected, or internal properties and `val`/`var` constructor parameters whose declared or inferred type is a `Mutable*` type or a subtype of one (e.g. `ArrayList`, when the JDK is on detekt's classpath). These are likely to lead to bugs, prefer to expose a non-mutable `Flow` (e.g. with `_mutableStateFlow.asStateFlow()`) or other non-mutable type. Locals, private declarations, and members of private classes are exempt. A Java class that can only be iterated, such as `java.nio.file.Path`, is not reported: Kotlin maps `java.lang.Iterable` to `MutableIterable`, which says nothing about whether the class can be changed. Overrides are reported when they introduce mutable exposure that an inherited declaration does not already account for. The `allowedTypes` regexes match simple or fully qualified type names, typealiases, and import aliases used in explicit type annotations. [See here](src/test/kotlin/me/haroldmartin/detektrules/MutableTypeShouldBePrivateTest.kt) for triggering and non-triggering examples.
+Finds publicly exposed mutable types e.g. `MutableStateFlow<>`: public, protected, or internal properties and `val`/`var` constructor parameters whose declared or inferred type is a `Mutable*` type or a subtype of one (e.g. `ArrayList`, when the JDK is on detekt's classpath). Java classes that are only `Iterable` or `Iterator`, such as `java.nio.file.Path`, are not reported. These are likely to lead to bugs, prefer to expose a non-mutable `Flow` (e.g. with `_mutableStateFlow.asStateFlow()`) or other non-mutable type. Locals, private declarations, and members of private classes are exempt. Overrides are reported when they introduce mutable exposure that an inherited declaration does not already account for. The `allowedTypes` regexes match simple or fully qualified type names, typealiases, and import aliases used in explicit type annotations. [See here](src/test/kotlin/me/haroldmartin/detektrules/MutableTypeShouldBePrivateTest.kt) for triggering and non-triggering examples.
 
 ### NoCallableReferenceToJavaClass
 
 Finds `Foo::javaClass` and `foo::javaClass`. These are references to the `javaClass` property rather than classes, so `Foo::javaClass.name` is the string `"javaClass"`. Use `Foo::class.java` for the class, or `foo.javaClass` for an object's class. A reference is not reported where a function or a Java functional interface is expected, as in `items.map(Any::javaClass)`, and neither is a member that a class declares under the name `javaClass`. The Kotlin 2.5 compiler warns about `::javaClass` itself and says that it becomes an error in language version 2.6, so this rule is for projects that compile with an older Kotlin. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoCallableReferenceToJavaClassTest.kt) for triggering and non-triggering examples.
 
 ### NoCallbacksInFunctions
-Finds uses of callbacks in functions, including nullable ones such as `onDone: (() -> Unit)? = null`. A callback declared through a typealias is not found, because the rule works without type resolution. This can lead to a mixed concurrency paradigm and are likely to lead to bugs or stalled threads, prefer to use a suspend function instead. Use the `ignoreAnnotated` configuration to allow callbacks in `@Composable` functions. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoCallbacksInFunctionsTest.kt) for triggering and non-triggering examples.
+Finds uses of callbacks in functions. This can lead to a mixed concurrency paradigm and are likely to lead to bugs or stalled threads, prefer to use a suspend function instead. Nullable callbacks such as `((Int) -> Unit)?` and typealiases declared in the same file (including nested, inherited, companion-object, and explicitly imported or aliased typealiases) are found too. Package-qualified references and typealiases from other files are not. The rule can't see what a superclass or import from another file declares, so a type inherited from another file won't hide a same-file typealias, and an imported non-type from another file can hide one. Use the `ignoreAnnotated` configuration to allow callbacks in `@Composable` functions. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoCallbacksInFunctionsTest.kt) for triggering and non-triggering examples.
 
 ### NoDeferredResultInPublicApi
 
@@ -266,13 +268,15 @@ To try the beta, first migrate your build to detekt `2.0.0-alpha.8` and the `dev
 * Keep the existing rule IDs and option names under `HbmartinRuleSet`. detekt 2 requires YAML booleans such as `active: true` and `allowPrivateAndLocal: false`. Use YAML sequences for list options, for example `methods: ['first', 'last']`.
 * Regenerate your baselines to pick up the new finding ID format in detekt 2.
 * When upgrading `AvoidMutableCollections`, review new name-level findings on inferred results and delegated properties. A nested callback can be exposed even if it is never invoked. A recursive use can report the first visible forwarding call. Baseline locations can change, and nested findings now appear in source order. Review suppressions before regenerating the baseline. Rule IDs and option defaults are unchanged. See the [compatibility decisions](docs/avoid-mutable-collections-tests.md).
+* `NoCallbacksInFunctions` now also reports nullable callbacks, callbacks that take a receiver lambda, and callbacks behind a typealias in the same file. `AvoidVarsExceptWithDelegate` no longer reports `lateinit var`s, so keep `NoLateinitVar` active to find those.
 
 ## Contributing
 
-For the `AvoidMutableCollections` refactor, see the [implementation plan](docs/avoid-mutable-collections-plan.md), [behavioral spec](docs/avoid-mutable-collections.md) and [disabled test decisions](docs/avoid-mutable-collections-tests.md).
+For the `AvoidMutableCollections` refactor, see the [implementation plan](docs/avoid-mutable-collections-plan.md), [behavioral spec](docs/avoid-mutable-collections.md) and [retired test decisions](docs/avoid-mutable-collections-tests.md).
 
 * Jump in and modify this project! Start by cloning it with `git clone git@github.com:hbmartin/hbmartin-detekt-rules.git`, then open it in IntelliJ and run the tests.
 * Read the [detekt documentation](https://detekt.dev/docs/introduction/extensions/) to learn more about how to write rules.
+* `./gradlew realCodeTest` lints a few open-source libraries and apps and compares the findings with the [recorded ones](src/realCodeTest/resources/findings). If your change is meant to alter them, run it again with `-Pupdate-real-code-findings` and include the diff in your PR.
 * Each rule class carries KDoc with `<noncompliant>`/`<compliant>` examples — treat that KDoc as the canonical description when updating this README or the default `config.yml`.
 * [PRs](https://github.com/hbmartin/hbmartin-detekt-rules/pulls) and [bug reports / feature requests](https://github.com/hbmartin/hbmartin-detekt-rules/issues) are all welcome!
 * Checked with detekt, including the ruleauthors set and, of course, [running these rules on itself](build.gradle.kts) 😏

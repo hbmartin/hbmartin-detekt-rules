@@ -1,6 +1,8 @@
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 import org.jetbrains.kotlin.gradle.plugin.getKotlinPluginVersion
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.kotlin.jvm)
@@ -70,6 +72,66 @@ testing {
                     systemProperty(
                         "functionalTestProjects",
                         layout.buildDirectory.dir("functional-test-projects").get().asFile.absolutePath,
+                    )
+                    shouldRunAfter(tasks.test)
+                }
+            }
+        }
+
+        // Lints pinned open-source libraries and apps with the built jar and compares the findings with the recorded
+        // ones, so that a change shows what it does to real code. See src/realCodeTest. Slow, so not part of `check`.
+        register<JvmTestSuite>("realCodeTest") {
+            useJUnitJupiter(libs.versions.junit)
+            dependencies {
+                runtimeOnly(libs.junit.platform.launcher)
+            }
+            targets.all {
+                testTask.configure {
+                    val resources = layout.projectDirectory.dir("src/realCodeTest/resources")
+                    val libraries = Properties()
+                        .apply { resources.file("libraries.properties").asFile.inputStream().use(::load) }
+                        .map { (name, coordinates) -> "$name" to "$coordinates".split(' ') }
+                        .toMap()
+                    val config = layout.projectDirectory.file("src/main/resources/config/config.yml")
+                    val pluginJar = tasks.jar.flatMap { it.archiveFile }
+                    val detektCli = configurations.detachedConfiguration(
+                        project.dependencies.create("dev.detekt:detekt-cli:${libs.versions.detekt.get()}:all@jar"),
+                    )
+                    val sources = libraries.mapValues { (_, coordinates) ->
+                        val sourcesJar = project.dependencies.create("${coordinates.first()}:sources@jar")
+                        configurations.detachedConfiguration(sourcesJar)
+                    }
+                    val classpaths = libraries.mapValues { (_, coordinates) ->
+                        val dependencies = coordinates.map(project.dependencies::create).toTypedArray()
+                        configurations.detachedConfiguration(*dependencies).apply {
+                            attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
+                        }
+                    }
+                    inputs.files(config, pluginJar, detektCli, sources.values, classpaths.values)
+                    systemProperty("realCode.config", config.asFile.path)
+                    systemProperty("realCode.findings", resources.dir("findings").asFile.path)
+                    systemProperty("realCode.update", project.hasProperty("update-real-code-findings"))
+                    // Providers keep the downloads out of the configuration phase.
+                    jvmArgumentProviders.add(
+                        CommandLineArgumentProvider {
+                            listOf(
+                                "-DrealCode.pluginJar=${pluginJar.get().asFile}",
+                                "-DrealCode.detektCli=${detektCli.singleFile}",
+                            ) + sources.map { (name, jar) -> "-DrealCode.sources.$name=${jar.singleFile}" } +
+                                classpaths.map { (name, jars) -> "-DrealCode.classpath.$name=${jars.asPath}" }
+                        },
+                    )
+                    // Print full assertion messages so CI logs list added/missing findings on mismatch.
+                    testLogging {
+                        exceptionFormat = TestExceptionFormat.FULL
+                    }
+                    systemProperty("junit.jupiter.execution.parallel.enabled", true)
+                    systemProperty("junit.jupiter.execution.parallel.mode.default", "concurrent")
+                    systemProperty("junit.jupiter.execution.parallel.config.strategy", "fixed")
+                    // Cap concurrent 2 GB detekt JVMs if more libraries are added.
+                    systemProperty(
+                        "junit.jupiter.execution.parallel.config.fixed.parallelism",
+                        libraries.size.coerceIn(1, 3),
                     )
                     shouldRunAfter(tasks.test)
                 }

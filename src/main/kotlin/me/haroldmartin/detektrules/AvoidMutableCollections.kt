@@ -27,7 +27,9 @@ import org.jetbrains.kotlin.psi.KtTypeReference
  * checking exposed signatures. Both modes exempt the lambda bodies of resolved standard-library
  * builders (`buildList`, `buildSet`, and `buildMap`) and kotlinx.collections.immutable's `mutate`,
  * while checking other arguments and the enclosing API normally. Java platform types qualify only
- * when both bounds are definitely mutable.
+ * when both bounds are definitely mutable. Java classes that are only `Iterable` or `Iterator`, such
+ * as `java.nio.file.Path`, do not qualify; neither does a Java `Iterable.iterator()` call taken from
+ * a source that does not qualify (unless overridden in Kotlin).
  *
  * Both modes inspect written and inferred signatures, including constructor properties, receivers,
  * context and value parameters, nested type arguments, callback inputs and results, aliases,
@@ -38,19 +40,19 @@ import org.jetbrains.kotlin.psi.KtTypeReference
  * reports on `handlers`, whereas widening the element to `Any` or returning only the size removes
  * that exposure.
  *
- * A reported or explicitly accepted binding covers later uses in the same file (and across files
- * when the declaration itself has a mutable type). The rule follows stable reads of local or final
- * `val` declarations in the same file and omits a duplicate call only when every possible producing
- * source is covered. Views such as `keys` and `subList` share their source; copies such as
- * `toMutableList()` create another. Known forwarding calls include `also`, `apply`, `let`, `run`,
- * `with`, `use`, `fold`, `reduce`, and `withContext`; opaque helpers (even inline ones) check their
- * callback body and returned collection independently. Suppressing a declaration or its written
- * declaration type accepts the binding; suppressing only a factory, getter body, callback, or cast
- * hides that site only and can move the finding to the first visible use. Suppressing one active
- * rule instance can leave an outer use reportable by another instance. The rule does not infer
- * value identity from assignments, overrides, smart casts, generic reads such as `box.value`,
- * arbitrary iteration, or indirect delegates. A recursive getter cannot cover itself, so each
- * unproven recursive path retains its first visible forwarding call.
+ * A reported or explicitly accepted binding covers later uses in the same file (and across source
+ * files when the declaration itself has a mutable type or is a read-only Java iterator property).
+ * The rule follows stable reads of local or final `val` declarations in the same file and omits a
+ * duplicate call only when every possible producing source is covered. Views such as `keys` and
+ * `subList` share their source; copies such as `toMutableList()` create another. Known forwarding
+ * calls include `also`, `apply`, `let`, `run`, `with`, `use`, `fold`, `reduce`, and `withContext`;
+ * opaque helpers (even inline ones) check their callback body and returned collection independently.
+ * Suppressing a declaration or its written declaration type accepts the binding; suppressing only a
+ * factory, getter body, callback, or cast hides that site only and can move the finding to the first
+ * visible use. Suppressing one active rule instance can leave an outer use reportable by another
+ * instance. The rule does not infer value identity from assignments, overrides, smart casts, generic
+ * reads such as `box.value`, arbitrary iteration, or indirect delegates. A recursive getter cannot
+ * cover itself, so each unproven recursive path retains its first visible forwarding call.
  *
  * <noncompliant>
  * val things = mutableListOf("hi")

@@ -3,6 +3,7 @@ package me.haroldmartin.detektrules
 import dev.detekt.api.Config
 import dev.detekt.test.TestConfig
 import dev.detekt.test.lint
+import dev.detekt.test.utils.compileContentForTest
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
@@ -127,63 +128,847 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
-    fun `reports nullable callbacks with and without a default`() {
+    fun `reports nullable callbacks`() {
         val code = """
-        fun withDefault(onDone: ((String) -> Unit)? = null) {
-            onDone?.invoke("done")
-        }
-        fun withoutDefault(onDone: (() -> Unit)?) {
-            onDone?.invoke()
-        }
-        fun suspending(onDone: (suspend (Int) -> Unit)?) {
-            println(onDone)
-        }
-        fun parenthesized(onDone: ((Int) -> Unit)) {
-            onDone(1)
-        }
-        fun notACallback(name: String?, names: List<(Int) -> Unit>?) {
-            println(name)
-            println(names)
+        fun nullable(callback: ((Int) -> Unit)?) = callback?.invoke(1)
+        fun withDefault(callback: (() -> Unit)? = null) = callback?.invoke()
+        fun suspending(callback: (suspend () -> Unit)?) = callback
+        fun notACallback(name: String?) = name
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "nullable should not have callbacks: ((Int) -> Unit)?",
+            "withDefault should not have callbacks: (() -> Unit)?",
+            "suspending should not have callbacks: (suspend () -> Unit)?",
+        )
+    }
+
+    @Test
+    fun `reports callbacks that take a receiver lambda`() {
+        val code = """
+        fun nested(callback: (String.() -> Unit) -> Unit) = callback { }
+        fun receiver(block: String.() -> Unit) = "".block()
+        fun nullableReceiver(block: (String.() -> Unit)?) = block?.invoke("")
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf("nested should not have callbacks: (String.() -> Unit) -> Unit")
+    }
+
+    @Test
+    fun `reports callbacks behind a typealias in the same file`() {
+        val code = """
+        typealias Done = () -> Unit
+        typealias MaybeDone = Done?
+        typealias Handler<T> = (T) -> Unit
+        typealias Block = String.() -> Unit
+        typealias Name = String
+
+        fun aliased(callback: Done) = callback()
+        fun chained(callback: MaybeDone) = callback?.invoke()
+        fun generic(callback: Handler<Int>) = callback(1)
+        fun receiver(block: Block) = "".block()
+        fun notACallback(name: Name) = name
+
+        class Screen {
+            typealias Tapped = () -> Unit
+            fun nested(callback: Tapped) = callback()
         }
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings.map { it.message } shouldBe listOf(
-            "withDefault should not have callbacks: ((String) -> Unit)?",
-            "withoutDefault should not have callbacks: (() -> Unit)?",
-            "suspending should not have callbacks: (suspend (Int) -> Unit)?",
-            "parenthesized should not have callbacks: ((Int) -> Unit)",
+            "aliased should not have callbacks: Done",
+            "chained should not have callbacks: MaybeDone",
+            "generic should not have callbacks: Handler<Int>",
+            "nested should not have callbacks: Tapped",
         )
     }
 
     @Test
-    fun `applies allowReceivers to nullable receiver callbacks`() {
+    fun `does not follow a typealias hidden by a type parameter or nested class`() {
         val code = """
-        fun configure(block: (StringBuilder.() -> Unit)? = null, onDone: (() -> Unit)? = null) {
-            println(block)
-            onDone?.invoke()
-        }
-        fun build(block: (StringBuilder.() -> Unit)?) {
-            println(block)
-        }
-        """
-        val allowed = NoCallbacksInFunctions(Config.empty).lint(code)
-        allowed.map { it.message } shouldBe listOf("configure should not have callbacks: (() -> Unit)?")
+        typealias Handler = () -> Unit
 
-        val disallowed = NoCallbacksInFunctions(TestConfig("allowReceivers" to false)).lint(code)
-        disallowed.map { it.message } shouldBe listOf(
-            "configure should not have callbacks: (StringBuilder.() -> Unit)?, (() -> Unit)?",
-            "build should not have callbacks: (StringBuilder.() -> Unit)?",
-        )
-    }
+        fun aliased(handler: Handler) = handler()
+        fun <Handler> typeParameter(handler: Handler) = handler
 
-    @Test
-    fun `does not treat a function type that takes a receiver lambda as a receiver callback`() {
-        val code = """
-        fun register(handler: (String.() -> Unit) -> Unit) {
-            handler { println(this) }
+        class Generic<Handler> {
+            fun classTypeParameter(handler: Handler) = handler
+        }
+
+        class Outer {
+            class Handler
+            fun nestedClass(handler: Handler) = handler
         }
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings shouldHaveSize 1
+        findings.map { it.message } shouldBe listOf("aliased should not have callbacks: Handler")
+    }
+
+    @Test
+    fun `reports qualified nested and companion-object typealiases in the same file`() {
+        val code = """
+        object Ui {
+            class Screen {
+                typealias Tapped = () -> Unit
+            }
+        }
+
+        class Tasks {
+            companion object {
+                typealias Done = () -> Unit
+            }
+
+            fun insideOwner(done: Done) = done()
+        }
+
+        class NamedTasks {
+            companion object Helpers {
+                typealias Done = () -> Unit
+            }
+        }
+
+        fun qualifiedNested(onTap: Ui.Screen.Tapped) = onTap()
+        fun qualifiedCompanion(done: Tasks.Companion.Done) = done()
+        fun qualifiedNamedCompanion(done: NamedTasks.Helpers.Done) = done()
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "insideOwner should not have callbacks: Done",
+            "qualifiedNested should not have callbacks: Ui.Screen.Tapped",
+            "qualifiedCompanion should not have callbacks: Tasks.Companion.Done",
+            "qualifiedNamedCompanion should not have callbacks: NamedTasks.Helpers.Done",
+        )
+    }
+
+    @Test
+    fun `respects nested class, companion, and local class scoping for typealiases`() {
+        val code = """
+        typealias Handler = () -> Unit
+
+        class Outer<Handler> {
+            class Nested {
+                fun inNested(handler: Handler) = handler()
+            }
+
+            companion object {
+                fun inCompanion(handler: Handler) = handler()
+            }
+
+            inner class Inner {
+                fun inInner(handler: Handler) = handler
+            }
+        }
+
+        class WithCompanionShadow {
+            companion object {
+                class Handler
+            }
+
+            fun shadowedByCompanion(handler: Handler) = handler
+        }
+
+        class WithTypeAliasShadow {
+            typealias Handler = String
+
+            fun shadowedByAlias(handler: Handler) = handler
+        }
+
+        fun localShadowing() {
+            fun beforeLocal(handler: Handler) = handler()
+            class Handler
+            fun afterLocal(handler: Handler) = handler
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "inNested should not have callbacks: Handler",
+            "inCompanion should not have callbacks: Handler",
+            "beforeLocal should not have callbacks: Handler",
+        )
+    }
+
+    @Test
+    fun `prefers a class's own type parameter over its nested typealias`() {
+        val code = """
+        class Generic<Handler> {
+            typealias Handler = () -> Unit
+            fun typeParameter(handler: Handler): Handler = handler
+        }
+
+        class Plain {
+            typealias Handler = () -> Unit
+            fun nestedAlias(handler: Handler) = handler()
+        }
+
+        // Compiles only if Handler is the type parameter inside Generic.
+        val name: String = Generic<String>().typeParameter("name")
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf("nestedAlias should not have callbacks: Handler")
+    }
+
+    @Test
+    fun `looks past nearer declarations that can't resolve the whole qualified name`() {
+        val code = """
+        object Screen {
+            typealias Tapped = () -> Unit
+        }
+
+        class Host {
+            class Screen
+            fun pastNestedClass(callback: Screen.Tapped) = callback()
+        }
+
+        class HostWithCompanion {
+            class Screen
+            companion object {
+                object Screen {
+                    typealias Tapped = (Int) -> Unit
+                }
+            }
+            fun pastNestedClassToCompanion(callback: Screen.Tapped) = callback(1)
+        }
+
+        class NearerMatch {
+            object Screen {
+                typealias Tapped = String
+            }
+            fun nearerAlias(name: Screen.Tapped) = name.length
+        }
+
+        fun <Screen> pastTypeParameter(callback: Screen.Tapped) = callback()
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "pastNestedClass should not have callbacks: Screen.Tapped",
+            "pastNestedClassToCompanion should not have callbacks: Screen.Tapped",
+            "pastTypeParameter should not have callbacks: Screen.Tapped",
+        )
+    }
+
+    @Test
+    fun `looks past a private nested type that a qualified name can't see`() {
+        val code = """
+        object Screen {
+            class Tapped {
+                val id = 1
+            }
+            typealias Clicked = () -> Unit
+        }
+
+        class Outer {
+            object Screen {
+                private typealias Tapped = () -> Unit
+                private class Clicked
+                private fun insideOwner(callback: Screen.Tapped) = callback()
+            }
+
+            class Host {
+                class Screen
+                fun pastPrivateAlias(tapped: Screen.Tapped) = tapped.id
+                fun pastPrivateClass(callback: Screen.Clicked) = callback()
+            }
+        }
+
+        class Tasks {
+            companion object {
+                private typealias Done = () -> Unit
+            }
+
+            private fun aroundCompanion(done: Tasks.Companion.Done) = done()
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "insideOwner should not have callbacks: Screen.Tapped",
+            "pastPrivateClass should not have callbacks: Screen.Clicked",
+            "aroundCompanion should not have callbacks: Tasks.Companion.Done",
+        )
+    }
+
+    @Test
+    fun `looks past a protected nested type that a qualified name can't see`() {
+        val code = """
+        object Screen {
+            class Tapped {
+                val id = 1
+            }
+            typealias Clicked = () -> Unit
+        }
+
+        class Outer {
+            open class Screen {
+                protected typealias Tapped = () -> Unit
+                protected class Clicked
+
+                fun insideOwner(callback: Screen.Tapped) = callback()
+
+                class Nested {
+                    fun insideOwnerNested(callback: Screen.Tapped) = callback()
+                }
+
+                companion object {
+                    fun insideOwnerCompanion(callback: Screen.Tapped) = callback()
+                }
+            }
+
+            class Host {
+                fun pastProtectedAlias(tapped: Screen.Tapped) = tapped.id
+                fun pastProtectedClass(callback: Screen.Clicked) = callback()
+            }
+
+            open class Sub : Screen() {
+                fun insideSub(callback: Screen.Tapped) = callback()
+
+                class Nested {
+                    fun insideSubNested(callback: Screen.Tapped) = callback()
+                }
+
+                companion object {
+                    fun insideSubCompanion(callback: Screen.Tapped) = callback()
+                }
+            }
+
+            class GrandSub : Sub() {
+                fun insideGrandSub(callback: Screen.Tapped) = callback()
+            }
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "insideOwner should not have callbacks: Screen.Tapped",
+            "insideOwnerNested should not have callbacks: Screen.Tapped",
+            "insideOwnerCompanion should not have callbacks: Screen.Tapped",
+            "pastProtectedClass should not have callbacks: Screen.Clicked",
+            "insideSub should not have callbacks: Screen.Tapped",
+            "insideSubNested should not have callbacks: Screen.Tapped",
+            "insideSubCompanion should not have callbacks: Screen.Tapped",
+            "insideGrandSub should not have callbacks: Screen.Tapped",
+        )
+    }
+
+    @Test
+    fun `does not let an enum entry hide a callback typealias`() {
+        val code = """
+        typealias Done = () -> Unit
+
+        enum class Status {
+            Done;
+
+            fun fromFile(callback: Done) = callback()
+        }
+
+        enum class WithCompanion {
+            Done;
+
+            companion object {
+                typealias Done = () -> Unit
+            }
+
+            fun fromCompanion(callback: Done) = callback()
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "fromFile should not have callbacks: Done",
+            "fromCompanion should not have callbacks: Done",
+        )
+    }
+
+    @Test
+    fun `finds the types that a class inherits before the file's typealiases`() {
+        val code = """
+        typealias Tapped = () -> Unit
+        typealias BaseAlias = Base
+
+        object Screen {
+            typealias Tapped = () -> Unit
+        }
+
+        interface Contract {
+            class Tapped
+        }
+
+        open class Base {
+            open class Row {
+                class Tapped(val row: Int)
+            }
+
+            object Screen {
+                class Tapped(val screen: Int)
+            }
+
+            class Tapped(val base: Int)
+            typealias Done = () -> Unit
+        }
+
+        open class Middle : Base()
+
+        open class Hidden {
+            private class Tapped
+        }
+
+        class Direct : Base() {
+            fun inherited(tapped: Tapped) = tapped.base
+            fun inheritedAlias(done: Done) = done()
+
+            class Nested {
+                fun fromOuterSuperclass(tapped: Tapped) = tapped.base
+            }
+
+            class Cell : Row() {
+                fun fromInheritedSuperclass(tapped: Tapped) = tapped.row
+            }
+        }
+
+        class Indirect : Middle() {
+            fun fromGrandparent(tapped: Tapped) = tapped.base
+        }
+
+        class Aliased : BaseAlias() {
+            fun fromAliasedSuperclass(tapped: Tapped) = tapped.base
+        }
+
+        class SecondaryConstructor : Contract, Base {
+            constructor() : super()
+
+            fun fromSuperclassWithoutCall(tapped: Tapped) = tapped.base
+        }
+
+        class Qualified : Base() {
+            class Screen
+            fun pastNestedClass(tapped: Screen.Tapped) = tapped.screen
+        }
+
+        val literal = object : Base() {
+            fun inLiteral(tapped: Tapped) = tapped.base
+        }
+
+        class FromInterface : Contract {
+            fun notInheritedFromInterface(tapped: Tapped) = tapped()
+        }
+
+        class FromPrivate : Hidden() {
+            fun notInheritedFromPrivate(tapped: Tapped) = tapped()
+        }
+
+        class FromElsewhere : Exception() {
+            fun superclassInAnotherFile(tapped: Tapped) = tapped()
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "inheritedAlias should not have callbacks: Done",
+            "notInheritedFromInterface should not have callbacks: Tapped",
+            "notInheritedFromPrivate should not have callbacks: Tapped",
+            "superclassInAnotherFile should not have callbacks: Tapped",
+        )
+    }
+
+    @Test
+    fun `does not follow a typealias hidden by an import from another file`() {
+        val code = """
+        import kotlin.collections.List as Handler
+        import kotlin.collections.Map as Screen
+
+        typealias Handler<T> = (T) -> Unit
+        typealias Done = () -> Unit
+
+        object Screen {
+            typealias Entry<K, V> = (K) -> V
+        }
+
+        fun imported(handler: Handler<String>) = handler.size
+        fun importedQualifier(entry: Screen.Entry<String, Int>) = entry.key
+        fun notImported(done: Done) = done()
+
+        class Host {
+            class Screen
+            fun pastNestedClass(entry: Screen.Entry<String, Int>) = entry.key
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf("notImported should not have callbacks: Done")
+    }
+
+    @Test
+    fun `follows imports of types in the same file`() {
+        val code = """
+        package com.example
+
+        import com.example.Base.ProtectedDone as SubDone
+        import com.example.Done
+        import com.example.Handler as Callback
+        import com.example.Ui.Clicked
+        import com.example.Ui.Tapped
+
+        typealias Done = () -> Unit
+        typealias Handler = () -> Unit
+        typealias Tapped = () -> Unit
+
+        object Ui {
+            typealias Clicked = () -> Unit
+            class Tapped(val id: Int)
+        }
+
+        open class Base {
+            protected typealias ProtectedDone = () -> Unit
+        }
+
+        class Sub : Base() {
+            fun importedProtected(done: SubDone) = done()
+        }
+
+        fun redundantImport(done: Done) = done()
+        fun importAlias(callback: Callback) = callback()
+        fun nestedAlias(clicked: Clicked) = clicked()
+        fun nestedClass(tapped: Tapped) = tapped.id
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "importedProtected should not have callbacks: SubDone",
+            "redundantImport should not have callbacks: Done",
+            "importAlias should not have callbacks: Callback",
+            "nestedAlias should not have callbacks: Clicked",
+        )
+    }
+
+    @Test
+    fun `finds the types that an expect class inherits`() {
+        val code = """
+        package com.example
+
+        import com.example.Callback as Handler
+
+        typealias Callback = () -> Unit
+        typealias Tapped = () -> Unit
+
+        interface Contract {
+            class Handler
+        }
+
+        expect open class Base {
+            class Handler
+            class Tapped
+            typealias Done = () -> Unit
+        }
+
+        expect class Child : Contract, Base {
+            fun inherited(tapped: Tapped)
+            fun inheritedOverImport(handler: Handler)
+            fun inheritedAlias(done: Done)
+        }
+
+        expect class Scope {
+            open class InnerBase {
+                class Handler
+            }
+
+            class NestedChild : InnerBase {
+                fun nestedInherited(handler: Handler)
+            }
+
+            class FromInterface : Contract {
+                fun notInheritedFromInterface(handler: Handler)
+            }
+        }
+
+        expect class Other {
+            fun notInherited(tapped: Tapped)
+        }
+        """
+        // Expect declarations compile only in a multiplatform project.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf(
+            "inheritedAlias should not have callbacks: Done",
+            "notInheritedFromInterface should not have callbacks: Handler",
+            "notInherited should not have callbacks: Tapped",
+        )
+    }
+
+    @Test
+    fun `does not take an interface from another file for a superclass`() {
+        val code = """
+        import me.haroldmartin.detektrules.ParentInAnotherFile
+
+        typealias Done = () -> Unit
+
+        open class Contract {
+            class Done
+        }
+
+        open class Base
+
+        open class Host : ParentInAnotherFile() {
+            class BeforeSuperclass : Contract, Base() {
+                fun beforeSuperclass(done: Done) = done()
+            }
+
+            class WithoutSuperclass : Contract {
+                fun withoutSuperclass(done: Done) = done()
+            }
+        }
+
+        class Inheriting : Contract() {
+            fun inherited(done: Done) = done
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "beforeSuperclass should not have callbacks: Done",
+            "withoutSuperclass should not have callbacks: Done",
+        )
+    }
+
+    @Test
+    fun `stops at circular superclasses and typealiases`() {
+        val code = """
+        typealias Tapped = () -> Unit
+        typealias First = Second
+        typealias Second = First
+
+        open class A : B()
+        open class B : A()
+        class Self : Self()
+        class Aliased : First()
+        open class Outer : Other.Nested() {
+            open class Nested : Missing()
+        }
+        open class Other : Outer.Nested() {
+            open class Nested : Missing() {
+                fun nested(tapped: Tapped) = tapped()
+            }
+        }
+
+        class Host : A() {
+            fun host(tapped: Tapped) = tapped()
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf(
+            "nested should not have callbacks: Tapped",
+            "host should not have callbacks: Tapped",
+        )
+    }
+
+    @Test
+    fun `respects companion objects, private middle classes, and imports alongside inheritance`() {
+        val code = """
+        import kotlin.collections.List as Done
+
+        typealias Tapped = () -> Unit
+
+        open class GrandBase {
+            class Tapped(val grand: Int)
+        }
+
+        open class Middle : GrandBase() {
+            private class Tapped(val mid: Int)
+        }
+
+        open class WithCompanion {
+            companion object {
+                class Tapped(val baseCompanion: Int)
+            }
+        }
+
+        open class Base {
+            class Tapped(val base: Int)
+            typealias Done = () -> Unit
+        }
+
+        class FromGrandBase : Middle() {
+            fun pastPrivateMiddle(tapped: Tapped) = tapped.grand
+        }
+
+        class FromSuperCompanion : WithCompanion() {
+            fun notInheritedFromSuperCompanion(tapped: Tapped) = tapped()
+        }
+
+        class OwnCompanionOverridesInheritedClass : Base() {
+            companion object {
+                typealias Tapped = () -> Unit
+            }
+
+            fun companionAliasWins(tapped: Tapped) = tapped()
+        }
+
+        class OwnCompanionOverridesInheritedAlias : Base() {
+            companion object {
+                class Done(val ownCompanion: Int)
+            }
+
+            fun companionClassWins(done: Done) = done.ownCompanion
+        }
+
+        interface SuperContract {
+            class Tapped
+        }
+
+        interface SubContract : SuperContract {
+            fun notInheritedFromSuperInterface(tapped: Tapped) = tapped()
+        }
+
+        class InheritedBeatsExternalImport : Base() {
+            fun inheritedAliasWins(done: Done) = done()
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "notInheritedFromSuperCompanion should not have callbacks: Tapped",
+            "companionAliasWins should not have callbacks: Tapped",
+            "notInheritedFromSuperInterface should not have callbacks: Tapped",
+            "inheritedAliasWins should not have callbacks: Done",
+        )
+    }
+
+    @Test
+    fun `handles same-file non-type, private, protected, companion, and qualifier imports`() {
+        val code = """
+        package com.example
+
+        import com.example.Base.ProtectedClass
+        import com.example.NamedTasks.Helpers.NamedCompanionDone
+        import com.example.Status.Done
+        import com.example.Status.Dual
+        import com.example.Tasks.Companion.CompanionDone
+        import com.example.Ui as RenamedUi
+        import com.example.Ui.PrivateClass
+        import com.example.Ui.PrivateDone as OwnerDone
+        import com.example.Ui.value as PropHandler
+        import com.example.helper as FunHandler
+        import kotlin.collections.List as Dual
+
+        typealias Done = () -> Unit
+        typealias Dual<T> = (T) -> Unit
+        typealias FunHandler = () -> Unit
+        typealias PropHandler = () -> Unit
+        typealias PrivateClass = () -> Unit
+        typealias ProtectedClass = () -> Unit
+
+        fun helper() = Unit
+
+        enum class Status { Done, Dual }
+
+        object Ui {
+            const val value = 1
+            typealias Clicked = () -> Unit
+            private typealias PrivateDone = () -> Unit
+            private class PrivateClass(val id: Int)
+
+            private fun privateImportInsideOwner(done: OwnerDone) = done()
+        }
+
+        class Tasks {
+            companion object {
+                typealias CompanionDone = () -> Unit
+            }
+        }
+
+        class NamedTasks {
+            companion object Helpers {
+                typealias NamedCompanionDone = () -> Unit
+            }
+        }
+
+        open class Base {
+            protected class ProtectedClass(val id: Int)
+        }
+
+        class Sub : Base() {
+            protected fun protectedImportInsideSub(item: ProtectedClass) = item.id
+        }
+
+        fun enumEntryImport(done: Done) = done()
+        fun externalBeatsEnumEntryImport(dual: Dual<String>) = dual.size
+        fun topLevelFunImport(handler: FunHandler) = handler()
+        fun memberPropImport(handler: PropHandler) = handler()
+        fun privateImportOutsideOwner(handler: PrivateClass) = handler()
+        fun protectedImportOutsideSub(handler: ProtectedClass) = handler()
+        fun importAliasQualifier(clicked: RenamedUi.Clicked) = clicked()
+        fun companionImport(done: CompanionDone) = done()
+        fun namedCompanionImport(done: NamedCompanionDone) = done()
+        val useEnumValues = listOf(Done, Dual)
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "privateImportInsideOwner should not have callbacks: OwnerDone",
+            "enumEntryImport should not have callbacks: Done",
+            "topLevelFunImport should not have callbacks: FunHandler",
+            "memberPropImport should not have callbacks: PropHandler",
+            "privateImportOutsideOwner should not have callbacks: PrivateClass",
+            "protectedImportOutsideSub should not have callbacks: ProtectedClass",
+            "importAliasQualifier should not have callbacks: RenamedUi.Clicked",
+            "companionImport should not have callbacks: CompanionDone",
+            "namedCompanionImport should not have callbacks: NamedCompanionDone",
+        )
+    }
+
+    @Test
+    fun `reports callbacks behind a typealias in a script`() {
+        val code = """
+        import kotlin.collections.List as Imported
+        import kotlin.collections.Map as Screen
+        import Status.Done
+        import Ui.Tapped as Tap
+
+        typealias Done = () -> Unit
+        typealias Handler = () -> Unit
+        typealias Imported<T> = (T) -> Unit
+        typealias Name = String
+
+        enum class Status { Done }
+
+        object Screen {
+            typealias Entry<K, V> = (K) -> V
+        }
+
+        fun aliased(handler: Handler) = handler()
+        fun declaredLater(onTap: Ui.Tapped) = onTap()
+        fun importedFromScript(onTap: Tap) = onTap()
+        fun importedEnumEntry(done: Done) = done()
+        fun hiddenByImport(items: Imported<String>) = items.size
+        fun hiddenQualifier(entry: Screen.Entry<String, Int>) = entry.key
+        fun notACallback(name: Name) = name
+        fun <Handler> typeParameter(handler: Handler) = handler
+
+        fun localShadowing() {
+            fun beforeLocal(handler: Handler) = handler()
+            class Handler
+            fun afterLocal(handler: Handler) = handler
+        }
+
+        object Ui {
+            typealias Tapped = () -> Unit
+        }
+        """
+        val script = compileContentForTest(code, "dummy.kts")
+        val findings = NoCallbacksInFunctions(Config.empty).lint(script)
+        findings.map { it.message } shouldBe listOf(
+            "aliased should not have callbacks: Handler",
+            "declaredLater should not have callbacks: Ui.Tapped",
+            "importedFromScript should not have callbacks: Tap",
+            "importedEnumEntry should not have callbacks: Done",
+            "beforeLocal should not have callbacks: Handler",
+        )
+    }
+
+    @Test
+    fun `reports receiver callbacks when disallowed and callbacks returning receiver lambdas`() {
+        val code = """
+        typealias Block = String.() -> Unit
+
+        fun returnsReceiver(callback: () -> (String.() -> Unit)) = callback()
+        fun nullableReceiver(block: (String.() -> Unit)?) = block?.invoke("")
+        fun aliasedReceiver(block: Block) = "".block()
+        """
+        NoCallbacksInFunctions(Config.empty).lint(code).map { it.message } shouldBe listOf(
+            "returnsReceiver should not have callbacks: () -> (String.() -> Unit)",
+        )
+        NoCallbacksInFunctions(TestConfig("allowReceivers" to false)).lint(code).map { it.message } shouldBe listOf(
+            "returnsReceiver should not have callbacks: () -> (String.() -> Unit)",
+            "nullableReceiver should not have callbacks: (String.() -> Unit)?",
+            "aliasedReceiver should not have callbacks: Block",
+        )
     }
 }

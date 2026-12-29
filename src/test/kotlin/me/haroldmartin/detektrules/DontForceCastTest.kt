@@ -3,6 +3,7 @@ package me.haroldmartin.detektrules
 import dev.detekt.api.Config
 import dev.detekt.test.lint
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 
 internal class DontForceCastTest {
@@ -39,4 +40,221 @@ internal class DontForceCastTest {
         val findings = DontForceCast(Config.empty).lint(code)
         findings shouldHaveSize 1
     }
+
+    @Test
+    fun `explains that as doesn't check an erased type parameter`() {
+        val code = """
+        class Box<T>(private val value: Any?) {
+            val objectReader = object {
+                fun read(): T = value as T
+            }
+
+            fun get(): T = value as T
+            fun getOrNull(): T? = value as T?
+            fun getNotNull(): T & Any = value as (T & Any)
+            inner class Reader {
+                fun read(): T = value as T
+            }
+        }
+
+        fun <R> convert(value: Any?): R {
+            val reader = object {
+                fun read(): R = value as R
+            }
+            return reader.read()
+        }
+
+        val <E> List<E>.head: E
+            get() = get(0) as E
+        """
+        val messages = DontForceCast(Config.empty).lint(code).map { it.message }
+        messages shouldBe listOf(
+            erasedMessage(cast = "value as T", typeParameter = "T"),
+            erasedMessage(cast = "value as T", typeParameter = "T"),
+            erasedMessage(cast = "value as T?", typeParameter = "T"),
+            erasedMessage(cast = "value as (T & Any)", typeParameter = "T"),
+            erasedMessage(cast = "value as T", typeParameter = "T"),
+            erasedMessage(cast = "value as R", typeParameter = "R"),
+            erasedMessage(cast = "get(0) as E", typeParameter = "E"),
+        )
+    }
+
+    @Test
+    fun `suggests a safe cast when target is not a bare erased type parameter`() {
+        val code = """
+        class T
+
+        class Outer<T>(val item: T) {
+            class Nested {
+                fun read(value: Any): Any = value as T
+            }
+
+            companion object {
+                fun read(value: Any): Any = value as T
+            }
+        }
+
+        inline fun <reified R> convert(value: Any): R = value as R
+        fun <E> elements(value: Any): List<E> = value as List<E>
+        """
+        val messages = DontForceCast(Config.empty).lint(code).map { it.message }
+        messages shouldBe listOf("value as T", "value as T", "value as R", "value as List<E>").map(::unsafeMessage)
+    }
+
+    @Test
+    fun `does not treat shadowed type parameters as erased`() {
+        val code = """
+        class Holder<T> {
+            inner class Inner {
+                typealias T = String
+                fun shadowedByAlias(value: Any): Any = value as T
+            }
+        }
+
+        fun <T> localShadowing(value: Any): Any {
+            class T {
+                fun selfCast(other: Any): T = other as T
+            }
+            val local = value as T
+            return local.selfCast(local)
+        }
+        """
+        val messages = DontForceCast(Config.empty).lint(code).map { it.message }
+        messages shouldBe listOf("value as T", "other as T", "value as T").map(::unsafeMessage)
+    }
+
+    @Test
+    fun `suggests a safe cast when an inner class inherits a class with the type parameter's name`() {
+        val code = """
+        open class Base {
+            class T(val id: Int)
+        }
+
+        open class ProtectedBase {
+            protected class T(val id: Int)
+        }
+
+        class Outer<T> {
+            inner class Inheriting : Base() {
+                fun read(value: Any): Int = (value as T).id
+            }
+
+            inner class InheritingProtected : ProtectedBase() {
+                fun read(value: Any): Int = (value as T).id
+            }
+
+            inner class Plain {
+                fun read(value: Any?): T = value as T
+            }
+        }
+        """
+        val messages = DontForceCast(Config.empty).lint(code).map { it.message }
+        messages shouldBe listOf(
+            unsafeMessage("value as T"),
+            unsafeMessage("value as T"),
+            erasedMessage(cast = "value as T", typeParameter = "T"),
+        )
+    }
+
+    @Test
+    fun `respects own type parameters, nested boundaries, and local subclasses with inheritance`() {
+        val code = """
+        open class Base {
+            class T(val id: Int)
+        }
+
+        class Outer<T> : Base() {
+            fun ownTypeParameter(value: Any?): T = value as T
+
+            inner class Inner {
+                fun outerTypeParameter(value: Any?): T = value as T
+            }
+
+            class Nested {
+                fun inheritedFromOuterBase(value: Any): Int = (value as T).id
+            }
+        }
+
+        fun <T> localAndAnonymous(value: Any): Int {
+            class Local : Base() {
+                fun read(): Int = (value as T).id
+            }
+
+            val anonymous = object : Base() {
+                fun read(): Int = (value as T).id
+            }
+
+            return Local().read() + anonymous.read()
+        }
+
+        // Compiles only if T is Outer's type parameter in Outer and Inner.
+        val own: String = Outer<String>().ownTypeParameter("x")
+        val inner: String = Outer<String>().Inner().outerTypeParameter("x")
+        """
+        val messages = DontForceCast(Config.empty).lint(code).map { it.message }
+        messages shouldBe listOf(
+            erasedMessage(cast = "value as T", typeParameter = "T"),
+            erasedMessage(cast = "value as T", typeParameter = "T"),
+            unsafeMessage("value as T"),
+            unsafeMessage("value as T"),
+            unsafeMessage("value as T"),
+        )
+    }
+
+    @Test
+    fun `treats a type parameter as erased when a class in its scope has the same name`() {
+        val code = """
+        class WithNested<T> {
+            class T
+            fun read(value: Any?): T = value as T
+        }
+
+        class WithCompanion<T> {
+            companion object {
+                class T
+            }
+            fun read(value: Any?): T = value as T
+        }
+
+        class Outer<T> {
+            inner class T {
+                fun read(value: Any?): T = value as T
+            }
+
+            val reader = this.T()
+        }
+
+        class OuterWithNonInner<T> {
+            class T {
+                fun read(value: Any?): T = value as T
+            }
+        }
+
+        class NotGeneric {
+            class T {
+                fun read(value: Any?): T = value as T
+            }
+        }
+
+        // Each compiles only if T is the type parameter.
+        val nested: String = WithNested<String>().read("x")
+        val companion: String = WithCompanion<String>().read("x")
+        val inner: String = Outer<String>().reader.read("x")
+        val nonInner: OuterWithNonInner.T = OuterWithNonInner.T().read(OuterWithNonInner.T())
+        """
+        val messages = DontForceCast(Config.empty).lint(code).map { it.message }
+        messages shouldBe listOf(
+            erasedMessage(cast = "value as T", typeParameter = "T"),
+            erasedMessage(cast = "value as T", typeParameter = "T"),
+            erasedMessage(cast = "value as T", typeParameter = "T"),
+            unsafeMessage("value as T"),
+            unsafeMessage("value as T"),
+        )
+    }
 }
+
+private fun unsafeMessage(cast: String) = "`$cast` uses an unsafe cast, safely cast with as? instead."
+
+private fun erasedMessage(cast: String, typeParameter: String) =
+    "`$cast` is an unchecked cast: $typeParameter is erased at runtime, so as? can't check it either. " +
+        "Use a reified type parameter or KClass.safeCast instead."

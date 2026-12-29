@@ -16,7 +16,6 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.gradle.testkit.runner.GradleRunner;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -275,40 +274,6 @@ class PluginFunctionalTest {
         );
         assertFalse(reportsAfter(report, consumer, "sharedMutable."), report);
         assertEquals(3L, findingCount(report, "AvoidMutableCollections"), report);
-    }
-
-    @Test
-    @Disabled("Historical 1.x fixture. See docs/avoid-mutable-collections-tests.md")
-    void detektMainTracksCallbacksThroughJvmHashSets() throws IOException {
-        preparePlugin();
-        write("callback-fixture.yml", """
-            HbmartinRuleSet:
-              AvoidMutableCollections:
-                active: true
-                allowPrivateAndLocal: true
-            """);
-        String fixture = """
-            class Registry<T>(var handler: T? = null)
-            fun unordered() = Registry<(MutableList<Int>) -> Unit>().apply {
-                var cb: (MutableList<Int>) -> Unit = { hashInitial: MutableList<Int> -> hashInitial.clear() }
-                val next: (MutableList<Int>) -> Unit = { hashNext: MutableList<Int> -> hashNext.clear() }
-                hashSetOf(2, 1).asSequence()
-                    .map { if (it == 2) cb = next; it }
-                    .mapTo(mutableListOf<Int>()) { if (it == 1) handler = cb; it }
-            }
-            fun duplicates() = Registry<(MutableList<Int>) -> Unit>().apply {
-                var cb: (MutableList<Int>) -> Unit = { duplicateFirst: MutableList<Int> -> duplicateFirst.clear() }
-                val next: (MutableList<Int>) -> Unit = { duplicateSecond: MutableList<Int> -> duplicateSecond.clear() }
-                hashSetOf(1, 1).asSequence()
-                    .mapTo(mutableListOf<Int>()) { handler = cb; cb = next; it }
-            }
-            """;
-        write("src/main/kotlin/Fixture.kt", fixture);
-        String report = runDetekt();
-        assertTrue(reportsParameter(report, fixture, "hashInitial"), report);
-        assertTrue(reportsParameter(report, fixture, "hashNext"), report);
-        assertTrue(reportsParameter(report, fixture, "duplicateFirst"), report);
-        assertFalse(reportsParameter(report, fixture, "duplicateSecond"), report);
     }
 
     private boolean reportsParameter(String report, String fixture, String parameter) {
