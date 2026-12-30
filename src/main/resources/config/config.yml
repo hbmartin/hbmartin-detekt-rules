@@ -30,6 +30,10 @@ HbmartinRuleSet:
   AvoidMutableCollections:
     active: true
     allowPrivateAndLocal: false
+    allowedTypes:
+      - 'SnapshotStateList'
+      - 'SnapshotStateMap'
+      - 'SnapshotStateSet'
   AvoidToIntOrThrowingConversions:
     active: true
     methods:

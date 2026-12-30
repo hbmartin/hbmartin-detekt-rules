@@ -274,6 +274,96 @@ internal class AvoidMutableCollectionsContractTest(private val env: KotlinEnviro
         sites(code, allowLocal) shouldBe listOf("MutableList<Int>", "mutableMapOf(3 to 4)")
     }
 
+    @Test
+    fun `allowed types are not reported but their arguments and their written supertypes are`() {
+        val code = """
+            import androidx.compose.runtime.mutableStateListOf
+            import androidx.compose.runtime.mutableStateMapOf
+            import androidx.compose.runtime.remember
+            import androidx.compose.runtime.snapshots.SnapshotStateList
+
+            typealias Selection = SnapshotStateList<String>
+
+            class Screen {
+                val selected = mutableStateListOf<String>()
+                val byId = mutableStateMapOf<Int, String>()
+                val typed: SnapshotStateList<String> = mutableStateListOf()
+                val aliased: Selection = mutableStateListOf()
+                fun remembered() = remember { mutableStateListOf<String>() }
+                val widened: MutableList<String> = mutableStateListOf()
+                val nested = mutableStateListOf<MutableList<Int>>()
+                val plain = mutableListOf("a")
+            }
+        """.trimIndent()
+        val reported = listOf("MutableList<String>", "MutableList<Int>", "mutableListOf(\"a\")")
+        composeSites(code, Config.empty) shouldBe reported
+
+        val none = TestConfig("allowedTypes" to emptyList<String>())
+        composeSites(code, none) shouldBe listOf(
+            "SnapshotStateList<String>",
+            "mutableStateListOf<String>()",
+            "mutableStateMapOf<Int, String>()",
+            "SnapshotStateList<String>",
+            "Selection",
+            "remember { mutableStateListOf<String>() }",
+            "mutableStateListOf<String>()",
+            "MutableList<String>",
+            "mutableStateListOf<MutableList<Int>>()",
+            "MutableList<Int>",
+            "mutableListOf(\"a\")",
+        )
+    }
+
+    @Test
+    fun `an allowed mutable interface covers the classes that implement it but not the interfaces that extend it`() {
+        val code = """
+            class Tags(private val names: List<String>) : AbstractMutableSet<String>() {
+                override val size: Int get() = names.size
+                override fun add(element: String): Boolean = false
+                override fun iterator(): MutableIterator<String> = error("unused")
+            }
+            typealias Bag = MutableCollection<Int>
+
+            val tags = Tags(listOf("a"))
+            val numbers = mutableSetOf(1)
+            val bag: Bag = mutableSetOf(2)
+            val list = mutableListOf(3)
+        """.trimIndent()
+        val bySupertype = TestConfig("allowedTypes" to listOf("kotlin\\.collections\\.MutableSet"))
+        sites(code, bySupertype) shouldBe
+            listOf("MutableIterator<String>", "MutableCollection<Int>", "Bag", "mutableListOf(3)")
+
+        val byAlias = TestConfig("allowedTypes" to listOf("Bag", "MutableCollection"))
+        sites(code, byAlias) shouldBe
+            listOf("MutableIterator<String>", "mutableSetOf(1)", "mutableSetOf(2)", "mutableListOf(3)")
+    }
+
+    private fun composeSites(code: String, config: Config): List<String> = AvoidMutableCollections(config)
+        .lintWithContext(env, code, COMPOSE_STATE_STUBS, COMPOSE_SNAPSHOT_STUBS)
+        .map { it.entity.ktElement.text }
+
     private fun sites(code: String, config: Config = Config.empty): List<String> =
         AvoidMutableCollections(config).lintWithContext(env, code).map { it.entity.ktElement.text }
 }
+
+// Stand-ins for Compose's snapshot collections, declared in the packages that Compose declares them in.
+private const val COMPOSE_SNAPSHOT_STUBS = """
+    package androidx.compose.runtime.snapshots
+
+    class SnapshotStateList<T>(private val items: MutableList<T>) : MutableList<T> by items
+
+    class SnapshotStateMap<K, V>(private val entries: MutableMap<K, V>) : MutableMap<K, V> by entries
+"""
+
+private const val COMPOSE_STATE_STUBS = """
+    package androidx.compose.runtime
+
+    import androidx.compose.runtime.snapshots.SnapshotStateList
+    import androidx.compose.runtime.snapshots.SnapshotStateMap
+
+    fun <T> mutableStateListOf(): SnapshotStateList<T> = SnapshotStateList(mutableListOf())
+
+    fun <K, V> mutableStateMapOf(): SnapshotStateMap<K, V> = SnapshotStateMap(mutableMapOf())
+
+    fun <T> remember(calculation: () -> T): T = calculation()
+"""

@@ -96,6 +96,11 @@ HbmartinRuleSet:
     active: true
     # set true to allow mutable collections in private declarations and local scopes (function, lambda, accessor, and init bodies)
     allowPrivateAndLocal: false
+    # regexes of type names that are not reported, matched against the simple or fully qualified name
+    allowedTypes:
+      - 'SnapshotStateList'
+      - 'SnapshotStateMap'
+      - 'SnapshotStateSet'
   AvoidToIntOrThrowingConversions:
     active: true
     # String conversions to forbid; each must have an *OrNull equivalent
@@ -184,6 +189,8 @@ Reports definitely mutable collection types, expressions that produce mutable co
 * **Scope.** By default the rule checks all scopes. Set `allowPrivateAndLocal: true` to allow private declarations and local work while checking exposed signatures. Both modes allow mutation in the lambda bodies of Kotlin's `buildList`, `buildSet`, `buildMap` and kotlinx.collections.immutable's `mutate`. Java platform types must be mutable at both bounds to qualify. Java classes that are only `Iterable` or `Iterator`, such as `java.nio.file.Path` and `java.util.ServiceLoader`, do not qualify, nor do Java `Iterable.iterator()` calls on sources that do not qualify (unless overridden in Kotlin).
 * **Signatures.** Both modes check nested type arguments, callback inputs and results, aliases, bounded stars and delegated properties. Written types, initializers, standard `by lazy` expressions and directly returned callbacks take precedence. The declaration name receives one finding listing the remaining positions. With local use allowed, `fun handlers() = listOf({ xs: MutableList<Int> -> xs.size })` reports on `handlers`. Widening the element to `Any` or returning only the size removes that exposure.
 * **Repeated uses.** A reported or explicitly accepted binding covers later uses. The rule follows stable reads of local or final `val` declarations in the same file and requires all possible sources to be covered. A view such as `keys` or `subList` shares a source. A copy such as `toMutableList()` creates another. Known forwarding calls include `also`, `let`, `run`, `with`, `use`, `fold` and `withContext`. For an opaque helper, even an inline one, the callback body and the returned collection are checked independently.
+* **Allowed types.** A type is not reported when the simple or fully qualified name of its class, of its typealias, or of a `Mutable*` interface that its class implements matches an `allowedTypes` regex, as in `MutableTypeShouldBePrivate`. The default allows Compose's snapshot collections (`SnapshotStateList`, `SnapshotStateMap` and `SnapshotStateSet`), so `remember { mutableStateListOf<String>() }` passes. A declaration written as `MutableList<String>` is still reported, and so is a mutable type argument inside an allowed type.
+* **Java parameters.** A call that builds a collection as the argument of a Java function whose parameter is a mutable type, such as `intent.putStringArrayListExtra(key, ArrayList(names))`, is not reported, since nothing read-only fits there. A Java `List` parameter takes a read-only list, so a mutable argument for one is still reported, and so is a variable that holds the collection first.
 * **Suppression.** Suppressing a declaration or its written type accepts the binding. Suppressing only a factory, getter body, callback or cast can move the finding to the first visible use. Suppressing one active rule instance can cause another instance to report an outer use.
 
 The rule does not infer value identity from assignments, overrides, smart casts, generic reads such as `box.value`, iteration or indirect delegates. Each recursive getter can report its own first visible forwarding call. See the [behavioral contract](docs/avoid-mutable-collections.md) and [executable examples](src/test/kotlin/me/haroldmartin/detektrules/AvoidMutableCollectionsContractTest.kt).
