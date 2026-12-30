@@ -305,12 +305,19 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
         val code = """
             import androidx.compose.foundation.clickable
             import androidx.compose.ui.Modifier
+            import androidx.compose.ui.semantics.SemanticsPropertyReceiver
             import androidx.compose.ui.semantics.clearAndSetSemantics
             import androidx.compose.ui.semantics.onClick
 
             fun open(): Boolean = true
 
-            fun modifiers(onOpen: () -> Unit, isShown: Boolean, isEmpty: Boolean, action: (() -> Boolean)?) {
+            fun modifiers(
+                onOpen: () -> Unit,
+                isShown: Boolean,
+                isEmpty: Boolean,
+                action: (() -> Boolean)?,
+                other: SemanticsPropertyReceiver,
+            ) {
                 Modifier
                     .clearAndSetSemantics {
                         if (isShown) {
@@ -362,9 +369,29 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
                         onClick(label = "Show") { open() }
                     }
                     .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        if (isShown) {
+                            with(other) {
+                                onClick(label = "Hide") { open() }
+                                return@clearAndSetSemantics
+                            }
+                        }
+                        onClick(label = "Show") { open() }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        if (isShown) {
+                            onClick(label = "Hide") { open() }
+                            with(other) { return@clearAndSetSemantics }
+                        }
+                        onClick(label = "Show") { open() }
+                    }
+                    .clickable(onClick = onOpen)
             }
         """.trimIndent()
         val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
-        findings.map { it.entity.location.source.line } shouldBe listOf(37, 49, 59)
+        findings.map { it.entity.location.source.line } shouldBe listOf(44, 56, 66, 77)
     }
 }

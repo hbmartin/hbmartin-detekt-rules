@@ -26,6 +26,7 @@ import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtWhenExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
+import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 
 /**
@@ -138,7 +139,7 @@ private fun KaSession.whenSetsAction(expression: KtWhenExpression, clearing: KtF
 
 // Whether the code can return from the clearing function with no action set. A `return@forEach` in a lambda of its
 // own leaves only that lambda, and the clearing function goes on. A return that comes after a statement which sets
-// the action, in one of the blocks around it, leaves with the action set, as the one in
+// the action, in one of the clearing function's own blocks around it, leaves with the action set, as the one in
 // `if (expanded) { onClick { collapse() }; return@clearAndSetSemantics }` does.
 @OptIn(KaExperimentalApi::class)
 private fun KaSession.leavesUnset(code: KtElement?, clearing: KtFunction): Boolean =
@@ -146,10 +147,11 @@ private fun KaSession.leavesUnset(code: KtElement?, clearing: KtFunction): Boole
         .filter { it.resolveSymbol()?.psi == clearing }
         .any { exit -> exit.parentsWithSelf.takeWhile { it != code }.none { isAfterSetting(it, clearing) } }
 
-// Whether a statement that comes before this one in its block sets the action.
+// Whether a statement that comes before this one in its block sets the action. The block of a lambda inside the
+// clearing function does not count: an `onClick` in `with(other) { }` sets the action of another receiver.
 private fun KaSession.isAfterSetting(element: PsiElement, clearing: KtFunction): Boolean {
-    val earlier = (element.parent as? KtBlockExpression)?.statements.orEmpty().takeWhile { it != element }
-    return earlier.any { alwaysSetsAction(it, clearing) }
+    val block = (element.parent as? KtBlockExpression)?.takeIf { it.getStrictParentOfType<KtFunction>() == clearing }
+    return block?.statements.orEmpty().takeWhile { it != element }.any { alwaysSetsAction(it, clearing) }
 }
 
 // `onClick { }` or `this.onClick { }`, which is the receiver of the block.
