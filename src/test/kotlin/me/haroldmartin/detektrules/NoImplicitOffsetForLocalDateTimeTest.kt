@@ -23,6 +23,10 @@ internal class NoImplicitOffsetForLocalDateTimeTest(private val env: KotlinEnvir
             import java.time.ZoneOffset
             import java.time.ZonedDateTime
 
+            val offsets = mapOf<ZoneId, ZoneOffset>()
+
+            val unknown: ZoneOffset? = offsets.values.firstOrNull()
+
             fun zoned(local: LocalDateTime, zone: ZoneId, date: LocalDate, time: LocalTime, instant: Instant) {
                 local.atZone(zone)
                 ZonedDateTime.of(local, zone)
@@ -30,6 +34,10 @@ internal class NoImplicitOffsetForLocalDateTimeTest(private val env: KotlinEnvir
                 ZonedDateTime.of(2024, 3, 10, 2, 30, 0, 0, zone)
                 ZonedDateTime.ofLocal(local, zone, null)
                 (local.atZone(zone)).toInstant()
+                ZonedDateTime.ofLocal(local, zone, offsets[zone])
+                ZonedDateTime.ofLocal(local, zone, unknown)
+                if (unknown != null) ZonedDateTime.ofLocal(local, zone, unknown)
+                ZonedDateTime.ofLocal(local, zone, offsets[zone] ?: ZoneOffset.UTC)
 
                 local.atZone(ZoneOffset.UTC)
                 ZonedDateTime.of(local, ZoneOffset.ofHours(2))
@@ -50,8 +58,10 @@ internal class NoImplicitOffsetForLocalDateTimeTest(private val env: KotlinEnvir
             "ZonedDateTime.of(2024, 3, 10, 2, 30, 0, 0, zone)",
             "ZonedDateTime.ofLocal(local, zone, null)",
             "local.atZone(zone)",
+            "ZonedDateTime.ofLocal(local, zone, offsets[zone])",
+            "ZonedDateTime.ofLocal(local, zone, unknown)",
         )
-        findings.map { it.entity.location.source.line } shouldBe listOf(10, 11, 12, 13, 14, 15)
+        findings.map { it.entity.location.source.line } shouldBe listOf(14, 15, 16, 17, 18, 19, 20, 21)
         findings.forEach { it.message shouldStartWith "This picks an offset for a local date-time by itself" }
     }
 
@@ -62,12 +72,18 @@ internal class NoImplicitOffsetForLocalDateTimeTest(private val env: KotlinEnvir
             import java.time.LocalDateTime
             import java.time.ZonedDateTime
             import java.time.temporal.ChronoUnit
+            import java.time.temporal.ChronoUnit.DAYS as MINUTES
+            import java.time.temporal.ChronoUnit.HOURS as HourUnit
 
             fun elapsed(start: LocalDateTime, end: LocalDateTime, a: ZonedDateTime, b: ZonedDateTime, unit: ChronoUnit) {
                 Duration.between(start, end)
                 ChronoUnit.MINUTES.between(start, end)
                 start.until(end, ChronoUnit.HOURS)
+                HourUnit.between(start, end)
+                start.until(end, HourUnit)
 
+                MINUTES.between(start, end)
+                start.until(end, MINUTES)
                 Duration.between(a, b)
                 Duration.between(a.toInstant(), b.toInstant())
                 Duration.between(start.toLocalTime(), end.toLocalTime())
@@ -83,6 +99,8 @@ internal class NoImplicitOffsetForLocalDateTimeTest(private val env: KotlinEnvir
             "Duration.between(start, end)",
             "ChronoUnit.MINUTES.between(start, end)",
             "start.until(end, ChronoUnit.HOURS)",
+            "HourUnit.between(start, end)",
+            "start.until(end, HourUnit)",
         )
         findings.forEach { it.message shouldStartWith "The time between two LocalDateTime values" }
     }

@@ -9,6 +9,8 @@ import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.resolution.KaFunctionCall
 import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaEnumEntrySymbol
+import org.jetbrains.kotlin.idea.references.KtReference
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
@@ -31,7 +33,8 @@ import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
  *   `ZonedDateTime.ofLocal(local, zone, null)` pick the earlier offset in an overlap and shift the
  *   time in a gap. Not reported when the zone is a `ZoneOffset`, when the result goes straight to
  *   `withEarlierOffsetAtOverlap()` or `withLaterOffsetAtOverlap()`, or for `ofLocal` with a preferred
- *   offset and `ofStrict`.
+ *   offset and `ofStrict`. A preferred offset that can be null is reported, since `ofLocal` picks for
+ *   itself whenever it is.
  * - kotlinx-datetime: `localDateTime.toInstant(timeZone)` does the same. Since 0.9.0 it is
  *   deprecated in favor of `toInstant(timeZone, TransitionHandler)`, which is not reported, and
  *   neither are the `UtcOffset` and `FixedOffsetTimeZone` overloads.
@@ -92,13 +95,15 @@ private fun KaSession.problemWith(call: KtCallExpression): String? {
 }
 
 // A `ZoneOffset` is one fixed offset. Any other zone can have a gap or an overlap at this local time, unless the
-// caller names the offset to prefer or settles the overlap on the result.
+// caller names the offset to prefer or settles the overlap on the result. A preferred offset that can be null leaves
+// the choice to `ofLocal` whenever it is, as a literal `null` always does.
 private fun KaSession.picksOffset(call: KtCallExpression, resolved: KaFunctionCall<*>): Boolean {
     val arguments = resolved.valueArgumentMapping.entries.associate {
         it.value.symbol.returnType.fqNameString to it.key
     }
     val isFixedOffset = arguments[ZONE_ID_FQ_NAME]?.expressionType?.fqNameString == ZONE_OFFSET_FQ_NAME
-    val isOffsetPreferred = arguments[ZONE_OFFSET_FQ_NAME]?.let { !KtPsiUtil.isNullConstant(it) } == true
+    val preferred = arguments[ZONE_OFFSET_FQ_NAME]
+    val isOffsetPreferred = preferred?.expressionType?.let { !effectiveTypeOf(preferred, it).isMarkedNullable } == true
     return !isFixedOffset && !isOffsetPreferred && !call.isOverlapSettled()
 }
 
@@ -128,18 +133,21 @@ private fun KaSession.measuresLocalDateTimes(call: KtCallExpression, name: Strin
     val receiver = call.getQualifiedExpressionForSelector()?.receiverExpression
     return when (name) {
         DURATION_BETWEEN_FQ_NAME -> arguments.all { isJavaLocalDateTime(it) }
-        UNTIL_FQ_NAME -> isJavaLocalDateTime(arguments.firstOrNull()) && arguments.lastOrNull().isTimeBasedUnit()
-        else -> receiver.isTimeBasedUnit() && arguments.all { isJavaLocalDateTime(it) }
+        UNTIL_FQ_NAME -> isJavaLocalDateTime(arguments.firstOrNull()) && isTimeBasedUnit(arguments.lastOrNull())
+        else -> isTimeBasedUnit(receiver) && arguments.all { isJavaLocalDateTime(it) }
     }
 }
 
 private fun KaSession.isJavaLocalDateTime(expression: KtExpression?): Boolean =
     expression?.expressionType?.fqNameString == LOCAL_DATE_TIME_FQ_NAME
 
-private fun KtExpression?.isTimeBasedUnit(): Boolean {
-    val written = this?.let(KtPsiUtil::safeDeparenthesize)
+// The entry that the name stands for decides, so an import alias such as `HOURS as HourUnit` changes nothing.
+private fun KaSession.isTimeBasedUnit(expression: KtExpression?): Boolean {
+    val written = expression?.let(KtPsiUtil::safeDeparenthesize)
     val name = (written as? KtQualifiedExpression)?.selectorExpression ?: written
-    return (name as? KtNameReferenceExpression)?.getReferencedName() in TIME_BASED_UNITS
+    val entry = (name as? KtNameReferenceExpression)?.references?.filterIsInstance<KtReference>()?.firstOrNull()
+        ?.resolveToSymbol() as? KaEnumEntrySymbol
+    return entry?.fqNameString in TIME_BASED_UNIT_FQ_NAMES
 }
 
 // `a.isBefore(b)`, `a.isAfter(b)`, and `a.compareTo(b)`
@@ -210,7 +218,9 @@ private val ELAPSED_FQ_NAMES = setOf(
     "java.time.temporal.TemporalUnit.between",
 )
 
-private val TIME_BASED_UNITS = setOf("NANOS", "MICROS", "MILLIS", "SECONDS", "MINUTES", "HOURS", "HALF_DAYS")
+private val TIME_BASED_UNIT_FQ_NAMES = setOf("NANOS", "MICROS", "MILLIS", "SECONDS", "MINUTES", "HOURS", "HALF_DAYS")
+    .map { "java.time.temporal.ChronoUnit.$it" }
+    .toSet()
 
 private val DERIVING_FQ_NAMES = setOf(
     "java.time.ZonedDateTime.toLocalDateTime",
