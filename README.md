@@ -288,7 +288,7 @@ Finds uses of `!!` to force unwrap. These are likely to lead to crashes, prefer 
 
 ### NoRunBlocking
 
-Finds calls to `runBlocking`, which blocks the current thread until its coroutine finishes and can deadlock or freeze the UI when used on a main thread. Prefer exposing suspend functions and launching coroutines from a structured `CoroutineScope`. The rule matches the name, including an import alias of `kotlinx.coroutines.runBlocking`, and needs no type resolution. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoRunBlockingTest.kt) for triggering and non-triggering examples.
+Finds calls to `runBlocking`, which blocks the current thread until its coroutine finishes and can deadlock or freeze the UI when used on a main thread. Prefer exposing suspend functions and launching coroutines from a structured `CoroutineScope`. The rule matches the name, including an import alias of `kotlinx.coroutines.runBlocking` where it is called without a receiver, and needs no type resolution. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoRunBlockingTest.kt) for triggering and non-triggering examples.
 
 ### NoThrowOnlyOverride
 

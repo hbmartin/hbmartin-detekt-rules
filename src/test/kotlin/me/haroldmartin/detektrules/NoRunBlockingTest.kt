@@ -29,6 +29,8 @@ internal class NoRunBlockingTest {
         fun blocking(): Int = block { 41 + 1 }
         fun qualified(): Int = kotlinx.coroutines.runBlocking { 1 }
         suspend fun suspending(): Int = scoped { 2 }
+        class Worker { fun block(): Int = 3 }
+        fun member(worker: Worker): Int = worker.block()
         """
         val findings = NoRunBlocking(Config.empty).lint(code)
         findings.map { it.entity.location.source.line } shouldBe listOf(5, 6)
