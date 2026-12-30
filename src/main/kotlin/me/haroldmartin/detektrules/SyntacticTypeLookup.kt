@@ -57,6 +57,12 @@ internal class TypeLookup(private val wrongAssumptions: Set<ObjectMember>) {
     private val assumed = mutableSetOf<ObjectMember>()
 
     @Suppress("AvoidMutableCollections")
+    private val assumedForSuperclasses = mutableSetOf<ObjectMember>()
+
+    @Suppress("AvoidMutableCollections")
+    private val superclassesInProgress = mutableSetOf<KtClassOrObject>()
+
+    @Suppress("AvoidMutableCollections")
     private val superclasses = mutableMapOf<KtClassOrObject, List<KtClass>>()
 
     @Suppress("AvoidMutableCollections")
@@ -64,6 +70,10 @@ internal class TypeLookup(private val wrongAssumptions: Set<ObjectMember>) {
 
     val assumptions: Set<ObjectMember>
         get() = assumed.toSet()
+
+    // The assumptions that decide which superclass a class has, and so which nested types it inherits.
+    val superclassAssumptions: Set<ObjectMember>
+        get() = assumedForSuperclasses.toSet()
 
     fun resolve(segments: List<String>, reference: PsiElement, scope: EnclosingScope): KtNamedDeclaration? {
         val nestedNames = segments.drop(1)
@@ -143,6 +153,7 @@ internal class TypeLookup(private val wrongAssumptions: Set<ObjectMember>) {
         val member = ObjectMember(owner, name)
         val isAssumed = member !in wrongAssumptions
         if (isAssumed) assumed.add(member)
+        if (isAssumed && superclassesInProgress.isNotEmpty()) assumedForSuperclasses.add(member)
         return isAssumed
     }
 
@@ -155,11 +166,13 @@ internal class TypeLookup(private val wrongAssumptions: Set<ObjectMember>) {
             ?: return emptyList()
         // Circular code asks for the same class again before the answer is known.
         superclasses[subclass] = emptyList()
+        superclassesInProgress.add(subclass)
         val superclass = subclass.possibleSuperclassTypes().firstNotNullOfOrNull { type ->
             resolveClass(type, scope)?.takeUnless { it.isInterface() || it == subclass }
         }
         val found = (listOfNotNull(superclass) + superclass?.let(::superclassesOf).orEmpty())
             .filterNot { it == subclass }
+        superclassesInProgress.remove(subclass)
         superclasses[subclass] = found
         return found
     }

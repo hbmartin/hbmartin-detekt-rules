@@ -1695,6 +1695,26 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
+    fun `finds a member of a deeply nested object with superclasses around it without exponential work`() {
+        val depth = 25
+        val path = (0..depth).joinToString(".") { "L$it" }
+        val code = buildString {
+            appendLine("package com.example")
+            appendLine("import com.example.$path.inherited as Value")
+            appendLine("typealias Value = () -> Unit")
+            appendLine("open class Base { val inherited = 1 }")
+            repeat(depth + 1) { appendLine("object L$it : Base() {") }
+            appendLine("}".repeat(depth + 1))
+            appendLine("fun nested(value: Value) = value()")
+            appendLine("val useImport = Value")
+        }
+        val findings = assertTimeoutPreemptively(Duration.ofSeconds(30)) {
+            NoCallbacksInFunctions(Config.empty).lint(code)
+        }
+        findings.map { it.message } shouldBe listOf("nested should not have callbacks: Value")
+    }
+
+    @Test
     fun `finds a superclass behind the import of a member of an object that shares an ancestor with another`() {
         val code = """
         package com.example
@@ -1825,6 +1845,49 @@ inline fun myinline(function: () -> Unit) {
             "outsideSubclass should not have callbacks: Value",
             "outsideUnseenSubclass should not have callbacks: Message",
         )
+    }
+
+    @Test
+    fun `finds a member of a type that a superclass out of sight does not hide`() {
+        val code = """
+        package com.example
+
+        import com.example.Inner.FROM_SUP as First
+        import com.example.Inner.FROM_FIRST as Second
+        import com.example.Provider.InSubpackage as Base
+        import com.example.Provider.VALUE as Value
+
+        typealias Value = () -> Unit
+
+        interface First {
+            val FROM_FIRST: Int get() = 1
+        }
+
+        interface Second {
+            val VALUE: Int get() = 1
+        }
+
+        open class Base {
+            open class Sup
+        }
+
+        open class Sup {
+            val FROM_SUP = 1
+        }
+
+        object Outer : Base() {
+            open class Middle : Sup()
+        }
+
+        object Inner : First, Outer.Middle()
+
+        object Provider : Second
+
+        fun behindHiddenType(value: Value) = value()
+        """
+        // Not compiled, since the class that Base names is in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("behindHiddenType should not have callbacks: Value")
     }
 
     @Test
