@@ -47,7 +47,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
     @Test
     fun `reports constant index on arrays, primitive arrays, and varargs`() {
         val code = """
-        val boxed = arrayOf(1)[0]
+        fun boxed(values: Array<Int>) = values[0]
         val primitive = intArrayOf(1)[1]
         fun firstArgument(vararg values: Int) = values[0]
         """
@@ -144,7 +144,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
         val fromMap = mapOf(0 to "a")[0]
         val fromGrid = Grid()[0]
         val fromGridPair = Grid()[0, 1]
-        val shouldError = listOf(1)[0]
+        fun shouldError(xs: List<Int>) = xs[0]
         """
         val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
@@ -198,7 +198,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
         val fromLiteral = "abc"[0]
         val explicitGet = listOf(1).get(0)
         val safe = listOf(1).getOrNull(0)
-        val shouldError = listOf(1)[0]
+        fun shouldError(xs: List<Int>) = xs[0]
         """
         val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
@@ -1196,4 +1196,24 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
 
     private fun reported(code: String): List<String> =
         NoUncheckedIndexing(Config.empty).lintWithContext(env, code).map { it.entity.ktElement.text }
+
+    @Test
+    fun `does not report index zero on a receiver that cannot be empty`() {
+        val code = """
+        enum class Color { RED, GREEN }
+        fun probe(text: String, xs: List<Int>) {
+            println(listOf(1, 2)[0])
+            println(Color.entries[0])
+            println(xs.ifEmpty { listOf(0) }[0])
+            val parts = text.split(",")
+            println(parts[0])
+            println(listOf(1, 2)[1])
+            println(parts[1])
+            println(xs.ifEmpty { emptyList() }[0])
+        }
+        """
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe
+            listOf("listOf(1, 2)[1]", "parts[1]", "xs.ifEmpty { emptyList() }[0]")
+    }
 }

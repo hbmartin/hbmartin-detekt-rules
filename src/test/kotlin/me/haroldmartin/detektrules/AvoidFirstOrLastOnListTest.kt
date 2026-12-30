@@ -15,7 +15,8 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
     @Test
     fun `reports first() call on list`() {
         val code = """
-        val shouldError = listOf("hi").first()
+        fun names(): List<String> = listOf("hi")
+        val shouldError = names().first()
         val testTypeImplementingList = mutableListOf("hi")
         val shouldErrorAgain = testTypeImplementingList.first()
         val shouldNotError = testTypeImplementingList.firstOrNull()
@@ -40,7 +41,8 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
     @Test
     fun `reports last() call on list`() {
         val code = """
-        val shouldError = listOf("hi").last()
+        fun names(): List<String> = listOf("hi")
+        val shouldError = names().last()
         val testTypeImplementingList = mutableListOf("hi")
         val shouldErrorAgain = testTypeImplementingList.last()
         val shouldNotError = testTypeImplementingList.lastOrNull()
@@ -145,8 +147,9 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
     @Test
     fun `reports reduce() call on list`() {
         val code = """
-        val shouldError = listOf(1, 2, 3).reduce { acc, i -> acc + i }
-        val shouldNotError = listOf(1, 2, 3).reduceOrNull { acc, i -> acc + i }
+        fun numbers(): List<Int> = listOf(1, 2, 3)
+        val shouldError = numbers().reduce { acc, i -> acc + i }
+        val shouldNotError = numbers().reduceOrNull { acc, i -> acc + i }
         """
         val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
@@ -155,9 +158,11 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
     @Test
     fun `reports first() call on array and sequence`() {
         val code = """
-        val shouldError = arrayOf("hi").first()
-        val shouldErrorAgain = sequenceOf("hi").first()
-        val shouldErrorEvenMore = intArrayOf(1, 2).first()
+        fun probe(array: Array<String>, sequence: Sequence<String>, ints: IntArray) {
+            val shouldError = array.first()
+            val shouldErrorAgain = sequence.first()
+            val shouldErrorEvenMore = ints.first()
+        }
         """
         val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 3
@@ -176,8 +181,9 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
     @Test
     fun `only reports configured methods`() {
         val code = """
-        val shouldError = listOf("hi").last()
-        val shouldNotError = listOf("hi").first()
+        fun names(): List<String> = listOf("hi")
+        val shouldError = names().last()
+        val shouldNotError = names().first()
         """
         val config = TestConfig("methods" to listOf("last"))
         val findings = AvoidFirstOrLastOnList(config).lintWithContext(env, code)
@@ -235,7 +241,8 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
     @Test
     fun `reports accessors on sets and map views`() {
         val code = """
-        val shouldError = setOf(1).first()
+        fun numbers(): Set<Int> = setOf(1)
+        val shouldError = numbers().first()
         val map = mapOf(1 to 2)
         val keys = map.keys.first()
         val values = map.values.last()
@@ -248,9 +255,10 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
     @Test
     fun `reports accessors on strings`() {
         val code = """
-        val shouldError = "hi".first()
-        val shouldErrorAgain = "hi".max()
-        val shouldNotError = "hi".firstOrNull()
+        fun text(): String = "hi"
+        val shouldError = text().first()
+        val shouldErrorAgain = text().max()
+        val shouldNotError = text().firstOrNull()
         """
         val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 2
@@ -322,7 +330,8 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
     fun `reports import aliases by their real name`() {
         val code = """
         import kotlin.collections.first as head
-        val shouldError = listOf(1).head()
+        fun numbers(): List<Int> = listOf(1)
+        val shouldError = numbers().head()
         """
         val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
@@ -332,7 +341,8 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
     @Test
     fun `reports each call in a chain once`() {
         val code = """
-        val shouldError = listOf(listOf(1)).first().first()
+        fun nested(): List<List<Int>> = listOf(listOf(1))
+        val shouldError = nested().first().first()
         """
         val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 2
@@ -353,9 +363,10 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
     fun `does not report same-named functions outside the standard library`() {
         val code = """
         fun List<Int>.first(): Int = 0
-        val shouldNotError = listOf(1).first()
+        fun numbers(): List<Int> = listOf(1)
+        val shouldNotError = numbers().first()
         val shouldNotErrorEither: (List<Int>) -> Int = List<Int>::first
-        val shouldError = listOf(1).last()
+        val shouldError = numbers().last()
         """
         val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
@@ -432,11 +443,109 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
     }
 
     @Test
+    fun `does not report an accessor that a size check shows an element for`() {
+        val code = """
+        fun checked(xs: List<Int>, text: String, set: Set<Int>) {
+            if (xs.isNotEmpty()) println(xs.first())
+            if (xs.size > 2) println(xs.last())
+            if (text.isNotEmpty()) println(text.first())
+            if (set.isNotEmpty()) println(set.max())
+            if (xs.size > 2) println(xs.elementAt(2))
+            require(xs.isNotEmpty())
+            println(xs.maxOf { it * 2 })
+            println(xs.reduce { a, b -> a + b })
+        }
+        fun unchecked(xs: List<Int>, ys: List<Int>, zs: MutableList<Int>) {
+            if (ys.isNotEmpty()) println(xs.first())
+            if (zs.isNotEmpty()) println(zs.last())
+            if (xs.isNotEmpty()) println(xs.first { it > 1 })
+            if (xs.isNotEmpty()) println(xs.single())
+            if (xs.isEmpty()) println(xs.max())
+            if (xs.size > 2) println(xs.elementAt(3))
+            if (xs.isNotEmpty()) println(with(xs) { min() })
+        }
+        """
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        findings.map { it.message.substringBefore(" instead") } shouldBe listOf(
+            "Use .firstOrNull()",
+            "Use .lastOrNull()",
+            "Use .firstOrNull { ... }",
+            "Use .singleOrNull()",
+            "Use .maxOrNull()",
+            "Use .elementAtOrNull(...)",
+            "Use .minOrNull()",
+        )
+    }
+
+    @Test
+    fun `does not report an accessor on a receiver that cannot be empty`() {
+        val code = """
+        enum class Color { RED, GREEN }
+        enum class Empty
+        fun nonEmpty(text: String, xs: List<Int>) {
+            println(listOf(1, 2).first())
+            println(setOf(1).last())
+            println(arrayOf("a").first())
+            println(intArrayOf(1, 2).max())
+            println(sequenceOf(1).first())
+            println("name".first())
+            println(text.split(",").first())
+            println(text.lines().last())
+            println(Color.entries.first())
+            println(Color.values().first())
+            println(enumValues<Color>().last())
+            println(xs.ifEmpty { listOf(0) }.first())
+            println(listOf(1).elementAt(0))
+            val parts = text.split(",")
+            println(parts.first())
+            val copy = parts
+            println(copy.last())
+        }
+        fun leaves(xs: List<Int>): Int {
+            val some = xs.ifEmpty { return 0 }
+            return some.first()
+        }
+        fun possiblyEmpty(text: String, xs: List<Int>, spread: Array<Int>) {
+            println(listOf<Int>().first())
+            println(listOf(*spread).last())
+            println("".first())
+            println(Empty.entries.first())
+            println(xs.ifEmpty { emptyList() }.first())
+            println(xs.ifEmpty { if (text.isEmpty()) return@ifEmpty emptyList(); listOf(1) }.last())
+            val grown = mutableListOf(1)
+            println(grown.first())
+            println(listOf(1).elementAt(1))
+            println(listOf(1, 2).single())
+            println(listOf(1, 2).first { it > 5 })
+            println(text.split(",").map { it.trim() }.last())
+        }
+        inline fun <reified T : Enum<T>> generic(): T = enumValues<T>().first()
+        """
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "first()",
+            "last()",
+            "first()",
+            "first()",
+            "first()",
+            "last()",
+            "first()",
+            "elementAt(1)",
+            "single()",
+            "first { it > 5 }",
+            "last()",
+            "first()",
+        )
+        findings.map { it.entity.location.source.line }.filter { it < 28 } shouldBe emptyList()
+    }
+
+    @Test
     fun `does not report random unless configured`() {
         val code = """
+        fun numbers(): List<Int> = listOf(1)
         val roll = (1..6).random()
-        val pick = listOf(1).random()
-        val shouldError = listOf(1).first()
+        val pick = numbers().random()
+        val shouldError = numbers().first()
         """
         val defaults = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         defaults.map { it.message.substringBefore(" instead") } shouldBe listOf("Use .firstOrNull()")

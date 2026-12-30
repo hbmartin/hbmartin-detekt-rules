@@ -12,6 +12,8 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
+import org.jetbrains.kotlin.psi.KtPsiUtil
+import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
 
 /**
@@ -25,20 +27,39 @@ import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
  * configurable via the `methods` option. `random` is not a default, since it would report
  * `(1..6).random()`.
  *
+ * A call that throws only on an empty receiver (`first()` and `last()` without a predicate, `reduce`,
+ * `max`, `min`, and their variants) is not reported when the receiver cannot be empty there:
+ *
+ * - a size check that control has to pass first shows an element, as in `if (xs.isNotEmpty()) xs.first()`
+ *   or `require(days.isNotEmpty())` in an earlier statement. The check has to follow the rules that
+ *   `NoUncheckedIndexing` describes: the same parameter, local `val`, or final `val` property, read
+ *   by its bare name, and not a mutable collection;
+ * - the receiver is a literal with elements such as `listOf(a, b)` or a non-empty constant string, the
+ *   result of `split()` or `lines()`, the `entries` of an enum that has some, `ifEmpty { }` with such a
+ *   default, or a read-only `val` initialized with one of these.
+ *
+ * `elementAt(0)` follows the same rules, and `elementAt` with another constant index follows the size
+ * checks. `single()`, calls with a predicate, `firstNotNullOf`, calls on implicit receivers, and
+ * callable references are always reported.
+ *
  * <noncompliant>
- * val first = listOf(1, 2).first()
- * val initial = "name".first()
+ * val first = names.first()
+ * val initial = name.first()
  * val heads = listOf(listOf(1)).map(List<Int>::first)
  * fun List<Int>.biggest() = max()
  * val longest = names.maxOf { it.length }
  * </noncompliant>
  *
  * <compliant>
- * val first = listOf(1, 2).firstOrNull()
- * val initial = "name".firstOrNull()
+ * val first = names.firstOrNull()
+ * val initial = name.firstOrNull()
  * val heads = listOf(listOf(1)).map(List<Int>::firstOrNull)
  * fun List<Int>.biggest() = maxOrNull()
  * val longest = names.maxOfOrNull { it.length }
+ * fun week(days: List<Day>): Day {
+ *     require(days.isNotEmpty())
+ *     return days.first()
+ * }
  * </compliant>
  */
 class AvoidFirstOrLastOnList(config: Config) :
@@ -54,8 +75,9 @@ class AvoidFirstOrLastOnList(config: Config) :
 
     override fun visitCallExpression(expression: KtCallExpression) {
         super.visitCallExpression(expression)
-        val name =
-            analyzeWithSession(expression) { resolvedFunction(expression)?.let { throwingAccessorName(it) } } ?: return
+        val name = analyzeWithSession(expression) {
+            resolvedFunction(expression)?.let { throwingAccessorName(it) }?.takeUnless { hasElementFor(expression, it) }
+        } ?: return
         val hint = expression.argumentsHint
         report(
             Finding(
@@ -88,6 +110,49 @@ class AvoidFirstOrLastOnList(config: Config) :
         return candidate.takeIf { isMatch }
     }
 }
+
+// Whether the receiver is known to hold the element that this accessor reads. Only the accessors that throw on an
+// empty receiver and for no other reason can be judged, and only when the receiver is written out.
+private fun KaSession.hasElementFor(call: KtCallExpression, name: String): Boolean {
+    val receiver = call.getQualifiedExpressionForSelector()?.receiverExpression
+    val index = when {
+        name in EMPTY_ONLY_ACCESSORS -> 0
+        name in ENDS && call.valueArguments.isEmpty() -> 0
+        name == ELEMENT_AT -> constantIndex(call)
+        else -> null
+    }
+    val isNonEmpty = index == 0 && isKnownNonEmpty(receiver)
+    val isGuarded = index != null && isProvenInBounds(access = call, receiver = receiver, index = index)
+    return isNonEmpty || isGuarded
+}
+
+private fun KaSession.constantIndex(call: KtCallExpression): Int? =
+    call.valueArguments.singleOrNull()?.getArgumentExpression()?.let { KtPsiUtil.safeDeparenthesize(it).evaluate() }
+        ?.value as? Int
+
+private const val ELEMENT_AT = "elementAt"
+
+// With a predicate, these throw when no element matches, however many there are.
+private val ENDS = setOf("first", "last")
+
+// Accessors that throw on an empty receiver and for no other reason, whatever arguments they take.
+private val EMPTY_ONLY_ACCESSORS = setOf(
+    "reduce",
+    "reduceRight",
+    "reduceIndexed",
+    "reduceRightIndexed",
+    "max",
+    "min",
+    "maxBy",
+    "minBy",
+    "maxWith",
+    "minWith",
+    "maxOf",
+    "minOf",
+    "maxOfWith",
+    "minOfWith",
+    "random",
+)
 
 private val DEFAULT_THROWING_ACCESSORS = listOf(
     "first",
