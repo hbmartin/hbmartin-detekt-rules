@@ -222,7 +222,7 @@ Finds uses of callbacks in functions. This can lead to a mixed concurrency parad
 
 ### NoDeferredResultInPublicApi
 
-Finds public functions and properties with an explicitly declared `Deferred` type. Returning a `Deferred` leaks the concurrency implementation to callers and makes crashes hard to trace, prefer a suspend function returning the awaited value. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoDeferredResultInPublicApiTest.kt) for triggering and non-triggering examples.
+Finds public functions and properties whose declared or inferred type is a `Deferred` or holds one, as `List<Deferred<Thing>>` and `() -> Deferred<Thing>` do. Returning a `Deferred` leaks the concurrency implementation to callers and makes crashes hard to trace, prefer a suspend function returning the awaited value. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoDeferredResultInPublicApiTest.kt) for triggering and non-triggering examples.
 
 ### NoDuplicateKeysInMapOf
 
