@@ -120,6 +120,7 @@ HbmartinRuleSet:
     allowedDelegates:
       - 'remember\w*'
       - 'mutableState\w*'
+      - 'mutable\w*StateOf'
   DontForceCast:
     active: true
   MutableTypeShouldBePrivate:
