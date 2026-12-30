@@ -16,6 +16,7 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
             import androidx.compose.runtime.getValue
             import androidx.compose.runtime.mutableStateOf
             import androidx.compose.runtime.remember
+            import androidx.compose.runtime.rememberUpdatedState
             import androidx.compose.runtime.setValue
 
             class User(val id: Int, val name: String)
@@ -23,6 +24,7 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
             @Composable
             fun Screen(user: User, items: List<String>, suffix: String, onPick: (String) -> Unit): Int {
                 var query by remember { mutableStateOf("") }
+                val current by rememberUpdatedState(suffix)
                 val missingParameter = remember(items) { items.map { it + suffix } }
                 val missingState = remember(items) { items.filter { it.contains(query) } }
                 val missingBoth = remember(user.id) { user.name + suffix + query + suffix }
@@ -31,22 +33,28 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                 val implicit = items.map { remember(user) { it.length } }
                 val varargs = remember(items, user, user.id, user.name) { items.size + suffix.length }
                 val named = remember(key1 = items, calculation = { suffix })
+                val eagerUpdated = remember(items) { items.size + current.length }
+                val sorted = remember(items) { items.sortedBy { it.length + query.length } }
+                val scoped = remember(items) { items.let { all -> all.count { it == query } } }
                 query = suffix
                 staleCallback()
                 return missingParameter.size + missingState.size + missingBoth.length + nested.size + implicit.size +
-                    varargs + named.length
+                    varargs + named.length + eagerUpdated + sorted.size + scoped
             }
         """.trimIndent()
         val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
         findings.map { it.entity.location.source.line to it.message.substringBefore(", which no key") } shouldBe listOf(
-            12 to "The remember calculation reads `suffix`",
-            13 to "The remember calculation reads `query`",
-            14 to "The remember calculation reads `suffix`, `query`",
-            15 to "The remember calculation reads `onPick`",
-            16 to "The remember calculation reads `item`",
-            17 to "The remember calculation reads `it`",
-            18 to "The remember calculation reads `suffix`",
-            19 to "The remember calculation reads `suffix`",
+            14 to "The remember calculation reads `suffix`",
+            15 to "The remember calculation reads `query`",
+            16 to "The remember calculation reads `suffix`, `query`",
+            17 to "The remember calculation reads `onPick`",
+            18 to "The remember calculation reads `item`",
+            19 to "The remember calculation reads `it`",
+            20 to "The remember calculation reads `suffix`",
+            21 to "The remember calculation reads `suffix`",
+            22 to "The remember calculation reads `current`",
+            23 to "The remember calculation reads `query`",
+            24 to "The remember calculation reads `query`",
         )
     }
 
@@ -57,7 +65,6 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
             import androidx.compose.runtime.getValue
             import androidx.compose.runtime.mutableStateOf
             import androidx.compose.runtime.remember
-            import androidx.compose.runtime.rememberUpdatedState
             import androidx.compose.runtime.setValue
 
             class User(val id: Int, val name: String)
@@ -66,15 +73,15 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
 
             fun remember(key: String, block: () -> Int): Int = block() + key.length
 
+            fun make(value: Int, label: String): String = label + value
+
             @Composable
-            fun Screen(user: User, items: List<String>, suffix: String, onPick: (String) -> Unit): Int {
+            fun Screen(user: User, items: List<String>, suffix: String): Int {
                 var query by remember { mutableStateOf("") }
-                val currentOnPick by rememberUpdatedState(onPick)
                 val prefix = suffix.trim()
                 val unkeyed = remember { items.size + suffix.length + query.length }
                 val keyed = remember(items, suffix, query) { items.map { it + suffix + query } }
                 val byMember = remember(user.id) { user.name }
-                val updated = remember(items) { { currentOnPick(items.joinToString()) } }
                 val inner = remember(items) { items.map { item -> item.length } }
                 val local = remember(items) {
                     val count = items.size
@@ -82,13 +89,66 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                 }
                 val plain = remember(items) { items.size + prefix.length + shared.size }
                 val other = remember(suffix) { shared.size }
+                val made = remember(items) { make(value = items.size, label = "n") }
+                val built = remember(items) { User(id = items.size, name = "n") }
                 val shouldError = remember(items) { suffix }
                 query = suffix
-                updated()
-                return unkeyed + keyed.size + byMember.length + inner.size + local + plain + other + shouldError.length
+                return unkeyed + keyed.size + byMember.length + inner.size + local + plain + other + shouldError.length +
+                    made.length + built.id
             }
         """.trimIndent()
         val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
-        findings.map { it.entity.location.source.line } shouldBe listOf(30)
+        findings.map { it.entity.location.source.line } shouldBe listOf(31)
+    }
+
+    @Test
+    fun `does not report delegated state that a remembered lambda reads or writes later`() {
+        val code = """
+            import androidx.compose.runtime.Composable
+            import androidx.compose.runtime.derivedStateOf
+            import androidx.compose.runtime.getValue
+            import androidx.compose.runtime.mutableStateOf
+            import androidx.compose.runtime.remember
+            import androidx.compose.runtime.rememberUpdatedState
+            import androidx.compose.runtime.setValue
+
+            class Handler(val id: Int, val action: () -> Unit)
+
+            fun later(action: () -> Unit): () -> Unit = action
+
+            inline fun kept(noinline action: () -> Int): () -> Int = action
+
+            @Composable
+            fun Screen(id: Int, items: List<String>, onPick: (String) -> Unit): Int {
+                var query by remember { mutableStateOf("") }
+                val currentOnPick by rememberUpdatedState(onPick)
+                val reader = remember(id) { { query } }
+                val writer = remember(id) { { query = "" } }
+                val updated = remember(items) { { currentOnPick(items.joinToString()) } }
+                val handler = remember(id) { Handler(id) { currentOnPick(query) } }
+                val passed = remember(id) { later { query = query.trim() } }
+                val noinline = remember(id) { kept { query.length } }
+                val function = remember(id) { fun(): Int = query.length }
+                val derived = remember(id) { derivedStateOf { query.length > id } }
+                val reset = remember(id) {
+                    query = ""
+                    id
+                }
+                val staleParameter = remember(id) { { onPick(query) } }
+                val eager = remember(id) { query.length }
+                reader()
+                writer()
+                updated()
+                handler.action()
+                passed()
+                staleParameter()
+                return noinline() + function() + reset + eager + derived.value.hashCode()
+            }
+        """.trimIndent()
+        val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
+        findings.map { it.entity.location.source.line to it.message.substringBefore(", which no key") } shouldBe listOf(
+            31 to "The remember calculation reads `onPick`",
+            32 to "The remember calculation reads `query`",
+        )
     }
 }

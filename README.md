@@ -244,7 +244,7 @@ Nullable callbacks such as `((Int) -> Unit)?` and typealiases declared in the sa
 
 ### NoClickableAfterClearSemantics
 
-Finds a Compose `clickable`, `combinedClickable`, `selectable`, `toggleable`, or `triStateToggleable` modifier that comes after `clearAndSetSemantics` in the same modifier chain. `clearAndSetSemantics` replaces the semantics of everything after it in the chain, including the click action and role that these modifiers add, so a screen reader or a switch can no longer activate the element even though a tap still works. Put `clearAndSetSemantics` after the click modifier, or set `onClick` in its block. The rule reads one chain of calls: it does not follow a modifier held in a variable or passed to `then(...)`. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoClickableAfterClearSemanticsTest.kt) for triggering and non-triggering examples.
+Finds a Compose `clickable`, `combinedClickable`, `selectable`, `toggleable`, or `triStateToggleable` modifier that comes after `clearAndSetSemantics` in the same modifier chain. `clearAndSetSemantics` replaces the semantics of everything after it in the chain, including the click action and role that these modifiers add, so a screen reader or a switch can no longer activate the element even though a tap still works. Put `clearAndSetSemantics` after the click modifier, or set `onClick` in its block, which the rule accepts. The rule reads one chain of calls: it does not follow a modifier held in a variable or passed to `then(...)`. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoClickableAfterClearSemanticsTest.kt) for triggering and non-triggering examples.
 
 ### NoDeferredResultInPublicApi
 
@@ -273,7 +273,12 @@ Finds `lateinit var` properties. Accessing a `lateinit` property before initiali
 
 ### NoMissingRememberKeys
 
-Finds a Compose `remember(keys) { ... }` whose calculation reads a value that can change between compositions and that none of its keys mentions. `remember` runs the calculation again only when a key changes, so the remembered value goes on using the old input. Add the value as a key, or, for a callback that should not restart the calculation, read it through `rememberUpdatedState`. The values that count are the parameters of the functions and lambdas around the call, and local delegated properties such as `var query by remember { mutableStateOf("") }`. A key mentions a value when the value's name appears anywhere in it, so `remember(user.id) { user.name }` is not reported, and neither is a `remember` without keys. Properties of a class, plain local `val`s, and values read through `this` are not looked at. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoMissingRememberKeysTest.kt) for triggering and non-triggering examples.
+Finds a Compose `remember(keys) { ... }` whose calculation reads a value that can change between compositions and that none of its keys mentions. `remember` runs the calculation again only when a key changes, so the remembered value goes on using the old input. Add the value as a key, or, for a callback that should not restart the calculation, read it through `rememberUpdatedState`. Two kinds of value count:
+
+* **Parameters** of the functions and lambdas around the call. Wherever the calculation uses one, it keeps the value that the parameter had when the calculation ran.
+* **Local delegated properties** such as `var query by remember { mutableStateOf("") }`, when the calculation itself reads them. A delegated property reads its state on every use, so a lambda that the calculation hands out and that runs later, as in `remember(viewModel) { { viewModel.submit(query) } }`, sees the current value and needs no key. That is why a callback read through `rememberUpdatedState` needs none. A lambda passed to an inline function, such as `filter { }`, runs as part of the calculation. Assigning to the property is not a read.
+
+A key mentions a value when the value's name appears anywhere in it, so `remember(user.id) { user.name }` is not reported, and neither is a `remember` without keys. Properties of a class, plain local `val`s, and values read through `this` are not looked at. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoMissingRememberKeysTest.kt) for triggering and non-triggering examples.
 
 ### NoNotNullOperator
 

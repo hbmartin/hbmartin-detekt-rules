@@ -17,10 +17,19 @@ internal val COMPOSE_MODIFIER_STUBS = arrayOf(
 
     import androidx.compose.ui.Modifier
 
-    fun Modifier.clearAndSetSemantics(properties: () -> Unit): Modifier = also { properties() }
+    interface SemanticsPropertyReceiver {
+        var contentDescription: String
+    }
 
-    fun Modifier.semantics(mergeDescendants: Boolean = false, properties: () -> Unit): Modifier =
-        also { if (mergeDescendants) properties() }
+    fun SemanticsPropertyReceiver.onClick(label: String? = null, action: (() -> Boolean)?) {
+        contentDescription = label + action?.invoke()
+    }
+
+    fun Modifier.clearAndSetSemantics(properties: (SemanticsPropertyReceiver.() -> Unit)): Modifier =
+        also { properties.hashCode() }
+
+    fun Modifier.semantics(mergeDescendants: Boolean = false, properties: (SemanticsPropertyReceiver.() -> Unit)): Modifier =
+        also { properties.hashCode() + mergeDescendants.hashCode() }
     """,
     """
     package androidx.compose.foundation
@@ -78,6 +87,8 @@ internal const val COMPOSE_RUNTIME_STUBS = """
     }
 
     fun <T> rememberUpdatedState(newValue: T): State<T> = mutableStateOf(newValue)
+
+    fun <T> derivedStateOf(calculation: () -> T): State<T> = mutableStateOf(calculation())
 
     inline fun <T> remember(crossinline calculation: () -> T): T = calculation()
 
