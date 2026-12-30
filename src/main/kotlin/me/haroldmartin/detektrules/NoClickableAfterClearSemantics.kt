@@ -1,5 +1,6 @@
 package me.haroldmartin.detektrules
 
+import com.intellij.psi.PsiElement
 import dev.detekt.api.Config
 import dev.detekt.api.Entity
 import dev.detekt.api.Finding
@@ -14,7 +15,6 @@ import org.jetbrains.kotlin.analysis.api.symbols.name
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtDeclaration
-import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtIfExpression
@@ -25,6 +25,8 @@ import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtWhenExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
+import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
+import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 
 /**
  * Reports a Compose `clickable`, `combinedClickable`, `selectable`, `toggleable`, or
@@ -36,8 +38,10 @@ import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
  * `onClick` as a statement of its own, with an action that cannot be null, is not reported. Under a
  * condition the call counts only when every branch makes it and one of them always runs: an `if`
  * with an `else`, or a `when` that has an `else` or goes over a `Boolean`, an enum, or a sealed type.
- * It does not count when the block can return before it, as after
- * `if (!enabled) return@clearAndSetSemantics`.
+ * Each `onClick` replaces the action, so the last call counts: an `onClick` whose action can be null
+ * undoes one before it. The block must also not be able to return with no action set, as after
+ * `if (!enabled) return@clearAndSetSemantics`. A return that follows an `onClick` of its own, as in
+ * `if (expanded) { onClick { collapse() }; return@clearAndSetSemantics }`, leaves an action set.
  *
  * The rule reads one chain of calls. It does not follow a modifier that is held in a variable or
  * passed to `then(...)`, and it does not look for an `onClick` inside `run { }`, `apply { }`, `try`,
@@ -87,61 +91,71 @@ private fun KtCallExpression.receiverCall(): KtCallExpression? {
 // The name of the click modifier that `call` adds, when an earlier call clears what it adds. Compose collapses the
 // semantics of a chain from its last modifier to its first, and each `clearAndSetSemantics` drops what was collected
 // until then, so the first one in the chain decides what is left. `earlier` lists the nearest call first.
+// `clearAndSetSemantics { onClick { open(); true } }` puts back the click action that it cleared.
 private fun KaSession.clearedClickModifier(call: KtCallExpression, earlier: List<KtCallExpression>): String? {
     val modifier = resolvedFunction(call)?.takeIf { it.fqNameString in CLICK_MODIFIER_FQ_NAMES }
     val clearing = modifier?.let {
         earlier.lastOrNull { before -> resolvedFunction(before)?.fqNameString == CLEAR_SEMANTICS_FQ_NAME }
     }
-    val isCleared = clearing != null && !setsClickAction(clearing)
-    return modifier?.name?.takeIf { isCleared }?.asString()
+    val block = clearing?.run { valueArguments.singleOrNull()?.functionValue() }
+    val isSetAgain = block != null && leavesActionSet(block)
+    return modifier?.name?.takeIf { clearing != null && !isSetAgain }?.asString()
 }
 
-// `clearAndSetSemantics { onClick { open(); true } }` puts back the click action that it cleared.
-private fun KaSession.setsClickAction(clearing: KtCallExpression): Boolean {
-    val function = clearing.valueArguments.singleOrNull()?.functionValue()
-    return function != null && alwaysSetsAction(function.bodyExpression, clearing = function)
+// Whether the clearing function has set a click action however it ends: when it runs to its end, and at each
+// `return` that leaves it. A `return@forEach` in a lambda of its own leaves only that lambda.
+@OptIn(KaExperimentalApi::class)
+private fun KaSession.leavesActionSet(clearing: KtFunction): Boolean {
+    val exits = clearing.collectDescendantsOfType<KtReturnExpression>().filter { it.resolveSymbol()?.psi == clearing }
+    return effectOf(clearing.bodyExpression) == true && exits.all { isSetAt(it, clearing) }
 }
 
-// Whether running the expression sets a click action whichever way it goes. The call has to be a statement of its
-// own: one under a condition sets nothing when the condition does not hold, unless every branch makes it and one of
-// them always runs. Reading an argument of the call can leave the clearing function before the call is made.
-private fun KaSession.alwaysSetsAction(expression: KtExpression?, clearing: KtFunction): Boolean =
+// What running the expression does to the click action: `true` when it always sets one, `false` when it can set one
+// that is null, and `null` when it leaves the action as it was. Each `onClick` replaces the action, so the last one
+// in a block decides. The call has to be a statement of its own, and one under a condition sets nothing when the
+// condition does not hold.
+private fun KaSession.effectOf(expression: KtExpression?): Boolean? =
     when (val plain = expression?.let { KtPsiUtil.deparenthesize(it) }) {
-        is KtBlockExpression -> blockSetsAction(plain, clearing)
-        is KtIfExpression -> allSet(listOf(plain.condition), branches = listOf(plain.then, plain.`else`), clearing)
-        is KtWhenExpression -> whenSetsAction(plain, clearing)
-        else -> plain?.callOnOwnReceiver()?.let { setsAction(it) } == true && !returnsFrom(plain, clearing)
+        is KtBlockExpression -> plain.statements.asReversed().firstNotNullOfOrNull { effectOf(it) }
+        is KtIfExpression -> combined(listOf(plain.then, plain.`else`).map { effectOf(it) }, isExhaustive = true)
+        is KtWhenExpression -> combined(plain.entries.map { effectOf(it.expression) }, alwaysRunsBranch(plain))
+        else -> plain?.callOnOwnReceiver()?.let { setsAction(it) }
     }
 
-// A block sets the action in its first statement that does, unless a statement before that one can return from the
-// clearing function, as the guard in `if (!enabled) return@clearAndSetSemantics` does.
-private fun KaSession.blockSetsAction(block: KtBlockExpression, clearing: KtFunction): Boolean {
-    val before = block.statements.takeWhile { !alwaysSetsAction(it, clearing) }
-    return before.size < block.statements.size && before.none { returnsFrom(it, clearing) }
+// What branches do between them. One that can set a null action leaves it unsure. The action is set for sure only
+// when every branch sets it and one of them always runs: an `if` without an `else` counts as a branch that does
+// nothing. Otherwise the action stays as it was or is set, which changes nothing about whether there is one.
+private fun combined(effects: List<Boolean?>, isExhaustive: Boolean): Boolean? = when {
+    false in effects -> false
+    isExhaustive && effects.all { it == true } -> true
+    else -> null
 }
-
-// Each branch has to set the action, and what picks the branch must not return from the clearing function first.
-private fun KaSession.allSet(tested: List<KtElement?>, branches: List<KtExpression?>, clearing: KtFunction) =
-    tested.none { returnsFrom(it, clearing) } && branches.all { alwaysSetsAction(it, clearing) }
 
 // A `when` runs one of its branches every time when it has an `else`. One over a `Boolean`, an enum, or a sealed type
 // does too, since it does not compile unless its branches cover every value. The type as written counts: a subject
 // that a smart cast has narrowed can have a type that needs no such cover.
-private fun KaSession.whenSetsAction(expression: KtWhenExpression, clearing: KtFunction): Boolean {
+private fun KaSession.alwaysRunsBranch(expression: KtWhenExpression): Boolean {
     val subject = expression.subjectExpression
     val type = subject?.takeIf { it !is KtDeclaration && it.smartCastInfo == null }?.expressionType
     val isEnumOrSealed = type?.expandedSymbol
         ?.run { classKind == KaClassKind.ENUM_CLASS || modality == KaSymbolModality.SEALED } == true
-    val isExhaustive = expression.elseExpression != null || isEnumOrSealed || type?.fqNameString == BOOLEAN_FQ_NAME
-    val tested = listOf(subject) + expression.entries.flatMap { it.conditions.toList() }
-    return isExhaustive && allSet(tested, branches = expression.entries.map { it.expression }, clearing)
+    return expression.elseExpression != null || isEnumOrSealed || type?.fqNameString == BOOLEAN_FQ_NAME
 }
 
-// Whether the code holds a `return` that leaves the clearing function. A `return@forEach` in a lambda of its own
-// leaves only that lambda, and the clearing function goes on.
-@OptIn(KaExperimentalApi::class)
-private fun KaSession.returnsFrom(code: KtElement?, clearing: KtFunction): Boolean =
-    code?.collectDescendantsOfType<KtReturnExpression>().orEmpty().any { it.resolveSymbol()?.psi == clearing }
+// Whether a click action is set when this `return` leaves the clearing function. The nearest `onClick` before it
+// decides, looking first in its own block and then in the blocks around that one, as in
+// `if (expanded) { onClick { collapse() }; return@clearAndSetSemantics }`. With none before it, as in
+// `if (!enabled) return@clearAndSetSemantics`, the return leaves with no action.
+private fun KaSession.isSetAt(exit: KtReturnExpression, clearing: KtFunction): Boolean =
+    exit.parentsWithSelf.takeWhile { it != clearing }.firstNotNullOfOrNull { effectBefore(it, clearing) } == true
+
+// What the statements before this one in its block do to the click action. The block of a lambda inside the clearing
+// function does not count: an `onClick` in `with(other) { }` sets the action of another receiver.
+private fun KaSession.effectBefore(element: PsiElement, clearing: KtFunction): Boolean? {
+    val block = (element.parent as? KtBlockExpression)?.takeIf { it.getStrictParentOfType<KtFunction>() == clearing }
+    val earlier = block?.statements.orEmpty().takeWhile { it != element }
+    return earlier.asReversed().firstNotNullOfOrNull { effectOf(it) }
+}
 
 // `onClick { }` or `this.onClick { }`, which is the receiver of the block.
 private fun KtExpression.callOnOwnReceiver(): KtCallExpression? {
@@ -150,13 +164,15 @@ private fun KtExpression.callOnOwnReceiver(): KtCallExpression? {
     return plain as? KtCallExpression ?: onThis?.selectorExpression as? KtCallExpression
 }
 
-// `onClick(action = null)` sets no action, and neither does an action that can be null whenever it is.
-private fun KaSession.setsAction(call: KtCallExpression): Boolean {
+// Whether an `onClick` call sets a click action, and `null` for any other call. `onClick(action = null)` sets no
+// action, and neither does an action that can be null whenever it is.
+private fun KaSession.setsAction(call: KtCallExpression): Boolean? {
     val onClick = resolvedFunctionCall(call)?.takeIf { it.symbol.fqNameString == ON_CLICK_FQ_NAME }
     val action = onClick?.run {
         valueArgumentMapping.entries.firstOrNull { it.value.symbol.name.asString() == ACTION_PARAMETER }?.key
     }
-    return action?.expressionType?.let { !effectiveTypeOf(action, it).isMarkedNullable } == true
+    val isNeverNull = action?.expressionType?.let { !effectiveTypeOf(action, it).isMarkedNullable } == true
+    return onClick?.let { isNeverNull }
 }
 
 private const val ACTION_PARAMETER = "action"
