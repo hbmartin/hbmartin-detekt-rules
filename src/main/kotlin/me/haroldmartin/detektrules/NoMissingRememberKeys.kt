@@ -5,9 +5,13 @@ import dev.detekt.api.Entity
 import dev.detekt.api.Finding
 import dev.detekt.api.RequiresAnalysisApi
 import dev.detekt.api.Rule
+import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.contracts.description.KaContractCallsInPlaceContractEffectDeclaration
 import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
@@ -43,13 +47,21 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
  *   the calculation hands out and that runs later sees the current value and needs no key. That is why
  *   a callback read through `rememberUpdatedState` needs none. A lambda passed to an inline function,
  *   such as `filter { }`, runs as part of the calculation. So does one that a function takes as a
- *   function and turns into a `String` or a number, as `joinToString { }` does.
+ *   function and turns into a `String` or a number, as `joinToString { }` does, one for a parameter
+ *   that the function's contract calls in place, one for an array constructor, and one for
+ *   `sortedWith`, `sortWith`, `maxWith`, `minWith`, `removeAll`, or `retainAll`.
  *   Assigning to the property is not a read.
  *
  * A key mentions a value when the value's name appears anywhere in the key, so
  * `remember(user.id) { user.name }` is not reported. A `remember` without keys is not reported either:
  * it says that the value is computed once. Properties of a class, plain local `val`s, and values read
  * through `this` are not looked at.
+ *
+ * Where a lambda runs is judged by the function that takes it, which has two limits. A read is missed
+ * in a lambda that the calculation keeps in a local `val` and calls itself, and in a lazy sequence
+ * that it runs itself, as in `asSequence().filter { }.toList()`. A read is reported although the
+ * lambda runs later when an inline function wraps the lambda, as `compareBy { }` does, or when a
+ * function keeps it and returns a `String` or a number.
  *
  * <noncompliant>
  * val visible = remember(items) { items.filter { it.matches(query) } }
@@ -138,7 +150,8 @@ private fun KaSession.isReadInPlace(name: KtNameReferenceExpression, block: KtLa
 // that another function declares as a function has been called by the time that function returns when the result is
 // a `String` or a number, as it is for `joinToString`: nothing in the result can call it later. A `Boolean` proves
 // less, since that is also what a function that only keeps the lambda gives, as `add { }` does. Such a lambda, any
-// other one, a local function, and an anonymous function can all be called later.
+// other one, a local function, and an anonymous function can all be called later, unless the function is known to
+// run its lambda at once.
 private fun KaSession.isCalledInPlace(function: KtFunction): Boolean {
     val lambda = (function as? KtFunctionLiteral)?.parent as? KtLambdaExpression
     val (call, argument) = lambda?.argumentCall() ?: return lambda?.isCalledWhereWritten() == true
@@ -149,8 +162,23 @@ private fun KaSession.isCalledInPlace(function: KtFunction): Boolean {
     val isInlined = isInline && parameter?.isNoinline == false
     val isCalledForValue = resolved?.run { symbol.returnType.fqNameString } in PLAIN_VALUE_FQ_NAMES &&
         parameter?.returnType is KaFunctionType
-    return isInlined || isCalledForValue
+    val isRunAtOnce = resolved?.run { runsAtOnce(symbol) || callsInPlace(symbol, parameter) } == true
+    return isInlined || isCalledForValue || isRunAtOnce
 }
+
+// An array constructor fills the array with its lambda before it returns, and so does each of the standard functions
+// named below with the lambda that it takes, which is a comparator for most of them and not a function type.
+private fun runsAtOnce(callee: KaFunctionSymbol): Boolean {
+    val isArray = callee is KaConstructorSymbol && callee.returnType.fqNameString in ARRAY_FQ_NAMES
+    return isArray || callee.fqNameString in RUN_AT_ONCE_FQ_NAMES
+}
+
+// `contract { callsInPlace(block) }` promises that the function calls `block` before it returns and never after.
+@OptIn(KaExperimentalApi::class)
+private fun callsInPlace(callee: KaFunctionSymbol, parameter: KaValueParameterSymbol?): Boolean =
+    (callee as? KaNamedFunctionSymbol)?.contractEffects.orEmpty()
+        .filterIsInstance<KaContractCallsInPlaceContractEffectDeclaration>()
+        .any { parameter != null && it.valueParameterReference.symbol == parameter }
 
 // `{ query }()`
 private fun KtLambdaExpression.isCalledWhereWritten(): Boolean {
@@ -164,6 +192,30 @@ private const val MIN_KEYED_ARGUMENTS = 2
 private const val CALCULATION = "calculation"
 
 private const val REMEMBER_FQ_NAME = "androidx.compose.runtime.remember"
+
+private val ARRAY_FQ_NAMES = setOf(
+    "kotlin.Array",
+    "kotlin.BooleanArray",
+    "kotlin.ByteArray",
+    "kotlin.CharArray",
+    "kotlin.DoubleArray",
+    "kotlin.FloatArray",
+    "kotlin.IntArray",
+    "kotlin.LongArray",
+    "kotlin.ShortArray",
+)
+
+// Standard functions that are not inline and still call their lambda before they return.
+private val RUN_AT_ONCE_FQ_NAMES = setOf(
+    "kotlin.collections.maxWith",
+    "kotlin.collections.maxWithOrNull",
+    "kotlin.collections.minWith",
+    "kotlin.collections.minWithOrNull",
+    "kotlin.collections.removeAll",
+    "kotlin.collections.retainAll",
+    "kotlin.collections.sortWith",
+    "kotlin.collections.sortedWith",
+)
 
 // Types whose values cannot hold a lambda to call later.
 private val PLAIN_VALUE_FQ_NAMES = setOf(
