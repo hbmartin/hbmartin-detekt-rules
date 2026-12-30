@@ -2268,6 +2268,48 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
+    fun `keeps a right import that hides a type only together with the wrong one`() {
+        val code = """
+        package com.example
+
+        import com.example.Failure.message as Good
+        import com.example.Inner.FROM_SUP as First
+        import com.example.Provider.InSubpackage as Base
+        import com.example.Provider.VALUE as Value
+
+        typealias Value = () -> Unit
+        typealias Base = Good
+
+        interface First
+
+        open class Good {
+            val VALUE = 1
+
+            open class Sup
+        }
+
+        open class Sup {
+            val FROM_SUP = 1
+        }
+
+        object Failure : Throwable()
+
+        object Outer : Base() {
+            open class Middle : Sup()
+        }
+
+        object Inner : Outer.Middle()
+
+        object Provider : Good(), First
+
+        fun behindSharedHiding(value: Value) = value()
+        """
+        // Not compiled, since the class that Base names is in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("behindSharedHiding should not have callbacks: Value")
+    }
+
+    @Test
     fun `finds a superclass behind the import of a member from a supertype out of sight`() {
         val code = """
         package com.example
