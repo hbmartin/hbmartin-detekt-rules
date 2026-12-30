@@ -133,7 +133,7 @@ HbmartinRuleSet:
     ignoreAnnotated: ['Composable']
     allowExtensions: true
     allowReceivers: true
-    allowInline: false
+    allowInline: true
   NoDeferredResultInPublicApi:
     active: true
   NoDuplicateKeysInMapOf:

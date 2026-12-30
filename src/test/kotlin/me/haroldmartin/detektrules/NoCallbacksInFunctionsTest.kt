@@ -104,17 +104,17 @@ fun mydsl(function: String.() -> Unit) {
 inline fun myinline(function: () -> Unit) {
 }
         """
-        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        val findings = NoCallbacksInFunctions(TestConfig("allowInline" to false)).lint(code)
         findings shouldHaveSize 1
     }
 
     @Test
-    fun `does not report inline function if allowed`() {
+    fun `does not report inline function by default`() {
         val code = """
 inline fun myinline(function: () -> Unit) {
 }
         """
-        val findings = NoCallbacksInFunctions(TestConfig("allowInline" to true)).lint(code)
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings shouldHaveSize 0
     }
 
@@ -125,8 +125,55 @@ inline fun myinline(function: () -> Unit) {
             function()
         }
         """
-        val findings = NoCallbacksInFunctions(TestConfig("allowInline" to true)).lint(code)
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings shouldHaveSize 1
+    }
+
+    @Test
+    fun `does not report suspend function types or the parameters of suspend functions`() {
+        val code = """
+        typealias Block = suspend () -> Int
+        typealias Done = () -> Unit
+        fun plain(block: suspend () -> Int) = block
+        fun nullable(block: (suspend () -> Int)?) = block
+        fun aliased(block: Block) = block
+        fun nullableAlias(block: Block?) = block
+        suspend fun suspending(done: () -> Unit) = done()
+        suspend fun suspendingAlias(done: Done) = done()
+        fun takesSuspend(callback: (suspend () -> Int) -> Unit) = callback
+        fun returnsSuspend(callback: () -> suspend () -> Int) = callback
+        fun mixed(block: suspend () -> Int, done: () -> Unit) = done()
+        fun aliasedCallback(done: Done) = done()
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message } shouldBe listOf(
+            "takesSuspend should not have callbacks: (suspend () -> Int) -> Unit",
+            "returnsSuspend should not have callbacks: () -> suspend () -> Int",
+            "mixed should not have callbacks: () -> Unit",
+            "aliasedCallback should not have callbacks: Done",
+        )
+    }
+
+    @Test
+    fun `reports a callback where it is declared and not on its overrides`() {
+        val code = """
+        interface Loader {
+            fun load(done: (Int) -> Unit)
+        }
+        abstract class Base {
+            abstract fun run(done: () -> Unit)
+            open fun stop(done: () -> Unit) = done()
+        }
+        class Impl : Base(), Loader {
+            override fun load(done: (Int) -> Unit) = done(1)
+            override fun run(done: () -> Unit) = done()
+            override fun stop(done: () -> Unit) = done()
+            fun own(done: () -> Unit) = done()
+        }
+        """
+        val findings = NoCallbacksInFunctions(Config.empty).lint(code)
+        findings.map { it.message.substringBefore(" should") } shouldBe listOf("load", "run", "stop", "own")
+        findings.map { it.entity.location.source.line } shouldBe listOf(3, 6, 7, 13)
     }
 
     @Test
@@ -134,14 +181,12 @@ inline fun myinline(function: () -> Unit) {
         val code = """
         fun nullable(callback: ((Int) -> Unit)?) = callback?.invoke(1)
         fun withDefault(callback: (() -> Unit)? = null) = callback?.invoke()
-        fun suspending(callback: (suspend () -> Unit)?) = callback
         fun notACallback(name: String?) = name
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
         findings.map { it.message } shouldBe listOf(
             "nullable should not have callbacks: ((Int) -> Unit)?",
             "withDefault should not have callbacks: (() -> Unit)?",
-            "suspending should not have callbacks: (suspend () -> Unit)?",
         )
     }
 

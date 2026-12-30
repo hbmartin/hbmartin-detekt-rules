@@ -8,25 +8,36 @@ import dev.detekt.api.Rule
 import dev.detekt.api.config
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtFunctionType
+import org.jetbrains.kotlin.psi.KtModifierListOwner
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtNullableType
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtTypeAlias
 import org.jetbrains.kotlin.psi.KtTypeElement
+import org.jetbrains.kotlin.psi.KtTypeReference
 import org.jetbrains.kotlin.psi.KtUserType
 import org.jetbrains.kotlin.psi.psiUtil.isExtensionDeclaration
+import org.jetbrains.kotlin.psi.psiUtil.parents
 
 /**
  * Reports function-type (callback) parameters in functions. Callbacks mix concurrency paradigms
- * and are likely to lead to bugs or stalled threads, prefer suspend functions instead. Receiver
- * lambdas, extension functions, and inline functions can be permitted with the `allowReceivers`,
- * `allowExtensions`, and `allowInline` options, and `ignoreAnnotated: ['Composable']` permits
- * callbacks in composables. Nullable callbacks and typealiases declared in the same file (including
- * nested, inherited, companion-object, and explicitly imported or aliased typealiases) count too.
- * Package-qualified references and typealiases declared in other files don't, so that the rule
- * works without type resolution. Because superclasses and imports from other files can't be read,
- * a type inherited from another file won't hide a same-file typealias, and an imported non-type
- * (including a top-level one in this package) can hide one.
+ * and are likely to lead to bugs or stalled threads, prefer suspend functions instead.
+ *
+ * Code that already follows that advice is not reported: a `suspend` function, whatever it takes,
+ * and a parameter with a `suspend` function type such as `block: suspend () -> T`. Neither is an
+ * `override`, which has to take what the declaration it overrides takes; that declaration is
+ * reported where it is written. Receiver lambdas, extension functions, and inline functions are
+ * permitted by default and can be reported with the `allowReceivers`, `allowExtensions`, and
+ * `allowInline` options, and `ignoreAnnotated: ['Composable']` permits callbacks in composables.
+ *
+ * Nullable callbacks and typealiases declared in the same file (including nested, inherited,
+ * companion-object, and explicitly imported or aliased typealiases) count too. Package-qualified
+ * references and typealiases declared in other files don't, so that the rule works without type
+ * resolution. Because superclasses and imports from other files can't be read, a type inherited
+ * from another file won't hide a same-file typealias, and an imported non-type (including a
+ * top-level one in this package) can hide one. For the same reason the rule only reads function
+ * parameters: a `fun interface` or a Java interface such as `Runnable`, a constructor parameter, and
+ * a property are not reported.
  *
  * <noncompliant>
  * fun fetchThing(callback: (Thing) -> Unit) { }
@@ -51,12 +62,11 @@ class NoCallbacksInFunctions(config: Config) :
 
     @Suppress("BooleanPropertyNaming")
     @Configuration("allow callbacks in inline functions")
-    private val allowInline: Boolean by config(false)
+    private val allowInline: Boolean by config(true)
 
     override fun visitNamedFunction(function: KtNamedFunction) {
         super.visitNamedFunction(function)
-        if (allowExtensions && function.isExtensionDeclaration()) return
-        if (allowInline && function.hasModifier(KtTokens.INLINE_KEYWORD)) return
+        if (function.isExempt()) return
         function.valueParameters
             .filter { it.isCallback() }
             .mapNotNull { it.typeReference?.text }
@@ -72,9 +82,26 @@ class NoCallbacksInFunctions(config: Config) :
             }
     }
 
-    private fun KtParameter.isCallback(): Boolean =
-        typeReference?.typeElement.functionType()?.run { !allowReceivers || receiverTypeReference == null } == true
+    // A suspend function runs in a coroutine already, and an override can't choose its parameters.
+    private fun KtNamedFunction.isExempt(): Boolean {
+        val isAllowedExtension = allowExtensions && isExtensionDeclaration()
+        val isAllowedInline = allowInline && hasModifier(KtTokens.INLINE_KEYWORD)
+        return isAllowedExtension || isAllowedInline || EXEMPT_MODIFIERS.any(::hasModifier)
+    }
+
+    private fun KtParameter.isCallback(): Boolean = typeReference?.typeElement.functionType()
+        ?.run { !isSuspend && (!allowReceivers || receiverTypeReference == null) } == true
 }
+
+private val EXEMPT_MODIFIERS = listOf(KtTokens.SUSPEND_KEYWORD, KtTokens.OVERRIDE_KEYWORD)
+
+// `suspend` stands before the function type that it belongs to: on the type reference, or inside the parentheses of a
+// nullable type.
+private val KtFunctionType.isSuspend: Boolean
+    get() = parents
+        .takeWhile { it is KtTypeReference || it is KtNullableType }
+        .filterIsInstance<KtModifierListOwner>()
+        .any { it.hasModifier(KtTokens.SUSPEND_KEYWORD) }
 
 // The function type written here, or the one that a nullable type or a typealias in this file stands for.
 private tailrec fun KtTypeElement?.functionType(followed: Set<KtTypeAlias> = emptySet()): KtFunctionType? =
