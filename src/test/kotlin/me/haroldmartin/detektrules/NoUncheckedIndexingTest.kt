@@ -926,6 +926,28 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
                 if (list.size > 1) println(list[1])
                 println(list[2]) // reported
             }
+            class Counter { var count: Int = 0 }
+            fun safeAssignment(list: List<Int>, maybe: Counter?, sure: Counter) {
+                maybe?.count = (list as MutableCollection<*>).size
+                maybe?.count = (list as? MutableCollection<*>)!!.size
+                maybe?.count = checkNotNull(list as? MutableCollection<*>).size
+                maybe?.count += (list as MutableCollection<*>).size
+                if (list.size > 1) println(list[1])
+                sure.count = (list as MutableCollection<*>).size
+                if (list.size > 1) println(list[1]) // reported
+            }
+            operator fun Counter?.plusAssign(value: Int) = println(value)
+            class Owner(val counter: Counter)
+            fun parenthesizedSafeCall(list: List<Int>, owner: Owner?) {
+                owner?.counter += (list as MutableCollection<*>).size
+                if (list.size > 1) println(list[1])
+                (owner?.counter) += (list as MutableCollection<*>).size
+                if (list.size > 1) println(list[1]) // reported
+            }
+            fun safeAssignmentReceiver(list: List<Int>, counters: Map<Int, Counter>) {
+                counters[(list as MutableCollection<*>).size]?.count = 1
+                if (list.size > 1) println(list[1]) // reported
+            }
             fun shadowedAndMutableAlias(list: List<Int>) {
                 val m = list as? MutableCollection<*>
                 run {

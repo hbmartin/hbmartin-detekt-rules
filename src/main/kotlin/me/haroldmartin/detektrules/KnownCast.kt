@@ -282,7 +282,7 @@ private fun nonNullExpression(known: KnownCondition): KtExpression? {
 private val KtElement.certainParts: List<KtElement>
     get() = when {
         isSkippedPart -> emptyList()
-        this is KtBinaryExpression -> listOfNotNull(left, right.takeIf { operationToken !in SHORT_CIRCUIT_OPERATORS })
+        this is KtBinaryExpression -> listOfNotNull(left, right.takeUnless { isRightSkippable })
         this is KtSafeQualifiedExpression -> listOf(receiverExpression)
         this is KtIfExpression -> listOfNotNull(condition)
         this is KtWhenExpression -> listOfNotNull(subjectExpression)
@@ -299,6 +299,14 @@ private val KtElement.isSkippedPart: Boolean
         this is KtTypeReference ||
         this is KtModifierList ||
         this is KtAnnotationEntry
+
+private val KtBinaryExpression.isRightSkippable: Boolean
+    get() = operationToken in SHORT_CIRCUIT_OPERATORS || isSafeAssignment
+
+// `a?.b = c` and `a?.b += c` do not evaluate `c` when `a` is `null`. `(a?.b) += c` does, since it can call a
+// `plusAssign` that takes a `null` receiver.
+private val KtBinaryExpression.isSafeAssignment: Boolean
+    get() = operationToken in KtTokens.ALL_ASSIGNMENTS && left is KtSafeQualifiedExpression
 
 private val SHORT_CIRCUIT_OPERATORS = setOf(KtTokens.ANDAND, KtTokens.OROR, KtTokens.ELVIS)
 
