@@ -239,6 +239,31 @@ internal class AvoidMapGetValueTest(private val env: KotlinEnvironmentContainer)
                 if ("k" in map) println(map.getValue("k"))
                 println(map.getValue("missing")) // reported
             }
+            var MutableMap<*, *>.tag: Int
+                get() = 0
+                set(value) { println(value) }
+            class Counter {
+                var count: Int = 0
+                fun select(ignored: Int): Counter? = this
+            }
+            fun safeAssignment(
+                a: Map<String, Int>,
+                b: Map<String, Int>,
+                c: Map<String, Int>,
+                maybe: Counter?,
+                sure: Counter,
+            ) {
+                maybe?.count = (a as MutableMap<*, *>).size
+                maybe?.count = (a as? MutableMap<*, *>)!!.size
+                maybe?.count += (a as MutableMap<*, *>).size
+                if ("k" in a) println(a.getValue("k"))
+                sure.count = (a as MutableMap<*, *>).size
+                if ("k" in a) println(a.getValue("k")) // reported
+                val mb = b as? MutableMap<*, *>
+                mb?.tag = if ("k" in b) b.getValue("k") else 0 // reported
+                val mc = c as? MutableMap<*, *>
+                maybe?.select(mc!!.size)?.count = if ("k" in c) c.getValue("k") else 0 // reported
+            }
             """,
         )
     }
