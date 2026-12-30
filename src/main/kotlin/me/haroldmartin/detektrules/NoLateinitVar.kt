@@ -16,6 +16,9 @@ import org.jetbrains.kotlin.psi.KtProperty
  * that legitimately require `lateinit`, e.g. `@Inject`, can be permitted with the
  * `allowedAnnotations` option.
  *
+ * **Deprecated**, to be removed in 2.0.0: use detekt's own `LateinitUsage` rule, with its standard
+ * `ignoreAnnotated` option in place of `allowedAnnotations`. This rule keeps running until then.
+ *
  * <noncompliant>
  * lateinit var thing: Thing
  * </noncompliant>
@@ -28,7 +31,8 @@ class NoLateinitVar(config: Config) :
     Rule(
         config,
         "lateinit var properties can crash with UninitializedPropertyAccessException " +
-            "and force mutability. Prefer constructor parameters, nullable vals, or lazy initialization.",
+            "and force mutability. Prefer constructor parameters, nullable vals, or lazy initialization. " +
+            "Deprecated: use detekt's LateinitUsage, this rule will be removed in 2.0.0.",
     ) {
     @Configuration("annotations that permit a lateinit var, e.g. ['Inject']")
     private val allowedAnnotations: List<String> by config(emptyList<String>())
