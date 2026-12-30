@@ -77,15 +77,21 @@ internal class CheckedLookup {
 
     // Only a superclass can bring in a nested type that hides the right one. So an assumption that decides a superclass
     // is wrong if a failed check finds its member in this file without it, unless this file confirms the assumption.
+    // Several can hide a type together, and then only one has to be wrong: rather one that failed, and then a
+    // capitalized one. The others are checked again without it.
     private fun Map<ObjectMember, Check>.hidingAssumptions(
         failed: List<ObjectMember>,
         wrongAssumptions: Set<ObjectMember>,
-    ): List<ObjectMember> = failed.flatMap { member ->
-        get(member)?.superclassAssumptions.orEmpty().filter { assumption ->
-            assumption != member && get(assumption)?.isDeclared == false &&
-                check(member, wrongAssumptions + assumption).isDeclared
-        }
-    }.distinct()
+    ): List<ObjectMember> {
+        val hiding = failed.flatMap { member ->
+            get(member)?.superclassAssumptions.orEmpty().filter { assumption ->
+                assumption != member && get(assumption)?.isDeclared == false &&
+                    check(member, wrongAssumptions + assumption).isDeclared
+            }
+        }.distinct()
+        val likely = hiding.filter { get(it)?.isInherited == false }.ifEmpty { hiding }
+        return likely.filter { it.isCapitalized }.ifEmpty { likely }
+    }
 
     // A capitalized name is the more likely one to be wrong. Among those, one that decides a superclass for another
     // failed check goes first, and rather one that does so directly than one that only a passing check relies on.
