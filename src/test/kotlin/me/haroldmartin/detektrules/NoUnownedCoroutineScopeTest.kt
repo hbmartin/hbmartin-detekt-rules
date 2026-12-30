@@ -152,4 +152,35 @@ internal class NoUnownedCoroutineScopeTest(private val env: KotlinEnvironmentCon
         val findings = NoUnownedCoroutineScope(Config.empty).lintWithContext(env, code)
         findings.map { it.entity.location.source.line } shouldBe listOf(22, 23, 24, 25, 32, 36, 41, 42, 43, 46, 48)
     }
+
+    @Test
+    fun `reports a scope whose context or job comes from nothing that owns it`() {
+        val code = """
+            import kotlinx.coroutines.CompletableDeferred
+            import kotlinx.coroutines.CoroutineScope
+            import kotlinx.coroutines.DelicateCoroutinesApi
+            import kotlinx.coroutines.Dispatchers
+            import kotlinx.coroutines.GlobalScope
+            import kotlinx.coroutines.Job
+            import kotlinx.coroutines.launch
+
+            @OptIn(DelicateCoroutinesApi::class)
+            fun start(owner: CoroutineScope, job: Job) {
+                CoroutineScope(GlobalScope.coroutineContext).launch { println("a") }
+                CoroutineScope(GlobalScope.coroutineContext + Dispatchers.Default).launch { println("b") }
+                CoroutineScope(owner.coroutineContext).launch { println("c") }
+                CoroutineScope(owner.coroutineContext + GlobalScope.coroutineContext).launch { println("d") }
+                CoroutineScope(CompletableDeferred<Unit>()).launch { println("e") }
+                CoroutineScope(CompletableDeferred(Unit)).launch { println("f") }
+                CoroutineScope(CompletableDeferred<Unit>(job)).launch { println("g") }
+                CoroutineScope(Dispatchers.Default + CompletableDeferred<Unit>(parent = null)).launch { println("h") }
+                CoroutineScope(Dispatchers.Default).launch(CompletableDeferred<Unit>(parent = job)) { println("i") }
+                CoroutineScope(made()).launch { println("j") }
+            }
+
+            fun made(): Job = Job()
+        """.trimIndent()
+        val findings = NoUnownedCoroutineScope(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line } shouldBe listOf(11, 12, 15, 16, 18)
+    }
 }
