@@ -3291,6 +3291,54 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
+    fun `rejects a wrong import that hides a member behind a lowercase import from a supertype out of sight`() {
+        val code = """
+        package com.example
+
+        import com.example.Inner.FROM_SUP as Root
+        import com.example.O1.InSubpackage as Base
+        import com.example.O2.value as Sup
+
+        typealias Row = () -> Unit
+
+        open class Root : Sup() {
+            class Row(val id: Int)
+        }
+
+        open class Base {
+            val value = 1
+
+            open class Sup {
+                val InSubpackage = 1
+            }
+        }
+
+        open class Sup {
+            val FROM_SUP = 1
+        }
+
+        object O1 : Outer.Middle()
+
+        object O2 : Base()
+
+        object Outer : Base() {
+            open class Middle : Sup()
+        }
+
+        object Inner : Outer.Middle()
+
+        class Consumer : Root() {
+            fun classInSuperclass(row: Row) = row.id
+        }
+
+        fun outsideSubclass(row: Row) = row()
+        """
+        // Not compiled, since the class that Base names is in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+    }
+
+    @Test
     fun `finds a superclass behind the import of a member from a supertype out of sight`() {
         val code = """
         package com.example

@@ -119,10 +119,12 @@ internal class CheckedLookup {
             .flatten()
             .distinct()
             .filter { it in reliedOnBy(it) }
-            .associateWith { checkWithout(it, wrongAssumptions + it) }
+            .associateWith { checkWithout(it, wrongAssumptions + it, isGuessEnough = false) }
             .filter { (assumption, result) -> get(assumption)?.isDeclared == false || !result.isDeclared }
         return candidates.mapValues { (member, assumptions) ->
-            withoutSelf.filterKeys { it in assumptions && checkWithout(member, wrongAssumptions + it).isDeclared }
+            withoutSelf.filterKeys {
+                it in assumptions && checkWithout(member, wrongAssumptions + it, isGuessEnough = true).isDeclared
+            }
         }
     }
 
@@ -139,21 +141,26 @@ internal class CheckedLookup {
     }
 
     // Checks `member` after rejecting these assumptions and the ones that no longer hold as a result. Those can also
-    // rely on each other, so the independent ones go first. A lowercase name that this file confirmed no longer holds
-    // when it's only a guess.
+    // rely on each other, so the independent ones go first. A lowercase name that this file confirmed can be left as a
+    // guess. That is enough to find another member behind it, but not to confirm the import that it relied on.
     private tailrec fun Map<ObjectMember, Check>.checkWithout(
         member: ObjectMember,
         rejected: Set<ObjectMember>,
+        isGuessEnough: Boolean,
     ): Check {
         val check = check(member, rejected)
         val checks = checkAll(check.assumptions, wrongAssumptions = rejected)
         val lost = checks.filter { (assumption, result) ->
             val before = get(assumption)
             val isNoLongerInherited = before?.isInherited == true && !result.isInherited
-            val isNoLongerDeclared = before?.isDeclared == true && !result.isDeclared
-            isNoLongerInherited || isNoLongerDeclared
+            val isLeftAsGuess = before?.isDeclared == true && !result.isDeclared
+            if (isGuessEnough) isNoLongerInherited else isNoLongerInherited || isLeftAsGuess
         }.keys
-        return if (lost.isEmpty()) check else checkWithout(member, rejected + checks.independentOf(lost))
+        return if (lost.isEmpty()) {
+            check
+        } else {
+            checkWithout(member, rejected + checks.independentOf(lost), isGuessEnough)
+        }
     }
 
     // A capitalized name is the more likely one to be wrong. Among those, one that decides a superclass for another
