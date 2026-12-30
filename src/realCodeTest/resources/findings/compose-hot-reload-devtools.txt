@@ -1,27 +1,27 @@
-org/jetbrains/compose/devtools/RecompilerContextImpl.kt:32:5 NoCallbacksInFunctions: invokeOnDispose should not have callbacks: () -> Unit
 org/jetbrains/compose/devtools/shutdown.kt:67:1 NoCallbacksInFunctions: invokeOnShutdown should not have callbacks: () -> Unit
 org/jetbrains/compose/devtools/shutdown.kt:95:19 AvoidMutableCollections: Mutable collection type LinkedBlockingQueue<ShutdownAction> used in LinkedBlockingQueue<ShutdownAction>()
-org/jetbrains/compose/devtools/shutdown.kt:104:9 AvoidVarsExceptWithDelegate: Property totalFailures is a `var`iable, please make it a val.
-org/jetbrains/compose/devtools/shutdown.kt:105:9 AvoidVarsExceptWithDelegate: Property totalSuccess is a `var`iable, please make it a val.
+org/jetbrains/compose/devtools/shutdown.kt:104:9 AvoidVarsExceptWithDelegate: Variable totalFailures is a `var`iable, please make it a val.
+org/jetbrains/compose/devtools/shutdown.kt:105:9 AvoidVarsExceptWithDelegate: Variable totalSuccess is a `var`iable, please make it a val.
 org/jetbrains/compose/devtools/states/ConsoleLogUIState.kt:26:20 AvoidMutableCollections: Mutable collection type ArrayDeque<String> used in ArrayDeque<String>()
 org/jetbrains/compose/devtools/states/NotificationsUIState.kt:95:30 AvoidMutableCollections: Mutable collection type MutableMap<WindowId, Pair<UIErrorDescription, UINotification>> used in mutableMapOf<WindowId, Pair<UIErrorDescription, UINotification>>()
-org/jetbrains/compose/devtools/states/NotificationsUIState.kt:127:9 AvoidVarsExceptWithDelegate: Property currentNotification is a `var`iable, please make it a val.
+org/jetbrains/compose/devtools/states/NotificationsUIState.kt:127:9 AvoidVarsExceptWithDelegate: Variable currentNotification is a `var`iable, please make it a val.
 org/jetbrains/compose/devtools/states/WindowsUIState.kt:33:30 AvoidMutableCollections: Mutable collection type HashMap<WindowId, WindowState> used in hashMapOf<WindowId, WindowState>()
-org/jetbrains/compose/devtools/states/reloadStateActor.kt:36:5 AvoidVarsExceptWithDelegate: Property inFailedState is a `var`iable, please make it a val.
+org/jetbrains/compose/devtools/states/reloadStateActor.kt:36:5 AvoidVarsExceptWithDelegate: Variable inFailedState is a `var`iable, please make it a val.
 org/jetbrains/compose/devtools/states/reloadStateActor.kt:37:21 AvoidMutableCollections: Mutable collection type MutableList<String> used in mutableListOf<String>()
-org/jetbrains/compose/devtools/states/reloadStateActor.kt:39:5 NoCallbacksInFunctions: update should not have callbacks: (current: ReloadState) -> ReloadState
 org/jetbrains/compose/devtools/theme/DtImages.kt:73:5 NoDeferredResultInPublicApi: composeIcons should not expose a Deferred, prefer exposing the awaited value.
+org/jetbrains/compose/devtools/theme/DtImages.kt:73:56 NoUnownedCoroutineScope: Nothing keeps the scope from `MainScope()`, so the coroutine that `async` starts in it can never be cancelled. Launch from a scope that has an owner, or keep this one and cancel it
 org/jetbrains/compose/devtools/theme/DtImages.kt:75:13 NoNotNullOperator: Disallowed use of !! operator in expression classLoader.getResource(it.png)!!
 org/jetbrains/compose/devtools/theme/DtImages.kt:81:43 AvoidMutableCollections: Mutable collection type MutableMap<String, ByteArray> used in mutableMapOf<String, ByteArray>()
 org/jetbrains/compose/devtools/theme/DtImages.kt:82:31 AvoidMutableCollections: Mutable collection type MutableMap<DtImages.Image, Deferred<Painter?>> used in mutableMapOf<Image, Deferred<Painter?>>()
 org/jetbrains/compose/devtools/theme/DtImages.kt:83:31 AvoidMutableCollections: Mutable collection type MutableMap<DtImages.Image, Deferred<Painter?>> used in mutableMapOf<Image, Deferred<Painter?>>()
 org/jetbrains/compose/devtools/theme/DtImages.kt:86:9 NoNotNullOperator: Disallowed use of !! operator in expression classLoader.getResource(resource)!!
 org/jetbrains/compose/devtools/theme/DtImages.kt:89:5 NoDeferredResultInPublicApi: imageAsPainter should return the awaited value from a suspend function instead of a Deferred.
+org/jetbrains/compose/devtools/theme/DtImages.kt:89:78 NoUnownedCoroutineScope: Nothing keeps the scope from `MainScope()`, so the coroutine that `async` starts in it can never be cancelled. Launch from a scope that has an owner, or keep this one and cancel it
 org/jetbrains/compose/devtools/theme/DtImages.kt:103:5 NoDeferredResultInPublicApi: imageAsPngPainter should return the awaited value from a suspend function instead of a Deferred.
+org/jetbrains/compose/devtools/theme/DtImages.kt:104:9 NoUnownedCoroutineScope: Nothing keeps the scope from `MainScope()`, so the coroutine that `async` starts in it can never be cancelled. Launch from a scope that has an owner, or keep this one and cancel it
 org/jetbrains/compose/devtools/theme/DtImages.kt:114:5 NoDeferredResultInPublicApi: imageAsSvgPainter should return the awaited value from a suspend function instead of a Deferred.
-org/jetbrains/compose/devtools/utils.kt:44:1 NoCallbacksInFunctions: withDisposableShutdownHook should not have callbacks: suspend () -> T
-org/jetbrains/compose/devtools/utils.kt:53:1 NoCallbacksInFunctions: useDisposableStoppable should not have callbacks: suspend () -> T
-org/jetbrains/compose/devtools/widgets/DtStatusColor.kt:189:5 AvoidVarsExceptWithDelegate: Property previous is a `var`iable, please make it a val.
+org/jetbrains/compose/devtools/theme/DtImages.kt:115:9 NoUnownedCoroutineScope: Nothing keeps the scope from `MainScope()`, so the coroutine that `async` starts in it can never be cancelled. Launch from a scope that has an owner, or keep this one and cancel it
+org/jetbrains/compose/devtools/widgets/DtStatusColor.kt:189:5 AvoidVarsExceptWithDelegate: Variable previous is a `var`iable, please make it a val.
 org/jetbrains/compose/devtools/widgets/DtStatusColor.kt:193:56 DontForceCast: `previous as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 org/jetbrains/compose/hot_reload/hot_reload_devtools/generated/resources/ActualResourceCollectors.kt:15:13 AvoidMutableCollections: Mutable collection type MutableMap<String, DrawableResource> used in mutableMapOf<String, DrawableResource>()
 org/jetbrains/compose/hot_reload/hot_reload_devtools/generated/resources/ActualResourceCollectors.kt:20:13 AvoidMutableCollections: Mutable collection type MutableMap<String, StringResource> used in mutableMapOf<String, StringResource>()
