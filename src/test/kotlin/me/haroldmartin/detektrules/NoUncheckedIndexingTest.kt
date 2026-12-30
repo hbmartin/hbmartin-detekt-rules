@@ -1198,6 +1198,48 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
         NoUncheckedIndexing(Config.empty).lintWithContext(env, code).map { it.entity.ktElement.text }
 
     @Test
+    fun `reports destructuring a list or an array at the highest unchecked index`() {
+        val code = """
+        data class Point(val x: Int, val y: Int)
+        fun unchecked(xs: List<Int>, array: IntArray, line: String, rows: List<List<Int>>) {
+            val (a, b) = xs
+            val (_, _, c) = array
+            val (key, value) = line.split("=")
+            rows.forEach { (first, second) -> println(first + second) }
+            for ((first, _) in rows) println(first)
+            println(xs.component2())
+            println(a + b + c + key.length + value.length)
+        }
+        fun checked(xs: List<Int>, line: String, point: Point, pair: Pair<Int, Int>, map: Map<Int, Int>) {
+            val (x, y) = point
+            val (left, right) = pair
+            for ((key, value) in map) println(key + value)
+            val (head) = line.split("=")
+            val (only) = listOf(1, 2)
+            if (xs.size < 2) return
+            val (a, b) = xs
+            val (_, second) = xs
+            println(xs.component2())
+            println(x + y + left + right + head.length + only + a + b + second)
+        }
+        """
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
+        findings.map { it.message } shouldBe listOf(
+            "Destructuring `(a, b)` reads index 1, which throws when there are fewer elements. " +
+                "Check the size first or use .getOrNull(1)",
+            "Destructuring `(_, _, c)` reads index 2, which throws when there are fewer elements. " +
+                "Check the size first or use .getOrNull(2)",
+            "Destructuring `(key, value)` reads index 1, which throws when there are fewer elements. " +
+                "Check the size first or use .getOrNull(1)",
+            "Destructuring `(first, second)` reads index 1, which throws when there are fewer elements. " +
+                "Check the size first or use .getOrNull(1)",
+            "Destructuring `(first, _)` reads index 0, which throws when there are fewer elements. " +
+                "Check the size first or use .getOrNull(0)",
+            "Use .getOrNull(1) instead of .component2() in `xs.component2()`",
+        )
+    }
+
+    @Test
     fun `does not report index zero on a receiver that cannot be empty`() {
         val code = """
         enum class Color { RED, GREEN }
