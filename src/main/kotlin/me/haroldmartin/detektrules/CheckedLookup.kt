@@ -78,8 +78,8 @@ internal class CheckedLookup {
 
     // Only a superclass can bring in a nested type that hides the right one. So an assumption that decides a superclass
     // is likely wrong if a failed check finds its member in this file without it. An assumption that doesn't rely on
-    // itself is kept, and so is one that this file confirms, unless the object lacks the member once the assumption is
-    // rejected. Several can hide a type together, and then only one has to be wrong: prefer ones whose object lacks
+    // itself is kept, and so is one that this file confirms, unless rejecting it leaves this file no longer confirming
+    // it. Several can hide a type together, and then only one has to be wrong: prefer ones whose object lacks
     // the member then, then capitalized names, then ones that fail their own check, and then root causes not themselves
     // repaired by another candidate. Root causes come last, since two wrong imports can hide a right one's member
     // together. Neither repairs it alone, so it looks like a root cause next to them.
@@ -88,13 +88,21 @@ internal class CheckedLookup {
         wrongAssumptions: Set<ObjectMember>,
     ): List<ObjectMember> {
         val candidates = independent.associateWith { member ->
-            get(member)?.superclassAssumptions.orEmpty().filter { it != member && it in reliedOnBy(it) }
+            get(member)?.superclassAssumptions.orEmpty() - member
         }
-        val inheritedAnyway = candidates.values.flatten().distinct().associateWith { assumption ->
-            check(assumption, wrongAssumptions + assumption).isInherited
+        val cyclic = candidates.values.asSequence()
+            .flatten()
+            .distinct()
+            .filter { it in reliedOnBy(it) }
+            .toSet()
+        val withoutSelf = cyclic.associateWith { assumption ->
+            checkWithout(assumption, wrongAssumptions + assumption)
         }
+        val eligibleAssumptions = withoutSelf.filter { (assumption, result) ->
+            get(assumption)?.isDeclared == false || !result.isDeclared
+        }.keys
         val eligible = candidates.mapValues { (_, assumptions) ->
-            assumptions.filter { get(it)?.isDeclared == false || inheritedAnyway[it] == false }
+            assumptions.filter { it in eligibleAssumptions }
         }
         val supertypesWithout = eligible.entries.flatMap { (member, assumptions) ->
             assumptions.map { member.owner to it }
@@ -109,10 +117,22 @@ internal class CheckedLookup {
         }
         val hiding = repairedBy.values.flatten().distinct()
         if (hiding.isEmpty()) return emptyList()
-        val likely = hiding.filter { inheritedAnyway[it] == false }.ifEmpty { hiding }
+        val likely = hiding.filter { withoutSelf[it]?.isInherited == false }.ifEmpty { hiding }
         val capitalized = likely.filter { it.isCapitalized }.ifEmpty { likely }
         val failed = capitalized.filter { it in independent }.ifEmpty { capitalized }
         return failed.filter { repairedBy[it].orEmpty().none { repair -> repair in failed } }.ifEmpty { failed }
+    }
+
+    // Checks `assumption` after rejecting it and any previously passing assumptions that fail as a result.
+    private tailrec fun Map<ObjectMember, Check>.checkWithout(
+        assumption: ObjectMember,
+        rejected: Set<ObjectMember>,
+    ): Check {
+        val selfCheck = check(assumption, rejected)
+        val cascaded = checkAll(assumptions = selfCheck.assumptions, wrongAssumptions = rejected)
+            .filter { (member, result) -> !result.isInherited && get(member)?.isInherited == true }
+            .keys
+        return if (cascaded.isEmpty()) selfCheck else checkWithout(assumption, rejected + cascaded)
     }
 
     // A capitalized name is the more likely one to be wrong. Among those, one that decides a superclass for another
