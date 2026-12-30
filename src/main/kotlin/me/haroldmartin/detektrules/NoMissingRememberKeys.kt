@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
+import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
 import org.jetbrains.kotlin.idea.references.KtReference
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
@@ -41,7 +42,9 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
  *   calculation itself reads it. A delegated property reads its state on every use, so a lambda that
  *   the calculation hands out and that runs later sees the current value and needs no key. That is why
  *   a callback read through `rememberUpdatedState` needs none. A lambda passed to an inline function,
- *   such as `filter { }`, runs as part of the calculation. Assigning to the property is not a read.
+ *   such as `filter { }`, runs as part of the calculation. So does one that a function takes as a
+ *   function and turns into a `String` or a number, as `joinToString { }` does.
+ *   Assigning to the property is not a read.
  *
  * A key mentions a value when the value's name appears anywhere in the key, so
  * `remember(user.id) { user.name }` is not reported. A `remember` without keys is not reported either:
@@ -131,15 +134,28 @@ private fun KaSession.isReadInPlace(name: KtNameReferenceExpression, block: KtLa
     return isAssigned != true && enclosing.all { isCalledInPlace(it) }
 }
 
-// A lambda passed to an inline function runs inside that call, as the ones for `filter`, `map` and `let` do. Any
-// other lambda, a local function, and an anonymous function can be kept and called later.
+// A lambda passed to an inline function runs inside that call, as the ones for `filter`, `map` and `let` do. One
+// that another function declares as a function has been called by the time that function returns when the result is
+// a `String` or a number, as it is for `joinToString`: nothing in the result can call it later. A `Boolean` proves
+// less, since that is also what a function that only keeps the lambda gives, as `add { }` does. Such a lambda, any
+// other one, a local function, and an anonymous function can all be called later.
 private fun KaSession.isCalledInPlace(function: KtFunction): Boolean {
     val lambda = (function as? KtFunctionLiteral)?.parent as? KtLambdaExpression
-    val (call, argument) = lambda?.argumentCall() ?: return false
+    val (call, argument) = lambda?.argumentCall() ?: return lambda?.isCalledWhereWritten() == true
     val resolved = call.resolveToCall()?.successfulFunctionCallOrNull()
-    val mapping = resolved?.takeIf { (it.symbol as? KaNamedFunctionSymbol)?.isInline == true }?.valueArgumentMapping
-    val parameter = argument.getArgumentExpression()?.let { mapping?.get(it) }
-    return parameter?.run { !symbol.isNoinline } == true
+    val mapping = resolved?.valueArgumentMapping.orEmpty()
+    val parameter = argument.getArgumentExpression()?.let { mapping[it] }?.symbol
+    val isInline = (resolved?.symbol as? KaNamedFunctionSymbol)?.isInline == true
+    val isInlined = isInline && parameter?.isNoinline == false
+    val isCalledForValue = resolved?.run { symbol.returnType.fqNameString } in PLAIN_VALUE_FQ_NAMES &&
+        parameter?.returnType is KaFunctionType
+    return isInlined || isCalledForValue
+}
+
+// `{ query }()`
+private fun KtLambdaExpression.isCalledWhereWritten(): Boolean {
+    val outer = generateSequence<KtExpression>(this) { it.outerValueWrapper() }.lastOrNull() ?: this
+    return (outer.parent as? KtCallExpression)?.calleeExpression == outer
 }
 
 // One key and the calculation.
@@ -148,3 +164,14 @@ private const val MIN_KEYED_ARGUMENTS = 2
 private const val CALCULATION = "calculation"
 
 private const val REMEMBER_FQ_NAME = "androidx.compose.runtime.remember"
+
+// Types whose values cannot hold a lambda to call later.
+private val PLAIN_VALUE_FQ_NAMES = setOf(
+    "kotlin.String",
+    "kotlin.Byte",
+    "kotlin.Short",
+    "kotlin.Int",
+    "kotlin.Long",
+    "kotlin.Float",
+    "kotlin.Double",
+)

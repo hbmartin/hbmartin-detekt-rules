@@ -6,11 +6,14 @@ import dev.detekt.api.Finding
 import dev.detekt.api.RequiresAnalysisApi
 import dev.detekt.api.Rule
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.name
+import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
-import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
+import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 
 /**
@@ -19,8 +22,9 @@ import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
  * `clearAndSetSemantics` replaces the semantics of everything after it in the chain, including the
  * click action and the role that these modifiers add, so a screen reader or a switch can no longer
  * activate the element even though a tap still works. Put `clearAndSetSemantics` after the click
- * modifier, or set `onClick` and the role in its block: a chain whose `clearAndSetSemantics { }` sets
- * `onClick` is not reported.
+ * modifier, or set `onClick` and the role in its block: a chain whose `clearAndSetSemantics { }` calls
+ * `onClick` as a statement of its own, not under a condition, and with an action that cannot be null,
+ * is not reported.
  *
  * The rule reads one chain of calls. It does not follow a modifier that is held in a variable or
  * passed to `then(...)`.
@@ -78,12 +82,31 @@ private fun KaSession.clearedClickModifier(call: KtCallExpression, earlier: List
     return modifier?.name?.takeIf { isCleared }?.asString()
 }
 
-// `clearAndSetSemantics { onClick { open(); true } }` puts back the click action that it cleared.
-private fun KaSession.setsClickAction(clearing: KtCallExpression): Boolean =
-    clearing.valueArguments.singleOrNull()?.functionValue()?.bodyExpression
-        ?.collectDescendantsOfType<KtCallExpression>()
-        .orEmpty()
-        .any { resolvedFunction(it)?.fqNameString == ON_CLICK_FQ_NAME }
+// `clearAndSetSemantics { onClick { open(); true } }` puts back the click action that it cleared. The call has to be a
+// statement of the block itself: one under an `if` sets nothing when the condition does not hold.
+private fun KaSession.setsClickAction(clearing: KtCallExpression): Boolean {
+    val body = clearing.valueArguments.singleOrNull()?.functionValue()?.bodyExpression
+    val statements = (body as? KtBlockExpression)?.statements ?: listOfNotNull(body)
+    return statements.mapNotNull { it.callOnOwnReceiver() }.any { setsAction(it) }
+}
+
+// `onClick { }` or `this.onClick { }`, which is the receiver of the block.
+private fun KtExpression.callOnOwnReceiver(): KtCallExpression? {
+    val plain = KtPsiUtil.deparenthesize(this)
+    val onThis = (plain as? KtQualifiedExpression)?.takeIf { it.receiverExpression is KtThisExpression }
+    return plain as? KtCallExpression ?: onThis?.selectorExpression as? KtCallExpression
+}
+
+// `onClick(action = null)` sets no action, and neither does an action that can be null whenever it is.
+private fun KaSession.setsAction(call: KtCallExpression): Boolean {
+    val onClick = resolvedFunctionCall(call)?.takeIf { it.symbol.fqNameString == ON_CLICK_FQ_NAME }
+    val action = onClick?.run {
+        valueArgumentMapping.entries.firstOrNull { it.value.symbol.name.asString() == ACTION_PARAMETER }?.key
+    }
+    return action?.expressionType?.let { !effectiveTypeOf(action, it).isMarkedNullable } == true
+}
+
+private const val ACTION_PARAMETER = "action"
 
 private const val CLEAR_SEMANTICS_FQ_NAME = "androidx.compose.ui.semantics.clearAndSetSemantics"
 

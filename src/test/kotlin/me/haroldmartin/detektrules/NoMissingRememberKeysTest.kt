@@ -136,19 +136,32 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                 }
                 val staleParameter = remember(id) { { onPick(query) } }
                 val eager = remember(id) { query.length }
+                val joined = remember(items) { items.joinToString { it + query } }
+                val invoked = remember(id) { { query.length }() }
+                val stored = remember(id) { Registry().keep { query.length } }
+                val listened = remember(id) { Registry().listen { query.length } }
                 reader()
                 writer()
                 updated()
                 handler.action()
                 passed()
                 staleParameter()
-                return noinline() + function() + reset + eager + derived.value.hashCode()
+                val late = noinline() + function() + derived.value.hashCode() + stored.length + listened.hashCode()
+                return late + reset + eager + joined.length + invoked
+            }
+
+            class Registry(private val listeners: List<() -> Int> = emptyList()) {
+                fun <T> keep(item: T): String = item.toString()
+
+                fun listen(listener: () -> Int): Boolean = listener in listeners
             }
         """.trimIndent()
         val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
         findings.map { it.entity.location.source.line to it.message.substringBefore(", which no key") } shouldBe listOf(
             31 to "The remember calculation reads `onPick`",
             32 to "The remember calculation reads `query`",
+            33 to "The remember calculation reads `query`",
+            34 to "The remember calculation reads `query`",
         )
     }
 }

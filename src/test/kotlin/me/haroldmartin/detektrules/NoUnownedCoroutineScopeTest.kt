@@ -131,8 +131,21 @@ internal class NoUnownedCoroutineScopeTest(private val env: KotlinEnvironmentCon
                 CoroutineScope(currentCoroutineContext() + Dispatchers.Default).launch { println("k") }
                 CoroutineScope(Dispatchers.Default).launch { println("l") }
             }
+
+            fun maybe(parent: Job?) {
+                CoroutineScope(SupervisorJob(parent)).launch { println("m") }
+                if (parent != null) CoroutineScope(SupervisorJob(parent)).launch { println("n") }
+            }
+
+            fun replaced(owner: CoroutineScope, job: Job) {
+                CoroutineScope(owner.coroutineContext).launch(SupervisorJob()) { println("o") }
+                CoroutineScope(owner.coroutineContext).launch(context = Job()) { println("p") }
+                CoroutineScope(owner.coroutineContext + kotlinx.coroutines.NonCancellable).launch { println("q") }
+                CoroutineScope(owner.coroutineContext).launch(Dispatchers.Default) { println("r") }
+                CoroutineScope(Dispatchers.Default).launch(job) { println("s") }
+            }
         """.trimIndent()
         val findings = NoUnownedCoroutineScope(Config.empty).lintWithContext(env, code)
-        findings.map { it.entity.location.source.line } shouldBe listOf(22, 23, 24, 25, 32)
+        findings.map { it.entity.location.source.line } shouldBe listOf(22, 23, 24, 25, 32, 36, 41, 42, 43)
     }
 }

@@ -30,9 +30,11 @@ import org.jetbrains.kotlin.psi.KtQualifiedExpression
  * A scope that takes its job from somewhere else has an owner and is not reported either: one made
  * from the `coroutineContext` of another scope or of the running coroutine, as in
  * `CoroutineScope(owner.coroutineContext + Dispatchers.IO)`, or from a `Job` that something holds,
- * including `Job(parent)` and `SupervisorJob(parent)`. Adding a new `Job()` or `SupervisorJob()`
- * after it, as in `CoroutineScope(owner.coroutineContext + SupervisorJob())`, replaces that job, so
- * the scope is on its own again and is reported.
+ * including `Job(parent)` and `SupervisorJob(parent)` with a parent that cannot be null. Adding a new
+ * `Job()` or `SupervisorJob()`, or `NonCancellable`, after it replaces that job, so the coroutine is on
+ * its own again and is reported: `CoroutineScope(owner.coroutineContext + SupervisorJob())` is, and so
+ * is `CoroutineScope(owner.coroutineContext).launch(SupervisorJob()) { }`, since `launch` and `async`
+ * add their `context` argument last.
  *
  * <noncompliant>
  * CoroutineScope(Dispatchers.IO).launch { sync() }
@@ -80,7 +82,7 @@ private fun KaSession.builderInNewScope(scope: KtCallExpression, user: KtCallExp
     val started = resolvedFunctionCall(user)
     val builder = started?.run { symbol.fqNameString }?.let(BUILDER_NAMES::get)
     val isNewScope = resolvedFunction(scope)?.fqNameString in SCOPE_FACTORY_FQ_NAMES
-    val isUnowned = isNewScope && started != null && scope.isScopeOf(started) && !takesJobFromOwner(scope)
+    val isUnowned = isNewScope && started != null && scope.isScopeOf(started) && !takesJobFromOwner(scope, started)
     return builder?.takeIf { isUnowned }
 }
 
@@ -92,13 +94,16 @@ private fun KtCallExpression.isScopeOf(started: KaFunctionCall<*>): Boolean {
     return argument == null || parameter?.run { symbol.name.asString() } == SCOPE_PARAMETER
 }
 
-// `CoroutineScope(context)` keeps the job that the context has and makes one only when there is none. In `a + b` the
-// job of `b` replaces the job of `a`, so the last part that has a job decides: the scope has an owner unless that
-// part is a job that was just made without a parent.
-private fun KaSession.takesJobFromOwner(scope: KtCallExpression): Boolean {
-    val context = scope.valueArguments.singleOrNull()?.getArgumentExpression()
-    val deciding = context?.contextParts().orEmpty().lastOrNull { hasJob(it) }
-    return deciding != null && !isNewJob(deciding)
+// `CoroutineScope(context)` keeps the job that the context has and makes one only when there is none, and `launch`
+// and `async` add their own `context` argument after it. In `a + b` the job of `b` replaces the job of `a`, so the
+// last part that has a job decides: the coroutine has an owner unless nothing can cancel that job.
+private fun KaSession.takesJobFromOwner(scope: KtCallExpression, started: KaFunctionCall<*>): Boolean {
+    val ofScope = scope.valueArguments.singleOrNull()?.getArgumentExpression()
+    val ofBuilder = started.valueArgumentMapping.entries
+        .firstOrNull { it.value.symbol.name.asString() == CONTEXT_PARAMETER }
+        ?.key
+    val deciding = listOfNotNull(ofScope, ofBuilder).flatMap { it.contextParts() }.lastOrNull { hasJob(it) }
+    return deciding != null && !isOwnerless(deciding)
 }
 
 // `a + b + c` in the order written.
@@ -116,21 +121,27 @@ private fun KaSession.hasJob(part: KtExpression): Boolean {
     return isJob || read?.let { matchesOrOverrides(it, OWNER_CONTEXT_FQ_NAMES) } == true
 }
 
-// `Job()`, `SupervisorJob()`, and the same with `null` for the parent.
-private fun KaSession.isNewJob(part: KtExpression): Boolean {
+// `Job()`, `SupervisorJob()`, and the same with a parent that can be null, since such a job has no parent whenever
+// it is. `NonCancellable` is a job that takes no cancellation at all.
+private fun KaSession.isOwnerless(part: KtExpression): Boolean {
     val call = ((part as? KtQualifiedExpression)?.selectorExpression ?: part) as? KtCallExpression
-    val hasParent = call?.valueArguments.orEmpty()
-        .any { it.getArgumentExpression()?.let(KtPsiUtil::isNullConstant) == false }
-    return call?.let { resolvedFunction(it) }?.fqNameString in JOB_FACTORY_FQ_NAMES && !hasParent
+    val hasParent = call?.valueArguments.orEmpty().mapNotNull { it.getArgumentExpression() }
+        .any { parent -> parent.expressionType?.let { !effectiveTypeOf(parent, it).isMarkedNullable } == true }
+    val isNewJob = call?.let { resolvedFunction(it) }?.fqNameString in JOB_FACTORY_FQ_NAMES && !hasParent
+    return isNewJob || part.expressionType?.let { isOrExtendsAnyOf(it, NON_CANCELLABLE_FQ_NAMES) } == true
 }
 
 private const val SCOPE_PARAMETER = "scope"
+
+private const val CONTEXT_PARAMETER = "context"
 
 private val SCOPE_FACTORY_FQ_NAMES = setOf("kotlinx.coroutines.CoroutineScope", "kotlinx.coroutines.MainScope")
 
 private val JOB_FQ_NAMES = setOf("kotlinx.coroutines.Job")
 
 private val JOB_FACTORY_FQ_NAMES = setOf("kotlinx.coroutines.Job", "kotlinx.coroutines.SupervisorJob")
+
+private val NON_CANCELLABLE_FQ_NAMES = setOf("kotlinx.coroutines.NonCancellable")
 
 private val OWNER_CONTEXT_FQ_NAMES = setOf(
     "kotlinx.coroutines.CoroutineScope.coroutineContext",
