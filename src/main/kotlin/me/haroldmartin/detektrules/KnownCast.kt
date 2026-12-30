@@ -68,9 +68,24 @@ internal fun KaSession.dominatingCasts(
     }
 
     for (ancestor in ancestors) {
-        val safeCall = (ancestor as? KtSafeQualifiedExpression)
-            ?.takeIf { it.selectorExpression?.isAncestor(element) == true }
-        safeCall?.let { provenSafeCast(it.receiverExpression, aliases) }?.let { yield(it) }
+        nonNullSafeReceiver(ancestor, element)?.let { provenSafeCast(it, aliases) }?.let { yield(it) }
+    }
+}
+
+// The receiver of a safe call or safe assignment that must be non-null for `element` to run.
+private fun nonNullSafeReceiver(ancestor: PsiElement, element: KtElement): KtExpression? = when (ancestor) {
+    is KtSafeQualifiedExpression -> {
+        ancestor.receiverExpression.takeIf { ancestor.selectorExpression?.isAncestor(element) == true }
+    }
+
+    is KtBinaryExpression -> {
+        (ancestor.left as? KtSafeQualifiedExpression)
+            ?.takeIf { ancestor.isSafeAssignment && ancestor.right?.isAncestor(element) == true }
+            ?.receiverExpression
+    }
+
+    else -> {
+        null
     }
 }
 
@@ -115,17 +130,21 @@ private fun precedingExpressions(ancestor: PsiElement, element: KtElement): Sequ
     }
 
     is KtQualifiedExpression -> {
-        listOf(ancestor.receiverExpression)
-            .takeIf { ancestor.selectorExpression?.isAncestor(element) == true }
-            .orEmpty()
-            .asSequence()
+        val receiver = ancestor.receiverExpression.takeIf { ancestor.selectorExpression?.isAncestor(element) == true }
+        if (ancestor is KtSafeQualifiedExpression) {
+            receiver?.evaluatedSafeChainParts.orEmpty()
+        } else {
+            listOfNotNull(receiver).asSequence()
+        }
     }
 
     is KtBinaryExpression -> {
-        listOfNotNull(ancestor.left)
-            .takeIf { ancestor.right?.isAncestor(element) == true }
-            .orEmpty()
-            .asSequence()
+        val left = ancestor.left.takeIf { ancestor.right?.isAncestor(element) == true }
+        if (ancestor.isSafeAssignment) {
+            left?.evaluatedSafeChainParts.orEmpty()
+        } else {
+            listOfNotNull(left).asSequence()
+        }
     }
 
     is KtValueArgumentList -> {
@@ -307,6 +326,22 @@ private val KtBinaryExpression.isRightSkippable: Boolean
 // `plusAssign` that takes a `null` receiver.
 private val KtBinaryExpression.isSafeAssignment: Boolean
     get() = operationToken in KtTokens.ALL_ASSIGNMENTS && left is KtSafeQualifiedExpression
+
+// Parts of a `?.` chain whose result is known to be non-null: every receiver and selector along leading `?.` steps
+// ran, left to right. Stops at any `.` call since an extension on `Any?` can turn `null` back into a non-null value.
+private val KtExpression.evaluatedSafeChainParts: Sequence<KtElement>
+    get() {
+        val steps = generateSequence(KtPsiUtil.safeDeparenthesize(this)) { current ->
+            (current as? KtSafeQualifiedExpression)?.run { KtPsiUtil.safeDeparenthesize(receiverExpression) }
+        }.toList().asReversed()
+        return steps.asSequence().flatMap { step ->
+            if (step is KtSafeQualifiedExpression) {
+                listOfNotNull(step.selectorExpression).asSequence()
+            } else {
+                sequenceOf(step)
+            }
+        }
+    }
 
 private val SHORT_CIRCUIT_OPERATORS = setOf(KtTokens.ANDAND, KtTokens.OROR, KtTokens.ELVIS)
 

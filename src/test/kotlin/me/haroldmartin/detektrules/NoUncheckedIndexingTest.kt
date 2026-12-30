@@ -872,6 +872,35 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
                 requireNotNull(mc)
                 if (c.size > 1) println(c[1]) // reported
             }
+            var MutableCollection<*>.tag: Int
+                get() = 0
+                set(value) { println(value) }
+            class SafeHolder {
+                var count: Int = 0
+                fun select(ignored: Int): SafeHolder? = this
+                fun sureSelect(ignored: Int): SafeHolder = this
+                fun use(ignored: Int) = Unit
+            }
+            operator fun SafeHolder.plusAssign(value: Int) = println(value)
+            fun safeAssignmentRhsAndChains(
+                a: List<Int>,
+                b: List<Int>,
+                c: List<Int>,
+                d: List<Int>,
+                e: List<Int>,
+                f: List<Int>,
+                g: List<Int>,
+                holder: SafeHolder?,
+            ) {
+                (a as? MutableCollection<*>)?.tag = if (a.size > 1) a[1] else 0 // reported
+                (b as? MutableCollection<*>)?.tag += if (b.size > 1) b[1] else 0 // reported
+                val mc = c as? MutableCollection<*>
+                mc?.tag = if (c.size > 1) c[1] else 0 // reported
+                holder?.select((d as MutableCollection<*>).size)?.count = if (d.size > 1) d[1] else 0 // reported
+                holder?.sureSelect((e as MutableCollection<*>).size) += if (e.size > 1) e[1] else 0 // reported
+                holder?.select((f as MutableCollection<*>).size)?.use(if (f.size > 1) f[1] else 0) // reported
+                (g as? MutableCollection<*>)?.also { println(it) }?.tag = if (g.size > 1) g[1] else 0 // reported
+            }
             """,
         )
     }
@@ -926,20 +955,35 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
                 if (list.size > 1) println(list[1])
                 println(list[2]) // reported
             }
-            class Counter { var count: Int = 0 }
+            class Counter {
+                var count: Int = 0
+                fun select(ignored: Int): Counter? = this
+            }
             fun safeAssignment(list: List<Int>, maybe: Counter?, sure: Counter) {
+                val m = list as? MutableCollection<*>
                 maybe?.count = (list as MutableCollection<*>).size
                 maybe?.count = (list as? MutableCollection<*>)!!.size
+                maybe?.count = m!!.size
                 maybe?.count = checkNotNull(list as? MutableCollection<*>).size
                 maybe?.count += (list as MutableCollection<*>).size
+                maybe?.select((list as MutableCollection<*>).size)?.count = (list as MutableCollection<*>).size
                 if (list.size > 1) println(list[1])
                 sure.count = (list as MutableCollection<*>).size
                 if (list.size > 1) println(list[1]) // reported
             }
             operator fun Counter?.plusAssign(value: Int) = println(value)
-            class Owner(val counter: Counter)
+            class Owner(val counter: Counter) {
+                fun select(ignored: Int): Counter? = counter
+            }
             fun parenthesizedSafeCall(list: List<Int>, owner: Owner?) {
                 owner?.counter += (list as MutableCollection<*>).size
+                (owner?.select((list as MutableCollection<*>).size)) += if (list.size > 1) list[1] else 0
+                (owner?.select((list as MutableCollection<*>).size)).orMarker().let {
+                    if (list.size > 1) println(list[1])
+                }
+                (owner?.select((list as MutableCollection<*>).size)).orMarker()?.let {
+                    if (list.size > 1) println(list[1])
+                }
                 if (list.size > 1) println(list[1])
                 (owner?.counter) += (list as MutableCollection<*>).size
                 if (list.size > 1) println(list[1]) // reported
