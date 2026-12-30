@@ -554,4 +554,32 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
         configured.map { it.message.substringBefore(" instead") } shouldBe
             listOf("Use .randomOrNull()", "Use .randomOrNull()")
     }
+
+    @Test
+    fun `reports an accessor on a stored result that can lose its elements`() {
+        val code = """
+        fun shared(buffer: MutableList<Int>, xs: List<Int>) {
+            val items: List<Int> = buffer.ifEmpty { listOf(0) }
+            buffer.clear()
+            println(items.first())
+            println(buffer.ifEmpty { listOf(0) }.first())
+            val kept = xs.ifEmpty { listOf(0) }
+            println(kept.first())
+        }
+        fun named(empty: Array<Int>) {
+            println(listOf(elements = empty).first())
+            println(listOf(element = 1).first())
+        }
+        fun checked(xs: List<Int>) {
+            val ys = xs.ifEmpty { listOf(0) }
+            if (ys is MutableCollection<*>) {
+                ys.clear()
+                println(ys.first())
+            }
+            println(ys.last())
+        }
+        """
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line } shouldBe listOf(5, 11, 18)
+    }
 }

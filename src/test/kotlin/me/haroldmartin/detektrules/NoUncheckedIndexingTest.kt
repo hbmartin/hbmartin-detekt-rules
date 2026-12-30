@@ -1258,4 +1258,33 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
         findings.map { it.entity.ktElement.text } shouldBe
             listOf("listOf(1, 2)[1]", "parts[1]", "xs.ifEmpty { emptyList() }[0]")
     }
+
+    @Test
+    fun `reports index zero on a stored result that can lose its elements`() {
+        val code = """
+        fun shared(buffer: MutableList<Int>, xs: List<Int>) {
+            val items: List<Int> = buffer.ifEmpty { listOf(0) }
+            buffer.clear()
+            println(items[0])
+            println(buffer.ifEmpty { listOf(0) }[0])
+            val kept = xs.ifEmpty { listOf(0) }
+            println(kept[0])
+        }
+        fun named(empty: Array<Int>) {
+            println(listOf(elements = empty)[0])
+            println(listOf(element = 1)[0])
+        }
+        fun checked(xs: List<Int>) {
+            val ys = xs.ifEmpty { listOf(0) }
+            if (ys is MutableCollection<*>) {
+                ys.clear()
+                println(ys[0])
+            }
+            println(ys[0])
+        }
+        """
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe
+            listOf("items[0]", "listOf(elements = empty)[0]", "ys[0]")
+    }
 }

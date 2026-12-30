@@ -183,7 +183,7 @@ Finds uses of standard library throwing accessors such as `.first()`, `.last()`,
 A call that throws only on an empty receiver (`first()` and `last()` without a predicate, `reduce`, `max`, `min`, and their variants) is not reported when the receiver cannot be empty there:
 
 * a size check that control has to pass first shows an element, as in `if (xs.isNotEmpty()) xs.first()` or an earlier `require(days.isNotEmpty())`. The check follows the rules that [NoUncheckedIndexing](#nouncheckedindexing) describes;
-* the receiver is a literal with elements such as `listOf(a, b)` or a non-empty constant string, the result of `split()` or `lines()`, the `entries` of an enum that has some, `ifEmpty { }` with such a default, or a read-only `val` initialized with one of these.
+* the receiver is a literal with elements such as `listOf(a, b)` or a non-empty constant string, the result of `split()` or `lines()`, the `entries` of an enum that has some, `ifEmpty { }` with such a default, or a read-only `val` initialized with one of these. A `val` of `ifEmpty { }` on a mutable collection is not trusted, since the result is that collection itself whenever it has elements.
 
 `elementAt(0)` follows the same rules, and `elementAt` with another constant index follows the size checks. `single()`, calls with a predicate, `firstNotNullOf`, calls on implicit receivers, and method references are always reported. [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidFirstOrLastOnListTest.kt) for triggering and non-triggering examples.
 

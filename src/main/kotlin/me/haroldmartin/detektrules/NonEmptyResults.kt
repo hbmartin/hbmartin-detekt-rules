@@ -1,6 +1,8 @@
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
+import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaEnumEntrySymbol
@@ -30,11 +32,23 @@ private fun KaSession.yieldsElements(written: KtExpression, depth: Int): Boolean
         (call as? KtCallExpression)?.let { isNonEmptyCall(it, depth) } == true
 }
 
-// A read-only `val` keeps the elements it was given, while a mutable collection can lose them before it is read.
+// A read-only `val` keeps the elements it was given, while a mutable collection can lose them before it is read. A
+// value is mutable by its type, by a check that dominates the read, or by being the mutable receiver of `ifEmpty`.
 private fun KaSession.holdsElements(written: KtExpression, depth: Int): Boolean {
     val definition = definitionOf(written)
-    val isFixed = written.expressionType?.let { hasFixedSize(it) } == true
-    return definition != written && isFixed && isKnownNonEmpty(definition, depth + 1)
+    val isFixed = written.expressionType?.let { hasFixedSize(effectiveTypeOf(written, it)) } == true
+    val isKept = isFixed && !isCheckedAsMutable(access = written, receiver = written) &&
+        !sharesMutableReceiver(definition)
+    return definition != written && isKept && isKnownNonEmpty(definition, depth + 1)
+}
+
+// `ifEmpty` gives back its receiver whenever that has elements, so a `val` of the result can be the receiver itself,
+// and a mutable receiver can lose its elements after the `val` is set.
+private fun KaSession.sharesMutableReceiver(definition: KtExpression): Boolean {
+    val call = (definition as? KtQualifiedExpression)?.selectorExpression ?: definition
+    val resolved = (call as? KtCallExpression)?.resolveToCall()?.successfulFunctionCallOrNull()
+    val receiver = resolved?.takeIf { it.symbol.fqNameString in IF_EMPTY_FQ_NAMES }?.extensionReceiver
+    return receiver != null && !hasFixedSize(receiver.type)
 }
 
 private fun KaSession.isNonEmptyCall(call: KtCallExpression, depth: Int): Boolean {
@@ -42,9 +56,20 @@ private fun KaSession.isNonEmptyCall(call: KtCallExpression, depth: Int): Boolea
     val name = function?.fqNameString
     return when {
         name in NON_EMPTY_RESULT_FQ_NAMES -> true
-        name in LITERAL_FQ_NAMES -> call.valueArguments.any { !it.isSpread }
+        name in LITERAL_FQ_NAMES -> hasElementArgument(call)
         name in IF_EMPTY_FQ_NAMES -> hasNonEmptyDefault(call, depth)
         else -> function != null && isEnumValues(function) && hasEntries(call.expressionType.elementType)
+    }
+}
+
+// A spread argument can be empty, and so can an array that is passed whole to the vararg parameter by its name, as in
+// `listOf(elements = emptyArray())`.
+private fun KaSession.hasElementArgument(call: KtCallExpression): Boolean {
+    val mapping = call.resolveToCall()?.successfulFunctionCallOrNull()?.valueArgumentMapping.orEmpty()
+    return call.valueArguments.any { argument ->
+        val parameter = argument.getArgumentExpression()?.let { mapping[it] }
+        val isWholeArray = argument.isNamed() && parameter?.run { symbol.isVararg } == true
+        !argument.isSpread && !isWholeArray
     }
 }
 
@@ -97,7 +122,7 @@ private val NON_EMPTY_RESULT_FQ_NAMES = setOf(
     "kotlin.text.lines",
 )
 
-// Functions that make a collection of their arguments. A spread argument can be empty, so it does not count as one.
+// Functions that make a collection of their arguments.
 private val LITERAL_FQ_NAMES = setOf(
     "kotlin.collections.listOf",
     "kotlin.collections.setOf",
