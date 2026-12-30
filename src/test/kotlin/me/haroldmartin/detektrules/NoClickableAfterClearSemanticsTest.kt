@@ -83,7 +83,7 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
 
             fun open(): Boolean = true
 
-            fun modifiers(onOpen: () -> Unit) {
+            fun modifiers(onOpen: () -> Unit, isShown: Boolean, action: (() -> Boolean)?) {
                 Modifier.clearAndSetSemantics { onClick { open() } }.clickable(onClick = onOpen)
                 Modifier
                     .clearAndSetSemantics {
@@ -95,9 +95,14 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
                 Modifier.clearAndSetSemantics { }.clearAndSetSemantics { onClick { open() } }.clickable(onClick = onOpen)
                 Modifier.clearAndSetSemantics { contentDescription = "Open" }.clickable(onClick = onOpen)
                 Modifier.clearAndSetSemantics { open() }.clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics { if (isShown) onClick { open() } }.clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics { onClick(action = null) }.clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics { onClick(label = "Open", action = action) }.clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics { this.onClick { open() } }.clickable(onClick = onOpen)
+                if (action != null) Modifier.clearAndSetSemantics { onClick(action = action) }.clickable(onClick = onOpen)
             }
         """.trimIndent()
         val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
-        findings.map { it.entity.location.source.line } shouldBe listOf(18, 19, 20)
+        findings.map { it.entity.location.source.line } shouldBe listOf(18, 19, 20, 21, 22, 23)
     }
 }
