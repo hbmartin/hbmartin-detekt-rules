@@ -385,4 +385,16 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironment
             "val exposed\n        get(): MutableList<Int> = mutableListOf(1)",
         )
     }
+
+    @Test
+    fun `does not report a function returning its own definitely-non-null mutable type parameter`() {
+        val code = """
+        fun <C : MutableList<Int>?> requireItems(items: C): C & Any = items ?: error("empty")
+        fun <C : MutableList<Int>> makeList(): MutableList<Int> = mutableListOf()
+        """.trimIndent()
+        val findings = MutableTypeShouldBePrivate(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "fun <C : MutableList<Int>> makeList(): MutableList<Int> = mutableListOf()",
+        )
+    }
 }

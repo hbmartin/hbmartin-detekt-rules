@@ -42,9 +42,8 @@ class NoClickableAfterClearSemantics(config: Config) :
     RequiresAnalysisApi {
     override fun visitCallExpression(expression: KtCallExpression) {
         super.visitCallExpression(expression)
-        val earlier = expression.earlierCalls().toList()
-        if (earlier.isEmpty()) return
-        val name = analyzeWithSession(expression) { clearedClickModifier(expression, earlier) } ?: return
+        if (expression.getQualifiedExpressionForSelector() == null) return
+        val name = analyzeWithSession(expression) { clearedClickModifier(expression) } ?: return
         report(
             Finding(
                 entity = Entity.from(expression),
@@ -56,26 +55,26 @@ class NoClickableAfterClearSemantics(config: Config) :
     }
 }
 
-// `a.b().c()`: the calls before `c()` in its chain, nearest first.
-private fun KtCallExpression.earlierCalls(): Sequence<KtCallExpression> =
-    generateSequence(receiverCall()) { it.receiverCall() }
-
-private fun KtCallExpression.receiverCall(): KtCallExpression? {
-    val receiver = getQualifiedExpressionForSelector()?.run { KtPsiUtil.safeDeparenthesize(receiverExpression) }
-    return (receiver as? KtQualifiedExpression)?.selectorExpression as? KtCallExpression
-        ?: receiver as? KtCallExpression
+// `a.b().prop.c()`: the calls before `c()` in its qualified chain, nearest first, stepping over property links.
+private fun KtCallExpression.earlierCalls(): Sequence<KtCallExpression> {
+    val first = getQualifiedExpressionForSelector()?.receiverExpression
+    return generateSequence(first) { receiver ->
+        (KtPsiUtil.safeDeparenthesize(receiver) as? KtQualifiedExpression)?.receiverExpression
+    }.mapNotNull { receiver ->
+        val plain = KtPsiUtil.safeDeparenthesize(receiver)
+        (plain as? KtQualifiedExpression)?.selectorExpression as? KtCallExpression ?: plain as? KtCallExpression
+    }
 }
 
 // The name of the click modifier that `call` adds, when an earlier call clears what it adds. Compose collapses the
 // semantics of a chain from its last modifier to its first, and each `clearAndSetSemantics` drops what was collected
-// until then, so the first one in the chain decides what is left. `earlier` lists the nearest call first.
-private fun KaSession.clearedClickModifier(call: KtCallExpression, earlier: List<KtCallExpression>): String? {
-    val modifier = resolvedFunction(call)?.takeIf { it.fqNameString in CLICK_MODIFIER_FQ_NAMES }
-    val clearing = modifier?.let {
-        earlier.lastOrNull { before -> resolvedFunction(before)?.fqNameString == CLEAR_SEMANTICS_FQ_NAME }
-    }
+// until then, so the first one in the chain decides what is left. `earlierCalls()` lists the nearest call first.
+private fun KaSession.clearedClickModifier(call: KtCallExpression): String? {
+    val modifier = resolvedFunction(call)?.takeIf { it.fqNameString in CLICK_MODIFIER_FQ_NAMES } ?: return null
+    val clearing = call.earlierCalls()
+        .lastOrNull { before -> resolvedFunction(before)?.fqNameString == CLEAR_SEMANTICS_FQ_NAME }
     val isCleared = clearing != null && !setsClickAction(clearing)
-    return modifier?.name?.takeIf { isCleared }?.asString()
+    return modifier.name?.run { asString().takeIf { isCleared } }
 }
 
 // `clearAndSetSemantics { onClick { open(); true } }` puts back the click action that it cleared.

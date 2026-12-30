@@ -135,4 +135,24 @@ internal class NoUnownedCoroutineScopeTest(private val env: KotlinEnvironmentCon
         val findings = NoUnownedCoroutineScope(Config.empty).lintWithContext(env, code)
         findings.map { it.entity.location.source.line } shouldBe listOf(22, 23, 24, 25, 32)
     }
+
+    @Test
+    fun `reports NonCancellable and accepts Continuation context`() {
+        val code = """
+            import kotlin.coroutines.Continuation
+            import kotlinx.coroutines.CoroutineScope
+            import kotlinx.coroutines.Job
+            import kotlinx.coroutines.NonCancellable
+            import kotlinx.coroutines.launch
+
+            fun check(owner: CoroutineScope, continuation: Continuation<Unit>) {
+                CoroutineScope(continuation.context).launch { println("a") }
+                CoroutineScope(NonCancellable).launch { println("b") }
+                CoroutineScope(owner.coroutineContext + NonCancellable).launch { println("c") }
+                CoroutineScope(Job(NonCancellable)).launch { println("d") }
+            }
+        """.trimIndent()
+        val findings = NoUnownedCoroutineScope(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line } shouldBe listOf(9, 10, 11)
+    }
 }

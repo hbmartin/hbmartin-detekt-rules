@@ -582,4 +582,23 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
         val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings.map { it.entity.location.source.line } shouldBe listOf(5, 11, 18)
     }
+
+    @Test
+    fun `reports an accessor on chained or checked-mutable ifEmpty results`() {
+        val code = """
+        fun chained(buffer: MutableList<Int>, xs: List<Int>) {
+            val first: List<Int> = buffer.ifEmpty { listOf(0) }
+            val second: List<Int> = first.ifEmpty { listOf(1) }
+            buffer.clear()
+            println(second.first())
+            if (xs is MutableCollection<*>) {
+                val items: List<Int> = xs.ifEmpty { listOf(0) }
+                xs.clear()
+                println(items.first())
+            }
+        }
+        """
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line } shouldBe listOf(6, 10)
+    }
 }

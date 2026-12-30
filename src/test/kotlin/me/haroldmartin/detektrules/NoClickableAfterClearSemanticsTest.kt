@@ -100,4 +100,23 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
         val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
         findings.map { it.entity.location.source.line } shouldBe listOf(18, 19, 20)
     }
+
+    @Test
+    fun `steps over non-call Modifier extension properties in the chain`() {
+        val code = """
+            import androidx.compose.foundation.clickable
+            import androidx.compose.ui.Modifier
+            import androidx.compose.ui.semantics.clearAndSetSemantics
+
+            val Modifier.fillMaxSize: Modifier
+                get() = this
+
+            fun modifiers(onOpen: () -> Unit) {
+                Modifier.clearAndSetSemantics { contentDescription = "Open" }.fillMaxSize.clickable(onClick = onOpen)
+                Modifier.clickable(onClick = onOpen).fillMaxSize.clearAndSetSemantics { contentDescription = "Open" }
+            }
+        """.trimIndent()
+        val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
+        findings.map { it.entity.location.source.line } shouldBe listOf(9)
+    }
 }

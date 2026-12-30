@@ -10,18 +10,23 @@ internal class AllowedCollectionTypes(private val patterns: List<Regex>) {
     @Suppress("AvoidMutableCollections")
     private val matches = mutableMapOf<ClassId, Boolean>()
 
-    // Allowed by the name of its class or of the alias that it is written with. The `Mutable*` interfaces that it
-    // implements count only when its own class isn't named as one, so that allowing `MutableList` also allows a
-    // class that implements it, while allowing `MutableCollection` doesn't allow `MutableList`.
+    // Allowed by the name of its class or of the alias that it is written with. The mutable supertypes that it
+    // implements count only when its own class isn't named `Mutable*`, so that allowing `MutableList` also allows a
+    // class that implements it and allowing `SnapshotStateList` also allows a type parameter bounded by it, while
+    // allowing `MutableCollection` doesn't allow `MutableList` and allowing `List` matches nothing.
     // MutableTypeShouldBePrivate reads its `allowedTypes` the same way.
     fun allows(session: KaSession, written: KaType, expanded: KaType): Boolean {
         if (patterns.isEmpty()) return false
         val own = sequenceOf(written, written.abbreviation, expanded).mapNotNull { it?.classIdOrNull }
-        val implemented = with(session) { mutabilitySupertypes(expanded) }
-            .takeUnless { expanded.classIdOrNull?.isMutableNamed == true }
-            .orEmpty()
-            .mapNotNull { it.classIdOrNull }
-            .filter { it.isMutableNamed }
+        val implemented = with(session) {
+            mutabilitySupertypes(expanded)
+                .takeUnless { expanded.classIdOrNull?.isMutableNamed == true }
+                .orEmpty()
+                .filter { supertype ->
+                    supertype.classIdOrNull?.isMutableNamed == true || isDefinitelyMutableClass(supertype)
+                }
+                .mapNotNull { it.classIdOrNull }
+        }
         return (own + implemented).any { classId -> matches.getOrPut(classId) { matchesName(classId) } }
     }
 

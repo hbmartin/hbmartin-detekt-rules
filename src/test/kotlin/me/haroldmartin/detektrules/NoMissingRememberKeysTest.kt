@@ -151,4 +151,37 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
             32 to "The remember calculation reads `query`",
         )
     }
+
+    @Test
+    fun `handles property accessors and destructured lambda parameters`() {
+        val code = """
+            import androidx.compose.runtime.Composable
+            import androidx.compose.runtime.getValue
+            import androidx.compose.runtime.mutableStateOf
+            import androidx.compose.runtime.remember
+            import androidx.compose.runtime.setValue
+
+            interface Label {
+                val text: String
+            }
+
+            @Composable
+            fun Screen(id: Int, pairs: List<Pair<Int, String>>): Int {
+                var query by remember { mutableStateOf("") }
+                val label = remember(id) {
+                    object : Label {
+                        override val text: String get() = query
+                    }
+                }
+                val stale = pairs.map { (key, value) -> remember(key) { value.length } }
+                val keyed = pairs.map { (key, value) -> remember(key, value) { value.length } }
+                query = "next"
+                return label.text.length + stale.size + keyed.size
+            }
+        """.trimIndent()
+        val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
+        findings.map { it.entity.location.source.line to it.message.substringBefore(", which no key") } shouldBe listOf(
+            19 to "The remember calculation reads `value`",
+        )
+    }
 }

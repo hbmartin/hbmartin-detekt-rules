@@ -28,11 +28,11 @@ import org.jetbrains.kotlin.psi.KtQualifiedExpression
  * passed to a constructor, or returned is not reported.
  *
  * A scope that takes its job from somewhere else has an owner and is not reported either: one made
- * from the `coroutineContext` of another scope or of the running coroutine, as in
+ * from the `coroutineContext` of another scope, a `Continuation`, or the running coroutine, as in
  * `CoroutineScope(owner.coroutineContext + Dispatchers.IO)`, or from a `Job` that something holds,
- * including `Job(parent)` and `SupervisorJob(parent)`. Adding a new `Job()` or `SupervisorJob()`
- * after it, as in `CoroutineScope(owner.coroutineContext + SupervisorJob())`, replaces that job, so
- * the scope is on its own again and is reported.
+ * including `Job(parent)` and `SupervisorJob(parent)`. Adding a new `Job()`, `SupervisorJob()`, or
+ * `NonCancellable` after it, as in `CoroutineScope(owner.coroutineContext + SupervisorJob())`,
+ * replaces that job, so the scope is on its own again and is reported.
  *
  * <noncompliant>
  * CoroutineScope(Dispatchers.IO).launch { sync() }
@@ -94,11 +94,11 @@ private fun KtCallExpression.isScopeOf(started: KaFunctionCall<*>): Boolean {
 
 // `CoroutineScope(context)` keeps the job that the context has and makes one only when there is none. In `a + b` the
 // job of `b` replaces the job of `a`, so the last part that has a job decides: the scope has an owner unless that
-// part is a job that was just made without a parent.
+// part is a job that was just made without a parent or `NonCancellable`.
 private fun KaSession.takesJobFromOwner(scope: KtCallExpression): Boolean {
     val context = scope.valueArguments.singleOrNull()?.getArgumentExpression()
     val deciding = context?.contextParts().orEmpty().lastOrNull { hasJob(it) }
-    return deciding != null && !isNewJob(deciding)
+    return deciding != null && !isUnownedJob(deciding)
 }
 
 // `a + b + c` in the order written.
@@ -108,7 +108,7 @@ private fun KtExpression.contextParts(): List<KtExpression> {
     return sum?.run { listOfNotNull(left, right).flatMap { it.contextParts() } } ?: listOf(plain)
 }
 
-// A `Job`, or the context of a scope or of the running coroutine, which has the job of that scope or coroutine.
+// A `Job`, or the context of a scope, continuation, or running coroutine, which carries its owner's job.
 private fun KaSession.hasJob(part: KtExpression): Boolean {
     val selector = (part as? KtQualifiedExpression)?.selectorExpression ?: part
     val read = (selector as? KtCallExpression)?.let { resolvedFunction(it) } ?: resolvedVariable(selector)
@@ -116,15 +116,23 @@ private fun KaSession.hasJob(part: KtExpression): Boolean {
     return isJob || read?.let { matchesOrOverrides(it, OWNER_CONTEXT_FQ_NAMES) } == true
 }
 
-// `Job()`, `SupervisorJob()`, and the same with `null` for the parent.
-private fun KaSession.isNewJob(part: KtExpression): Boolean {
+// `NonCancellable`, or `Job()` / `SupervisorJob()` with no cancellable parent.
+private fun KaSession.isUnownedJob(part: KtExpression): Boolean {
+    if (part.expressionType?.fqNameString == NON_CANCELLABLE_FQ_NAME) return true
     val call = ((part as? KtQualifiedExpression)?.selectorExpression ?: part) as? KtCallExpression
-    val hasParent = call?.valueArguments.orEmpty()
-        .any { it.getArgumentExpression()?.let(KtPsiUtil::isNullConstant) == false }
+    val hasParent = call?.valueArguments.orEmpty().any { argument ->
+        val expression = argument.getArgumentExpression()
+        val isNullOrNonCancellable = expression == null ||
+            KtPsiUtil.isNullConstant(expression) ||
+            expression.expressionType?.fqNameString == NON_CANCELLABLE_FQ_NAME
+        !isNullOrNonCancellable
+    }
     return call?.let { resolvedFunction(it) }?.fqNameString in JOB_FACTORY_FQ_NAMES && !hasParent
 }
 
 private const val SCOPE_PARAMETER = "scope"
+
+private const val NON_CANCELLABLE_FQ_NAME = "kotlinx.coroutines.NonCancellable"
 
 private val SCOPE_FACTORY_FQ_NAMES = setOf("kotlinx.coroutines.CoroutineScope", "kotlinx.coroutines.MainScope")
 
@@ -136,6 +144,7 @@ private val OWNER_CONTEXT_FQ_NAMES = setOf(
     "kotlinx.coroutines.CoroutineScope.coroutineContext",
     "kotlinx.coroutines.currentCoroutineContext",
     "kotlin.coroutines.coroutineContext",
+    "kotlin.coroutines.Continuation.context",
 )
 
 // `launch` and `async` take the scope as their receiver. The flow operators take it as an argument.
