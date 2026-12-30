@@ -65,6 +65,7 @@ import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.KtTypeElement
 import org.jetbrains.kotlin.psi.KtTypeReference
 import org.jetbrains.kotlin.psi.KtUserType
+import org.jetbrains.kotlin.psi.KtValueArgument
 import org.jetbrains.kotlin.psi.KtWhenConditionIsPattern
 import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
@@ -78,10 +79,11 @@ import java.util.IdentityHashMap
 internal class MutableCollectionAnalysis(
     private val session: KaSession,
     private val isPrivateAndLocalAllowed: Boolean,
+    allowedTypes: AllowedCollectionTypes,
     private val suppressions: MutableCollectionSuppressions,
 ) {
     private val flow = CollectionValueFlow(session)
-    private val types = CollectionTypes(session)
+    private val types = CollectionTypes(session, allowedTypes)
     private val sites = CollectionSignatureSites(
         flow = flow,
         types = types,
@@ -377,7 +379,7 @@ internal class MutableCollectionAnalysis(
         val type = expression.takeUnless { isPrivateAndLocalAllowed && isInPrivateOrLocalScope(it) }
             ?.let(::callType)
             ?.takeIf(types::isMutableCollection)
-            ?.takeUnless { isInsideCollectionBuilder(expression) }
+            ?.takeUnless { isInsideCollectionBuilder(expression) || isRequiredByJava(expression) }
             ?: return null
         val covering = coveringResult(expression, type)
         val isReadOnly = isReadOnlySourceIterator(expression, type)
@@ -385,6 +387,15 @@ internal class MutableCollectionAnalysis(
         // Accept a read-only iterator, so that its later uses aren't reported in its place.
         if (isReadOnly || isCovered) coveredCalls[expression] = true
         return type.takeIf { covering == null && !isReadOnly }
+    }
+
+    // A Java signature can ask for a mutable collection, as Android's `putStringArrayListExtra(String, ArrayList)`
+    // does, and a call that builds one as that argument has nothing read-only to use in its place. A Java `List`
+    // parameter takes a read-only list. A variable that holds the collection first is still reported.
+    private fun isRequiredByJava(expression: KtCallExpression): Boolean {
+        val result = generateSequence<KtExpression>(expression, flow::enclosingResult).lastOrNull()
+        val (call, argument) = result?.argumentCall() ?: return false
+        return session.javaParameterType(call, argument)?.let(types::isMutableCollection) == true
     }
 
     private fun coveringResult(expression: KtExpression, type: KaType): KtExpression? {
@@ -1025,3 +1036,11 @@ private val BUILDER_FUNCTION_FQ_NAMES = setOf(
     "kotlin.collections.buildMap",
     "kotlinx.collections.immutable.mutate",
 )
+
+// The declared type of the parameter that `argument` is passed for, when the function is declared in Java, also
+// when it is reached through a Kotlin subclass or with type arguments filled in.
+private fun KaSession.javaParameterType(call: KtCallExpression, argument: KtValueArgument): KaType? {
+    val resolved = call.resolveToCall()?.successfulFunctionCallOrNull()
+    val mapping = resolved?.takeIf { it.symbol.fakeOverrideOriginal.origin in JAVA_ORIGINS }?.valueArgumentMapping
+    return argument.getArgumentExpression()?.let { mapping?.get(it) }?.run { symbol.returnType }
+}

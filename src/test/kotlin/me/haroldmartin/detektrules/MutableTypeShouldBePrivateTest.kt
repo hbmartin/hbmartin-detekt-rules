@@ -81,7 +81,7 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironment
         val code = """
         import kotlinx.coroutines.flow.MutableStateFlow
 
-        fun makeState() = MutableStateFlow(0)
+        private fun makeState() = MutableStateFlow(0)
         val items = mutableListOf(1)
         class ViewModel {
             val state = makeState()
@@ -208,6 +208,49 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironment
         val findings = MutableTypeShouldBePrivate(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 1
         findings[0].message shouldBe "shouldError should be private since it is a mutable type."
+    }
+
+    @Test
+    fun `reports exposed functions that return a mutable type`() {
+        val code = """
+        import kotlinx.coroutines.flow.MutableStateFlow
+
+        interface Source {
+            fun items(): MutableList<Int>
+            fun names(): List<String>
+        }
+        class Store : Source {
+            private val queue = mutableListOf(1)
+            override fun items(): MutableList<Int> = queue
+            override fun names(): MutableList<String> = mutableListOf()
+            fun inferred() = queue
+            fun state(): MutableStateFlow<Int> = MutableStateFlow(0)
+            fun readOnly(): List<Int> = queue
+            private fun hidden() = queue
+            internal fun shared(): MutableSet<Int> = mutableSetOf()
+            fun local(): Int {
+                fun nested() = queue
+                return nested().size + hidden().size
+            }
+        }
+        private class Hidden {
+            fun items() = mutableListOf(1)
+        }
+        fun <T : MutableList<Int>> bounded(value: T): T = value
+        fun MutableList<Int>.same(): MutableList<Int> = this
+        fun size(items: MutableList<Int>): Int = items.size
+        class Box<T : MutableList<Int>>(private val inner: T) {
+            fun get(): T = inner
+        }
+        """
+        val findings = MutableTypeShouldBePrivate(Config.empty).lintWithContext(env, code)
+        findings.map { it.message } shouldBe listOf("items", "names", "inferred", "state", "shared", "same", "get")
+            .map { "$it returns a mutable type. Return a read-only type or make it private." }
+        findings.map { it.entity.location.source.line } shouldBe listOf(5, 11, 12, 13, 16, 26, 29)
+
+        val config = TestConfig("allowedTypes" to listOf("MutableStateFlow", "MutableList"))
+        MutableTypeShouldBePrivate(config).lintWithContext(env, code).map { it.message } shouldBe
+            listOf("shared returns a mutable type. Return a read-only type or make it private.")
     }
 
     @Test

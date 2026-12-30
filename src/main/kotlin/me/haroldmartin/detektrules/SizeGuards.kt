@@ -34,7 +34,7 @@ internal fun KaSession.isProvenInBounds(access: KtElement, receiver: KtExpressio
 // An array never changes size, and neither does a `String`. A read-only list is trusted not to, as elsewhere in
 // Kotlin, while a `MutableList` or a `CharSequence` such as `StringBuilder` can shrink after the check. A value of
 // type `T` that is checked to be a `String` has the type `T & String`, so the whole type is searched for `String`.
-private fun KaSession.hasFixedSize(type: KaType): Boolean = when {
+internal fun KaSession.hasFixedSize(type: KaType): Boolean = when {
     declaredIsOrExtendsAnyOf(type, MUTABLE_COLLECTION_FQ_NAMES) -> false
     declaredIsOrExtendsAnyOf(type, STRING_FQ_NAMES) -> true
     else -> !declaredIsOrExtendsAnyOf(type, CHAR_SEQUENCE_FQ_NAMES)

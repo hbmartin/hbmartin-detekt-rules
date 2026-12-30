@@ -9,6 +9,6 @@ internal class HbmartinRuleSetProviderTest {
     fun `verify ruleset name and rule count`() {
         val ruleSet = HbmartinRuleSetProvider()
         ruleSet.ruleSetId shouldBe RuleSetId("HbmartinRuleSet")
-        ruleSet.instance().rules.size shouldBe 20
+        ruleSet.instance().rules.size shouldBe 24
     }
 }

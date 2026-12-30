@@ -4,6 +4,7 @@ import dev.detekt.api.Config
 import dev.detekt.test.junit.KotlinCoreEnvironmentTest
 import dev.detekt.test.lintWithContext
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.shouldBe
 import dev.detekt.test.utils.KotlinEnvironmentContainer
 import org.junit.jupiter.api.Test
 
@@ -104,7 +105,7 @@ internal class NoDeferredResultInPublicApiTest(private val env: KotlinEnvironmen
     }
 
     @Test
-    fun `does not report inferred non Deferred or local function results`() {
+    fun `reports inferred Deferred results but not other or local ones`() {
         val code = """
         import kotlinx.coroutines.CoroutineScope
         import kotlinx.coroutines.Deferred
@@ -115,15 +116,44 @@ internal class NoDeferredResultInPublicApiTest(private val env: KotlinEnvironmen
             val inferredDeferred = scope.async { "thing" }
             fun immediate(): String = "thing"
             val immediate: String = "thing"
+            private fun hidden() = scope.async { "thing" }
 
             fun awaitLocally() {
                 fun localDeferred(): Deferred<String> = scope.async { "thing" }
                 localDeferred()
+                hidden()
             }
         }
         """
         val findings = NoDeferredResultInPublicApi(Config.empty).lintWithContext(env, code)
-        findings shouldHaveSize 0
+        findings.map { it.message } shouldBe listOf(
+            "inferredDeferred should return the awaited value from a suspend function instead of a Deferred.",
+            "inferredDeferred should not expose a Deferred, prefer exposing the awaited value.",
+        )
+    }
+
+    @Test
+    fun `reports a Deferred held inside another type`() {
+        val code = """
+        import kotlinx.coroutines.CoroutineScope
+        import kotlinx.coroutines.Deferred
+        import kotlinx.coroutines.async
+
+        typealias Pending<T> = List<Deferred<T>>
+
+        class Repository(private val scope: CoroutineScope, private val ids: List<Int>) {
+            fun all(): List<Deferred<Int>> = ids.map { scope.async { it } }
+            fun inferred() = ids.map { scope.async { it } }
+            fun byId(): Map<Int, Deferred<Int>?> = emptyMap()
+            fun aliased(): Pending<Int> = emptyList()
+            fun later(): () -> Deferred<Int> = { scope.async { 1 } }
+            val pending: Pair<Int, List<Deferred<Int>>> = 1 to emptyList()
+            fun plain(): List<Int> = ids
+            fun takes(pending: List<Deferred<Int>>): Int = pending.size
+        }
+        """
+        val findings = NoDeferredResultInPublicApi(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line } shouldBe listOf(9, 10, 11, 12, 13, 14)
     }
 
     @Test

@@ -87,7 +87,7 @@ internal fun KaSession.isOrExtendsAnyOf(type: KaType, fqNames: Set<String>): Boo
     (type as? KaIntersectionType)?.run { conjuncts.any { isOrExtendsAnyOf(it, fqNames) } }
         ?: (type.fqNameString in fqNames || type.allSupertypes.any { it.fqNameString in fqNames })
 
-private val JAVA_ORIGINS = setOf(KaSymbolOrigin.JAVA_SOURCE, KaSymbolOrigin.JAVA_LIBRARY)
+internal val JAVA_ORIGINS = setOf(KaSymbolOrigin.JAVA_SOURCE, KaSymbolOrigin.JAVA_LIBRARY)
 
 // `Iterable.iterator()` with no Kotlin override. A Java type that doesn't redeclare it inherits the member that
 // Kotlin maps it to.

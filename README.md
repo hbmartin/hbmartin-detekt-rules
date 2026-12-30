@@ -37,7 +37,7 @@ dependencies {
 
 The stable `2.0.0` ruleset is planned for the stable detekt 2 release.
 
-Add the [ruleset configuration](#configuration) to your detekt YAML and see [Upgrading from 1.x](#upgrading-from-1x) for migration steps. AvoidEnumValueOf, AvoidFirstOrLastOnList, AvoidMapGetValue, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoCallableReferenceToJavaClass, NoDeferredResultInPublicApi, NoDuplicateKeysInMapOf, NoThrowOnlyOverride, and NoUncheckedIndexing need type resolution.
+Add the [ruleset configuration](#configuration) to your detekt YAML and see [Upgrading from 1.x](#upgrading-from-1x) for migration steps. AvoidEnumValueOf, AvoidFirstOrLastOnList, AvoidMapGetValue, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoCallableReferenceToJavaClass, NoClickableAfterClearSemantics, NoDeferredResultInPublicApi, NoDuplicateKeysInMapOf, NoImplicitOffsetForLocalDateTime, NoMissingRememberKeys, NoThrowOnlyOverride, NoUncheckedIndexing, and NoUnownedCoroutineScope need type resolution.
 
 ## Type Resolution
 
@@ -96,6 +96,11 @@ HbmartinRuleSet:
     active: true
     # set true to allow mutable collections in private declarations and local scopes (function, lambda, accessor, and init bodies)
     allowPrivateAndLocal: false
+    # regexes of type names that are not reported, matched against the simple or fully qualified name
+    allowedTypes:
+      - 'SnapshotStateList'
+      - 'SnapshotStateMap'
+      - 'SnapshotStateSet'
   AvoidToIntOrThrowingConversions:
     active: true
     # String conversions to forbid; each must have an *OrNull equivalent
@@ -120,6 +125,7 @@ HbmartinRuleSet:
     allowedDelegates:
       - 'remember\w*'
       - 'mutableState\w*'
+      - 'mutable\w*StateOf'
   DontForceCast:
     active: true
   MutableTypeShouldBePrivate:
@@ -133,15 +139,21 @@ HbmartinRuleSet:
     ignoreAnnotated: ['Composable']
     allowExtensions: true
     allowReceivers: true
-    allowInline: false
+    allowInline: true
+  NoClickableAfterClearSemantics:
+    active: true
   NoDeferredResultInPublicApi:
     active: true
   NoDuplicateKeysInMapOf:
+    active: true
+  NoImplicitOffsetForLocalDateTime:
     active: true
   NoLateinitVar:
     active: true
     # annotations that permit a lateinit var, e.g. ['Inject']
     allowedAnnotations: []
+  NoMissingRememberKeys:
+    active: true
   NoNotNullOperator:
     active: true
   NoRunBlocking:
@@ -149,6 +161,8 @@ HbmartinRuleSet:
   NoThrowOnlyOverride:
     active: true
   NoUncheckedIndexing:
+    active: true
+  NoUnownedCoroutineScope:
     active: true
   NoVarsInConstructor:
     active: true
@@ -164,9 +178,18 @@ Finds an enum entry being looked up by name with `valueOf`, which throws `Illega
 
 ### AvoidFirstOrLastOnList
 
-Finds uses of standard library throwing accessors such as `.first()`, `.last()`, or `.single()` on an `Iterable` (e.g. a `List`, a `Set`, or a map's `keys`/`values`), a `Sequence`, an array, a range, or a `CharSequence` such as a `String`. Safe calls, calls with a predicate, calls on implicit receivers (e.g. inside `with(list) { }` or an extension function), and bound or unbound method references (`list::first`, `List<Int>::first`) are all found. These are dangerous calls since they will throw a `NoSuchElementException` if no matching element is present. Prefer the `*OrNull` variants, e.g. `.firstOrNull()` or `.lastOrNull()`, instead. Same-named functions outside the standard library are not reported. The set of forbidden accessors is configurable via the `methods` option. The defaults also cover `maxOf`, `minOf`, `maxOfWith`, `minOfWith`, `maxWith`, `minWith`, `firstNotNullOf`, `reduceIndexed`, and `reduceRightIndexed`, which throw on an empty receiver or when nothing matches. `random` is left out because it would report `(1..6).random()`; add it to `methods` to forbid it as well. [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidFirstOrLastOnListTest.kt) for triggering and non-triggering examples.
+Finds uses of standard library throwing accessors such as `.first()`, `.last()`, or `.single()` on an `Iterable` (e.g. a `List`, a `Set`, or a map's `keys`/`values`), a `Sequence`, an array, a range, or a `CharSequence` such as a `String`. Safe calls, calls with a predicate, calls on implicit receivers (e.g. inside `with(list) { }` or an extension function), and bound or unbound method references (`list::first`, `List<Int>::first`) are all found. These are dangerous calls since they will throw a `NoSuchElementException` if no matching element is present. Prefer the `*OrNull` variants, e.g. `.firstOrNull()` or `.lastOrNull()`, instead. Same-named functions outside the standard library are not reported. The set of forbidden accessors is configurable via the `methods` option. The defaults also cover `maxOf`, `minOf`, `maxOfWith`, `minOfWith`, `maxWith`, `minWith`, `firstNotNullOf`, `reduceIndexed`, and `reduceRightIndexed`, which throw on an empty receiver or when nothing matches. `random` is left out because it would report `(1..6).random()`; add it to `methods` to forbid it as well.
+
+A call that throws only on an empty receiver (`first()` and `last()` without a predicate, `reduce`, `max`, `min`, and their variants) is not reported when the receiver cannot be empty there:
+
+* a size check that control has to pass first shows an element, as in `if (xs.isNotEmpty()) xs.first()` or an earlier `require(days.isNotEmpty())`. The check follows the rules that [NoUncheckedIndexing](#nouncheckedindexing) describes;
+* the receiver is a literal with elements such as `listOf(a, b)` or a non-empty constant string, the result of `split()` or `lines()`, the `entries` of an enum that has some, `ifEmpty { }` with such a default, or a read-only `val` initialized with one of these.
+
+`elementAt(0)` follows the same rules, and `elementAt` with another constant index follows the size checks. `single()`, calls with a predicate, `firstNotNullOf`, calls on implicit receivers, and method references are always reported. [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidFirstOrLastOnListTest.kt) for triggering and non-triggering examples.
 
 ### AvoidGlobalScope
+
+> **Deprecated**, to be removed in 2.0.0. Use detekt's [GlobalCoroutineUsage](https://detekt.dev/docs/rules/coroutines#globalcoroutineusage) instead. See [Overlap with detekt's own rules](#overlap-with-detekts-own-rules).
 
 Finds uses of `GlobalScope`. Coroutines launched in `GlobalScope` are not bound to any lifecycle, so they leak work, are not cancelled on failure, and swallow crashes. Prefer a structured `CoroutineScope`, e.g. `viewModelScope` or `lifecycleScope` on Android. [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidGlobalScopeTest.kt) for triggering and non-triggering examples.
 
@@ -181,6 +204,8 @@ A call is also not reported when a check that control has to pass first shows th
 Reports definitely mutable collection types, expressions that produce mutable collections, and declarations that alias them. Prefer read-only collections and functional transformations. Run this rule with type resolution, for example with `detektMain`.
 
 * **Scope.** By default the rule checks all scopes. Set `allowPrivateAndLocal: true` to allow private declarations and local work while checking exposed signatures. Both modes allow mutation in the lambda bodies of Kotlin's `buildList`, `buildSet`, `buildMap` and kotlinx.collections.immutable's `mutate`. Java platform types must be mutable at both bounds to qualify. Java classes that are only `Iterable` or `Iterator`, such as `java.nio.file.Path` and `java.util.ServiceLoader`, do not qualify, nor do Java `Iterable.iterator()` calls on sources that do not qualify (unless overridden in Kotlin).
+* **Allowed types.** A type is not reported when the simple or fully qualified name of its class, of its typealias, or of a `Mutable*` interface that its class implements matches an `allowedTypes` regex, as in `MutableTypeShouldBePrivate`. The default allows Compose's snapshot collections (`SnapshotStateList`, `SnapshotStateMap` and `SnapshotStateSet`), so `remember { mutableStateListOf<String>() }` passes. A declaration written as `MutableList<String>` is still reported, and so is a mutable type argument inside an allowed type.
+* **Java parameters.** A call that builds a collection as the argument of a Java function whose parameter is a mutable type, such as `intent.putStringArrayListExtra(key, ArrayList(names))`, is not reported, since nothing read-only fits there. A Java `List` parameter takes a read-only list, so a mutable argument for one is still reported, and so is a variable that holds the collection first.
 * **Signatures.** Both modes check nested type arguments, callback inputs and results, aliases, bounded stars and delegated properties. Written types, initializers, standard `by lazy` expressions and directly returned callbacks take precedence. The declaration name receives one finding listing the remaining positions. With local use allowed, `fun handlers() = listOf({ xs: MutableList<Int> -> xs.size })` reports on `handlers`. Widening the element to `Any` or returning only the size removes that exposure.
 * **Repeated uses.** A reported or explicitly accepted binding covers later uses. The rule follows stable reads of local or final `val` declarations in the same file and requires all possible sources to be covered. A view such as `keys` or `subList` shares a source. A copy such as `toMutableList()` creates another. Known forwarding calls include `also`, `let`, `run`, `with`, `use`, `fold` and `withContext`. For an opaque helper, even an inline one, the callback body and the returned collection are checked independently.
 * **Suppression.** Suppressing a declaration or its written type accepts the binding. Suppressing only a factory, getter body, callback or cast can move the finding to the first visible use. Suppressing one active rule instance can cause another instance to report an outer use.
@@ -195,7 +220,7 @@ Finds standard library `String` conversions such as `.toInt()` that throw `Numbe
 
 ### AvoidVarsExceptWithDelegate
 
-Finds uses of mutable `var` fields. These are highly likely to lead to bugs, prefer to use a `Flow` or some reactive type for any mutable state. There is an exception made for `var`s which are implemented with the [delegation pattern](https://kotlinlang.org/docs/delegation.html), which is particularly common when using Compose. Set `allowPrivateAndLocal: true` to also allow private and local `var`s. A `var` with only a private setter is still reported. So is an `override var` in an object literal that is the value of a non-private property or a delegation target. `lateinit var`s are left to [NoLateinitVar](#nolateinitvar). [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidVarsExceptWithDelegateTest.kt) for triggering and non-triggering examples.
+Finds `var` properties and local variables. These are highly likely to lead to bugs, prefer a `val`, or a `Flow` or some other reactive type for state that changes. There is an exception made for `var`s which are implemented with the [delegation pattern](https://kotlinlang.org/docs/delegation.html) by a delegate that matches one of the `allowedDelegates` regexes, which is particularly common when using Compose. The defaults cover `remember { }`, `mutableStateOf`, and the primitive forms such as `mutableIntStateOf`. By default the rule checks every scope, including function bodies; set `allowPrivateAndLocal: true` to allow private and local `var`s (see [Local mutable state](#local-mutable-state)). A `var` with only a private setter is still reported. An `override var` is not, since it has to match the declaration that it overrides, which is reported where it is written. `lateinit var`s are left to [NoLateinitVar](#nolateinitvar). [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidVarsExceptWithDelegateTest.kt) for triggering and non-triggering examples.
 
 ### DontForceCast
 
@@ -203,34 +228,62 @@ Finds uses of `as` to force cast. These are likely to lead to crashes, especiall
 
 ### MutableTypeShouldBePrivate
 
-Finds publicly exposed mutable types e.g. `MutableStateFlow<>`: public, protected, or internal properties and `val`/`var` constructor parameters whose declared or inferred type is a `Mutable*` type or a subtype of one (e.g. `ArrayList`, when the JDK is on detekt's classpath). Java classes that are only `Iterable` or `Iterator`, such as `java.nio.file.Path`, are not reported. These are likely to lead to bugs, prefer to expose a non-mutable `Flow` (e.g. with `_mutableStateFlow.asStateFlow()`) or other non-mutable type. Locals, private declarations, and members of private classes are exempt. Overrides are reported when they introduce mutable exposure that an inherited declaration does not already account for. The `allowedTypes` regexes match simple or fully qualified type names, typealiases, and import aliases used in explicit type annotations. [See here](src/test/kotlin/me/haroldmartin/detektrules/MutableTypeShouldBePrivateTest.kt) for triggering and non-triggering examples.
+Finds publicly exposed mutable types e.g. `MutableStateFlow<>`: public, protected, or internal properties, `val`/`var` constructor parameters, and functions whose declared or inferred type or return type is a `Mutable*` type or a subtype of one (e.g. `ArrayList`, when the JDK is on detekt's classpath). Java classes that are only `Iterable` or `Iterator`, such as `java.nio.file.Path`, are not reported. These are likely to lead to bugs, prefer to expose a non-mutable `Flow` (e.g. with `_mutableStateFlow.asStateFlow()`) or other non-mutable type. Locals, private declarations, and members of private classes are exempt, and so is a function that returns one of its own type parameters, such as `fun <C : MutableCollection<T>> copyTo(destination: C): C`, since its caller chooses that type. A factory that returns a new mutable object, such as `fun newQueue(): MutableList<Job>`, is reported like any other function: list its type in `allowedTypes` or suppress the finding where handing out the mutable type is the point. Overrides are reported when they introduce mutable exposure that an inherited declaration does not already account for. The `allowedTypes` regexes match simple or fully qualified type names, typealiases, and import aliases used in explicit type annotations. [See here](src/test/kotlin/me/haroldmartin/detektrules/MutableTypeShouldBePrivateTest.kt) for triggering and non-triggering examples.
 
 ### NoCallableReferenceToJavaClass
 
 Finds `Foo::javaClass` and `foo::javaClass`. These are references to the `javaClass` property rather than classes, so `Foo::javaClass.name` is the string `"javaClass"`. Use `Foo::class.java` for the class, or `foo.javaClass` for an object's class. A reference is not reported where a function or a functional interface is expected, as in `items.map(Any::javaClass)`, and neither is a member that a class declares under the name `javaClass`. The Kotlin 2.5 compiler warns about `::javaClass` itself and says that it becomes an error in language version 2.6, so this rule is for projects that compile with an older Kotlin. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoCallableReferenceToJavaClassTest.kt) for triggering and non-triggering examples.
 
 ### NoCallbacksInFunctions
-Finds uses of callbacks in functions. This can lead to a mixed concurrency paradigm and are likely to lead to bugs or stalled threads, prefer to use a suspend function instead. Nullable callbacks such as `((Int) -> Unit)?` and typealiases declared in the same file (including nested, inherited, companion-object, and explicitly imported or aliased typealiases) are found too. Package-qualified references and typealiases from other files are not. The rule can't see what a superclass or import from another file declares, so a type inherited from another file won't hide a same-file typealias, and an imported non-type from another file can hide one. Use the `ignoreAnnotated` configuration to allow callbacks in `@Composable` functions. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoCallbacksInFunctionsTest.kt) for triggering and non-triggering examples.
+
+Finds function-type (callback) parameters in functions. Callbacks can lead to a mixed concurrency paradigm and are likely to lead to bugs or stalled threads, prefer to use a suspend function instead.
+
+Code that already follows that advice is not reported: a `suspend` function, whatever it takes, and a parameter with a `suspend` function type such as `block: suspend () -> T`. Neither is an `override`, which has to take what the declaration it overrides takes; that declaration is reported where it is written. Receiver lambdas, extension functions, and inline functions are allowed by default; set `allowReceivers`, `allowExtensions`, or `allowInline` to `false` to report them. Use the `ignoreAnnotated` configuration to allow callbacks in `@Composable` functions.
+
+Nullable callbacks such as `((Int) -> Unit)?` and typealiases declared in the same file (including nested, inherited, companion-object, and explicitly imported or aliased typealiases) are found too. Package-qualified references and typealiases from other files are not, so that the rule works without type resolution. The rule can't see what a superclass or import from another file declares, so a type inherited from another file won't hide a same-file typealias, and an imported non-type from another file can hide one. For the same reason it reads only function parameters: a `fun interface` or a Java interface such as `Runnable`, a constructor parameter, and a property are not reported. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoCallbacksInFunctionsTest.kt) for triggering and non-triggering examples.
+
+### NoClickableAfterClearSemantics
+
+Finds a Compose `clickable`, `combinedClickable`, `selectable`, `toggleable`, or `triStateToggleable` modifier that comes after `clearAndSetSemantics` in the same modifier chain. `clearAndSetSemantics` replaces the semantics of everything after it in the chain, including the click action and role that these modifiers add, so a screen reader or a switch can no longer activate the element even though a tap still works. Put `clearAndSetSemantics` after the click modifier, or set `onClick` in its block. The rule reads one chain of calls: it does not follow a modifier held in a variable or passed to `then(...)`. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoClickableAfterClearSemanticsTest.kt) for triggering and non-triggering examples.
 
 ### NoDeferredResultInPublicApi
 
-Finds public functions and properties with an explicitly declared `Deferred` type. Returning a `Deferred` leaks the concurrency implementation to callers and makes crashes hard to trace, prefer a suspend function returning the awaited value. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoDeferredResultInPublicApiTest.kt) for triggering and non-triggering examples.
+Finds public functions and properties whose declared or inferred type is a `Deferred` or holds one, as `List<Deferred<Thing>>` and `() -> Deferred<Thing>` do. Returning a `Deferred` leaks the concurrency implementation to callers and makes crashes hard to trace, prefer a suspend function returning the awaited value. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoDeferredResultInPublicApiTest.kt) for triggering and non-triggering examples.
 
 ### NoDuplicateKeysInMapOf
 
 Finds a key that appears more than once in one `mapOf(...)` call. The map keeps only the last value given for a key, so the earlier entries are silently dropped. It checks `mapOf`, `mutableMapOf`, `hashMapOf`, `linkedMapOf`, `sortedMapOf`, and kotlinx.collections.immutable's `persistentMapOf` and `persistentHashMapOf`, with entries written as `key to value`, `key.to(value)`, or `Pair(key, value)`. Two keys are the same when they are constants of the same type and value, the same enum entry or object, or the same parameter, local `val`, or final `val` property read by its bare name. Keys computed some other way, such as by a call, are not compared, and neither are constants of different types such as `1` and `1L`. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoDuplicateKeysInMapOfTest.kt) for triggering and non-triggering examples.
 
+### NoImplicitOffsetForLocalDateTime
+
+Finds code that treats a local date-time as a point in time without saying which offset it has. Where clocks go back, one wall-clock reading names two instants, and where they go forward, some readings never happen, so this code is right all year and wrong around each change. Four shapes are reported:
+
+* **`java.time` zoning.** `localDateTime.atZone(zone)`, `ZonedDateTime.of(..., zone)`, and `ZonedDateTime.ofLocal(local, zone, null)` pick the earlier offset in an overlap and shift the time in a gap. Not reported when the zone is a `ZoneOffset`, when the result goes straight to `withEarlierOffsetAtOverlap()` or `withLaterOffsetAtOverlap()`, or for `ofLocal` with a preferred offset and `ofStrict`.
+* **kotlinx-datetime.** `localDateTime.toInstant(timeZone)` does the same. kotlinx-datetime 0.9.0 deprecated that overload itself in favor of `toInstant(timeZone, TransitionHandler)`, so on 0.9.0 and later the compiler already warns about it; the rule also covers older versions, where the fix is to upgrade. The `UtcOffset` and `FixedOffsetTimeZone` overloads are not reported.
+* **Elapsed time.** `Duration.between`, a time-based `ChronoUnit` such as `ChronoUnit.MINUTES.between`, and `LocalDateTime.until` with one, on two `java.time.LocalDateTime` values, ignore the clock changes between them. Date-based units such as `ChronoUnit.DAYS` count calendar days and are not reported.
+* **Order.** A comparison with `<`, `>`, `<=`, `>=`, `compareTo`, `isBefore`, or `isAfter` whose two sides were both just taken from a point in time, with `ZonedDateTime.toLocalDateTime()` or `toLocalTime()`, `LocalDateTime.ofInstant(...)`, or kotlinx-datetime's `Instant.toLocalDateTime(...)`. The conversion dropped the offsets that decide the order.
+
+[See here](src/test/kotlin/me/haroldmartin/detektrules/NoImplicitOffsetForLocalDateTimeTest.kt) for triggering and non-triggering examples.
+
 ### NoLateinitVar
+
+> **Deprecated**, to be removed in 2.0.0. Use detekt's [LateinitUsage](https://detekt.dev/docs/rules/potential-bugs#lateinitusage) instead. See [Overlap with detekt's own rules](#overlap-with-detekts-own-rules).
 
 Finds `lateinit var` properties. Accessing a `lateinit` property before initialization crashes with `UninitializedPropertyAccessException`, and `lateinit` forces mutability. Prefer constructor parameters, a nullable `val`, or lazy initialization. Annotations that legitimately require `lateinit`, e.g. `@Inject`, can be permitted with the `allowedAnnotations` option. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoLateinitVarTest.kt) for triggering and non-triggering examples.
 
+### NoMissingRememberKeys
+
+Finds a Compose `remember(keys) { ... }` whose calculation reads a value that can change between compositions and that none of its keys mentions. `remember` runs the calculation again only when a key changes, so the remembered value goes on using the old input. Add the value as a key, or, for a callback that should not restart the calculation, read it through `rememberUpdatedState`. The values that count are the parameters of the functions and lambdas around the call, and local delegated properties such as `var query by remember { mutableStateOf("") }`. A key mentions a value when the value's name appears anywhere in it, so `remember(user.id) { user.name }` is not reported, and neither is a `remember` without keys. Properties of a class, plain local `val`s, and values read through `this` are not looked at. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoMissingRememberKeysTest.kt) for triggering and non-triggering examples.
+
 ### NoNotNullOperator
+
+> **Deprecated**, to be removed in 2.0.0. Use detekt's [UnsafeCallOnNullableType](https://detekt.dev/docs/rules/potential-bugs#unsafecallonnullabletype) and [UnnecessaryNotNullOperator](https://detekt.dev/docs/rules/potential-bugs#unnecessarynotnulloperator) instead. See [Overlap with detekt's own rules](#overlap-with-detekts-own-rules).
 
 Finds uses of `!!` to force unwrap. These are likely to lead to crashes, prefer to safely unwrap with `?.` or `?:` instead. Otherwise the Kotlin docs will make fun of you for being an [NPE lover](https://kotlinlang.org/docs/null-safety.html#the-operator). To allow `!!` in tests, use `ignoreAnnotated: ['Test']` or an `excludes` glob on this rule. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoNotNullOperatorTest.kt) for triggering and non-triggering examples.
 
 ### NoRunBlocking
 
-Finds calls to `runBlocking`, which blocks the current thread until its coroutine finishes and can deadlock or freeze the UI when used on a main thread. Prefer exposing suspend functions and launching coroutines from a structured `CoroutineScope`. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoRunBlockingTest.kt) for triggering and non-triggering examples.
+Finds calls to `runBlocking`, which blocks the current thread until its coroutine finishes and can deadlock or freeze the UI when used on a main thread. Prefer exposing suspend functions and launching coroutines from a structured `CoroutineScope`. The rule matches the name, including an import alias of `kotlinx.coroutines.runBlocking`, and needs no type resolution. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoRunBlockingTest.kt) for triggering and non-triggering examples.
 
 ### NoThrowOnlyOverride
 
@@ -238,9 +291,11 @@ Finds an `override fun`, or a getter or setter of an `override` property, whose 
 
 ### NoUncheckedIndexing
 
-Finds reads from a `List`, an array, or a `CharSequence` (e.g. a `String`) at a constant index, e.g. `args[0]` or `name[0]`. These throw `IndexOutOfBoundsException` when the collection is too short, prefer `.getOrNull(index)` or `.firstOrNull()` and handle the `null` case. Indices computed at runtime, `Map` lookups, custom `get` operators, writes, in-bounds indices into a string literal, a `const val`, or a local `val` or a final property with a default getter initialized with a constant string, and index `0` on the result of `split()` or `lines()` (which never return an empty list) are not reported.
+Finds reads from a `List`, an array, or a `CharSequence` (e.g. a `String`) at a constant index, e.g. `args[0]` or `name[0]`. These throw `IndexOutOfBoundsException` when the collection is too short, prefer `.getOrNull(index)` or `.firstOrNull()` and handle the `null` case. Indices computed at runtime, `Map` lookups, custom `get` operators, writes, in-bounds indices into a string literal, a `const val`, or a local `val` or a final property with a default getter initialized with a constant string, and index `0` on a receiver that cannot be empty, such as the result of `split()` or `lines()` or a `listOf(a, b)` literal (the receivers that [AvoidFirstOrLastOnList](#avoidfirstorlastonlist) lists), are not reported.
 
-A read is also not reported when a size check that control has to pass first shows that the index exists:
+Destructuring a `List` or an array reads constant indices too: `val (a, b) = parts` calls `component1()` and `component2()`, which read indices `0` and `1`. It is reported once, for the highest index that nothing shows to exist, and so is a `componentN()` call written out. `_` reads nothing, and data classes, `Pair`, and `Map.Entry` declare their own `componentN()`, which are not reported.
+
+A read or a destructuring is also not reported when a size check that control has to pass first shows that the index exists:
 
 * an earlier operand of `&&` or `||`, as in `xs.size == 2 && xs[1] > 0` or `xs.isEmpty() || xs[0] > 0`;
 * an enclosing `if` or `when` branch, as in `if (xs.size > 1) xs[1]` or `when (args.size) { 2 -> args[1] }`;
@@ -252,6 +307,10 @@ The check has to compare `size` or `length` with a constant, or call `isEmpty()`
 
 [See here](src/test/kotlin/me/haroldmartin/detektrules/NoUncheckedIndexingTest.kt) for triggering and non-triggering examples.
 
+### NoUnownedCoroutineScope
+
+Finds a coroutine started in a `CoroutineScope(...)` or `MainScope()` that is created on the spot and kept nowhere, as in `CoroutineScope(Dispatchers.IO).launch { ... }`. Nothing holds such a scope, so nothing can cancel the coroutine, just as with `GlobalScope`. Launch from a scope that has an owner, e.g. `viewModelScope`, a scope passed to the constructor, or `coroutineScope { }` in a suspend function, or keep the new scope in a property and cancel it. The rule looks at a scope created as the receiver of `launch` or `async`, or as the scope argument of `launchIn`, `stateIn`, or `shareIn`. A scope that is stored, passed to a constructor, or returned is not reported. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoUnownedCoroutineScopeTest.kt) for triggering and non-triggering examples.
+
 ### NoVarsInConstructor
 
 Finds uses of `var` in a constructor. These are likely to lead to bugs, always use `val` instead. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoVarsInConstructorTest.kt) for triggering and non-triggering examples.
@@ -259,6 +318,57 @@ Finds uses of `var` in a constructor. These are likely to lead to bugs, always u
 ### WhenBranchSingleLineOrBraces
 
 A stylistic rule that require that either a when expression be on a single line or use braces. Either case should have a single space after the arrow. [See here](src/test/kotlin/me/haroldmartin/detektrules/WhenBranchSingleLineOrBracesTest.kt) for triggering and non-triggering examples.
+
+## Local mutable state
+
+Two rules report mutable state inside a function body by default: [AvoidVarsExceptWithDelegate](#avoidvarsexceptwithdelegate) reports a local `var`, and [AvoidMutableCollections](#avoidmutablecollections) reports a local `mutableListOf()`. Each has an `allowPrivateAndLocal` option, which is `false` by default. Set it on both together. With it on one only, a loop that counts into a `var` passes while the same loop filling a list does not, or the other way round.
+
+```yaml
+HbmartinRuleSet:
+  AvoidMutableCollections:
+    active: true
+    allowPrivateAndLocal: true
+  AvoidVarsExceptWithDelegate:
+    active: true
+    allowPrivateAndLocal: true
+```
+
+* Leave both `false` where state should only change through a `Flow`, Compose state, or a functional transformation. Local accumulation then becomes `fold`, `map`, `buildList { }`, or `buildMap { }`, which both rules allow. This suits UI and domain code, where a local `var` is usually a way around the state holder.
+* Set both `true` where the code has algorithms, parsers, or hot loops for which a local accumulator is the clearest form. Exposed declarations are still checked: a public `var`, a public `MutableList`, and a function that returns one are reported either way, the last two by [MutableTypeShouldBePrivate](#mutabletypeshouldbeprivate) as well.
+
+The option covers private declarations as well as locals, so a private `var` property passes with it too. There is no setting for locals alone.
+
+## Overlap with detekt's own rules
+
+Some rules here cover ground that detekt's own rules cover as well. Three are deprecated and will be removed in `2.0.0`. Until then they stay registered and active by default, so nothing changes until you switch.
+
+| This rule set | detekt's rule | What differs |
+| --- | --- | --- |
+| [AvoidGlobalScope](#avoidglobalscope) (deprecated) | [GlobalCoroutineUsage](https://detekt.dev/docs/rules/coroutines#globalcoroutineusage) | detekt's rule is off by default and reports `GlobalScope.launch` and `GlobalScope.async`. `AvoidGlobalScope` reports every use of the name `GlobalScope`, such as passing it as an argument. |
+| [NoLateinitVar](#nolateinitvar) (deprecated) | [LateinitUsage](https://detekt.dev/docs/rules/potential-bugs#lateinitusage) | detekt's rule is off by default. Write `allowedAnnotations: ['Inject']` as detekt's standard `ignoreAnnotated: ['Inject']`. Its `ignoreOnClassesPattern` skips whole classes. |
+| [NoNotNullOperator](#nonotnulloperator) (deprecated) | [UnsafeCallOnNullableType](https://detekt.dev/docs/rules/potential-bugs#unsafecallonnullabletype) and [UnnecessaryNotNullOperator](https://detekt.dev/docs/rules/potential-bugs#unnecessarynotnulloperator) | Both are on by default and need [type resolution](#type-resolution). Between them they report `!!` on a nullable type and on a type that is already non-null, but not on a Java platform type. `NoNotNullOperator` needs no type resolution and reports every `!!`. |
+| [WhenBranchSingleLineOrBraces](#whenbranchsinglelineorbraces) | [BracesOnWhenStatements](https://detekt.dev/docs/rules/style#bracesonwhenstatements) | Not deprecated: the two check different things. detekt's rule, off by default, applies one brace policy to a whole `when`. This rule looks at each branch: the body starts on the arrow's line after one space, or it is in braces. They agree under detekt's default `multiLine: 'consistent'` and under `'always'`. Under `'necessary'` or `'never'` detekt forbids braces around a single statement, so a body that has to start on the line after the arrow satisfies only one of the two: use one rule or the other. |
+
+To switch, turn the detekt rule on and this one off. `UnsafeCallOnNullableType` and `UnnecessaryNotNullOperator` are already on.
+
+```yaml
+coroutines:
+  GlobalCoroutineUsage:
+    active: true
+potential-bugs:
+  LateinitUsage:
+    active: true
+    ignoreAnnotated: ['Inject']
+HbmartinRuleSet:
+  AvoidGlobalScope:
+    active: false
+  NoLateinitVar:
+    active: false
+  NoNotNullOperator:
+    active: false
+```
+
+[NoUnownedCoroutineScope](#nounownedcoroutinescope) is not deprecated. It finds the scope that replaces `GlobalScope` in name only, `CoroutineScope(Dispatchers.IO).launch { }`, which neither `GlobalCoroutineUsage` nor `AvoidGlobalScope` reports.
 
 ## Named arguments
 
@@ -276,6 +386,29 @@ complexity:
     active: true
 ```
 
+## Forbidden calls
+
+This rule set has rules for the Kotlin standard library's throwing accessors and conversions, such as [AvoidToIntOrThrowingConversions](#avoidtointorthrowingconversions) for `"1".toInt()`. It has none for their Java counterparts or for other single functions that a project wants to keep out, because detekt's [ForbiddenMethodCall](https://detekt.dev/docs/rules/style#forbiddenmethodcall) does that for any function by its fully qualified name. It is off by default and needs [type resolution](#type-resolution).
+
+```yaml
+style:
+  ForbiddenMethodCall:
+    active: true
+    methods:
+      - reason: 'Blocks the thread. In a coroutine use `delay`.'
+        value: 'java.lang.Thread.sleep'
+      - reason: 'Throws NumberFormatException on malformed input. Use `toIntOrNull()`.'
+        value: 'java.lang.Integer.parseInt'
+      - reason: 'Throws DateTimeParseException on malformed input. Catch it where the text comes in, or parse in one checked helper.'
+        value: 'java.time.LocalDate.parse'
+      - reason: 'Throws DateTimeException for an unknown zone id. Catch it where the id comes in, or look it up in one checked helper.'
+        value: 'java.time.ZoneId.of'
+      - reason: 'Throws IllegalArgumentException on malformed input. Catch it where the text comes in, or parse in one checked helper.'
+        value: 'java.util.UUID.fromString'
+```
+
+A name without parameters covers every overload. To forbid one overload, list its parameter types, as in `java.time.LocalDate.parse(kotlin.CharSequence)`. Setting `methods` replaces detekt's defaults (`print`, `println`, the `BigDecimal` constructors, and `measureTimeMillis`), so copy those from detekt's default configuration if you want to keep them. Where a project wraps one of these calls in a checked helper, suppress the rule on that helper.
+
 ## Upgrading from 1.x
 
 To try the beta, first migrate your build to detekt `2.0.0-alpha.8` and the `dev.detekt` Gradle plugin. See the [detekt migration guide](https://detekt.dev/changelog-2.0.0/).
@@ -284,7 +417,13 @@ To try the beta, first migrate your build to detekt `2.0.0-alpha.8` and the `dev
 * Keep the existing rule IDs and option names under `HbmartinRuleSet`. detekt 2 requires YAML booleans such as `active: true` and `allowPrivateAndLocal: false`. Use YAML sequences for list options, for example `methods: ['first', 'last']`.
 * Regenerate your baselines to pick up the new finding ID format in detekt 2.
 * When upgrading `AvoidMutableCollections`, review new name-level findings on inferred results and delegated properties. A nested callback can be exposed even if it is never invoked. A recursive use can report the first visible forwarding call. Baseline locations can change, and nested findings now appear in source order. Review suppressions before regenerating the baseline. Rule IDs and option defaults are unchanged. See the [compatibility decisions](docs/avoid-mutable-collections-tests.md).
-* `NoCallbacksInFunctions` now also reports nullable callbacks, callbacks that take a receiver lambda, and callbacks behind a typealias in the same file. `AvoidVarsExceptWithDelegate` no longer reports `lateinit var`s, so keep `NoLateinitVar` active to find those.
+* `NoCallbacksInFunctions` now also reports nullable callbacks, callbacks that take a receiver lambda, and callbacks behind a typealias in the same file. It no longer reports `suspend` functions, parameters with a `suspend` function type, or overrides, and `allowInline` now defaults to `true`; set `allowInline: false` to keep reporting inline functions.
+* `AvoidVarsExceptWithDelegate` no longer reports `lateinit var`s, so keep `NoLateinitVar` or detekt's `LateinitUsage` active to find those. It no longer reports an `override var` either, and its default `allowedDelegates` gain `'mutable\w*StateOf'` for `mutableIntStateOf` and the other primitive state holders. If you list `allowedDelegates` yourself, add that entry. Its message says "Variable" for a local `var` and "Property" for a member.
+* `AvoidFirstOrLastOnList` no longer reports `first()`, `last()`, `reduce`, `max`, `min`, and their variants on a receiver that a size check or the receiver itself shows to have an element. `NoUncheckedIndexing` uses the same list for index `0`, and now also reports destructuring a `List` or an array, as in `val (a, b) = parts`, and `componentN()` calls on them.
+* `AvoidMutableCollections` has a new `allowedTypes` option, which by default allows Compose's `SnapshotStateList`, `SnapshotStateMap`, and `SnapshotStateSet`; set `allowedTypes: []` to report those as before. It no longer reports a collection built as the argument of a Java function whose parameter is a mutable type.
+* `MutableTypeShouldBePrivate` now also reports functions that return a mutable type, and `NoDeferredResultInPublicApi` now also finds a `Deferred` in an inferred type and inside another type, such as `List<Deferred<Thing>>`. Expect new findings from both. `NoRunBlocking` now also matches an import alias of `kotlinx.coroutines.runBlocking`.
+* `AvoidGlobalScope`, `NoLateinitVar`, and `NoNotNullOperator` are deprecated in favor of detekt's own rules and will be removed in `2.0.0`. They still run by default. See [Overlap with detekt's own rules](#overlap-with-detekts-own-rules) for the replacements.
+* Four rules are new and active once they are in your configuration: [NoClickableAfterClearSemantics](#noclickableafterclearsemantics), [NoImplicitOffsetForLocalDateTime](#noimplicitoffsetforlocaldatetime), [NoMissingRememberKeys](#nomissingrememberkeys), and [NoUnownedCoroutineScope](#nounownedcoroutinescope). All four need type resolution.
 
 ## Contributing
 

@@ -8,9 +8,11 @@ import dev.detekt.api.RequiresAnalysisApi
 import dev.detekt.api.Rule
 import dev.detekt.api.config
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassLikeSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaDeclarationSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaScriptSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
@@ -18,7 +20,9 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolVisibility
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.name
 import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
+import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtNullableType
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
@@ -27,36 +31,40 @@ import org.jetbrains.kotlin.psi.KtTypeReference
 import org.jetbrains.kotlin.psi.KtUserType
 
 /**
- * Reports properties and `val`/`var` constructor parameters that are visible outside their file or
- * class (public, protected, or internal) whose declared or inferred type is a `Mutable*` type, e.g.
- * `MutableStateFlow` or `MutableList`, or a subtype of one, e.g. `ArrayList`. Java classes that are
- * only `Iterable` or `Iterator`, such as `java.nio.file.Path`, are not reported. Mutation by consumers
- * can lead to unexpected behavior, so prefer exposing a read-only type instead, e.g. with
- * `_mutableStateFlow.asStateFlow()`. An override is reported when it exposes mutability that is not
- * already covered by an inherited declaration. Local variables, private declarations, and members of
- * private or local classes are exempt. Types matching a regex in `allowedTypes` are permitted,
+ * Reports properties, `val`/`var` constructor parameters, and functions that are visible outside
+ * their file or class (public, protected, or internal) whose declared or inferred type or return type
+ * is a `Mutable*` type, e.g. `MutableStateFlow` or `MutableList`, or a subtype of one, e.g.
+ * `ArrayList`. Java classes that are only `Iterable` or `Iterator`, such as `java.nio.file.Path`, are
+ * not reported. Mutation by consumers can lead to unexpected behavior, so prefer exposing a read-only
+ * type instead, e.g. with `_mutableStateFlow.asStateFlow()`. An override is reported when it exposes
+ * mutability that is not already covered by an inherited declaration. Local declarations, private
+ * declarations, and members of private or local classes are exempt, and so is a function that returns
+ * one of its own type parameters, such as `fun <C : MutableCollection<T>> copyTo(destination: C): C`,
+ * since its caller chooses that type. Types matching a regex in `allowedTypes` are permitted,
  * including import aliases in explicit type annotations.
  *
  * <noncompliant>
  * val state = MutableStateFlow(0)
  * class Cart(val items: MutableList<Item>)
+ * fun pending(): MutableList<Item> = queue
  * </noncompliant>
  *
  * <compliant>
  * private val _state = MutableStateFlow(0)
  * val state = _state.asStateFlow()
  * class Cart(val items: List<Item>)
+ * fun pending(): List<Item> = queue
  * </compliant>
  */
 class MutableTypeShouldBePrivate(config: Config) :
     Rule(
         config,
-        "Do not expose as public variables Mutable* types, e.g. MutableStateFlow",
+        "Do not expose Mutable* types, e.g. MutableStateFlow, from public properties and functions",
     ),
     RequiresAnalysisApi {
     @Configuration(
         "regexes of types that are allowed to be exposed, matched against the simple or fully qualified name of " +
-            "the property's type, its typealias or import alias, or its Mutable* supertype",
+            "the property's or function's type, its typealias or import alias, or its Mutable* supertype",
     )
     private val allowedTypes: List<Regex> by config(emptyList<String>()) {
         it.map(String::toRegex)
@@ -86,6 +94,16 @@ class MutableTypeShouldBePrivate(config: Config) :
         if (isExposedMutable == true) reportExposedMutable(parameter)
     }
 
+    override fun visitNamedFunction(function: KtNamedFunction) {
+        super.visitNamedFunction(function)
+        if (function.isLocal) return
+        val isExposedMutable = analyzeWithSession(function) {
+            !returnsOwnTypeParameter(function.symbol) &&
+                isUnaccountedMutableExposure(function.symbol, function.typeReference)
+        }
+        if (isExposedMutable) reportMutableResult(function)
+    }
+
     private fun reportExposedMutable(declaration: KtNamedDeclaration) {
         report(
             Finding(
@@ -95,28 +113,41 @@ class MutableTypeShouldBePrivate(config: Config) :
         )
     }
 
+    private fun reportMutableResult(function: KtNamedFunction) {
+        report(
+            Finding(
+                entity = Entity.from(function),
+                message = "${function.name ?: "Function"} returns a mutable type. Return a read-only type or " +
+                    "make it private.",
+            ),
+        )
+    }
+
     private fun KaSession.isUnaccountedMutableExposure(
-        property: KaPropertySymbol,
+        callable: KaCallableSymbol,
         typeReference: KtTypeReference?,
-    ): Boolean = exposesMutableType(property, typeReference) && !hasMutableAncestor(property)
+    ): Boolean = exposesMutableType(callable, typeReference) && !hasMutableAncestor(callable)
 
     // A substituted type on an override can be mutable even though the declaration it overrides wasn't.
-    private fun KaSession.hasMutableAncestor(property: KaPropertySymbol): Boolean = property.allOverriddenSymbols
-        .filterIsInstance<KaPropertySymbol>()
+    private fun KaSession.hasMutableAncestor(callable: KaCallableSymbol): Boolean = callable.allOverriddenSymbols
         .map { it.fakeOverrideOriginal }
-        .filterIsInstance<KaPropertySymbol>()
         .filter { it.origin !in OVERRIDE_ORIGINS }
         .any { exposesMutableType(it, it.sourceTypeReference()) }
 
-    private fun KaSession.exposesMutableType(property: KaPropertySymbol, typeReference: KtTypeReference?): Boolean {
-        val declaredType = property.returnType.upperBoundIfFlexible()
-        return isExposed(property) && isMutable(declaredType) && !isAllowed(declaredType, typeReference)
+    private fun KaSession.exposesMutableType(callable: KaCallableSymbol, typeReference: KtTypeReference?): Boolean {
+        val declaredType = callable.returnType.upperBoundIfFlexible()
+        return isExposed(callable) && isMutable(declaredType) && !isAllowed(declaredType, typeReference)
     }
 
     private fun KaSession.isAllowed(type: KaType, typeReference: KtTypeReference?): Boolean =
         (allowlistNames(type) + listOfNotNull(typeReference?.typeElement.writtenTypeName()))
             .any { name -> allowedTypes.any { it.matches(name) } }
 }
+
+// `fun <C : MutableCollection<E>> Flow<E>.toCollection(destination: C): C` returns a type that its caller chooses,
+// usually by passing the destination in, so the function has no read-only type to return in its place.
+private fun returnsOwnTypeParameter(function: KaFunctionSymbol): Boolean =
+    (function.returnType as? KaTypeParameterType)?.symbol in function.typeParameters
 
 private val OVERRIDE_ORIGINS = setOf(KaSymbolOrigin.SUBSTITUTION_OVERRIDE, KaSymbolOrigin.INTERSECTION_OVERRIDE)
 
@@ -133,9 +164,10 @@ private fun KaSession.isExposed(symbol: KaDeclarationSymbol): Boolean =
         .takeWhile { it !is KaScriptSymbol }
         .none { it.visibility in HIDDEN_VISIBILITIES }
 
-private fun KaPropertySymbol.sourceTypeReference(): KtTypeReference? = when (val declaration = psi) {
+private fun KaCallableSymbol.sourceTypeReference(): KtTypeReference? = when (val declaration = psi) {
     is KtProperty -> declaration.declaredTypeReference
     is KtParameter -> declaration.typeReference
+    is KtNamedFunction -> declaration.typeReference
     else -> null
 }
 

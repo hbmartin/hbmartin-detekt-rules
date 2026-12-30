@@ -70,37 +70,35 @@ com/chuckerteam/chucker/internal/data/har/log/Entry.kt:16:26 NoVarsInConstructor
 com/chuckerteam/chucker/internal/data/har/log/Entry.kt:45:51 NoNotNullOperator: Disallowed use of !! operator in expression DateFormat.get()!!
 com/chuckerteam/chucker/internal/data/repository/RepositoryProvider.kt:13:5 AvoidVarsExceptWithDelegate: Property transactionRepository is a `var`iable, please make it a val.
 com/chuckerteam/chucker/internal/support/DepletingSource.kt:13:5 AvoidVarsExceptWithDelegate: Property shouldDeplete is a `var`iable, please make it a val.
-com/chuckerteam/chucker/internal/support/FormatUtils.kt:107:27 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `keyValue[0]`
 com/chuckerteam/chucker/internal/support/LimitingSource.kt:11:5 AvoidVarsExceptWithDelegate: Property bytesRead is a `var`iable, please make it a val.
-com/chuckerteam/chucker/internal/support/LiveDataUtils.kt:14:9 AvoidVarsExceptWithDelegate: Property lastA is a `var`iable, please make it a val.
-com/chuckerteam/chucker/internal/support/LiveDataUtils.kt:15:9 AvoidVarsExceptWithDelegate: Property lastB is a `var`iable, please make it a val.
-com/chuckerteam/chucker/internal/support/LiveDataUtils.kt:49:5 AvoidVarsExceptWithDelegate: Property old is a `var`iable, please make it a val.
+com/chuckerteam/chucker/internal/support/LiveDataUtils.kt:14:9 AvoidVarsExceptWithDelegate: Variable lastA is a `var`iable, please make it a val.
+com/chuckerteam/chucker/internal/support/LiveDataUtils.kt:15:9 AvoidVarsExceptWithDelegate: Variable lastB is a `var`iable, please make it a val.
+com/chuckerteam/chucker/internal/support/LiveDataUtils.kt:49:5 AvoidVarsExceptWithDelegate: Variable old is a `var`iable, please make it a val.
 com/chuckerteam/chucker/internal/support/LiveDataUtils.kt:53:61 DontForceCast: `old as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 com/chuckerteam/chucker/internal/support/NotificationHelper.kt:29:41 AvoidMutableCollections: Mutable collection type HashSet<Long> used in HashSet<Long>()
 com/chuckerteam/chucker/internal/support/NotificationHelper.kt:40:64 DontForceCast: `context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager` uses an unsafe cast, safely cast with as? instead.
-com/chuckerteam/chucker/internal/support/NotificationHelper.kt:117:17 AvoidVarsExceptWithDelegate: Property count is a `var`iable, please make it a val.
+com/chuckerteam/chucker/internal/support/NotificationHelper.kt:117:17 AvoidVarsExceptWithDelegate: Variable count is a `var`iable, please make it a val.
 com/chuckerteam/chucker/internal/support/ReportingSink.kt:23:5 AvoidVarsExceptWithDelegate: Property totalByteCount is a `var`iable, please make it a val.
 com/chuckerteam/chucker/internal/support/ReportingSink.kt:24:5 AvoidVarsExceptWithDelegate: Property isFailure is a `var`iable, please make it a val.
 com/chuckerteam/chucker/internal/support/ReportingSink.kt:25:5 AvoidVarsExceptWithDelegate: Property isClosed is a `var`iable, please make it a val.
 com/chuckerteam/chucker/internal/support/ReportingSink.kt:26:5 AvoidVarsExceptWithDelegate: Property downstream is a `var`iable, please make it a val.
 com/chuckerteam/chucker/internal/support/ResponseProcessor.kt:75:21 NoNotNullOperator: Disallowed use of !! operator in expression responseDate!!
 com/chuckerteam/chucker/internal/support/ResponseProcessor.kt:75:38 NoNotNullOperator: Disallowed use of !! operator in expression requestDate!!
-com/chuckerteam/chucker/internal/support/ResponseProcessor.kt:101:9 AvoidVarsExceptWithDelegate: Property upstream is a `var`iable, please make it a val.
-com/chuckerteam/chucker/internal/support/SpanTextUtil.kt:77:9 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
-com/chuckerteam/chucker/internal/support/SpanTextUtil.kt:91:9 AvoidVarsExceptWithDelegate: Property lastTokenType is a `var`iable, please make it a val.
-com/chuckerteam/chucker/internal/support/SpanTextUtil.kt:92:9 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
+com/chuckerteam/chucker/internal/support/ResponseProcessor.kt:101:9 AvoidVarsExceptWithDelegate: Variable upstream is a `var`iable, please make it a val.
+com/chuckerteam/chucker/internal/support/SpanTextUtil.kt:77:9 AvoidVarsExceptWithDelegate: Variable index is a `var`iable, please make it a val.
+com/chuckerteam/chucker/internal/support/SpanTextUtil.kt:91:9 AvoidVarsExceptWithDelegate: Variable lastTokenType is a `var`iable, please make it a val.
+com/chuckerteam/chucker/internal/support/SpanTextUtil.kt:92:9 AvoidVarsExceptWithDelegate: Variable index is a `var`iable, please make it a val.
 com/chuckerteam/chucker/internal/support/SpanTextUtil.kt:101:17 WhenBranchSingleLineOrBraces: When branch `TokenType.BOOLEAN -> sb.setBooleanColor(tokenIndex).also { endIndex -> index = endIndex }` should either be on the same line or use braces.
 com/chuckerteam/chucker/internal/support/SpanTextUtil.kt:117:17 WhenBranchSingleLineOrBraces: When branch `TokenType.STRING -> sb.setStringColor(tokenIndex, lastTokenType)?.also { endIndex -> index = endIndex + 1 } ?: return sb` should either be on the same line or use braces.
 com/chuckerteam/chucker/internal/support/SpannableStringExtension.kt:7:18 AvoidMutableCollections: Mutable collection type MutableList<SpannableStringBuilder> used in mutableListOf<SpannableStringBuilder>()
-com/chuckerteam/chucker/internal/support/SpannableStringExtension.kt:8:5 AvoidVarsExceptWithDelegate: Property startIndex is a `var`iable, please make it a val.
+com/chuckerteam/chucker/internal/support/SpannableStringExtension.kt:8:5 AvoidVarsExceptWithDelegate: Variable startIndex is a `var`iable, please make it a val.
 com/chuckerteam/chucker/internal/support/TeeSource.kt:21:5 AvoidVarsExceptWithDelegate: Property isFailure is a `var`iable, please make it a val.
-com/chuckerteam/chucker/internal/support/TransactionCurlCommandSharable.kt:14:13 AvoidVarsExceptWithDelegate: Property compressed is a `var`iable, please make it a val.
-com/chuckerteam/chucker/internal/support/TransactionDetailsSharable.kt:33:13 AvoidVarsExceptWithDelegate: Property headers is a `var`iable, please make it a val.
+com/chuckerteam/chucker/internal/support/TransactionCurlCommandSharable.kt:14:13 AvoidVarsExceptWithDelegate: Variable compressed is a `var`iable, please make it a val.
+com/chuckerteam/chucker/internal/support/TransactionDetailsSharable.kt:33:13 AvoidVarsExceptWithDelegate: Variable headers is a `var`iable, please make it a val.
 com/chuckerteam/chucker/internal/ui/BaseChuckerActivity.kt:25:9 AvoidVarsExceptWithDelegate: Property isInForeground is a `var`iable, please make it a val.
 com/chuckerteam/chucker/internal/ui/MainActivity.kt:58:5 NoLateinitVar: Property mainBinding is a lateinit var, prefer a constructor parameter, a nullable val, or lazy initialization.
 com/chuckerteam/chucker/internal/ui/MainActivity.kt:59:5 NoLateinitVar: Property transactionsAdapter is a lateinit var, prefer a constructor parameter, a nullable val, or lazy initialization.
 com/chuckerteam/chucker/internal/ui/MainActivity.kt:196:52 DontForceCast: `searchMenuItem.actionView as SearchView` uses an unsafe cast, safely cast with as? instead.
-com/chuckerteam/chucker/internal/ui/MainActivity.kt:295:5 NoCallbacksInFunctions: exportTransactions should not have callbacks: suspend (List<HttpTransaction>) -> Sharable
 com/chuckerteam/chucker/internal/ui/MainViewModel.kt:73:23 AvoidMutableCollections: Mutable collection type MutableList<Long> used in mutableSelectedItemIds.value.orEmpty().toMutableList()
 com/chuckerteam/chucker/internal/ui/transaction/TransactionActivity.kt:37:5 NoLateinitVar: Property transactionBinding is a lateinit var, prefer a constructor parameter, a nullable val, or lazy initialization.
 com/chuckerteam/chucker/internal/ui/transaction/TransactionActivity.kt:109:13 WhenBranchSingleLineOrBraces: When branch `R.id.share_text -> shareTransactionAsText { transaction -> val encodeUrls = viewModel.encodeUrl.value!! TransactionDetailsSharable(transaction, encodeUrls) }` should either be on the same line or use braces.
@@ -110,7 +108,6 @@ com/chuckerteam/chucker/internal/ui/transaction/TransactionActivity.kt:118:13 Wh
 com/chuckerteam/chucker/internal/ui/transaction/TransactionActivity.kt:120:38 NoNotNullOperator: Disallowed use of !! operator in expression viewModel.encodeUrl.value!!
 com/chuckerteam/chucker/internal/ui/transaction/TransactionActivity.kt:123:13 WhenBranchSingleLineOrBraces: When branch `R.id.share_har -> shareTransactionAsFile(EXPORT_HAR_FILE_NAME) { transaction -> TransactionDetailsHarSharable( HarUtils.harStringFromTransactions( listOf(transaction), getString(R.string.chucker_name), getString(R.string.chucker_version), ), ) }` should either be on the same line or use braces.
 com/chuckerteam/chucker/internal/ui/transaction/TransactionActivity.kt:136:5 NoCallbacksInFunctions: shareTransactionAsText should not have callbacks: (HttpTransaction) -> Sharable
-com/chuckerteam/chucker/internal/ui/transaction/TransactionActivity.kt:155:5 NoCallbacksInFunctions: shareTransactionAsFile should not have callbacks: suspend (HttpTransaction) -> Sharable
 com/chuckerteam/chucker/internal/ui/transaction/TransactionActivity.kt:202:9 AvoidVarsExceptWithDelegate: Property selectedTabPosition is a `var`iable, please make it a val.
 com/chuckerteam/chucker/internal/ui/transaction/TransactionAdapter.kt:38:5 AvoidVarsExceptWithDelegate: Property isSelectionMode is a `var`iable, please make it a val.
 com/chuckerteam/chucker/internal/ui/transaction/TransactionAdapter.kt:39:42 AvoidMutableCollections: Mutable collection type MutableSet<Long> used in mutableSetOf<Long>()
@@ -121,7 +118,7 @@ com/chuckerteam/chucker/internal/ui/transaction/TransactionAdapter.kt:231:22 NoN
 com/chuckerteam/chucker/internal/ui/transaction/TransactionOverviewFragment.kt:20:5 NoLateinitVar: Property overviewBinding is a lateinit var, prefer a constructor parameter, a nullable val, or lazy initialization.
 com/chuckerteam/chucker/internal/ui/transaction/TransactionPayloadAdapter.kt:32:25 AvoidMutableCollections: Mutable collection type ArrayList<TransactionPayloadItem> used in arrayListOf<TransactionPayloadItem>()
 com/chuckerteam/chucker/internal/ui/transaction/TransactionPayloadAdapter.kt:97:33 AvoidMutableCollections: Mutable collection type ArrayList<TransactionBodyAdapter.SearchItemBodyLine> used in arrayListOf<SearchItemBodyLine>()
-com/chuckerteam/chucker/internal/ui/transaction/TransactionPayloadAdapter.kt:179:9 AvoidVarsExceptWithDelegate: Property removedSpansCount is a `var`iable, please make it a val.
+com/chuckerteam/chucker/internal/ui/transaction/TransactionPayloadAdapter.kt:179:9 AvoidVarsExceptWithDelegate: Variable removedSpansCount is a `var`iable, please make it a val.
 com/chuckerteam/chucker/internal/ui/transaction/TransactionPayloadAdapter.kt:285:32 NoVarsInConstructor: Disallowed `var` parameter var line: SpannableStringBuilder in constructor for BodyLineItem, please make it a val.
 com/chuckerteam/chucker/internal/ui/transaction/TransactionPayloadFragment.kt:55:46 DontForceCast: `arguments?.getSerializable(ARG_TYPE) as PayloadType` uses an unsafe cast, safely cast with as? instead.
 com/chuckerteam/chucker/internal/ui/transaction/TransactionPayloadFragment.kt:90:5 NoLateinitVar: Property payloadBinding is a lateinit var, prefer a constructor parameter, a nullable val, or lazy initialization.
@@ -140,6 +137,6 @@ com/chuckerteam/chucker/internal/ui/transaction/TransactionPayloadFragment.kt:29
 com/chuckerteam/chucker/internal/ui/transaction/TransactionPayloadFragment.kt:451:8 AvoidMutableCollections: Mutable collection type MutableList<TransactionPayloadItem> used in MutableList<TransactionPayloadItem>
 com/chuckerteam/chucker/internal/ui/transaction/TransactionPayloadFragment.kt:453:26 AvoidMutableCollections: Mutable collection type MutableList<TransactionPayloadItem> used in mutableListOf<TransactionPayloadItem>()
 com/chuckerteam/chucker/internal/ui/transaction/TransactionPayloadFragment.kt:572:22 AvoidMutableCollections: Mutable collection type MutableList<CharSequence> used in mutableListOf<CharSequence>()
-com/chuckerteam/chucker/internal/ui/transaction/TransactionPayloadFragment.kt:573:9 AvoidVarsExceptWithDelegate: Property lineIndex is a `var`iable, please make it a val.
+com/chuckerteam/chucker/internal/ui/transaction/TransactionPayloadFragment.kt:573:9 AvoidVarsExceptWithDelegate: Variable lineIndex is a `var`iable, please make it a val.
 com/chuckerteam/chucker/internal/ui/transaction/TransactionViewModel.kt:59:42 NoNotNullOperator: Disallowed use of !! operator in expression encodeUrl.value!!
 com/chuckerteam/chucker/internal/ui/transaction/TransactionViewModel.kt:72:52 DontForceCast: `TransactionViewModel(transactionId) as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.

@@ -31,16 +31,9 @@ commonMain/io/ktor/server/application/PluginBuilder.kt:232:5 NoCallbacksInFuncti
 commonMain/io/ktor/server/application/PluginBuilder.kt:233:24 AvoidMutableCollections: Mutable collection type MutableList<Interception<T>> used in MutableList<Interception<T>>
 commonMain/io/ktor/server/application/PluginBuilder.kt:261:5 NoCallbacksInFunctions: onDefaultPhase should not have callbacks: (pluginConfig: PluginConfig, PipelineContext<T, PipelineCall>) -> ContextT
 commonMain/io/ktor/server/application/PluginBuilder.kt:262:24 AvoidMutableCollections: Mutable collection type MutableList<Interception<T>> used in MutableList<Interception<T>>
-commonMain/io/ktor/server/application/RouteScopedPlugin.kt:37:5 AvoidVarsExceptWithDelegate: Property current is a `var`iable, please make it a val.
+commonMain/io/ktor/server/application/RouteScopedPlugin.kt:37:5 AvoidVarsExceptWithDelegate: Variable current is a `var`iable, please make it a val.
 commonMain/io/ktor/server/application/RouteScopedPlugin.kt:46:19 NoNotNullOperator: Disallowed use of !! operator in expression current.parent!!
-commonMain/io/ktor/server/application/hooks/CommonHooks.kt:26:5 NoCallbacksInFunctions: install should not have callbacks: suspend (ApplicationCall) -> Unit
-commonMain/io/ktor/server/application/hooks/CommonHooks.kt:41:5 NoCallbacksInFunctions: install should not have callbacks: suspend (call: ApplicationCall, cause: Throwable) -> Unit
-commonMain/io/ktor/server/application/hooks/CommonHooks.kt:67:5 NoCallbacksInFunctions: install should not have callbacks: (Param) -> Unit
-commonMain/io/ktor/server/application/hooks/CommonHooks.kt:89:5 NoCallbacksInFunctions: install should not have callbacks: suspend (ApplicationCall) -> Unit
 commonMain/io/ktor/server/application/hooks/CommonHooks.kt:114:50 DontForceCast: `subject as OutgoingContent` uses an unsafe cast, safely cast with as? instead.
-commonMain/io/ktor/server/application/hooks/CommonHooks.kt:126:5 NoCallbacksInFunctions: install should not have callbacks: (ApplicationCall) -> Unit
-commonMain/io/ktor/server/application/hooks/CommonHooks.kt:140:5 NoCallbacksInFunctions: install should not have callbacks: (call: ApplicationCall, body: ByteReadChannel) -> ByteReadChannel
-commonMain/io/ktor/server/application/hooks/CommonHooks.kt:161:5 NoCallbacksInFunctions: install should not have callbacks: suspend (call: ApplicationCall, body: T) -> Any
 commonMain/io/ktor/server/application/hooks/CommonHooks.kt:170:46 DontForceCast: `body as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/io/ktor/server/config/ApplicationConfig.kt:184:26 DontForceCast: `getAs(typeInfo<E>()) as E` uses an unsafe cast, safely cast with as? instead.
 commonMain/io/ktor/server/config/ApplicationConfig.kt:193:43 DontForceCast: `getString() as E` uses an unsafe cast, safely cast with as? instead.
@@ -58,14 +51,13 @@ commonMain/io/ktor/server/config/MapApplicationConfig.kt:66:88 AvoidMutableColle
 commonMain/io/ktor/server/config/MapApplicationConfig.kt:67:28 AvoidMutableCollections: Mutable collection type MutableMap<String, Int> used in mutableMapOf<String, Int>()
 commonMain/io/ktor/server/config/MapApplicationConfig.kt:74:68 AvoidMutableCollections: Mutable collection type MutableMap<String, String> used in mutableMapOf(*values)
 commonMain/io/ktor/server/config/MapApplicationConfig.kt:75:33 AvoidMutableCollections: Mutable collection type MutableMap<String, String> used in mutableMapOf<String, String>()
-commonMain/io/ktor/server/config/MapApplicationConfig.kt:92:9 AvoidVarsExceptWithDelegate: Property size is a `var`iable, please make it a val.
+commonMain/io/ktor/server/config/MapApplicationConfig.kt:92:9 AvoidVarsExceptWithDelegate: Variable size is a `var`iable, please make it a val.
 commonMain/io/ktor/server/config/MapApplicationConfig.kt:110:30 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `size.toInt()`
 commonMain/io/ktor/server/config/MapApplicationConfig.kt:130:29 AvoidMutableCollections: Mutable collection type MutableSet<String> used in mutableSetOf<String>()
-commonMain/io/ktor/server/config/MapApplicationConfig.kt:149:83 AvoidFirstOrLastOnList: Use .firstOrNull() instead of .first() in `it.drop(if (path.isEmpty()) 0 else path.length + 1).split('.').first()`
 commonMain/io/ktor/server/config/MapApplicationConfig.kt:173:22 AvoidMutableCollections: Mutable collection type MutableMap<String, String> used in MutableMap<String, String>
 commonMain/io/ktor/server/config/MapApplicationConfig.kt:189:30 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `size.toInt()`
 commonMain/io/ktor/server/config/MapApplicationConfig.kt:209:59 AvoidMutableCollections: Mutable collection type MutableMap<String, Int> used in MutableMap<String, Int>
-commonMain/io/ktor/server/config/MapApplicationConfig.kt:210:5 AvoidVarsExceptWithDelegate: Property pointBegin is a `var`iable, please make it a val.
+commonMain/io/ktor/server/config/MapApplicationConfig.kt:210:5 AvoidVarsExceptWithDelegate: Variable pointBegin is a `var`iable, please make it a val.
 commonMain/io/ktor/server/config/MapConfigDecoder.kt:22:52 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `decodeString().toInt()`
 commonMain/io/ktor/server/config/MapConfigDecoder.kt:23:54 AvoidToIntOrThrowingConversions: Use .toLongOrNull() instead of .toLong() in `decodeString().toLong()`
 commonMain/io/ktor/server/config/MapConfigDecoder.kt:24:56 AvoidToIntOrThrowingConversions: Use .toFloatOrNull() instead of .toFloat() in `decodeString().toFloat()`
@@ -77,7 +69,6 @@ commonMain/io/ktor/server/config/MapConfigDecoder.kt:48:5 AvoidVarsExceptWithDel
 commonMain/io/ktor/server/config/MapConfigDecoder.kt:49:5 AvoidVarsExceptWithDelegate: Property currentPath is a `var`iable, please make it a val.
 commonMain/io/ktor/server/config/MapConfigDecoder.kt:84:5 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
 commonMain/io/ktor/server/config/MapConfigDecoder.kt:104:5 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
-commonMain/io/ktor/server/config/MapConfigDecoder.kt:107:55 AvoidFirstOrLastOnList: Use .firstOrNull() instead of .first() in `it.substringAfter("$path.").split('.').first()`
 commonMain/io/ktor/server/config/MapConfigDecoder.kt:140:33 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `(this["$path.size"] ?: "0").toInt()`
 commonMain/io/ktor/server/config/MergedApplicationConfig.kt:22:22 AvoidFirstOrLastOnList: Use .lastOrNull() instead of .last() in `last()`
 commonMain/io/ktor/server/config/MergedApplicationConfig.kt:95:29 DontForceCast: `value1 as Map<String, Any?>` uses an unsafe cast, safely cast with as? instead.
@@ -99,9 +90,8 @@ commonMain/io/ktor/server/engine/BaseApplicationEngine.kt:93:5 AvoidVarsExceptWi
 commonMain/io/ktor/server/engine/BaseApplicationRequest.kt:38:18 DontForceCast: `headers as DelegateHeaders` uses an unsafe cast, safely cast with as? instead.
 commonMain/io/ktor/server/engine/BaseApplicationRequest.kt:49:27 AvoidMutableCollections: Mutable collection type MutableSet<String> used in mutableSetOf<String>()
 commonMain/io/ktor/server/engine/BaseApplicationResponse.kt:40:5 AvoidVarsExceptWithDelegate: Property status is a `var`iable, please make it a val.
-commonMain/io/ktor/server/engine/BaseApplicationResponse.kt:45:5 AvoidVarsExceptWithDelegate: Property isSent is a `var`iable, please make it a val.
 commonMain/io/ktor/server/engine/BaseApplicationResponse.kt:59:5 AvoidVarsExceptWithDelegate: Property responded is a `var`iable, please make it a val.
-commonMain/io/ktor/server/engine/BaseApplicationResponse.kt:74:9 AvoidVarsExceptWithDelegate: Property transferEncodingSet is a `var`iable, please make it a val.
+commonMain/io/ktor/server/engine/BaseApplicationResponse.kt:74:9 AvoidVarsExceptWithDelegate: Variable transferEncodingSet is a `var`iable, please make it a val.
 commonMain/io/ktor/server/engine/BaseApplicationResponse.kt:259:45 AvoidToIntOrThrowingConversions: Use .toLongOrNull() instead of .toLong() in `headers[HttpHeaders.ContentLength]?.toLong()`
 commonMain/io/ktor/server/engine/BaseApplicationResponse.kt:275:62 AvoidToIntOrThrowingConversions: Use .toLongOrNull() instead of .toLong() in `headers[HttpHeaders.ContentLength]?.toLong()`
 commonMain/io/ktor/server/engine/CommandLine.kt:90:30 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `port.toInt()`
@@ -113,33 +103,14 @@ commonMain/io/ktor/server/engine/CommandLine.kt:168:70 AvoidToIntOrThrowingConve
 commonMain/io/ktor/server/engine/CommandLine.kt:171:74 AvoidToIntOrThrowingConversions: Use .toLongOrNull() instead of .toLong() in `deploymentConfig.propertyOrNull("shutdownGracePeriod")?.getString()?.toLong()`
 commonMain/io/ktor/server/engine/CommandLine.kt:174:70 AvoidToIntOrThrowingConversions: Use .toLongOrNull() instead of .toLong() in `deploymentConfig.propertyOrNull("shutdownTimeout")?.getString()?.toLong()`
 commonMain/io/ktor/server/engine/DefaultTransform.kt:112:73 AvoidToIntOrThrowingConversions: Use .toLongOrNull() instead of .toLong() in `call.request.header(HttpHeaders.ContentLength)?.toLong()`
-commonMain/io/ktor/server/engine/DefaultTransform.kt:127:1 NoCallbacksInFunctions: withContentType should not have callbacks: () -> R
 commonMain/io/ktor/server/engine/EmbeddedServer.kt:69:5 NoCallbacksInFunctions: create should not have callbacks: () -> Application
 commonMain/io/ktor/server/engine/EmbeddedServer.kt:97:5 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
 commonMain/io/ktor/server/engine/EmbeddedServer.kt:112:5 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
-commonMain/io/ktor/server/engine/EngineConnectorConfig.kt:97:5 AvoidVarsExceptWithDelegate: Property host is a `var`iable, please make it a val.
-commonMain/io/ktor/server/engine/EngineConnectorConfig.kt:98:5 AvoidVarsExceptWithDelegate: Property port is a `var`iable, please make it a val.
 commonMain/io/ktor/server/engine/EngineContextCancellationHelper.kt:39:5 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
-commonMain/io/ktor/server/engine/EngineContextCancellationHelper.kt:40:9 AvoidVarsExceptWithDelegate: Property cancelled is a `var`iable, please make it a val.
-commonMain/io/ktor/server/engine/internal/ExceptionPageContent.kt:33:9 AvoidVarsExceptWithDelegate: Property currentCause is a `var`iable, please make it a val.
+commonMain/io/ktor/server/engine/EngineContextCancellationHelper.kt:40:9 AvoidVarsExceptWithDelegate: Variable cancelled is a `var`iable, please make it a val.
+commonMain/io/ktor/server/engine/internal/ExceptionPageContent.kt:33:9 AvoidVarsExceptWithDelegate: Variable currentCause is a `var`iable, please make it a val.
 commonMain/io/ktor/server/http/HttpRequestLifecycle.kt:20:5 AvoidVarsExceptWithDelegate: Property cancelCallOnClose is a `var`iable, please make it a val.
-commonMain/io/ktor/server/logging/Logging.kt:24:5 NoCallbacksInFunctions: withMDCBlock should not have callbacks: suspend () -> Unit
-commonMain/io/ktor/server/logging/Logging.kt:33:5 NoCallbacksInFunctions: withMDCBlock should not have callbacks: suspend () -> Unit
 commonMain/io/ktor/server/logging/Logging.kt:45:61 DontForceCast: `it as AttributeKey<Any>` uses an unsafe cast, safely cast with as? instead.
-commonMain/io/ktor/server/plugins/OriginConnectionPoint.kt:45:5 AvoidVarsExceptWithDelegate: Property version is a delegated `var`iable but the delegate is not allowed. Change to val or configure allowed delegates regex list
-commonMain/io/ktor/server/plugins/OriginConnectionPoint.kt:46:5 AvoidVarsExceptWithDelegate: Property uri is a delegated `var`iable but the delegate is not allowed. Change to val or configure allowed delegates regex list
-commonMain/io/ktor/server/plugins/OriginConnectionPoint.kt:47:5 AvoidVarsExceptWithDelegate: Property method is a delegated `var`iable but the delegate is not allowed. Change to val or configure allowed delegates regex list
-commonMain/io/ktor/server/plugins/OriginConnectionPoint.kt:48:5 AvoidVarsExceptWithDelegate: Property scheme is a delegated `var`iable but the delegate is not allowed. Change to val or configure allowed delegates regex list
-commonMain/io/ktor/server/plugins/OriginConnectionPoint.kt:50:5 AvoidVarsExceptWithDelegate: Property host is a delegated `var`iable but the delegate is not allowed. Change to val or configure allowed delegates regex list
-commonMain/io/ktor/server/plugins/OriginConnectionPoint.kt:53:5 AvoidVarsExceptWithDelegate: Property localHost is a delegated `var`iable but the delegate is not allowed. Change to val or configure allowed delegates regex list
-commonMain/io/ktor/server/plugins/OriginConnectionPoint.kt:54:5 AvoidVarsExceptWithDelegate: Property serverHost is a delegated `var`iable but the delegate is not allowed. Change to val or configure allowed delegates regex list
-commonMain/io/ktor/server/plugins/OriginConnectionPoint.kt:55:5 AvoidVarsExceptWithDelegate: Property localAddress is a delegated `var`iable but the delegate is not allowed. Change to val or configure allowed delegates regex list
-commonMain/io/ktor/server/plugins/OriginConnectionPoint.kt:57:5 AvoidVarsExceptWithDelegate: Property port is a delegated `var`iable but the delegate is not allowed. Change to val or configure allowed delegates regex list
-commonMain/io/ktor/server/plugins/OriginConnectionPoint.kt:60:5 AvoidVarsExceptWithDelegate: Property localPort is a delegated `var`iable but the delegate is not allowed. Change to val or configure allowed delegates regex list
-commonMain/io/ktor/server/plugins/OriginConnectionPoint.kt:61:5 AvoidVarsExceptWithDelegate: Property serverPort is a delegated `var`iable but the delegate is not allowed. Change to val or configure allowed delegates regex list
-commonMain/io/ktor/server/plugins/OriginConnectionPoint.kt:62:5 AvoidVarsExceptWithDelegate: Property remoteHost is a delegated `var`iable but the delegate is not allowed. Change to val or configure allowed delegates regex list
-commonMain/io/ktor/server/plugins/OriginConnectionPoint.kt:63:5 AvoidVarsExceptWithDelegate: Property remotePort is a delegated `var`iable but the delegate is not allowed. Change to val or configure allowed delegates regex list
-commonMain/io/ktor/server/plugins/OriginConnectionPoint.kt:64:5 AvoidVarsExceptWithDelegate: Property remoteAddress is a delegated `var`iable but the delegate is not allowed. Change to val or configure allowed delegates regex list
 commonMain/io/ktor/server/plugins/OriginConnectionPoint.kt:70:5 AvoidVarsExceptWithDelegate: Property assigned is a `var`iable, please make it a val.
 commonMain/io/ktor/server/plugins/OriginConnectionPoint.kt:134:1 MutableTypeShouldBePrivate: mutableOriginConnectionPoint should be private since it is a mutable type.
 commonMain/io/ktor/server/request/ApplicationReceiveFunctions.kt:147:73 NoNotNullOperator: Disallowed use of !! operator in expression receiveNullable(typeInfo)!!
@@ -147,7 +118,6 @@ commonMain/io/ktor/server/request/ApplicationReceiveFunctions.kt:226:1 AvoidVars
 commonMain/io/ktor/server/request/RequestCookies.kt:19:23 AvoidMutableCollections: Mutable collection type ConcurrentMap<Pair<CookieEncoding, String>, String> used in ConcurrentMap<Pair<CookieEncoding, String>, String>()
 commonMain/io/ktor/server/request/RequestCookies.kt:45:19 AvoidMutableCollections: Mutable collection type HashMap<String, String> used in HashMap<String, String>(cookieHeaders.size)
 commonMain/io/ktor/server/response/DefaultResponsePushBuilder.kt:24:40 NoVarsInConstructor: Disallowed `var` parameter override var method: HttpMethod = HttpMethod.Get in constructor for DefaultResponsePushBuilder, please make it a val.
-commonMain/io/ktor/server/response/DefaultResponsePushBuilder.kt:44:5 AvoidVarsExceptWithDelegate: Property versions is a `var`iable, please make it a val.
 commonMain/io/ktor/server/response/DefaultResponsePushBuilder.kt:49:28 AvoidMutableCollections: Mutable collection type ArrayList<Version> used in ArrayList<Version>
 commonMain/io/ktor/server/response/ResponsePushBuilder.kt:24:5 AvoidVarsExceptWithDelegate: Property method is a `var`iable, please make it a val.
 commonMain/io/ktor/server/response/ResponsePushBuilder.kt:25:5 MutableTypeShouldBePrivate: versions should be private since it is a mutable type.
@@ -158,14 +128,14 @@ commonMain/io/ktor/server/routing/RegexRouting.kt:320:36 DontForceCast: `result.
 commonMain/io/ktor/server/routing/RoutePathFormat.kt:55:13 WhenBranchSingleLineOrBraces: When branch `is PathSegmentOptionalParameterRouteSelector -> with(selector) { "${prefix ?: ""}{$name}${suffix ?: ""}" }` should either be on the same line or use braces.
 commonMain/io/ktor/server/routing/RoutePathFormat.kt:59:13 WhenBranchSingleLineOrBraces: When branch `is PathSegmentRegexRouteSelector -> with(selector) { if (regex.pattern.trim('/').contains('/')) "{**}" else "{*}" }` should either be on the same line or use braces.
 commonMain/io/ktor/server/routing/RouteSelector.kt:473:9 WhenBranchSingleLineOrBraces: When branch `segmentIndex < context.segmentsSize && context.segments[segmentIndex] == value -> RouteSelectorEvaluation.ConstantPath` should either be on the same line or use braces.
-commonMain/io/ktor/server/routing/RoutingBuilder.kt:429:5 AvoidVarsExceptWithDelegate: Property current is a `var`iable, please make it a val.
+commonMain/io/ktor/server/routing/RoutingBuilder.kt:429:5 AvoidVarsExceptWithDelegate: Variable current is a `var`iable, please make it a val.
 commonMain/io/ktor/server/routing/RoutingNode.kt:45:28 AvoidMutableCollections: Mutable collection type MutableList<RoutingNode> used in MutableList<RoutingNode>
 commonMain/io/ktor/server/routing/RoutingNode.kt:47:5 AvoidVarsExceptWithDelegate: Property cachedPipeline is a `var`iable, please make it a val.
 commonMain/io/ktor/server/routing/RoutingNode.kt:49:5 MutableTypeShouldBePrivate: handlers should be private since it is a mutable type.
 commonMain/io/ktor/server/routing/RoutingNode.kt:49:29 AvoidMutableCollections: Mutable collection type MutableList<RoutingHandler> used in mutableListOf<RoutingHandler>()
 commonMain/io/ktor/server/routing/RoutingNode.kt:85:71 DontForceCast: `this as ApplicationCallPipeline` uses an unsafe cast, safely cast with as? instead.
 commonMain/io/ktor/server/routing/RoutingNode.kt:90:18 DontForceCast: `this as ApplicationCallPipeline` uses an unsafe cast, safely cast with as? instead.
-commonMain/io/ktor/server/routing/RoutingNode.kt:105:9 AvoidVarsExceptWithDelegate: Property current is a `var`iable, please make it a val.
+commonMain/io/ktor/server/routing/RoutingNode.kt:105:9 AvoidVarsExceptWithDelegate: Variable current is a `var`iable, please make it a val.
 commonMain/io/ktor/server/routing/RoutingNode.kt:107:30 AvoidMutableCollections: Mutable collection type MutableList<ApplicationCallPipeline> used in mutableListOf<ApplicationCallPipeline>()
 commonMain/io/ktor/server/routing/RoutingNode.kt:120:24 AvoidMutableCollections: Mutable collection type MutableList<RoutingHandler> used in handlers
 commonMain/io/ktor/server/routing/RoutingNode.kt:123:33 DontForceCast: `call as RoutingPipelineCall` uses an unsafe cast, safely cast with as? instead.
@@ -176,18 +146,17 @@ commonMain/io/ktor/server/routing/RoutingNode.kt:442:11 DontForceCast: `this as 
 commonMain/io/ktor/server/routing/RoutingNode.kt:447:11 DontForceCast: `this as RoutingNode` uses an unsafe cast, safely cast with as? instead.
 commonMain/io/ktor/server/routing/RoutingNode.kt:452:11 DontForceCast: `this as RoutingNode` uses an unsafe cast, safely cast with as? instead.
 commonMain/io/ktor/server/routing/RoutingPathTree.kt:100:44 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `path[0]`
-commonMain/io/ktor/server/routing/RoutingPathTree.kt:109:9 AvoidVarsExceptWithDelegate: Property parameters is a `var`iable, please make it a val.
-commonMain/io/ktor/server/routing/RoutingPathTree.kt:110:9 AvoidVarsExceptWithDelegate: Property current is a `var`iable, please make it a val.
-commonMain/io/ktor/server/routing/RoutingPathTree.kt:111:9 AvoidVarsExceptWithDelegate: Property i is a `var`iable, please make it a val.
+commonMain/io/ktor/server/routing/RoutingPathTree.kt:109:9 AvoidVarsExceptWithDelegate: Variable parameters is a `var`iable, please make it a val.
+commonMain/io/ktor/server/routing/RoutingPathTree.kt:110:9 AvoidVarsExceptWithDelegate: Variable current is a `var`iable, please make it a val.
+commonMain/io/ktor/server/routing/RoutingPathTree.kt:111:9 AvoidVarsExceptWithDelegate: Variable i is a `var`iable, please make it a val.
 commonMain/io/ktor/server/routing/RoutingPathTree.kt:111:21 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `path[0]`
 commonMain/io/ktor/server/routing/RoutingPathTree.kt:164:5 NoCallbacksInFunctions: captureTailcardSegments should not have callbacks: (String, String) -> Unit
-commonMain/io/ktor/server/routing/RoutingPathTree.kt:176:9 AvoidVarsExceptWithDelegate: Property segStart is a `var`iable, please make it a val.
-commonMain/io/ktor/server/routing/RoutingPathTree.kt:188:9 AvoidVarsExceptWithDelegate: Property end is a `var`iable, please make it a val.
-commonMain/io/ktor/server/routing/RoutingPathTree.kt:211:13 AvoidVarsExceptWithDelegate: Property currentRoot is a `var`iable, please make it a val.
+commonMain/io/ktor/server/routing/RoutingPathTree.kt:176:9 AvoidVarsExceptWithDelegate: Variable segStart is a `var`iable, please make it a val.
+commonMain/io/ktor/server/routing/RoutingPathTree.kt:188:9 AvoidVarsExceptWithDelegate: Variable end is a `var`iable, please make it a val.
+commonMain/io/ktor/server/routing/RoutingPathTree.kt:211:13 AvoidVarsExceptWithDelegate: Variable currentRoot is a `var`iable, please make it a val.
 commonMain/io/ktor/server/routing/RoutingPathTree.kt:238:28 AvoidMutableCollections: Mutable collection type MutableMap<String, RoutingPathTree.Node> used in registerConstants(siblings.constants)
 commonMain/io/ktor/server/routing/RoutingPathTree.kt:239:27 AvoidMutableCollections: Mutable collection type MutableMap<HttpMethod, RoutingResolveResult.Success> used in registerMethods(siblings.methods) ?: return AmbiguousNode
 commonMain/io/ktor/server/routing/RoutingPathTree.kt:265:28 AvoidFirstOrLastOnList: Use .firstOrNull() instead of .first() in `nodes.first()`
-commonMain/io/ktor/server/routing/RoutingPathTree.kt:266:35 AvoidFirstOrLastOnList: Use .firstOrNull() instead of .first() in `withHandlers.first()`
 commonMain/io/ktor/server/routing/RoutingPathTree.kt:272:29 AvoidMutableCollections: Mutable collection type LinkedHashMap<String, MutableList<RoutingNode>> used in linkedMapOf<String, MutableList<RoutingNode>>()
 commonMain/io/ktor/server/routing/RoutingPathTree.kt:272:49 AvoidMutableCollections: Mutable collection type MutableList<RoutingNode> used in MutableList<RoutingNode>
 commonMain/io/ktor/server/routing/RoutingPathTree.kt:273:26 AvoidMutableCollections: Mutable collection type MutableList<RoutingNode> used in mutableListOf<RoutingNode>()
@@ -217,14 +186,14 @@ commonMain/io/ktor/server/routing/RoutingResolveContext.kt:92:41 AvoidMutableCol
 commonMain/io/ktor/server/routing/RoutingResolveContext.kt:98:35 AvoidMutableCollections: Mutable collection type ArrayList<RoutingResolveResult.Success> used in ArrayList(ROUTING_DEFAULT_CAPACITY)
 commonMain/io/ktor/server/routing/RoutingResolveContext.kt:101:37 AvoidMutableCollections: Mutable collection type ArrayList<RoutingResolveResult.Success> used in ArrayList()
 commonMain/io/ktor/server/routing/RoutingResolveContext.kt:125:16 AvoidMutableCollections: Mutable collection type ArrayList<RoutingResolveResult.Success> used in ArrayList<RoutingResolveResult.Success>
-commonMain/io/ktor/server/routing/RoutingResolveContext.kt:158:9 AvoidVarsExceptWithDelegate: Property bestSucceedChildQuality is a `var`iable, please make it a val.
+commonMain/io/ktor/server/routing/RoutingResolveContext.kt:158:9 AvoidVarsExceptWithDelegate: Variable bestSucceedChildQuality is a `var`iable, please make it a val.
 commonMain/io/ktor/server/routing/RoutingResolveContext.kt:186:16 AvoidMutableCollections: Mutable collection type ArrayList<RoutingResolveResult.Success> used in ArrayList<RoutingResolveResult.Success>
-commonMain/io/ktor/server/routing/RoutingResolveContext.kt:233:9 AvoidVarsExceptWithDelegate: Property bestSucceedChildQuality is a `var`iable, please make it a val.
+commonMain/io/ktor/server/routing/RoutingResolveContext.kt:233:9 AvoidVarsExceptWithDelegate: Variable bestSucceedChildQuality is a `var`iable, please make it a val.
 commonMain/io/ktor/server/routing/RoutingResolveContext.kt:262:28 AvoidMutableCollections: Mutable collection type ArrayList<RoutingResolveResult.Success> used in resolveResult
-commonMain/io/ktor/server/routing/RoutingResolveContext.kt:273:9 AvoidVarsExceptWithDelegate: Property quality is a `var`iable, please make it a val.
+commonMain/io/ktor/server/routing/RoutingResolveContext.kt:273:9 AvoidVarsExceptWithDelegate: Variable quality is a `var`iable, please make it a val.
 commonMain/io/ktor/server/routing/RoutingResolveContext.kt:288:58 AvoidFirstOrLastOnList: Use .lastOrNull() instead of .last() in `finalResolve.last()`
-commonMain/io/ktor/server/routing/RoutingResolveContext.kt:292:9 AvoidVarsExceptWithDelegate: Property index1 is a `var`iable, please make it a val.
-commonMain/io/ktor/server/routing/RoutingResolveContext.kt:293:9 AvoidVarsExceptWithDelegate: Property index2 is a `var`iable, please make it a val.
+commonMain/io/ktor/server/routing/RoutingResolveContext.kt:292:9 AvoidVarsExceptWithDelegate: Variable index1 is a `var`iable, please make it a val.
+commonMain/io/ktor/server/routing/RoutingResolveContext.kt:293:9 AvoidVarsExceptWithDelegate: Variable index2 is a `var`iable, please make it a val.
 commonMain/io/ktor/server/routing/RoutingResolveContext.kt:294:30 AvoidMutableCollections: Mutable collection type ArrayList<RoutingResolveResult.Success> used in resolveResult
 commonMain/io/ktor/server/routing/RoutingResolveContext.kt:324:16 AvoidMutableCollections: Mutable collection type ArrayList<RoutingResolveResult.Success> used in ArrayList<RoutingResolveResult.Success>
 commonMain/io/ktor/server/routing/RoutingResolveTrace.kt:18:43 NoVarsInConstructor: Disallowed `var` parameter public var result: RoutingResolveResult? = null in constructor for RoutingResolveTraceEntry, please make it a val.
@@ -237,16 +206,12 @@ commonMain/io/ktor/server/routing/RoutingResolveTrace.kt:63:36 AvoidMutableColle
 commonMain/io/ktor/server/routing/RoutingResolveTrace.kt:149:25 AvoidMutableCollections: Mutable collection type ArrayList<E> used in ArrayList<E>()
 commonMain/io/ktor/server/routing/RoutingResolveTrace.kt:168:22 AvoidFirstOrLastOnList: Use .lastOrNull() instead of .last() in `tower.last()`
 commonMain/io/ktor/server/routing/RoutingRoot.kt:41:27 AvoidMutableCollections: Mutable collection type MutableList<(RoutingResolveTrace) -> Unit> used in mutableListOf<(RoutingResolveTrace) -> Unit>()
-commonMain/io/ktor/server/routing/RoutingRoot.kt:68:5 NoCallbacksInFunctions: trace should not have callbacks: (RoutingResolveTrace) -> Unit
 commonMain/io/ktor/server/routing/RoutingRoot.kt:97:13 WhenBranchSingleLineOrBraces: When branch `is RoutingResolveResult.Success -> executeResult(context, resolveResult.route, resolveResult.parameters)` should either be on the same line or use braces.
 commonMain/io/ktor/server/routing/RoutingRoot.kt:100:13 WhenBranchSingleLineOrBraces: When branch `is RoutingResolveResult.Failure -> context.call.attributes.put(RoutingFailureStatusCode, resolveResult.errorStatusCode)` should either be on the same line or use braces.
-commonMain/io/ktor/server/routing/RoutingRoot.kt:146:5 NoCallbacksInFunctions: merge should not have callbacks: () -> P
-commonMain/io/ktor/server/routing/SegmentedPath.kt:57:5 NoCallbacksInFunctions: forEachSegmentRange should not have callbacks: (index: Int, start: Int, end: Int) -> Unit
-commonMain/io/ktor/server/routing/SegmentedPath.kt:65:9 AvoidVarsExceptWithDelegate: Property i is a `var`iable, please make it a val.
-commonMain/io/ktor/server/routing/SegmentedPath.kt:66:9 AvoidVarsExceptWithDelegate: Property count is a `var`iable, please make it a val.
-commonMain/io/ktor/server/routing/SegmentedPath.kt:80:5 NoCallbacksInFunctions: forEachSegment should not have callbacks: (Int, String) -> Unit
-commonMain/io/ktor/server/routing/SegmentedPath.kt:91:13 AvoidVarsExceptWithDelegate: Property count is a `var`iable, please make it a val.
-commonMain/io/ktor/server/routing/SegmentedPath.kt:118:9 AvoidVarsExceptWithDelegate: Property result is a `var`iable, please make it a val.
+commonMain/io/ktor/server/routing/SegmentedPath.kt:65:9 AvoidVarsExceptWithDelegate: Variable i is a `var`iable, please make it a val.
+commonMain/io/ktor/server/routing/SegmentedPath.kt:66:9 AvoidVarsExceptWithDelegate: Variable count is a `var`iable, please make it a val.
+commonMain/io/ktor/server/routing/SegmentedPath.kt:91:13 AvoidVarsExceptWithDelegate: Variable count is a `var`iable, please make it a val.
+commonMain/io/ktor/server/routing/SegmentedPath.kt:118:9 AvoidVarsExceptWithDelegate: Variable result is a `var`iable, please make it a val.
 commonMain/io/ktor/server/routing/SegmentedPath.kt:134:20 AvoidMutableCollections: Mutable collection type ArrayList<String> used in ArrayList<String>()
 commonMain/io/ktor/server/routing/SegmentedPath.kt:141:22 AvoidMutableCollections: Mutable collection type ArrayList<String> used in ArrayList<String>()
 commonMain/io/ktor/server/util/Parameters.kt:64:14 DontForceCast: `null as R` is an unchecked cast: R is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
@@ -260,7 +225,6 @@ jvmMain/io/ktor/server/application/ApplicationModules.jvm.kt:42:18 AvoidMutableC
 jvmMain/io/ktor/server/application/ApplicationModules.jvm.kt:68:26 AvoidFirstOrLastOnList: Use .firstOrNull() instead of .first() in `errors.first()`
 jvmMain/io/ktor/server/config/HoconApplicationConfig.kt:82:23 AvoidMutableCollections: Mutable collection type ConfigObject! used in root()
 jvmMain/io/ktor/server/config/HoconApplicationConfig.kt:103:48 AvoidMutableCollections: Mutable collection type ConfigObject! used in getObject(path)
-jvmMain/io/ktor/server/config/HoconApplicationConfig.kt:112:1 NoCallbacksInFunctions: wrapConfigException should not have callbacks: () -> T
 jvmMain/io/ktor/server/config/HoconDecoder.kt:20:5 AvoidVarsExceptWithDelegate: Property elementIndex is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/config/HoconDecoder.kt:21:5 AvoidVarsExceptWithDelegate: Property currentPath is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/config/HoconDecoder.kt:58:39 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `config.getString(currentPath)[0]`
@@ -292,28 +256,23 @@ jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:58:5 AvoidVarsExceptWithDeleg
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:60:5 AvoidVarsExceptWithDelegate: Property applicationGeneration is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:71:28 AvoidFirstOrLastOnList: Use .singleOrNull() instead of .single() in `injectors.single()`
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:79:5 AvoidVarsExceptWithDelegate: Property applicationInstance is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:203:13 AvoidVarsExceptWithDelegate: Property count is a `var`iable, please make it a val.
+jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:203:13 AvoidVarsExceptWithDelegate: Variable count is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:282:24 AvoidMutableCollections: Mutable collection type HashSet<URL> used in listOf( ApplicationEnvironment::class.java, // ktor-server Pipeline::class.java, // ktor-parsing HttpStatusCode::class.java, // ktor-http Function1::class.java, // kotlin-stdlib Logger::class.java, // slf4j ByteReadChannel::class.java, Input::class.java, // kotlinx-io Attributes::class.java ).mapNotNullTo(HashSet()) { it.protectionDomain.codeSource.location }
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:291:24 AvoidMutableCollections: Mutable collection type HashSet<URL> used in HashSet()
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:328:28 AvoidMutableCollections: Mutable collection type MutableList<T> used in mutableListOf()
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:333:13 NoRunBlocking: Avoid runBlocking, prefer suspend functions and structured concurrency.
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:344:21 AvoidMutableCollections: Mutable collection type HashSet<Path> used in HashSet<Path>()
+jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:407:9 NoUnownedCoroutineScope: Nothing keeps the scope from `CoroutineScope(...)`, so the coroutine that `launch` starts in it can never be cancelled. Launch from a scope that has an owner, or keep this one and cancel it
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:458:13 NoNotNullOperator: Disallowed use of !! operator in expression applicationInstance!!
-jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:552:5 NoCallbacksInFunctions: avoidingDoubleStartup should not have callbacks: suspend () -> Unit
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:554:13 NoRunBlocking: Avoid runBlocking, prefer suspend functions and structured concurrency.
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:558:35 AvoidMutableCollections: Mutable collection type MutableList<String>! used in get()
-jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:566:5 NoCallbacksInFunctions: avoidingDoubleStartupFor should not have callbacks: suspend () -> Unit
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:567:23 AvoidMutableCollections: Mutable collection type MutableList<String> used in currentStartupModules.getOrSet { ArrayList(1) }
 jvmMain/io/ktor/server/engine/EngineConnectorConfigJvm.kt:30:39 NoVarsInConstructor: Disallowed `var` parameter override var keyAlias: String in constructor for EngineSSLConnectorBuilder, please make it a val.
 jvmMain/io/ktor/server/engine/EngineConnectorConfigJvm.kt:30:39 NoVarsInConstructor: Disallowed `var` parameter override var keyStore: KeyStore in constructor for EngineSSLConnectorBuilder, please make it a val.
 jvmMain/io/ktor/server/engine/EngineConnectorConfigJvm.kt:30:39 NoVarsInConstructor: Disallowed `var` parameter override var keyStorePassword: () -> CharArray in constructor for EngineSSLConnectorBuilder, please make it a val.
 jvmMain/io/ktor/server/engine/EngineConnectorConfigJvm.kt:30:39 NoVarsInConstructor: Disallowed `var` parameter override var privateKeyPassword: () -> CharArray in constructor for EngineSSLConnectorBuilder, please make it a val.
-jvmMain/io/ktor/server/engine/EngineConnectorConfigJvm.kt:36:5 AvoidVarsExceptWithDelegate: Property keyStorePath is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/engine/EngineConnectorConfigJvm.kt:37:5 AvoidVarsExceptWithDelegate: Property trustStore is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/engine/EngineConnectorConfigJvm.kt:38:5 AvoidVarsExceptWithDelegate: Property trustStorePath is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/engine/EngineConnectorConfigJvm.kt:39:5 AvoidVarsExceptWithDelegate: Property port is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/engine/EngineConnectorConfigJvm.kt:40:5 AvoidVarsExceptWithDelegate: Property enabledProtocols is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/engine/EnvironmentUtilsJvm.kt:59:29 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `sslPort.toInt()`
+jvmMain/io/ktor/server/engine/ShutDownUrl.kt:52:9 NoUnownedCoroutineScope: Nothing keeps the scope from `CoroutineScope(...)`, so the coroutine that `launch` starts in it can never be cancelled. Launch from a scope that has an owner, or keep this one and cancel it
 jvmMain/io/ktor/server/engine/ShutDownUrl.kt:103:9 AvoidVarsExceptWithDelegate: Property shutDownUrl is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/engine/ShutDownUrl.kt:110:9 AvoidVarsExceptWithDelegate: Property exitCodeSupplier is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/engine/ShutDownUrl.kt:117:9 AvoidVarsExceptWithDelegate: Property exit is a `var`iable, please make it a val.
@@ -322,13 +281,12 @@ jvmMain/io/ktor/server/engine/internal/AutoReloadUtils.kt:35:55 NoUncheckedIndex
 jvmMain/io/ktor/server/engine/internal/CallableUtils.kt:59:54 DontForceCast: `constructor.newInstance() as Function1<Application, Unit>` uses an unsafe cast, safely cast with as? instead.
 jvmMain/io/ktor/server/http/HttpDateJvm.kt:26:48 NoNotNullOperator: Disallowed use of !! operator in expression DateTimeFormatter .ofPattern("EEE, dd MMM yyyy HH:mm:ss z") .withLocale(Locale.US) .withZone(GreenwichMeanTime)!!
 jvmMain/io/ktor/server/http/content/ETagProvider.kt:52:34 AvoidMutableCollections: Mutable collection type ConcurrentHashMap<String, EntityTagVersion> used in lazy { ConcurrentHashMap<String, EntityTagVersion>() }
-jvmMain/io/ktor/server/http/content/ETagProvider.kt:124:5 AvoidVarsExceptWithDelegate: Property n is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/http/content/PreCompressed.kt:124:1 NoCallbacksInFunctions: bestCompressionFit should not have callbacks: (CompressedFileType) -> T, (T) -> Long?
-jvmMain/io/ktor/server/http/content/PreCompressed.kt:136:5 AvoidVarsExceptWithDelegate: Property bestResource is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/http/content/PreCompressed.kt:137:5 AvoidVarsExceptWithDelegate: Property bestType is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/http/content/PreCompressed.kt:138:5 AvoidVarsExceptWithDelegate: Property bestSize is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/http/content/PreCompressed.kt:173:5 AvoidVarsExceptWithDelegate: Property smallest is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/http/content/PreCompressed.kt:174:5 AvoidVarsExceptWithDelegate: Property smallestSize is a `var`iable, please make it a val.
+jvmMain/io/ktor/server/http/content/ETagProvider.kt:124:5 AvoidVarsExceptWithDelegate: Variable n is a `var`iable, please make it a val.
+jvmMain/io/ktor/server/http/content/PreCompressed.kt:136:5 AvoidVarsExceptWithDelegate: Variable bestResource is a `var`iable, please make it a val.
+jvmMain/io/ktor/server/http/content/PreCompressed.kt:137:5 AvoidVarsExceptWithDelegate: Variable bestType is a `var`iable, please make it a val.
+jvmMain/io/ktor/server/http/content/PreCompressed.kt:138:5 AvoidVarsExceptWithDelegate: Variable bestSize is a `var`iable, please make it a val.
+jvmMain/io/ktor/server/http/content/PreCompressed.kt:173:5 AvoidVarsExceptWithDelegate: Variable smallest is a `var`iable, please make it a val.
+jvmMain/io/ktor/server/http/content/PreCompressed.kt:174:5 AvoidVarsExceptWithDelegate: Variable smallestSize is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/http/content/PreCompressed.kt:201:1 NoCallbacksInFunctions: bestCompressionFit should not have callbacks: (URL) -> ContentType
 jvmMain/io/ktor/server/http/content/PreCompressed.kt:419:23 AvoidMutableCollections: Mutable collection type MutableList<Version> used in versions.toMutableList()
 jvmMain/io/ktor/server/http/content/SinglePageApplication.kt:61:23 NoVarsInConstructor: Disallowed `var` parameter /** * Specifies if static content is a resource package with `true` or folder with `false` */ public var useResources: Boolean = false in constructor for SPAConfig, please make it a val.
@@ -354,18 +312,16 @@ jvmMain/io/ktor/server/http/content/StaticContent.kt:90:5 AvoidVarsExceptWithDel
 jvmMain/io/ktor/server/http/content/StaticContent.kt:91:5 AvoidVarsExceptWithDelegate: Property autoHeadResponse is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/http/content/StaticContent.kt:92:5 AvoidVarsExceptWithDelegate: Property lastModifiedExtractor is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/http/content/StaticContent.kt:93:5 AvoidVarsExceptWithDelegate: Property etagExtractor is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/http/content/StaticContent.kt:130:5 NoCallbacksInFunctions: fallback should not have callbacks: suspend (String, ApplicationCall) -> Unit
 jvmMain/io/ktor/server/http/content/StaticContent.kt:164:5 NoCallbacksInFunctions: contentType should not have callbacks: (Resource) -> ContentType?
 jvmMain/io/ktor/server/http/content/StaticContent.kt:176:5 NoCallbacksInFunctions: cacheControl should not have callbacks: (Resource) -> List<CacheControl>
-jvmMain/io/ktor/server/http/content/StaticContent.kt:187:5 NoCallbacksInFunctions: modify should not have callbacks: suspend (Resource, ApplicationCall) -> Unit
 jvmMain/io/ktor/server/http/content/StaticContent.kt:199:5 NoCallbacksInFunctions: lastModified should not have callbacks: (Resource) -> GMTDate?
 jvmMain/io/ktor/server/http/content/StaticContent.kt:225:5 NoCallbacksInFunctions: exclude should not have callbacks: (Resource) -> Boolean
 jvmMain/io/ktor/server/http/content/StaticContent.kt:240:5 NoCallbacksInFunctions: filter should not have callbacks: (call: ApplicationCall) -> Boolean
-jvmMain/io/ktor/server/http/content/StaticContent.kt:327:5 AvoidVarsExceptWithDelegate: Property defaultFile is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/http/content/StaticContent.kt:328:5 AvoidVarsExceptWithDelegate: Property defaultCompressedFiles is a `var`iable, please make it a val.
+jvmMain/io/ktor/server/http/content/StaticContent.kt:327:5 AvoidVarsExceptWithDelegate: Variable defaultFile is a `var`iable, please make it a val.
+jvmMain/io/ktor/server/http/content/StaticContent.kt:328:5 AvoidVarsExceptWithDelegate: Variable defaultCompressedFiles is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/http/content/StaticContent.kt:535:37 NoVarsInConstructor: Disallowed `var` parameter private var delegate: FileSystemPaths in constructor for ReloadingZipFileSystem, please make it a val.
-jvmMain/io/ktor/server/http/content/StaticContent.kt:651:5 AvoidVarsExceptWithDelegate: Property defaultFile is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/http/content/StaticContent.kt:652:5 AvoidVarsExceptWithDelegate: Property defaultCompressedFiles is a `var`iable, please make it a val.
+jvmMain/io/ktor/server/http/content/StaticContent.kt:651:5 AvoidVarsExceptWithDelegate: Variable defaultFile is a `var`iable, please make it a val.
+jvmMain/io/ktor/server/http/content/StaticContent.kt:652:5 AvoidVarsExceptWithDelegate: Variable defaultCompressedFiles is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/http/content/StaticContent.kt:780:17 NoRunBlocking: Avoid runBlocking, prefer suspend functions and structured concurrency.
 jvmMain/io/ktor/server/http/content/StaticContent.kt:800:1 NoCallbacksInFunctions: watchForUpdates should not have callbacks: (Path) -> Boolean, () -> Unit
 jvmMain/io/ktor/server/http/content/StaticContent.kt:806:10 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
@@ -373,9 +329,9 @@ jvmMain/io/ktor/server/http/content/StaticContent.kt:821:19 DontForceCast: `even
 jvmMain/io/ktor/server/http/content/StaticContent.kt:856:34 AvoidFirstOrLastOnList: Use .firstOrNull() instead of .first() in `this.first()`
 jvmMain/io/ktor/server/http/content/StaticContent.kt:897:1 AvoidVarsExceptWithDelegate: Property staticRootFolder is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/http/content/StaticContent.kt:1036:1 AvoidVarsExceptWithDelegate: Property staticBasePackage is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/http/content/StaticContent.kt:1216:9 AvoidVarsExceptWithDelegate: Property forbiddenPath is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/http/content/StaticContent.kt:1302:9 AvoidVarsExceptWithDelegate: Property forbiddenPath is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/http/content/StaticContent.kt:1369:9 AvoidVarsExceptWithDelegate: Property forbiddenPath is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/http/content/StaticContent.kt:1426:5 AvoidVarsExceptWithDelegate: Property pathLength is a `var`iable, please make it a val.
+jvmMain/io/ktor/server/http/content/StaticContent.kt:1216:9 AvoidVarsExceptWithDelegate: Variable forbiddenPath is a `var`iable, please make it a val.
+jvmMain/io/ktor/server/http/content/StaticContent.kt:1302:9 AvoidVarsExceptWithDelegate: Variable forbiddenPath is a `var`iable, please make it a val.
+jvmMain/io/ktor/server/http/content/StaticContent.kt:1369:9 AvoidVarsExceptWithDelegate: Variable forbiddenPath is a `var`iable, please make it a val.
+jvmMain/io/ktor/server/http/content/StaticContent.kt:1426:5 AvoidVarsExceptWithDelegate: Variable pathLength is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/http/content/StaticContentResolution.kt:46:30 AvoidMutableCollections: Mutable collection type ConcurrentHashMap<String, URL> used in lazy { ConcurrentHashMap<String, URL>() }
 jvmMain/io/ktor/server/http/content/StaticContentResolution.kt:87:1 NoCallbacksInFunctions: resourceClasspathResource should not have callbacks: (URL) -> ContentType

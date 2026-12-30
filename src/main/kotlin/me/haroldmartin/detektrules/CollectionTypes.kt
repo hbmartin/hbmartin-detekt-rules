@@ -28,7 +28,7 @@ import org.jetbrains.kotlin.types.Variance
 
 // Semantic questions about types within a single analysis session. The caller chooses which
 // declarations and written positions to inspect and where to report the results.
-internal class CollectionTypes(internal val session: KaSession) {
+internal class CollectionTypes(internal val session: KaSession, private val allowed: AllowedCollectionTypes) {
     @Suppress("AvoidVarsExceptWithDelegate")
     var classifications = 0
         private set
@@ -73,17 +73,18 @@ internal class CollectionTypes(internal val session: KaSession) {
         return classify(type)
     }
 
-    // Flexible (platform) types from Java interop count only when both bounds are definitely mutable.
+    // Flexible (platform) types from Java interop count only when both bounds are definitely mutable. A type that the
+    // configuration allows by name doesn't count, though its type arguments are still looked at.
     private fun classify(type: KaType): Boolean = when (val expanded = type.expandAlias()) {
         is KaErrorType -> false
         is KaFlexibleType -> isMutableCollection(expanded.lowerBound) && isMutableCollection(expanded.upperBound)
         is KaIntersectionType -> expanded.conjuncts.any(::isMutableCollection)
         is KaDefinitelyNotNullType -> isMutableCollection(expanded.original)
-        else -> expanded.hasMutableCollectionClassifier || hasMutableCollectionSupertype(expanded)
+        else -> isMutableClass(expanded) && !allowed.allows(session, written = type, expanded = expanded)
     }
 
-    private fun hasMutableCollectionSupertype(type: KaType): Boolean = with(session) {
-        mutabilitySupertypes(type).any(::isDefinitelyMutableClassifier)
+    private fun isMutableClass(type: KaType): Boolean = with(session) {
+        type.hasMutableCollectionClassifier || mutabilitySupertypes(type).any(::isDefinitelyMutableClassifier)
     }
 
     private fun isDefinitelyMutableClassifier(type: KaType): Boolean = when (type) {

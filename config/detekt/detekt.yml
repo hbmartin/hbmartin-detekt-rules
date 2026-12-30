@@ -916,6 +916,10 @@ HbmartinRuleSet:
   AvoidMutableCollections:
     active: true
     allowPrivateAndLocal: false
+    allowedTypes:
+      - 'SnapshotStateList'
+      - 'SnapshotStateMap'
+      - 'SnapshotStateSet'
   AvoidToIntOrThrowingConversions:
     active: true
     methods:
@@ -938,6 +942,7 @@ HbmartinRuleSet:
     allowedDelegates:
       - 'remember\w*'
       - 'mutableState\w*'
+      - 'mutable\w*StateOf'
   DontForceCast:
     active: true
   MutableTypeShouldBePrivate:
@@ -951,14 +956,20 @@ HbmartinRuleSet:
     ignoreAnnotated: ['Composable']
     allowExtensions: true
     allowReceivers: true
-    allowInline: false
+    allowInline: true
+  NoClickableAfterClearSemantics:
+    active: true
   NoDeferredResultInPublicApi:
     active: true
   NoDuplicateKeysInMapOf:
     active: true
+  NoImplicitOffsetForLocalDateTime:
+    active: true
   NoLateinitVar:
     active: true
     allowedAnnotations: []
+  NoMissingRememberKeys:
+    active: true
   NoNotNullOperator:
     active: true
   NoRunBlocking:
@@ -966,6 +977,8 @@ HbmartinRuleSet:
   NoThrowOnlyOverride:
     active: true
   NoUncheckedIndexing:
+    active: true
+  NoUnownedCoroutineScope:
     active: true
   NoVarsInConstructor:
     active: true

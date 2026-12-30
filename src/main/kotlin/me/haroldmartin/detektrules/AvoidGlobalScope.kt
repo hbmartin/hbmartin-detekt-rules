@@ -14,6 +14,10 @@ import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
  * lifecycle, so they leak work, are not cancelled on failure, and swallow crashes. Prefer a
  * structured `CoroutineScope`, e.g. `viewModelScope` or `lifecycleScope` on Android.
  *
+ * **Deprecated**, to be removed in 2.0.0: use detekt's own `GlobalCoroutineUsage` rule, which reports
+ * `GlobalScope.launch` and `GlobalScope.async`. This rule keeps running until then, and also reports
+ * `GlobalScope` where it is passed along or used with another builder.
+ *
  * <noncompliant>
  * GlobalScope.launch { doWork() }
  * </noncompliant>
@@ -25,7 +29,8 @@ import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 class AvoidGlobalScope(config: Config) :
     Rule(
         config,
-        "GlobalScope coroutines are unstructured, prefer a lifecycle-aware CoroutineScope.",
+        "GlobalScope coroutines are unstructured, prefer a lifecycle-aware CoroutineScope. " +
+            "Deprecated: use detekt's GlobalCoroutineUsage, this rule will be removed in 2.0.0.",
     ) {
     override fun visitReferenceExpression(expression: KtReferenceExpression) {
         super.visitReferenceExpression(expression)

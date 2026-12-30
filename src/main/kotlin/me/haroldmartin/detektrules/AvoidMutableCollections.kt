@@ -31,6 +31,16 @@ import org.jetbrains.kotlin.psi.KtTypeReference
  * as `java.nio.file.Path`, do not qualify; neither does a Java `Iterable.iterator()` call taken from
  * a source that does not qualify (unless overridden in Kotlin).
  *
+ * Two kinds of mutable collection are left alone. A type is not reported when the simple or fully
+ * qualified name of its class, of its typealias, or of a `Mutable*` interface that its class
+ * implements matches one of the `allowedTypes` regexes. The default allows Compose's snapshot
+ * collections (`SnapshotStateList`, `SnapshotStateMap`, and `SnapshotStateSet`), which are observable
+ * state rather than plain collections. A declaration written as `MutableList<T>` is still reported,
+ * and so is a mutable type argument inside an allowed type. And a call that builds a collection as
+ * the argument of a Java function whose parameter is a mutable type, such as
+ * `intent.putStringArrayListExtra(key, ArrayList(names))`, is not reported, since nothing read-only
+ * fits there; a variable that holds the collection first still is.
+ *
  * Both modes inspect written and inferred signatures, including constructor properties, receivers,
  * context and value parameters, nested type arguments, callback inputs and results, aliases,
  * bounded stars, and delegated properties. Written types, initializers, standard `by lazy`
@@ -64,6 +74,7 @@ import org.jetbrains.kotlin.psi.KtTypeReference
  * val things = listOf("hi")
  * val builtThings = buildList { add("hi") }
  * val persisted = persistentListOf("hi").mutate { it.add("bye") }
+ * val selected = remember { mutableStateListOf<String>() }
  * </compliant>
  */
 class AvoidMutableCollections(config: Config) :
@@ -79,6 +90,12 @@ class AvoidMutableCollections(config: Config) :
     )
     private val allowPrivateAndLocal: Boolean by config(false)
 
+    @Configuration(
+        "regexes of types that are not reported, matched against the simple or fully qualified name of the " +
+            "type's class, its typealias, or its Mutable* supertype, e.g. Compose's snapshot collections",
+    )
+    private val allowedTypes: List<Regex> by config(DEFAULT_ALLOWED_TYPES) { it.map(String::toRegex) }
+
     private val suppressions = MutableCollectionSuppressions(config, ruleName.value)
 
     // Tests can compare work across inputs without retaining any PSI, types or symbols.
@@ -91,7 +108,12 @@ class AvoidMutableCollections(config: Config) :
     override fun visit(root: KtFile) {
         lastWork = null
         analyzeWithSession(root) {
-            val analysis = MutableCollectionAnalysis(this, allowPrivateAndLocal, suppressions)
+            val analysis = MutableCollectionAnalysis(
+                session = this,
+                isPrivateAndLocalAllowed = allowPrivateAndLocal,
+                allowedTypes = AllowedCollectionTypes(allowedTypes),
+                suppressions = suppressions,
+            )
             root.accept(Collector(analysis))
             val result = analysis.result()
             lastWork = result.work
@@ -139,3 +161,6 @@ class AvoidMutableCollections(config: Config) :
         }
     }
 }
+
+// Compose's snapshot collections notify their readers of every change, which is what makes them state.
+private val DEFAULT_ALLOWED_TYPES = listOf("SnapshotStateList", "SnapshotStateMap", "SnapshotStateSet")
