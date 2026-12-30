@@ -16,8 +16,10 @@ internal class CheckedLookup {
             get() = name.firstOrNull()?.isUpperCase() == true
     }
 
-    // Whether an object inherits a member, as long as these other assumptions are right.
+    // Whether an object inherits a member, as long as these other assumptions are right. `isDeclared` if a supertype in
+    // this file has the member, and not only one in another file might.
     private data class Check(
+        val isDeclared: Boolean,
         val isInherited: Boolean,
         val assumptions: Set<ObjectMember>,
         val superclassAssumptions: Set<ObjectMember>,
@@ -30,7 +32,7 @@ internal class CheckedLookup {
     ): KtNamedDeclaration? {
         val lookup = TypeLookup(wrongAssumptions)
         val found = lookup.resolve(segments, reference, EnclosingScope(reference))
-        val newlyWrong = checkAll(lookup.assumptions, wrongAssumptions).wrongAssumptions()
+        val newlyWrong = checkAll(lookup.assumptions, wrongAssumptions).newlyWrong(wrongAssumptions)
         return if (newlyWrong.isEmpty()) found else resolve(segments, reference, wrongAssumptions + newlyWrong)
     }
 
@@ -53,36 +55,52 @@ internal class CheckedLookup {
     private fun check(member: ObjectMember, wrongAssumptions: Set<ObjectMember>): Check {
         val lookup = TypeLookup(wrongAssumptions)
         val supertypes = lookup.supertypesOf(member.owner)
+        val isDeclared = supertypes.any { it?.declaresCallable(member.name) == true }
+        val isGuessed = null in supertypes && !member.isCapitalized
         return Check(
-            isInherited = supertypes.any { it?.declaresCallable(member.name) ?: !member.isCapitalized },
+            isDeclared = isDeclared,
+            isInherited = isDeclared || isGuessed,
             assumptions = lookup.assumptions,
             superclassAssumptions = lookup.superclassAssumptions,
         )
     }
 
     // A check can fail just because it relies on another assumption that is wrong. That one has to go first. Where
-    // failed checks rely on each other, a capitalized name is the more likely one to be wrong. Among those, one that
-    // decides a superclass for another failed check goes first, since only a superclass can bring in a nested type
-    // that hides the right one from the others.
-    private fun Map<ObjectMember, Check>.wrongAssumptions(): List<ObjectMember> {
+    // failed checks rely on each other, one that is seen to hide a member goes first. Without one, it's a guess.
+    private fun Map<ObjectMember, Check>.newlyWrong(wrongAssumptions: Set<ObjectMember>): List<ObjectMember> {
         val failed = filterValues { !it.isInherited }.mapValues { (member) -> reliedOnBy(member) }
         val independent = failed.keys.filter { member ->
             failed[member].orEmpty().all { it !in failed || member in failed[it].orEmpty() }
         }
-        val candidates = independent.filter { it.isCapitalized }.ifEmpty { independent }
-        val forSuperclasses = superclassDependenciesOf(candidates, failed.keys)
-        return candidates.filter { it in forSuperclasses }.ifEmpty { candidates }
+        return hidingAssumptions(independent, wrongAssumptions).ifEmpty { likelyWrong(independent, failed.keys) }
     }
 
-    // Failed assumptions that decide a superclass for another check in `candidates`, directly or through checks that
-    // currently pass.
-    private fun Map<ObjectMember, Check>.superclassDependenciesOf(
-        candidates: List<ObjectMember>,
-        failed: Set<ObjectMember>,
-    ): Set<ObjectMember> = candidates.flatMap { member ->
-        superclassAssumptionsOf(member, failed).filter { it in failed && it != member }
-    }.toSet()
+    // Only a superclass can bring in a nested type that hides the right one. So an assumption that decides a superclass
+    // is wrong if a failed check finds its member in this file without it, unless this file confirms the assumption.
+    private fun Map<ObjectMember, Check>.hidingAssumptions(
+        failed: List<ObjectMember>,
+        wrongAssumptions: Set<ObjectMember>,
+    ): List<ObjectMember> = failed.flatMap { member ->
+        get(member)?.superclassAssumptions.orEmpty().filter { assumption ->
+            assumption != member && get(assumption)?.isDeclared == false &&
+                check(member, wrongAssumptions + assumption).isDeclared
+        }
+    }.distinct()
 
+    // A capitalized name is the more likely one to be wrong. Among those, one that decides a superclass for another
+    // failed check goes first, and rather one that does so directly than one that only a passing check relies on.
+    private fun Map<ObjectMember, Check>.likelyWrong(
+        independent: List<ObjectMember>,
+        failed: Set<ObjectMember>,
+    ): List<ObjectMember> {
+        val candidates = independent.filter { it.isCapitalized }.ifEmpty { independent }
+        val direct = candidates.flatMap { get(it)?.superclassAssumptions.orEmpty() - it }.toSet()
+        val indirect = candidates.flatMap { superclassAssumptionsOf(it, failed) - it }.toSet()
+        val deciders = candidates.filter { it in direct }.ifEmpty { candidates.filter { it in indirect } }
+        return deciders.ifEmpty { candidates }
+    }
+
+    // Assumptions that decide a superclass for this check, directly or through checks that currently pass.
     private fun Map<ObjectMember, Check>.superclassAssumptionsOf(
         member: ObjectMember,
         failed: Set<ObjectMember>,

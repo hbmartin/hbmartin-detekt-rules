@@ -2078,6 +2078,196 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
+    fun `keeps a right import that only a passing check behind the wrong one relies on`() {
+        val code = """
+        package com.example
+
+        import com.example.Inner.FROM_SUP as First
+        import com.example.Provider.InSubpackage as Base
+        import com.example.Bridge.FROM_FIRST as Extra
+        import com.example.Provider.VALUE as Value
+
+        typealias Value = () -> Unit
+
+        interface First {
+            val FROM_FIRST: Int get() = 1
+        }
+
+        open class Extra {
+            open class Carried {
+                val VALUE = 1
+            }
+        }
+
+        open class Base {
+            open class Sup
+        }
+
+        open class Sup {
+            val FROM_SUP = 1
+        }
+
+        object Bridge : First
+
+        object Outer : Base() {
+            open class Middle : Sup()
+        }
+
+        object Inner : Outer.Middle()
+
+        object Carrier : Extra() {
+            open class Sub : Carried()
+        }
+
+        object Provider : Carrier.Sub()
+
+        fun behindPassingCheck(value: Value) = value()
+        """
+        // Not compiled, since the class that Base names is in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("behindPassingCheck should not have callbacks: Value")
+    }
+
+    @Test
+    fun `keeps a right import that a passing check relies on when two superclasses hide its type`() {
+        val code = """
+        package com.example
+
+        import com.example.Inner.FROM_SUP as First
+        import com.example.Provider.InSubpackage as Base
+        import com.example.Provider.OtherInSubpackage as OuterBase
+        import com.example.Bridge.FROM_FIRST as Extra
+        import com.example.Provider.VALUE as Value
+
+        typealias Value = () -> Unit
+
+        interface First {
+            val FROM_FIRST: Int get() = 1
+        }
+
+        open class Extra {
+            open class Carried {
+                val VALUE = 1
+            }
+        }
+
+        open class Base {
+            open class Sup
+        }
+
+        open class OuterBase {
+            open class Sup
+        }
+
+        open class Sup {
+            val FROM_SUP = 1
+        }
+
+        object Bridge : First
+
+        object Outer : OuterBase() {
+            object Nested : Base() {
+                open class Middle : Sup()
+            }
+        }
+
+        object Inner : Outer.Nested.Middle()
+
+        object Carrier : Extra() {
+            open class Sub : Carried()
+        }
+
+        object Provider : Carrier.Sub()
+
+        fun behindTwoHiddenTypes(value: Value) = value()
+        """
+        // Not compiled, since the classes that Base and OuterBase name are in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("behindTwoHiddenTypes should not have callbacks: Value")
+    }
+
+    @Test
+    fun `rejects a lowercase import whose superclass hides the type behind a capitalized one`() {
+        val code = """
+        package com.example
+
+        import com.example.Inner.FROM_SUP as First
+        import com.example.Provider.inSubpackage as Base
+        import com.example.Provider.VALUE as Value
+
+        typealias Value = () -> Unit
+
+        interface First {
+            val VALUE: Int get() = 1
+        }
+
+        open class Base {
+            open class Sup
+        }
+
+        open class Sup {
+            val FROM_SUP = 1
+        }
+
+        object Outer : Base() {
+            open class Middle : Sup()
+        }
+
+        object Inner : Outer.Middle()
+
+        object Provider : First
+
+        fun behindLowercaseClass(value: Value) = value()
+        """
+        // Not compiled, since the class that Base names is in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("behindLowercaseClass should not have callbacks: Value")
+    }
+
+    @Test
+    fun `rejects a lowercase import that hides a type even where a supertype out of sight could have it`() {
+        val code = """
+        package com.example
+
+        import com.example.Inner.FROM_SUP as First
+        import com.example.Inner.inSubpackage as Base
+        import com.example.Provider.InSubpackage as Extra
+        import com.example.Provider.VALUE as Value
+
+        typealias Value = () -> Unit
+
+        open class First {
+            val VALUE = 1
+        }
+
+        open class Base {
+            open class Sup
+        }
+
+        interface Extra {
+            val FROM_SUP: Int get() = 1
+        }
+
+        open class Sup {
+            val FROM_SUP = 1
+        }
+
+        object Outer : Base() {
+            open class Middle : Sup()
+        }
+
+        object Inner : Extra, Outer.Middle()
+
+        object Provider : First()
+
+        fun behindGuessedMember(value: Value) = value()
+        """
+        // Not compiled, since the types that Base and Extra name are in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("behindGuessedMember should not have callbacks: Value")
+    }
+
+    @Test
     fun `finds a superclass behind the import of a member from a supertype out of sight`() {
         val code = """
         package com.example
