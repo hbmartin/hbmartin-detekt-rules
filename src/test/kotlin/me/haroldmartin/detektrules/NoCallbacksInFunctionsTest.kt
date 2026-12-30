@@ -2889,6 +2889,153 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
+    fun `rejects a lowercase self-confirming import even where a supertype out of sight could have it`() {
+        val code = """
+        package com.example
+
+        import com.example.Inner.FROM_SUP as First
+        import com.example.Inner.inSubpackage as Base
+        import com.example.Provider.InSubpackage as Extra
+        import com.example.Provider.VALUE as Value
+
+        typealias Value = () -> Unit
+
+        open class First {
+            val VALUE = 1
+        }
+
+        open class Base {
+            open class Sup {
+                val inSubpackage = 1
+            }
+        }
+
+        interface Extra {
+            val FROM_SUP: Int get() = 1
+        }
+
+        open class Sup {
+            val FROM_SUP = 1
+        }
+
+        object Outer : Base() {
+            open class Middle : Sup()
+        }
+
+        object Inner : Extra, Outer.Middle()
+
+        object Provider : First()
+
+        fun behindSelfConfirmedGuessedMember(value: Value) = value()
+        """
+        // Not compiled, since the types that Base and Extra name are in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf(
+            "behindSelfConfirmedGuessedMember should not have callbacks: Value",
+        )
+    }
+
+    @Test
+    fun `rejects wrong imports that only confirm each other in a cycle`() {
+        val code = """
+        package com.example
+
+        import com.example.Inner.FROM_SUP as Root
+        import com.example.O1.InSubpackage as Base
+        import com.example.O2.AlsoSub as Helper
+        import com.example.Settings.value as Mid
+
+        typealias Row = () -> Unit
+
+        open class Root {
+            open class Sup
+        }
+
+        open class Mid : Root() {
+            class Row(val id: Int)
+            val AlsoSub = 1
+        }
+
+        open class Base : Mid()
+
+        open class Helper {
+            val InSubpackage = 1
+        }
+
+        open class Sup {
+            val FROM_SUP = 1
+        }
+
+        object O1 : Helper()
+
+        object O2 : Base()
+
+        object Outer : Base() {
+            open class Middle : Sup()
+        }
+
+        object Inner : Outer.Middle()
+
+        object Settings : Base()
+
+        class Consumer : Mid() {
+            fun classInSuperclass(row: Row) = row.id
+        }
+
+        fun outsideSubclass(row: Row) = row()
+        """
+        // Not compiled, since the classes that Base and Helper name are in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+    }
+
+    @Test
+    fun `prefers rejecting a lowercase self-confirming import over one whose object still inherits it`() {
+        val code = """
+        package com.example
+
+        import com.example.Inner.FROM_SUP as Root
+        import com.example.Inner.inSubpackage as Base
+        import com.example.Settings.value as Mid
+
+        typealias Row = () -> Unit
+
+        open class Root {
+            open class Sup {
+                val inSubpackage = 1
+            }
+        }
+
+        open class Mid : Root() {
+            class Row(val id: Int)
+        }
+
+        open class Base : Mid()
+
+        open class Sup {
+            val FROM_SUP = 1
+        }
+
+        object Outer : Base() {
+            open class Middle : Sup()
+        }
+
+        object Inner : Outer.Middle()
+
+        object Settings : Base()
+
+        class Consumer : Mid() {
+            fun classInSuperclass(row: Row) = row.id
+        }
+
+        fun outsideSubclass(row: Row) = row()
+        """
+        // Not compiled, since the class that Base names is in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+    }
+
+    @Test
     fun `finds a superclass behind the import of a member from a supertype out of sight`() {
         val code = """
         package com.example
