@@ -1,0 +1,74 @@
+package me.haroldmartin.detektrules
+
+import dev.detekt.api.Config
+import dev.detekt.test.junit.KotlinCoreEnvironmentTest
+import dev.detekt.test.lintWithContext
+import dev.detekt.test.utils.KotlinEnvironmentContainer
+import io.kotest.matchers.shouldBe
+import org.junit.jupiter.api.Test
+
+@KotlinCoreEnvironmentTest
+internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnvironmentContainer) {
+    @Test
+    fun `reports a click modifier that comes after clearAndSetSemantics in its chain`() {
+        val code = """
+            import androidx.compose.foundation.clickable
+            import androidx.compose.foundation.combinedClickable
+            import androidx.compose.foundation.layout.padding
+            import androidx.compose.foundation.selection.selectable
+            import androidx.compose.foundation.selection.toggleable
+            import androidx.compose.foundation.selection.triStateToggleable
+            import androidx.compose.ui.Modifier
+            import androidx.compose.ui.semantics.clearAndSetSemantics
+
+            fun modifiers(base: Modifier, onClick: () -> Unit) {
+                Modifier.clearAndSetSemantics { }.clickable(onClick = onClick)
+                Modifier.clearAndSetSemantics { }.padding().combinedClickable(onClick = onClick)
+                base.clearAndSetSemantics { }.selectable(selected = true, onClick = onClick)
+                (Modifier.clearAndSetSemantics { }).toggleable(value = true, onValueChange = { })
+                Modifier.clearAndSetSemantics { }.then(base).triStateToggleable(state = true, onClick = onClick)
+                Modifier
+                    .clearAndSetSemantics { }
+                    .clickable { onClick() }
+            }
+        """.trimIndent()
+        val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
+        findings.map { it.entity.location.source.line } shouldBe listOf(11, 12, 13, 14, 15, 18)
+        findings.map { it.message.substringBefore(" comes after") } shouldBe listOf(
+            "`clickable`",
+            "`combinedClickable`",
+            "`selectable`",
+            "`toggleable`",
+            "`triStateToggleable`",
+            "`clickable`",
+        )
+    }
+
+    @Test
+    fun `does not report a click modifier that clearAndSetSemantics does not come before`() {
+        val code = """
+            import androidx.compose.foundation.clickable
+            import androidx.compose.ui.Modifier
+            import androidx.compose.ui.semantics.clearAndSetSemantics
+            import androidx.compose.ui.semantics.semantics
+
+            class Chain {
+                fun clearAndSetSemantics(properties: () -> Unit): Chain = also { properties() }
+                fun clickable(onClick: () -> Unit): Chain = also { onClick() }
+            }
+
+            fun modifiers(base: Modifier, onClick: () -> Unit) {
+                Modifier.clickable(onClick = onClick).clearAndSetSemantics { }
+                Modifier.semantics { }.clickable(onClick = onClick)
+                val cleared = Modifier.clearAndSetSemantics { }
+                cleared.clickable(onClick = onClick)
+                base.then(Modifier.clearAndSetSemantics { }).clickable(onClick = onClick)
+                Modifier.clickable(onClick = onClick)
+                Chain().clearAndSetSemantics { }.clickable(onClick)
+                Modifier.clearAndSetSemantics { }.clickable(onClick = onClick)
+            }
+        """.trimIndent()
+        val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
+        findings.map { it.entity.location.source.line } shouldBe listOf(19)
+    }
+}

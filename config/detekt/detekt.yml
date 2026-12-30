@@ -957,13 +957,19 @@ HbmartinRuleSet:
     allowExtensions: true
     allowReceivers: true
     allowInline: true
+  NoClickableAfterClearSemantics:
+    active: true
   NoDeferredResultInPublicApi:
     active: true
   NoDuplicateKeysInMapOf:
     active: true
+  NoImplicitOffsetForLocalDateTime:
+    active: true
   NoLateinitVar:
     active: true
     allowedAnnotations: []
+  NoMissingRememberKeys:
+    active: true
   NoNotNullOperator:
     active: true
   NoRunBlocking:
@@ -971,6 +977,8 @@ HbmartinRuleSet:
   NoThrowOnlyOverride:
     active: true
   NoUncheckedIndexing:
+    active: true
+  NoUnownedCoroutineScope:
     active: true
   NoVarsInConstructor:
     active: true

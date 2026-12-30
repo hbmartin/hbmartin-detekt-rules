@@ -27,6 +27,7 @@ dependencies {
     testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.kotlinx.collections.immutable)
     testImplementation(libs.kotlinx.coroutines.core)
+    testImplementation(libs.kotlinx.datetime)
     testImplementation(libs.snakeyaml.engine)
     testImplementation(kotlin("reflect"))
 

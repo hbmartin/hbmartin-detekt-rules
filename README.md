@@ -37,7 +37,7 @@ dependencies {
 
 The stable `2.0.0` ruleset is planned for the stable detekt 2 release.
 
-Add the [ruleset configuration](#configuration) to your detekt YAML and see [Upgrading from 1.x](#upgrading-from-1x) for migration steps. AvoidEnumValueOf, AvoidFirstOrLastOnList, AvoidMapGetValue, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoCallableReferenceToJavaClass, NoDeferredResultInPublicApi, NoDuplicateKeysInMapOf, NoThrowOnlyOverride, and NoUncheckedIndexing need type resolution.
+Add the [ruleset configuration](#configuration) to your detekt YAML and see [Upgrading from 1.x](#upgrading-from-1x) for migration steps. AvoidEnumValueOf, AvoidFirstOrLastOnList, AvoidMapGetValue, AvoidMutableCollections, AvoidToIntOrThrowingConversions, MutableTypeShouldBePrivate, NoCallableReferenceToJavaClass, NoClickableAfterClearSemantics, NoDeferredResultInPublicApi, NoDuplicateKeysInMapOf, NoImplicitOffsetForLocalDateTime, NoMissingRememberKeys, NoThrowOnlyOverride, NoUncheckedIndexing, and NoUnownedCoroutineScope need type resolution.
 
 ## Type Resolution
 
@@ -140,14 +140,20 @@ HbmartinRuleSet:
     allowExtensions: true
     allowReceivers: true
     allowInline: true
+  NoClickableAfterClearSemantics:
+    active: true
   NoDeferredResultInPublicApi:
     active: true
   NoDuplicateKeysInMapOf:
+    active: true
+  NoImplicitOffsetForLocalDateTime:
     active: true
   NoLateinitVar:
     active: true
     # annotations that permit a lateinit var, e.g. ['Inject']
     allowedAnnotations: []
+  NoMissingRememberKeys:
+    active: true
   NoNotNullOperator:
     active: true
   NoRunBlocking:
@@ -155,6 +161,8 @@ HbmartinRuleSet:
   NoThrowOnlyOverride:
     active: true
   NoUncheckedIndexing:
+    active: true
+  NoUnownedCoroutineScope:
     active: true
   NoVarsInConstructor:
     active: true
@@ -222,6 +230,10 @@ Finds `Foo::javaClass` and `foo::javaClass`. These are references to the `javaCl
 ### NoCallbacksInFunctions
 Finds uses of callbacks in functions. This can lead to a mixed concurrency paradigm and are likely to lead to bugs or stalled threads, prefer to use a suspend function instead. Nullable callbacks such as `((Int) -> Unit)?` and typealiases declared in the same file (including nested, inherited, companion-object, and explicitly imported or aliased typealiases) are found too. Package-qualified references and typealiases from other files are not. The rule can't see what a superclass or import from another file declares, so a type inherited from another file won't hide a same-file typealias, and an imported non-type from another file can hide one. Use the `ignoreAnnotated` configuration to allow callbacks in `@Composable` functions. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoCallbacksInFunctionsTest.kt) for triggering and non-triggering examples.
 
+### NoClickableAfterClearSemantics
+
+Finds a Compose `clickable`, `combinedClickable`, `selectable`, `toggleable`, or `triStateToggleable` modifier that comes after `clearAndSetSemantics` in the same modifier chain. `clearAndSetSemantics` replaces the semantics of everything after it in the chain, including the click action and role that these modifiers add, so a screen reader or a switch can no longer activate the element even though a tap still works. Put `clearAndSetSemantics` after the click modifier, or set `onClick` in its block. The rule reads one chain of calls: it does not follow a modifier held in a variable or passed to `then(...)`. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoClickableAfterClearSemanticsTest.kt) for triggering and non-triggering examples.
+
 ### NoDeferredResultInPublicApi
 
 Finds public functions and properties whose declared or inferred type is a `Deferred` or holds one, as `List<Deferred<Thing>>` and `() -> Deferred<Thing>` do. Returning a `Deferred` leaks the concurrency implementation to callers and makes crashes hard to trace, prefer a suspend function returning the awaited value. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoDeferredResultInPublicApiTest.kt) for triggering and non-triggering examples.
@@ -230,11 +242,26 @@ Finds public functions and properties whose declared or inferred type is a `Defe
 
 Finds a key that appears more than once in one `mapOf(...)` call. The map keeps only the last value given for a key, so the earlier entries are silently dropped. It checks `mapOf`, `mutableMapOf`, `hashMapOf`, `linkedMapOf`, `sortedMapOf`, and kotlinx.collections.immutable's `persistentMapOf` and `persistentHashMapOf`, with entries written as `key to value`, `key.to(value)`, or `Pair(key, value)`. Two keys are the same when they are constants of the same type and value, the same enum entry or object, or the same parameter, local `val`, or final `val` property read by its bare name. Keys computed some other way, such as by a call, are not compared, and neither are constants of different types such as `1` and `1L`. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoDuplicateKeysInMapOfTest.kt) for triggering and non-triggering examples.
 
+### NoImplicitOffsetForLocalDateTime
+
+Finds code that treats a local date-time as a point in time without saying which offset it has. Where clocks go back, one wall-clock reading names two instants, and where they go forward, some readings never happen, so this code is right all year and wrong around each change. Four shapes are reported:
+
+* **`java.time` zoning.** `localDateTime.atZone(zone)`, `ZonedDateTime.of(..., zone)`, and `ZonedDateTime.ofLocal(local, zone, null)` pick the earlier offset in an overlap and shift the time in a gap. Not reported when the zone is a `ZoneOffset`, when the result goes straight to `withEarlierOffsetAtOverlap()` or `withLaterOffsetAtOverlap()`, or for `ofLocal` with a preferred offset and `ofStrict`.
+* **kotlinx-datetime.** `localDateTime.toInstant(timeZone)` does the same. kotlinx-datetime 0.9.0 deprecated that overload itself in favor of `toInstant(timeZone, TransitionHandler)`, so on 0.9.0 and later the compiler already warns about it; the rule also covers older versions, where the fix is to upgrade. The `UtcOffset` and `FixedOffsetTimeZone` overloads are not reported.
+* **Elapsed time.** `Duration.between`, a time-based `ChronoUnit` such as `ChronoUnit.MINUTES.between`, and `LocalDateTime.until` with one, on two `java.time.LocalDateTime` values, ignore the clock changes between them. Date-based units such as `ChronoUnit.DAYS` count calendar days and are not reported.
+* **Order.** A comparison with `<`, `>`, `<=`, `>=`, `compareTo`, `isBefore`, or `isAfter` whose two sides were both just taken from a point in time, with `ZonedDateTime.toLocalDateTime()` or `toLocalTime()`, `LocalDateTime.ofInstant(...)`, or kotlinx-datetime's `Instant.toLocalDateTime(...)`. The conversion dropped the offsets that decide the order.
+
+[See here](src/test/kotlin/me/haroldmartin/detektrules/NoImplicitOffsetForLocalDateTimeTest.kt) for triggering and non-triggering examples.
+
 ### NoLateinitVar
 
 > **Deprecated**, to be removed in 2.0.0. Use detekt's [LateinitUsage](https://detekt.dev/docs/rules/potential-bugs#lateinitusage) instead. See [Overlap with detekt's own rules](#overlap-with-detekts-own-rules).
 
 Finds `lateinit var` properties. Accessing a `lateinit` property before initialization crashes with `UninitializedPropertyAccessException`, and `lateinit` forces mutability. Prefer constructor parameters, a nullable `val`, or lazy initialization. Annotations that legitimately require `lateinit`, e.g. `@Inject`, can be permitted with the `allowedAnnotations` option. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoLateinitVarTest.kt) for triggering and non-triggering examples.
+
+### NoMissingRememberKeys
+
+Finds a Compose `remember(keys) { ... }` whose calculation reads a value that can change between compositions and that none of its keys mentions. `remember` runs the calculation again only when a key changes, so the remembered value goes on using the old input. Add the value as a key, or, for a callback that should not restart the calculation, read it through `rememberUpdatedState`. The values that count are the parameters of the functions and lambdas around the call, and local delegated properties such as `var query by remember { mutableStateOf("") }`. A key mentions a value when the value's name appears anywhere in it, so `remember(user.id) { user.name }` is not reported, and neither is a `remember` without keys. Properties of a class, plain local `val`s, and values read through `this` are not looked at. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoMissingRememberKeysTest.kt) for triggering and non-triggering examples.
 
 ### NoNotNullOperator
 
@@ -265,6 +292,10 @@ The check has to compare `size` or `length` with a constant, or call `isEmpty()`
 `match.groupValues[0]` is never reported. A higher group is not reported when the match comes straight from `find`, `matchEntire`, or `matchAt` on a `Regex` whose constant pattern has that group, as in `val m = Regex("(\\d+)-(\\d+)").find(text) ?: return` followed by `m.groupValues[2]`. A match from `findAll`, a lambda parameter, a pattern built at run time, or a `Regex` built with `RegexOption.LITERAL` or `RegexOption.COMMENTS` (which change what counts as a group) is still reported.
 
 [See here](src/test/kotlin/me/haroldmartin/detektrules/NoUncheckedIndexingTest.kt) for triggering and non-triggering examples.
+
+### NoUnownedCoroutineScope
+
+Finds a coroutine started in a `CoroutineScope(...)` or `MainScope()` that is created on the spot and kept nowhere, as in `CoroutineScope(Dispatchers.IO).launch { ... }`. Nothing holds such a scope, so nothing can cancel the coroutine, just as with `GlobalScope`. Launch from a scope that has an owner, e.g. `viewModelScope`, a scope passed to the constructor, or `coroutineScope { }` in a suspend function, or keep the new scope in a property and cancel it. The rule looks at a scope created as the receiver of `launch` or `async`, or as the scope argument of `launchIn`, `stateIn`, or `shareIn`. A scope that is stored, passed to a constructor, or returned is not reported. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoUnownedCoroutineScopeTest.kt) for triggering and non-triggering examples.
 
 ### NoVarsInConstructor
 
