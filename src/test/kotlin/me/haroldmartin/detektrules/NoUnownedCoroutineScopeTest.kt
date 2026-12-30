@@ -94,4 +94,45 @@ internal class NoUnownedCoroutineScopeTest(private val env: KotlinEnvironmentCon
         val findings = NoUnownedCoroutineScope(Config.empty).lintWithContext(env, code)
         findings.map { it.entity.location.source.line } shouldBe listOf(37)
     }
+
+    @Test
+    fun `does not report a scope that takes its job from an owner`() {
+        val code = """
+            import kotlin.coroutines.coroutineContext
+            import kotlinx.coroutines.CoroutineScope
+            import kotlinx.coroutines.Dispatchers
+            import kotlinx.coroutines.Job
+            import kotlinx.coroutines.MainScope
+            import kotlinx.coroutines.SupervisorJob
+            import kotlinx.coroutines.currentCoroutineContext
+            import kotlinx.coroutines.flow.Flow
+            import kotlinx.coroutines.flow.SharingStarted
+            import kotlinx.coroutines.flow.stateIn
+            import kotlinx.coroutines.launch
+
+            class Service(private val owner: CoroutineScope, private val job: Job) : CoroutineScope by owner {
+                fun start(scopes: Flow<CoroutineScope>) {
+                    CoroutineScope(owner.coroutineContext).launch { println("a") }
+                    CoroutineScope(owner.coroutineContext + Dispatchers.Default).launch { println("b") }
+                    CoroutineScope(coroutineContext).launch { println("c") }
+                    CoroutineScope(Dispatchers.Default + job).launch { println("d") }
+                    CoroutineScope(SupervisorJob(job)).launch { println("e") }
+                    CoroutineScope(SupervisorJob() + (owner.coroutineContext)).launch { println("f") }
+                    scopes.stateIn(owner, SharingStarted.Lazily, MainScope())
+                    CoroutineScope(owner.coroutineContext + SupervisorJob()).launch { println("g") }
+                    CoroutineScope(job + Dispatchers.Default + Job(null)).launch { println("h") }
+                    CoroutineScope(owner.coroutineContext.minusKey(Job)).launch { println("i") }
+                    scopes.stateIn(MainScope(), SharingStarted.Lazily, owner)
+                }
+            }
+
+            suspend fun inside() {
+                CoroutineScope(coroutineContext).launch { println("j") }
+                CoroutineScope(currentCoroutineContext() + Dispatchers.Default).launch { println("k") }
+                CoroutineScope(Dispatchers.Default).launch { println("l") }
+            }
+        """.trimIndent()
+        val findings = NoUnownedCoroutineScope(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line } shouldBe listOf(22, 23, 24, 25, 32)
+    }
 }
