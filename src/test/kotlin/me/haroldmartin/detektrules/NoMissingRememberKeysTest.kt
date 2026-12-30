@@ -164,4 +164,82 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
             34 to "The remember calculation reads `query`",
         )
     }
+
+    @Test
+    fun `reports delegated state read by a callback that has run by the time its function returns`() {
+        val code = """
+            import androidx.compose.runtime.Composable
+            import androidx.compose.runtime.getValue
+            import androidx.compose.runtime.mutableStateOf
+            import androidx.compose.runtime.remember
+            import androidx.compose.runtime.setValue
+            import kotlin.contracts.ExperimentalContracts
+            import kotlin.contracts.InvocationKind
+            import kotlin.contracts.contract
+
+            @OptIn(ExperimentalContracts::class)
+            fun <T> measured(block: () -> T): T {
+                contract { callsInPlace(block, InvocationKind.EXACTLY_ONCE) }
+                return block()
+            }
+
+            @OptIn(ExperimentalContracts::class)
+            fun <T> guarded(fallback: () -> T, block: () -> T): () -> T {
+                contract { callsInPlace(block, InvocationKind.AT_MOST_ONCE) }
+                val value = block()
+                return if (value == null) fallback else { { value } }
+            }
+
+            class Box(val size: Int, val fill: (Int) -> String)
+
+            @Composable
+            fun Screen(id: Int, items: List<String>): Int {
+                var query by remember { mutableStateOf("") }
+                val sorted = remember(items) { items.sortedWith { a, b -> a.indexOf(query) - b.indexOf(query) } }
+                val longest = remember(items) { items.maxWithOrNull { a, b -> a.indexOf(query) - b.indexOf(query) } }
+                val pruned = remember(items) { items.toMutableList().apply { removeAll { it.contains(query) } } }
+                val filled = remember(id) { Array(id) { query } }
+                val counted = remember(id) { IntArray(id) { query.length } }
+                val timed = remember(id) { measured { query.length } }
+                val checked = remember(id) { guarded(fallback = { id }, block = { query.length }) }
+                val comparator = remember(id) { Comparator<String> { a, b -> a.indexOf(query) - b.indexOf(query) } }
+                val boxed = remember(id) { Box(id) { query } }
+                val fallen = remember(id) { guarded(fallback = { query.length }, block = { id }) }
+                val late = comparator.compare("a", "b") + boxed.fill(id).length + fallen() + checked()
+                return late + sorted.size + longest.orEmpty().length + pruned.size + filled.size + counted.size + timed
+            }
+        """.trimIndent()
+        val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
+        findings.map { it.entity.location.source.line } shouldBe listOf(28, 29, 30, 31, 32, 33, 34)
+        findings.map { it.message.substringBefore(", which no key") }.distinct() shouldBe
+            listOf("The remember calculation reads `query`")
+    }
+
+    @Test
+    fun `does not follow a kept lambda or a lazy sequence, and takes a lambda that an inline function wraps as run`() {
+        val code = """
+            import androidx.compose.runtime.Composable
+            import androidx.compose.runtime.getValue
+            import androidx.compose.runtime.mutableStateOf
+            import androidx.compose.runtime.remember
+            import androidx.compose.runtime.setValue
+
+            fun register(listener: () -> Int): Int = listener.hashCode()
+
+            @Composable
+            fun Screen(id: Int, items: List<String>): Int {
+                var query by remember { mutableStateOf("") }
+                val held = remember(id) {
+                    val read = { query.length }
+                    read()
+                }
+                val lazy = remember(items) { items.asSequence().filter { it.contains(query) }.toList() }
+                val ordering = remember(id) { compareBy<String> { it.indexOf(query) } }
+                val token = remember(id) { register { query.length } }
+                return held + lazy.size + ordering.compare("a", "b") + token
+            }
+        """.trimIndent()
+        val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
+        findings.map { it.entity.location.source.line } shouldBe listOf(17, 18)
+    }
 }
