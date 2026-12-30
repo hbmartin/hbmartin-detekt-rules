@@ -183,7 +183,7 @@ Finds uses of standard library throwing accessors such as `.first()`, `.last()`,
 A call that throws only on an empty receiver (`first()` and `last()` without a predicate, `reduce`, `max`, `min`, and their variants) is not reported when the receiver cannot be empty there:
 
 * a size check that control has to pass first shows an element, as in `if (xs.isNotEmpty()) xs.first()` or an earlier `require(days.isNotEmpty())`. The check follows the rules that [NoUncheckedIndexing](#nouncheckedindexing) describes;
-* the receiver is a literal with elements such as `listOf(a, b)` or a non-empty constant string, the result of `split()` or `lines()`, the `entries` of an enum that has some, `ifEmpty { }` with such a default, or a read-only `val` initialized with one of these.
+* the receiver is a literal with elements such as `listOf(a, b)` or a non-empty constant string, the result of `split()` or `lines()`, the `entries` of an enum that has some, `ifEmpty { }` with such a default, or a read-only `val` initialized with one of these. A `val` of `ifEmpty { }` on a mutable collection is not trusted, since the result is that collection itself whenever it has elements.
 
 `elementAt(0)` follows the same rules, and `elementAt` with another constant index follows the size checks. `single()`, calls with a predicate, `firstNotNullOf`, calls on implicit receivers, and method references are always reported. [See here](src/test/kotlin/me/haroldmartin/detektrules/AvoidFirstOrLastOnListTest.kt) for triggering and non-triggering examples.
 
@@ -244,7 +244,7 @@ Nullable callbacks such as `((Int) -> Unit)?` and typealiases declared in the sa
 
 ### NoClickableAfterClearSemantics
 
-Finds a Compose `clickable`, `combinedClickable`, `selectable`, `toggleable`, or `triStateToggleable` modifier that comes after `clearAndSetSemantics` in the same modifier chain. `clearAndSetSemantics` replaces the semantics of everything after it in the chain, including the click action and role that these modifiers add, so a screen reader or a switch can no longer activate the element even though a tap still works. Put `clearAndSetSemantics` after the click modifier, or set `onClick` in its block. The rule reads one chain of calls: it does not follow a modifier held in a variable or passed to `then(...)`. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoClickableAfterClearSemanticsTest.kt) for triggering and non-triggering examples.
+Finds a Compose `clickable`, `combinedClickable`, `selectable`, `toggleable`, or `triStateToggleable` modifier that comes after `clearAndSetSemantics` in the same modifier chain. `clearAndSetSemantics` replaces the semantics of everything after it in the chain, including the click action and role that these modifiers add, so a screen reader or a switch can no longer activate the element even though a tap still works. Put `clearAndSetSemantics` after the click modifier, or set `onClick` in its block, which the rule accepts. The rule reads one chain of calls: it does not follow a modifier held in a variable or passed to `then(...)`. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoClickableAfterClearSemanticsTest.kt) for triggering and non-triggering examples.
 
 ### NoDeferredResultInPublicApi
 
@@ -258,9 +258,9 @@ Finds a key that appears more than once in one `mapOf(...)` call. The map keeps 
 
 Finds code that treats a local date-time as a point in time without saying which offset it has. Where clocks go back, one wall-clock reading names two instants, and where they go forward, some readings never happen, so this code is right all year and wrong around each change. Four shapes are reported:
 
-* **`java.time` zoning.** `localDateTime.atZone(zone)`, `ZonedDateTime.of(..., zone)`, and `ZonedDateTime.ofLocal(local, zone, null)` pick the earlier offset in an overlap and shift the time in a gap. Not reported when the zone is a `ZoneOffset`, when the result goes straight to `withEarlierOffsetAtOverlap()` or `withLaterOffsetAtOverlap()`, or for `ofLocal` with a preferred offset and `ofStrict`.
+* **`java.time` zoning.** `localDateTime.atZone(zone)`, `ZonedDateTime.of(..., zone)`, and `ZonedDateTime.ofLocal(local, zone, null)` pick the earlier offset in an overlap and shift the time in a gap. Not reported when the zone is a `ZoneOffset`, when the result goes straight to `withEarlierOffsetAtOverlap()` or `withLaterOffsetAtOverlap()`, or for `ofLocal` with a preferred offset and `ofStrict`. A preferred offset that can be null is reported too: `ofLocal` picks for itself whenever it is.
 * **kotlinx-datetime.** `localDateTime.toInstant(timeZone)` does the same. kotlinx-datetime 0.9.0 deprecated that overload itself in favor of `toInstant(timeZone, TransitionHandler)`, so on 0.9.0 and later the compiler already warns about it; the rule also covers older versions, where the fix is to upgrade. The `UtcOffset` and `FixedOffsetTimeZone` overloads are not reported.
-* **Elapsed time.** `Duration.between`, a time-based `ChronoUnit` such as `ChronoUnit.MINUTES.between`, and `LocalDateTime.until` with one, on two `java.time.LocalDateTime` values, ignore the clock changes between them. Date-based units such as `ChronoUnit.DAYS` count calendar days and are not reported.
+* **Elapsed time.** `Duration.between`, a time-based `ChronoUnit` such as `ChronoUnit.MINUTES.between`, and `LocalDateTime.until` with one, on two `java.time.LocalDateTime` values, ignore the clock changes between them. The unit has to be written as a `ChronoUnit` entry, under an import alias or not. Date-based units such as `ChronoUnit.DAYS` count calendar days and are not reported.
 * **Order.** A comparison with `<`, `>`, `<=`, `>=`, `compareTo`, `isBefore`, or `isAfter` whose two sides were both just taken from a point in time, with `ZonedDateTime.toLocalDateTime()` or `toLocalTime()`, `LocalDateTime.ofInstant(...)`, or kotlinx-datetime's `Instant.toLocalDateTime(...)`. The conversion dropped the offsets that decide the order.
 
 [See here](src/test/kotlin/me/haroldmartin/detektrules/NoImplicitOffsetForLocalDateTimeTest.kt) for triggering and non-triggering examples.
@@ -273,7 +273,12 @@ Finds `lateinit var` properties. Accessing a `lateinit` property before initiali
 
 ### NoMissingRememberKeys
 
-Finds a Compose `remember(keys) { ... }` whose calculation reads a value that can change between compositions and that none of its keys mentions. `remember` runs the calculation again only when a key changes, so the remembered value goes on using the old input. Add the value as a key, or, for a callback that should not restart the calculation, read it through `rememberUpdatedState`. The values that count are the parameters of the functions and lambdas around the call, and local delegated properties such as `var query by remember { mutableStateOf("") }`. A key mentions a value when the value's name appears anywhere in it, so `remember(user.id) { user.name }` is not reported, and neither is a `remember` without keys. Properties of a class, plain local `val`s, and values read through `this` are not looked at. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoMissingRememberKeysTest.kt) for triggering and non-triggering examples.
+Finds a Compose `remember(keys) { ... }` whose calculation reads a value that can change between compositions and that none of its keys mentions. `remember` runs the calculation again only when a key changes, so the remembered value goes on using the old input. Add the value as a key, or, for a callback that should not restart the calculation, read it through `rememberUpdatedState`. Two kinds of value count:
+
+* **Parameters** of the functions and lambdas around the call. Wherever the calculation uses one, it keeps the value that the parameter had when the calculation ran.
+* **Local delegated properties** such as `var query by remember { mutableStateOf("") }`, when the calculation itself reads them. A delegated property reads its state on every use, so a lambda that the calculation hands out and that runs later, as in `remember(viewModel) { { viewModel.submit(query) } }`, sees the current value and needs no key. That is why a callback read through `rememberUpdatedState` needs none. A lambda passed to an inline function, such as `filter { }`, runs as part of the calculation. Assigning to the property is not a read.
+
+A key mentions a value when the value's name appears anywhere in it, so `remember(user.id) { user.name }` is not reported, and neither is a `remember` without keys. Properties of a class, plain local `val`s, and values read through `this` are not looked at. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoMissingRememberKeysTest.kt) for triggering and non-triggering examples.
 
 ### NoNotNullOperator
 
@@ -283,7 +288,7 @@ Finds uses of `!!` to force unwrap. These are likely to lead to crashes, prefer 
 
 ### NoRunBlocking
 
-Finds calls to `runBlocking`, which blocks the current thread until its coroutine finishes and can deadlock or freeze the UI when used on a main thread. Prefer exposing suspend functions and launching coroutines from a structured `CoroutineScope`. The rule matches the name, including an import alias of `kotlinx.coroutines.runBlocking`, and needs no type resolution. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoRunBlockingTest.kt) for triggering and non-triggering examples.
+Finds calls to `runBlocking`, which blocks the current thread until its coroutine finishes and can deadlock or freeze the UI when used on a main thread. Prefer exposing suspend functions and launching coroutines from a structured `CoroutineScope`. The rule matches the name, including an import alias of `kotlinx.coroutines.runBlocking` where it is called without a receiver, and needs no type resolution. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoRunBlockingTest.kt) for triggering and non-triggering examples.
 
 ### NoThrowOnlyOverride
 
@@ -309,7 +314,7 @@ The check has to compare `size` or `length` with a constant, or call `isEmpty()`
 
 ### NoUnownedCoroutineScope
 
-Finds a coroutine started in a `CoroutineScope(...)` or `MainScope()` that is created on the spot and kept nowhere, as in `CoroutineScope(Dispatchers.IO).launch { ... }`. Nothing holds such a scope, so nothing can cancel the coroutine, just as with `GlobalScope`. Launch from a scope that has an owner, e.g. `viewModelScope`, a scope passed to the constructor, or `coroutineScope { }` in a suspend function, or keep the new scope in a property and cancel it. The rule looks at a scope created as the receiver of `launch` or `async`, or as the scope argument of `launchIn`, `stateIn`, or `shareIn`. A scope that is stored, passed to a constructor, or returned is not reported. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoUnownedCoroutineScopeTest.kt) for triggering and non-triggering examples.
+Finds a coroutine started in a `CoroutineScope(...)` or `MainScope()` that is created on the spot and kept nowhere, as in `CoroutineScope(Dispatchers.IO).launch { ... }`. Nothing holds such a scope, so nothing can cancel the coroutine, just as with `GlobalScope`. Launch from a scope that has an owner, e.g. `viewModelScope`, a scope passed to the constructor, or `coroutineScope { }` in a suspend function, or keep the new scope in a property and cancel it. The rule looks at a scope created as the receiver of `launch` or `async`, or as the scope argument of `launchIn`, `stateIn`, or `shareIn`. A scope that is stored, passed to a constructor, or returned is not reported. Neither is a scope that takes its job from an owner: one made from the `coroutineContext` of another scope or of the running coroutine, as in `CoroutineScope(owner.coroutineContext + Dispatchers.IO)`, or from a `Job` that something holds, including `Job(parent)` and `SupervisorJob(parent)`. Adding a new `Job()` or `SupervisorJob()` after it replaces that job, so `CoroutineScope(owner.coroutineContext + SupervisorJob())` is reported. [See here](src/test/kotlin/me/haroldmartin/detektrules/NoUnownedCoroutineScopeTest.kt) for triggering and non-triggering examples.
 
 ### NoVarsInConstructor
 

@@ -40,6 +40,18 @@ internal fun KaSession.hasFixedSize(type: KaType): Boolean = when {
     else -> !declaredIsOrExtendsAnyOf(type, CHAR_SEQUENCE_FQ_NAMES)
 }
 
+// Whether a dominating check shows the value behind a stable name to be a mutable collection where `access` reads
+// it, which the type of the name does not always say there.
+internal fun KaSession.isCheckedAsMutable(access: KtElement, receiver: KtExpression): Boolean =
+    stableReference(receiver)?.let { target ->
+        isCheckedAsAnyOf(
+            element = access,
+            target = target,
+            fqNames = MUTABLE_COLLECTION_FQ_NAMES,
+            conditions = dominatingConditions(access).toList(),
+        )
+    } == true
+
 private fun KaSession.minimumSize(known: KnownCondition, target: StableReference): Int =
     when (val expression = known.expression) {
         is KtBinaryExpression -> comparedMinimum(expression, known.isMet, target)

@@ -7,6 +7,7 @@ import dev.detekt.api.Rule
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 
 /**
  * Reports calls to `runBlocking`, which blocks the current thread until its coroutine finishes and
@@ -33,7 +34,7 @@ class NoRunBlocking(config: Config) :
     override fun visitCallExpression(expression: KtCallExpression) {
         super.visitCallExpression(expression)
         val callee = (expression.calleeExpression as? KtNameReferenceExpression)?.getReferencedName() ?: return
-        if (callee == RUN_BLOCKING || callee in expression.containingKtFile.runBlockingAliases()) {
+        if (callee == RUN_BLOCKING || expression.isCalledBy(callee)) {
             report(
                 Finding(
                     entity = Entity.from(expression),
@@ -44,7 +45,11 @@ class NoRunBlocking(config: Config) :
     }
 }
 
-// `import kotlinx.coroutines.runBlocking as block` gives the function another name in this file.
+// `import kotlinx.coroutines.runBlocking as block` gives the function another name in this file. That name stands for
+// it only where it has no receiver: `worker.block()` calls a member of `worker`.
+private fun KtCallExpression.isCalledBy(alias: String): Boolean =
+    getQualifiedExpressionForSelector() == null && alias in containingKtFile.runBlockingAliases()
+
 private fun KtFile.runBlockingAliases(): List<String> = importDirectives
     .filter { it.importedFqName?.asString() == RUN_BLOCKING_FQ_NAME }
     .mapNotNull { it.aliasName }

@@ -352,7 +352,7 @@ private const val COMPOSE_SNAPSHOT_STUBS = """
 
     class SnapshotStateList<T>(private val items: MutableList<T>) : MutableList<T> by items
 
-    class SnapshotStateMap<K, V>(private val entries: MutableMap<K, V>) : MutableMap<K, V> by entries
+    class SnapshotStateMap<K, V>(private val items: MutableMap<K, V>) : MutableMap<K, V> by items
 """
 
 private const val COMPOSE_STATE_STUBS = """

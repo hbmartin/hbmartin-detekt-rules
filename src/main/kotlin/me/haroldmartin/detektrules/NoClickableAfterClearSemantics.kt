@@ -10,6 +10,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.name
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 
 /**
@@ -18,7 +19,8 @@ import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
  * `clearAndSetSemantics` replaces the semantics of everything after it in the chain, including the
  * click action and the role that these modifiers add, so a screen reader or a switch can no longer
  * activate the element even though a tap still works. Put `clearAndSetSemantics` after the click
- * modifier, or set `onClick` and the role in its block.
+ * modifier, or set `onClick` and the role in its block: a chain whose `clearAndSetSemantics { }` sets
+ * `onClick` is not reported.
  *
  * The rule reads one chain of calls. It does not follow a modifier that is held in a variable or
  * passed to `then(...)`.
@@ -64,14 +66,28 @@ private fun KtCallExpression.receiverCall(): KtCallExpression? {
         ?: receiver as? KtCallExpression
 }
 
-// The name of the click modifier that `call` adds, when one of the earlier calls clears what it adds.
-private fun KaSession.clearedClickModifier(call: KtCallExpression, earlier: List<KtCallExpression>): String? =
-    resolvedFunction(call)?.takeIf { it.fqNameString in CLICK_MODIFIER_FQ_NAMES }
-        ?.takeIf { earlier.any { before -> resolvedFunction(before)?.fqNameString == CLEAR_SEMANTICS_FQ_NAME } }
-        ?.name
-        ?.asString()
+// The name of the click modifier that `call` adds, when an earlier call clears what it adds. Compose collapses the
+// semantics of a chain from its last modifier to its first, and each `clearAndSetSemantics` drops what was collected
+// until then, so the first one in the chain decides what is left. `earlier` lists the nearest call first.
+private fun KaSession.clearedClickModifier(call: KtCallExpression, earlier: List<KtCallExpression>): String? {
+    val modifier = resolvedFunction(call)?.takeIf { it.fqNameString in CLICK_MODIFIER_FQ_NAMES }
+    val clearing = modifier?.let {
+        earlier.lastOrNull { before -> resolvedFunction(before)?.fqNameString == CLEAR_SEMANTICS_FQ_NAME }
+    }
+    val isCleared = clearing != null && !setsClickAction(clearing)
+    return modifier?.name?.takeIf { isCleared }?.asString()
+}
+
+// `clearAndSetSemantics { onClick { open(); true } }` puts back the click action that it cleared.
+private fun KaSession.setsClickAction(clearing: KtCallExpression): Boolean =
+    clearing.valueArguments.singleOrNull()?.functionValue()?.bodyExpression
+        ?.collectDescendantsOfType<KtCallExpression>()
+        .orEmpty()
+        .any { resolvedFunction(it)?.fqNameString == ON_CLICK_FQ_NAME }
 
 private const val CLEAR_SEMANTICS_FQ_NAME = "androidx.compose.ui.semantics.clearAndSetSemantics"
+
+private const val ON_CLICK_FQ_NAME = "androidx.compose.ui.semantics.onClick"
 
 private val CLICK_MODIFIER_FQ_NAMES = setOf(
     "androidx.compose.foundation.clickable",

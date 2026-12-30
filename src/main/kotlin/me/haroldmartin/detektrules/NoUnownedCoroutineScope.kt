@@ -6,8 +6,13 @@ import dev.detekt.api.Finding
 import dev.detekt.api.RequiresAnalysisApi
 import dev.detekt.api.Rule
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.resolution.KaFunctionCall
+import org.jetbrains.kotlin.analysis.api.resolution.symbol
+import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 
 /**
@@ -21,6 +26,13 @@ import org.jetbrains.kotlin.psi.KtQualifiedExpression
  * The rule looks at a scope that is created as the receiver of `launch` or `async`, or as the scope
  * argument of `launchIn`, `stateIn`, or `shareIn`. A scope that is stored in a property or a variable,
  * passed to a constructor, or returned is not reported.
+ *
+ * A scope that takes its job from somewhere else has an owner and is not reported either: one made
+ * from the `coroutineContext` of another scope or of the running coroutine, as in
+ * `CoroutineScope(owner.coroutineContext + Dispatchers.IO)`, or from a `Job` that something holds,
+ * including `Job(parent)` and `SupervisorJob(parent)`. Adding a new `Job()` or `SupervisorJob()`
+ * after it, as in `CoroutineScope(owner.coroutineContext + SupervisorJob())`, replaces that job, so
+ * the scope is on its own again and is reported.
  *
  * <noncompliant>
  * CoroutineScope(Dispatchers.IO).launch { sync() }
@@ -62,16 +74,71 @@ private fun KtCallExpression.directUser(): KtCallExpression? {
     return receiving?.selectorExpression as? KtCallExpression ?: value.argumentCall()?.first
 }
 
-// The name of the coroutine builder, when `scope` makes a new scope and `user` starts a coroutine in it.
+// The name of the coroutine builder, when `scope` makes a new scope that has no owner and `user` starts a coroutine
+// in it.
 private fun KaSession.builderInNewScope(scope: KtCallExpression, user: KtCallExpression): String? {
-    val builder = resolvedFunction(user)?.fqNameString?.let(BUILDER_NAMES::get)
-    return builder?.takeIf { resolvedFunction(scope)?.fqNameString in SCOPE_FACTORY_FQ_NAMES }
+    val started = resolvedFunctionCall(user)
+    val builder = started?.run { symbol.fqNameString }?.let(BUILDER_NAMES::get)
+    val isNewScope = resolvedFunction(scope)?.fqNameString in SCOPE_FACTORY_FQ_NAMES
+    val isUnowned = isNewScope && started != null && scope.isScopeOf(started) && !takesJobFromOwner(scope)
+    return builder?.takeIf { isUnowned }
 }
+
+// A flow operator starts its coroutine in the argument for `scope`. Any other argument is only a value, as the
+// initial value of `stateIn` is. A scope that is no argument at all is the receiver of `launch` or `async`.
+private fun KtCallExpression.isScopeOf(started: KaFunctionCall<*>): Boolean {
+    val argument = argumentCall()?.run { second.getArgumentExpression() }
+    val parameter = argument?.let { started.valueArgumentMapping[it] }
+    return argument == null || parameter?.run { symbol.name.asString() } == SCOPE_PARAMETER
+}
+
+// `CoroutineScope(context)` keeps the job that the context has and makes one only when there is none. In `a + b` the
+// job of `b` replaces the job of `a`, so the last part that has a job decides: the scope has an owner unless that
+// part is a job that was just made without a parent.
+private fun KaSession.takesJobFromOwner(scope: KtCallExpression): Boolean {
+    val context = scope.valueArguments.singleOrNull()?.getArgumentExpression()
+    val deciding = context?.contextParts().orEmpty().lastOrNull { hasJob(it) }
+    return deciding != null && !isNewJob(deciding)
+}
+
+// `a + b + c` in the order written.
+private fun KtExpression.contextParts(): List<KtExpression> {
+    val plain = KtPsiUtil.safeDeparenthesize(this)
+    val sum = (plain as? KtBinaryExpression)?.takeIf { it.operationToken == KtTokens.PLUS }
+    return sum?.run { listOfNotNull(left, right).flatMap { it.contextParts() } } ?: listOf(plain)
+}
+
+// A `Job`, or the context of a scope or of the running coroutine, which has the job of that scope or coroutine.
+private fun KaSession.hasJob(part: KtExpression): Boolean {
+    val selector = (part as? KtQualifiedExpression)?.selectorExpression ?: part
+    val read = (selector as? KtCallExpression)?.let { resolvedFunction(it) } ?: resolvedVariable(selector)
+    val isJob = part.expressionType?.let { isOrExtendsAnyOf(it, JOB_FQ_NAMES) } == true
+    return isJob || read?.let { matchesOrOverrides(it, OWNER_CONTEXT_FQ_NAMES) } == true
+}
+
+// `Job()`, `SupervisorJob()`, and the same with `null` for the parent.
+private fun KaSession.isNewJob(part: KtExpression): Boolean {
+    val call = ((part as? KtQualifiedExpression)?.selectorExpression ?: part) as? KtCallExpression
+    val hasParent = call?.valueArguments.orEmpty()
+        .any { it.getArgumentExpression()?.let(KtPsiUtil::isNullConstant) == false }
+    return call?.let { resolvedFunction(it) }?.fqNameString in JOB_FACTORY_FQ_NAMES && !hasParent
+}
+
+private const val SCOPE_PARAMETER = "scope"
 
 private val SCOPE_FACTORY_FQ_NAMES = setOf("kotlinx.coroutines.CoroutineScope", "kotlinx.coroutines.MainScope")
 
-// `launch` and `async` take the scope as their receiver. The flow operators take it as an argument, and it is the
-// only scope that they take.
+private val JOB_FQ_NAMES = setOf("kotlinx.coroutines.Job")
+
+private val JOB_FACTORY_FQ_NAMES = setOf("kotlinx.coroutines.Job", "kotlinx.coroutines.SupervisorJob")
+
+private val OWNER_CONTEXT_FQ_NAMES = setOf(
+    "kotlinx.coroutines.CoroutineScope.coroutineContext",
+    "kotlinx.coroutines.currentCoroutineContext",
+    "kotlin.coroutines.coroutineContext",
+)
+
+// `launch` and `async` take the scope as their receiver. The flow operators take it as an argument.
 private val BUILDER_NAMES = mapOf(
     "kotlinx.coroutines.launch" to "launch",
     "kotlinx.coroutines.async" to "async",

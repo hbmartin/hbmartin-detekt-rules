@@ -262,7 +262,6 @@ jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:291:24 AvoidMutableCollection
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:328:28 AvoidMutableCollections: Mutable collection type MutableList<T> used in mutableListOf()
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:333:13 NoRunBlocking: Avoid runBlocking, prefer suspend functions and structured concurrency.
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:344:21 AvoidMutableCollections: Mutable collection type HashSet<Path> used in HashSet<Path>()
-jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:407:9 NoUnownedCoroutineScope: Nothing keeps the scope from `CoroutineScope(...)`, so the coroutine that `launch` starts in it can never be cancelled. Launch from a scope that has an owner, or keep this one and cancel it
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:458:13 NoNotNullOperator: Disallowed use of !! operator in expression applicationInstance!!
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:554:13 NoRunBlocking: Avoid runBlocking, prefer suspend functions and structured concurrency.
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:558:35 AvoidMutableCollections: Mutable collection type MutableList<String>! used in get()

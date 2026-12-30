@@ -71,4 +71,33 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
         val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
         findings.map { it.entity.location.source.line } shouldBe listOf(19)
     }
+
+    @Test
+    fun `does not report a chain whose clearing block sets the click action itself`() {
+        val code = """
+            import androidx.compose.foundation.clickable
+            import androidx.compose.foundation.selection.toggleable
+            import androidx.compose.ui.Modifier
+            import androidx.compose.ui.semantics.clearAndSetSemantics
+            import androidx.compose.ui.semantics.onClick
+
+            fun open(): Boolean = true
+
+            fun modifiers(onOpen: () -> Unit) {
+                Modifier.clearAndSetSemantics { onClick { open() } }.clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        contentDescription = "Open"
+                        onClick(label = "Open") { open() }
+                    }
+                    .toggleable(value = true, onValueChange = { })
+                Modifier.clearAndSetSemantics { onClick { open() } }.clearAndSetSemantics { }.clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics { }.clearAndSetSemantics { onClick { open() } }.clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics { contentDescription = "Open" }.clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics { open() }.clickable(onClick = onOpen)
+            }
+        """.trimIndent()
+        val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
+        findings.map { it.entity.location.source.line } shouldBe listOf(18, 19, 20)
+    }
 }
