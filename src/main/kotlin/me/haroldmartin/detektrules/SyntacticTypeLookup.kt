@@ -60,7 +60,7 @@ internal class TypeLookup(private val wrongAssumptions: Set<ObjectMember>) {
     private val assumedForSuperclasses = mutableSetOf<ObjectMember>()
 
     @Suppress("AvoidMutableCollections")
-    private val superclassesInProgress = mutableSetOf<KtClassOrObject>()
+    private val superclassCandidates = ArrayDeque<MutableSet<ObjectMember>>()
 
     @Suppress("AvoidMutableCollections")
     private val superclasses = mutableMapOf<KtClassOrObject, List<KtClass>>()
@@ -149,11 +149,14 @@ internal class TypeLookup(private val wrongAssumptions: Set<ObjectMember>) {
         return isOutOfSight
     }
 
+    @Suppress("AvoidMutableCollections")
     private fun assumeInherited(owner: KtObjectDeclaration, name: String): Boolean {
         val member = ObjectMember(owner, name)
         val isAssumed = member !in wrongAssumptions
-        if (isAssumed) assumed.add(member)
-        if (isAssumed && superclassesInProgress.isNotEmpty()) assumedForSuperclasses.add(member)
+        if (isAssumed) {
+            assumed.add(member)
+            superclassCandidates.lastOrNull()?.add(member)
+        }
         return isAssumed
     }
 
@@ -161,18 +164,22 @@ internal class TypeLookup(private val wrongAssumptions: Set<ObjectMember>) {
     private fun superclassesOf(subclass: KtClassOrObject): List<KtClass> =
         superclasses[subclass] ?: findSuperclasses(subclass)
 
+    @Suppress("AvoidMutableCollections")
     private fun findSuperclasses(subclass: KtClassOrObject): List<KtClass> {
         val scope = subclass.takeUnless { (it as? KtClass)?.isInterface() == true }?.let { EnclosingScope(it).outer() }
             ?: return emptyList()
         // Circular code asks for the same class again before the answer is known.
         superclasses[subclass] = emptyList()
-        superclassesInProgress.add(subclass)
         val superclass = subclass.possibleSuperclassTypes().firstNotNullOfOrNull { type ->
-            resolveClass(type, scope)?.takeUnless { it.isInterface() || it == subclass }
+            val candidate = mutableSetOf<ObjectMember>()
+            superclassCandidates.addLast(candidate)
+            val resolved = resolveClass(type, scope)?.takeUnless { it.isInterface() || it == subclass }
+            superclassCandidates.removeLast()
+            if (resolved != null) assumedForSuperclasses.addAll(candidate)
+            resolved
         }
         val found = (listOfNotNull(superclass) + superclass?.let(::superclassesOf).orEmpty())
             .filterNot { it == subclass }
-        superclassesInProgress.remove(subclass)
         superclasses[subclass] = found
         return found
     }

@@ -61,17 +61,38 @@ internal class CheckedLookup {
     }
 
     // A check can fail just because it relies on another assumption that is wrong. That one has to go first. Where
-    // failed checks rely on each other, one that decides a superclass goes first, since only a superclass can bring in
-    // a nested type that hides the right one from the others. After that, a capitalized name is the more likely one to
-    // be wrong.
+    // failed checks rely on each other, a capitalized name is the more likely one to be wrong. Among those, one that
+    // decides a superclass for another failed check goes first, since only a superclass can bring in a nested type
+    // that hides the right one from the others.
     private fun Map<ObjectMember, Check>.wrongAssumptions(): List<ObjectMember> {
         val failed = filterValues { !it.isInherited }.mapValues { (member) -> reliedOnBy(member) }
         val independent = failed.keys.filter { member ->
             failed[member].orEmpty().all { it !in failed || member in failed[it].orEmpty() }
         }
-        val forSuperclasses = values.flatMap { it.superclassAssumptions }.toSet()
-        val first = independent.filter { it in forSuperclasses }.ifEmpty { independent }
-        return first.filter { it.isCapitalized }.ifEmpty { first }
+        val candidates = independent.filter { it.isCapitalized }.ifEmpty { independent }
+        val forSuperclasses = superclassDependenciesOf(candidates, failed.keys)
+        return candidates.filter { it in forSuperclasses }.ifEmpty { candidates }
+    }
+
+    // Failed assumptions that decide a superclass for another check in `candidates`, directly or through checks that
+    // currently pass.
+    private fun Map<ObjectMember, Check>.superclassDependenciesOf(
+        candidates: List<ObjectMember>,
+        failed: Set<ObjectMember>,
+    ): Set<ObjectMember> = candidates.flatMap { member ->
+        superclassAssumptionsOf(member, failed).filter { it in failed && it != member }
+    }.toSet()
+
+    private fun Map<ObjectMember, Check>.superclassAssumptionsOf(
+        member: ObjectMember,
+        failed: Set<ObjectMember>,
+    ): Set<ObjectMember> = buildSet {
+        fun follow(assumption: ObjectMember) {
+            if (add(assumption) && assumption !in failed) {
+                get(assumption)?.assumptions.orEmpty().forEach(::follow)
+            }
+        }
+        get(member)?.superclassAssumptions.orEmpty().forEach(::follow)
     }
 
     // Every assumption that this check relies on, directly or through other checks.
