@@ -30,10 +30,11 @@ import org.jetbrains.kotlin.psi.KtQualifiedExpression
  * A scope that takes its job from somewhere else has an owner and is not reported either: one made
  * from the `coroutineContext` of another scope or of the running coroutine, as in
  * `CoroutineScope(owner.coroutineContext + Dispatchers.IO)`, or from a `Job` that something holds,
- * including `Job(parent)` and `SupervisorJob(parent)` with a parent that cannot be null. Adding a new
- * `Job()` or `SupervisorJob()`, or `NonCancellable`, after it replaces that job, so the coroutine is on
- * its own again and is reported: `CoroutineScope(owner.coroutineContext + SupervisorJob())` is, and so
- * is `CoroutineScope(owner.coroutineContext).launch(SupervisorJob()) { }`, since `launch` and `async`
+ * including `Job(parent)` and `SupervisorJob(parent)` with a parent that cannot be null and has an
+ * owner itself. Adding a new `Job()` or `SupervisorJob()`, or `NonCancellable`, after it replaces
+ * that job, so the coroutine is on its own again and is reported:
+ * `CoroutineScope(owner.coroutineContext + SupervisorJob())` is, and so is
+ * `CoroutineScope(owner.coroutineContext).launch(SupervisorJob()) { }`, since `launch` and `async`
  * add their `context` argument last.
  *
  * <noncompliant>
@@ -121,15 +122,20 @@ private fun KaSession.hasJob(part: KtExpression): Boolean {
     return isJob || read?.let { matchesOrOverrides(it, OWNER_CONTEXT_FQ_NAMES) } == true
 }
 
-// `Job()`, `SupervisorJob()`, and the same with a parent that can be null, since such a job has no parent whenever
-// it is. `NonCancellable` is a job that takes no cancellation at all.
+// `Job()`, `SupervisorJob()`, and the same with a parent that gives no owner: one that can be null, since such a job
+// has no parent whenever it is, or one that has no owner itself, as in `SupervisorJob(NonCancellable)` and
+// `Job(Job())`. `NonCancellable` is a job that takes no cancellation at all.
 private fun KaSession.isOwnerless(part: KtExpression): Boolean {
-    val call = ((part as? KtQualifiedExpression)?.selectorExpression ?: part) as? KtCallExpression
-    val hasParent = call?.valueArguments.orEmpty().mapNotNull { it.getArgumentExpression() }
-        .any { parent -> parent.expressionType?.let { !effectiveTypeOf(parent, it).isMarkedNullable } == true }
-    val isNewJob = call?.let { resolvedFunction(it) }?.fqNameString in JOB_FACTORY_FQ_NAMES && !hasParent
-    return isNewJob || part.expressionType?.let { isOrExtendsAnyOf(it, NON_CANCELLABLE_FQ_NAMES) } == true
+    val plain = KtPsiUtil.safeDeparenthesize(part)
+    val call = ((plain as? KtQualifiedExpression)?.selectorExpression ?: plain) as? KtCallExpression
+    val hasOwner = call?.valueArguments.orEmpty().mapNotNull { it.getArgumentExpression() }
+        .any { parent -> isNeverNull(parent) && !isOwnerless(parent) }
+    val isNewJob = call?.let { resolvedFunction(it) }?.fqNameString in JOB_FACTORY_FQ_NAMES && !hasOwner
+    return isNewJob || plain.expressionType?.let { isOrExtendsAnyOf(it, NON_CANCELLABLE_FQ_NAMES) } == true
 }
+
+private fun KaSession.isNeverNull(expression: KtExpression): Boolean =
+    expression.expressionType?.let { !effectiveTypeOf(expression, it).isMarkedNullable } == true
 
 private const val SCOPE_PARAMETER = "scope"
 

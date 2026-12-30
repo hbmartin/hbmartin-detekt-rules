@@ -11,9 +11,11 @@ import org.jetbrains.kotlin.analysis.api.symbols.name
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
+import org.jetbrains.kotlin.psi.KtWhenExpression
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 
 /**
@@ -23,8 +25,8 @@ import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
  * click action and the role that these modifiers add, so a screen reader or a switch can no longer
  * activate the element even though a tap still works. Put `clearAndSetSemantics` after the click
  * modifier, or set `onClick` and the role in its block: a chain whose `clearAndSetSemantics { }` calls
- * `onClick` as a statement of its own, not under a condition, and with an action that cannot be null,
- * is not reported.
+ * `onClick` as a statement of its own, with an action that cannot be null, is not reported. Under a
+ * condition the call counts only when every branch of an `if` or a `when` with an `else` makes it.
  *
  * The rule reads one chain of calls. It does not follow a modifier that is held in a variable or
  * passed to `then(...)`.
@@ -84,11 +86,19 @@ private fun KaSession.clearedClickModifier(call: KtCallExpression, earlier: List
 
 // `clearAndSetSemantics { onClick { open(); true } }` puts back the click action that it cleared. The call has to be a
 // statement of the block itself: one under an `if` sets nothing when the condition does not hold.
-private fun KaSession.setsClickAction(clearing: KtCallExpression): Boolean {
-    val body = clearing.valueArguments.singleOrNull()?.functionValue()?.bodyExpression
-    val statements = (body as? KtBlockExpression)?.statements ?: listOfNotNull(body)
-    return statements.mapNotNull { it.callOnOwnReceiver() }.any { setsAction(it) }
-}
+private fun KaSession.setsClickAction(clearing: KtCallExpression): Boolean =
+    alwaysSetsAction(clearing.valueArguments.singleOrNull()?.functionValue()?.bodyExpression)
+
+// Whether running the expression sets a click action whichever way it goes. A block does when one of its own
+// statements does. An `if` or a `when` does only with an `else` and when every branch does, since one of them
+// always runs then.
+private fun KaSession.alwaysSetsAction(expression: KtExpression?): Boolean =
+    when (val plain = expression?.let { KtPsiUtil.deparenthesize(it) }) {
+        is KtBlockExpression -> plain.statements.any { alwaysSetsAction(it) }
+        is KtIfExpression -> alwaysSetsAction(plain.then) && alwaysSetsAction(plain.`else`)
+        is KtWhenExpression -> plain.elseExpression != null && plain.entries.all { alwaysSetsAction(it.expression) }
+        else -> plain?.callOnOwnReceiver()?.let { setsAction(it) } == true
+    }
 
 // `onClick { }` or `this.onClick { }`, which is the receiver of the block.
 private fun KtExpression.callOnOwnReceiver(): KtCallExpression? {

@@ -100,9 +100,35 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
                 Modifier.clearAndSetSemantics { onClick(label = "Open", action = action) }.clickable(onClick = onOpen)
                 Modifier.clearAndSetSemantics { this.onClick { open() } }.clickable(onClick = onOpen)
                 if (action != null) Modifier.clearAndSetSemantics { onClick(action = action) }.clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        if (isShown) onClick(label = "Hide") { open() } else onClick(label = "Show") { open() }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when {
+                            isShown -> onClick(label = "Hide") { open() }
+                            else -> {
+                                contentDescription = "Show"
+                                onClick { open() }
+                            }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics { if (isShown) onClick { open() } else onClick(action = action) }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when {
+                            isShown -> onClick { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
             }
         """.trimIndent()
         val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
-        findings.map { it.entity.location.source.line } shouldBe listOf(18, 19, 20, 21, 22, 23)
+        findings.map { it.entity.location.source.line } shouldBe listOf(18, 19, 20, 21, 22, 23, 44, 51)
     }
 }

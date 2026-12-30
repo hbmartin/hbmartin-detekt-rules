@@ -143,9 +143,13 @@ internal class NoUnownedCoroutineScopeTest(private val env: KotlinEnvironmentCon
                 CoroutineScope(owner.coroutineContext + kotlinx.coroutines.NonCancellable).launch { println("q") }
                 CoroutineScope(owner.coroutineContext).launch(Dispatchers.Default) { println("r") }
                 CoroutineScope(Dispatchers.Default).launch(job) { println("s") }
+                CoroutineScope(Dispatchers.Default)
+                    .launch(SupervisorJob(kotlinx.coroutines.NonCancellable)) { println("t") }
+                CoroutineScope(SupervisorJob(Job())).launch { println("u") }
+                CoroutineScope(Dispatchers.Default).launch(SupervisorJob(job)) { println("v") }
             }
         """.trimIndent()
         val findings = NoUnownedCoroutineScope(Config.empty).lintWithContext(env, code)
-        findings.map { it.entity.location.source.line } shouldBe listOf(22, 23, 24, 25, 32, 36, 41, 42, 43)
+        findings.map { it.entity.location.source.line } shouldBe listOf(22, 23, 24, 25, 32, 36, 41, 42, 43, 46, 48)
     }
 }
