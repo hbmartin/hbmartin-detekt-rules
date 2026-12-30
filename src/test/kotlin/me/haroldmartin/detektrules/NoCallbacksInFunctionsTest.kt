@@ -2268,6 +2268,151 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
+    fun `keeps a valid lowercase superclass import when an ancestor import hides a type`() {
+        val code = """
+        package com.example
+
+        import com.example.Inner.FROM_SUP as First
+        import com.example.Failure.message as SubBase
+        import com.example.Provider.InSubpackage as GrandBase
+        import com.example.Provider.VALUE as Value
+
+        typealias Value = () -> Unit
+
+        object Failure : Throwable()
+
+        interface First
+
+        open class SubBase : GrandBase() {
+            val VALUE = 1
+        }
+
+        open class GrandBase {
+            open class Sup
+        }
+
+        open class Sup {
+            val FROM_SUP = 1
+        }
+
+        object Outer : SubBase() {
+            open class Middle : Sup()
+        }
+
+        object Inner : Outer.Middle()
+
+        object Provider : SubBase(), First
+
+        fun behindChainedSuperclass(value: Value) = value()
+        """
+        // Not compiled, since the class that GrandBase names is in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("behindChainedSuperclass should not have callbacks: Value")
+    }
+
+    @Test
+    fun `keeps a failed superclass import that is repaired when the root hiding import is rejected`() {
+        val code = """
+        package com.example
+
+        import com.example.Inner.FROM_SUP as First
+        import com.example.Inner2.FROM_SUP2 as Good
+        import com.example.Provider.InSubpackage as Wrong
+        import com.example.Provider.VALUE as Value
+
+        typealias Value = () -> Unit
+
+        interface First
+
+        open class Good : Wrong() {
+            val VALUE = 1
+        }
+
+        open class Wrong {
+            open class Sup
+            open class Sup2
+        }
+
+        open class Sup {
+            val FROM_SUP = 1
+        }
+
+        open class Sup2 {
+            val FROM_SUP2 = 1
+        }
+
+        object Outer : Good() {
+            open class Middle : Sup()
+        }
+
+        object Inner : Outer.Middle()
+
+        object Outer2 : Wrong() {
+            open class Middle2 : Sup2()
+        }
+
+        object Inner2 : Outer2.Middle2()
+
+        object Provider : Good(), First
+
+        fun behindChainedFailedSuperclass(value: Value) = value()
+        """
+        // Not compiled, since the class that Wrong names is in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("behindChainedFailedSuperclass should not have callbacks: Value")
+    }
+
+    @Test
+    fun `rejects only the capitalized import when two superclasses mutually hide each other's members`() {
+        val code = """
+        package com.example
+
+        import com.example.InnerA.fromSupA as BaseB
+        import com.example.InnerB.InSubpackageB as BaseA
+        import com.example.Provider.VALUE as Value
+
+        typealias Value = () -> Unit
+
+        open class BaseA {
+            open class SupA
+        }
+
+        open class SupA {
+            val fromSupA = 1
+        }
+
+        object OuterA : BaseA() {
+            open class MiddleA : SupA()
+        }
+
+        object InnerA : OuterA.MiddleA()
+
+        open class BaseB {
+            open class SupB
+
+            val VALUE = 1
+        }
+
+        open class SupB {
+            fun InSubpackageB() = Unit
+        }
+
+        object OuterB : BaseB() {
+            open class MiddleB : SupB()
+        }
+
+        object InnerB : OuterB.MiddleB()
+
+        object Provider : BaseB()
+
+        fun behindMutuallyHidingSuperclasses(value: Value) = value()
+        """
+        // Not compiled, since the class that BaseA names is in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("behindMutuallyHidingSuperclasses should not have callbacks: Value")
+    }
+
+    @Test
     fun `keeps a right import that hides a type only together with the wrong one`() {
         val code = """
         package com.example

@@ -66,7 +66,8 @@ internal class CheckedLookup {
     }
 
     // A check can fail just because it relies on another assumption that is wrong. That one has to go first. Where
-    // failed checks rely on each other, one that is seen to hide a member goes first. Without one, it's a guess.
+    // failed checks rely on each other, an assumption that is seen to hide a member goes first. Without one,
+    // it's a guess.
     private fun Map<ObjectMember, Check>.newlyWrong(wrongAssumptions: Set<ObjectMember>): List<ObjectMember> {
         val failed = filterValues { !it.isInherited }.mapValues { (member) -> reliedOnBy(member) }
         val independent = failed.keys.filter { member ->
@@ -76,38 +77,54 @@ internal class CheckedLookup {
     }
 
     // Only a superclass can bring in a nested type that hides the right one. So an assumption that decides a superclass
-    // is wrong if a failed check finds its member in this file without it. An assumption that doesn't rely on itself is
-    // kept, and so is one that this file confirms, unless the object lacks the member once the assumption is rejected.
-    // Several can hide a type together, and then only one has to be wrong: rather one whose object lacks the member
-    // then, and among those a capitalized one. The others are checked again without it.
+    // is likely wrong if a failed check finds its member in this file without it. An assumption that doesn't rely on
+    // itself is kept, and so is one that this file confirms, unless the object lacks the member once the assumption is
+    // rejected. Several can hide a type together, and then only one has to be wrong: prefer ones whose object lacks
+    // the member then, then root causes not themselves repaired by another candidate, and then capitalized names.
     private fun Map<ObjectMember, Check>.hidingAssumptions(
-        failed: List<ObjectMember>,
+        independent: List<ObjectMember>,
         wrongAssumptions: Set<ObjectMember>,
     ): List<ObjectMember> {
-        fun isInheritedAnyway(assumption: ObjectMember): Boolean =
+        val candidates = independent.associateWith { member ->
+            get(member)?.superclassAssumptions.orEmpty().filter { it != member && it in reliedOnBy(it) }
+        }
+        val inheritedAnyway = candidates.values.flatten().distinct().associateWith { assumption ->
             check(assumption, wrongAssumptions + assumption).isInherited
-
-        val hiding = failed.flatMap { member ->
-            get(member)?.superclassAssumptions.orEmpty().asSequence()
-                .filter { it != member && it in reliedOnBy(it) }
-                .filter { get(it)?.isDeclared == false || !isInheritedAnyway(it) }
-                .filter { check(member, wrongAssumptions + it).isDeclared }
-                .toList()
-        }.distinct()
-        val likely = hiding.filterNot(::isInheritedAnyway).ifEmpty { hiding }
-        return likely.filter { it.isCapitalized }.ifEmpty { likely }
+        }
+        val eligible = candidates.mapValues { (_, assumptions) ->
+            assumptions.filter { get(it)?.isDeclared == false || inheritedAnyway[it] == false }
+        }
+        val supertypesWithout = eligible.entries.flatMap { (member, assumptions) ->
+            assumptions.map { member.owner to it }
+        }.distinct().associateWith { (owner, assumption) ->
+            TypeLookup(wrongAssumptions + assumption).supertypesOf(owner)
+        }
+        val repairedBy = eligible.mapValues { (member, assumptions) ->
+            assumptions.filter { assumption ->
+                supertypesWithout[member.owner to assumption].orEmpty()
+                    .any { it?.declaresCallable(member.name) == true }
+            }
+        }
+        val hiding = repairedBy.values.flatten().distinct()
+        if (hiding.isEmpty()) return emptyList()
+        val likely = hiding.filter { inheritedAnyway[it] == false }.ifEmpty { hiding }
+        val pool = likely.toSet()
+        val roots = likely.filter { repairedBy[it].orEmpty().none { repair -> repair in pool } }.ifEmpty { likely }
+        return roots.filter { it.isCapitalized }.ifEmpty { roots }
     }
 
     // A capitalized name is the more likely one to be wrong. Among those, one that decides a superclass for another
-    // failed check goes first, and rather one that does so directly than one that only a passing check relies on.
+    // candidate goes first, and rather one that does so directly than one that only a passing check relies on.
     private fun Map<ObjectMember, Check>.likelyWrong(
         independent: List<ObjectMember>,
         failed: Set<ObjectMember>,
     ): List<ObjectMember> {
         val candidates = independent.filter { it.isCapitalized }.ifEmpty { independent }
         val direct = candidates.flatMap { get(it)?.superclassAssumptions.orEmpty() - it }.toSet()
-        val indirect = candidates.flatMap { superclassAssumptionsOf(it, failed) - it }.toSet()
-        val deciders = candidates.filter { it in direct }.ifEmpty { candidates.filter { it in indirect } }
+        val deciders = candidates.filter { it in direct }.ifEmpty {
+            val indirect = candidates.flatMap { superclassAssumptionsOf(it, failed) - it }.toSet()
+            candidates.filter { it in indirect }
+        }
         return deciders.ifEmpty { candidates }
     }
 
