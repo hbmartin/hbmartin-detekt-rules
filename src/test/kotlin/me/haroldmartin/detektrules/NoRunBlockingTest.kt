@@ -3,6 +3,7 @@ package me.haroldmartin.detektrules
 import dev.detekt.api.Config
 import dev.detekt.test.lint
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 
 internal class NoRunBlockingTest {
@@ -17,6 +18,20 @@ internal class NoRunBlockingTest {
         """
         val findings = NoRunBlocking(Config.empty).lint(code)
         findings shouldHaveSize 1
+    }
+
+    @Test
+    fun `reports runBlocking called through an import alias`() {
+        val code = """
+        import kotlinx.coroutines.runBlocking as block
+        import kotlinx.coroutines.coroutineScope as scoped
+
+        fun blocking(): Int = block { 41 + 1 }
+        fun qualified(): Int = kotlinx.coroutines.runBlocking { 1 }
+        suspend fun suspending(): Int = scoped { 2 }
+        """
+        val findings = NoRunBlocking(Config.empty).lint(code)
+        findings.map { it.entity.location.source.line } shouldBe listOf(5, 6)
     }
 
     @Test
