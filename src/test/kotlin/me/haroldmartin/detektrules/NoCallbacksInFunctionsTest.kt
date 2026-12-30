@@ -2458,6 +2458,314 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
+    fun `rejects a wrong capitalized import before a right one that only two wrong superclasses hide together`() {
+        val code = """
+        package com.example
+
+        import com.example.InnerA.fromSupA as BaseB
+        import com.example.InnerB.InSubpackageB as BaseA
+        import com.example.InnerC.FROM_SUP_C as First
+        import com.example.Provider.OtherInSubpackage as OtherBaseA
+        import com.example.Provider.VALUE as Value
+
+        typealias Value = () -> Unit
+
+        interface First
+
+        open class OtherBaseA {
+            open class SupA
+        }
+
+        open class BaseA {
+            open class SupA
+            open class SupC
+        }
+
+        open class SupA {
+            val fromSupA = 1
+        }
+
+        object OuterA : OtherBaseA() {
+            object Nested : BaseA() {
+                open class MiddleA : SupA()
+            }
+        }
+
+        object InnerA : OuterA.Nested.MiddleA()
+
+        open class BaseB {
+            open class SupB
+
+            val VALUE = 1
+        }
+
+        open class SupB {
+            fun InSubpackageB() = Unit
+        }
+
+        object OuterB : BaseB() {
+            open class MiddleB : SupB()
+        }
+
+        object InnerB : OuterB.MiddleB(), First
+
+        open class SupC {
+            val FROM_SUP_C = 1
+        }
+
+        object OuterC : BaseA() {
+            open class MiddleC : SupC()
+        }
+
+        object InnerC : OuterC.MiddleC()
+
+        object Provider : BaseB()
+
+        fun behindTwoWrongSuperclasses(value: Value) = value()
+        """
+        // Not compiled, since the classes that BaseA and OtherBaseA name are in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("behindTwoWrongSuperclasses should not have callbacks: Value")
+    }
+
+    @Test
+    fun `finds the class in a superclass that two wrong superclasses hide together`() {
+        val code = """
+        package com.example
+
+        import com.example.InnerA.fromSupA as BaseB
+        import com.example.InnerB.InSubpackageB as BaseA
+        import com.example.InnerC.FROM_SUP_C as First
+        import com.example.Provider.OtherInSubpackage as OtherBaseA
+
+        typealias Row = () -> Unit
+
+        interface First
+
+        open class OtherBaseA {
+            open class SupA
+        }
+
+        open class BaseA {
+            open class SupA
+            open class SupC
+        }
+
+        open class SupA {
+            val fromSupA = 1
+        }
+
+        object OuterA : OtherBaseA() {
+            object Nested : BaseA() {
+                open class MiddleA : SupA()
+            }
+        }
+
+        object InnerA : OuterA.Nested.MiddleA()
+
+        open class BaseB {
+            open class SupB
+            class Row(val id: Int)
+        }
+
+        open class SupB {
+            fun InSubpackageB() = Unit
+        }
+
+        object OuterB : BaseB() {
+            open class MiddleB : SupB()
+        }
+
+        object InnerB : OuterB.MiddleB(), First
+
+        open class SupC {
+            val FROM_SUP_C = 1
+        }
+
+        object OuterC : BaseA() {
+            open class MiddleC : SupC()
+        }
+
+        object InnerC : OuterC.MiddleC()
+
+        object Provider : BaseB()
+
+        class Consumer : BaseB() {
+            fun classInSuperclass(row: Row) = row.id
+        }
+
+        fun outsideSubclass(row: Row) = row()
+        """
+        // Not compiled, since the classes that BaseA and OtherBaseA name are in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+    }
+
+    @Test
+    fun `keeps a passing lowercase import that its superclass confirms over a failed capitalized one`() {
+        val code = """
+        package com.example
+
+        import com.example.InnerA.fromSupA as BaseB
+        import com.example.InnerB.InSubpackageB as BaseA
+        import com.example.InnerC.FROM_SUP_C as First
+        import com.example.Provider.VALUE as Value
+
+        typealias Value = () -> Unit
+
+        interface First
+
+        open class BaseA {
+            open class SupC
+        }
+
+        open class SupA
+
+        open class BaseB {
+            open class SupA {
+                val fromSupA = 1
+            }
+
+            open class SupB
+
+            val VALUE = 1
+        }
+
+        object OuterA : BaseB() {
+            open class MiddleA : SupA()
+        }
+
+        object InnerA : OuterA.MiddleA()
+
+        open class SupB {
+            fun InSubpackageB() = Unit
+        }
+
+        object OuterB : BaseB() {
+            open class MiddleB : SupB()
+        }
+
+        object InnerB : OuterB.MiddleB(), First
+
+        open class SupC {
+            val FROM_SUP_C = 1
+        }
+
+        object OuterC : BaseA() {
+            open class MiddleC : SupC()
+        }
+
+        object InnerC : OuterC.MiddleC()
+
+        object Provider : BaseB(), First
+
+        fun behindConfirmedSuperclass(value: Value) = value()
+        """
+        // Not compiled, since the class that BaseA names is in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("behindConfirmedSuperclass should not have callbacks: Value")
+    }
+
+    @Test
+    fun `keeps a passing capitalized import that its superclass confirms over a failed one`() {
+        val code = """
+        package com.example
+
+        import com.example.Inner.FROM_SUP as First
+        import com.example.Provider.InSubpackage as Wrong
+        import com.example.Provider.VALUE as Value
+        import com.example.Settings.VALUE as Base
+
+        typealias Value = () -> Unit
+
+        interface First
+
+        open class Base : Wrong() {
+            val VALUE = 1
+        }
+
+        open class Wrong {
+            open class Sup
+        }
+
+        open class Sup {
+            val FROM_SUP = 1
+        }
+
+        object Settings : Base()
+
+        object Outer : Base() {
+            open class Middle : Sup()
+        }
+
+        object Inner : Outer.Middle()
+
+        object Provider : Base(), First
+
+        fun behindConfirmedCapitalized(value: Value) = value()
+        """
+        // Not compiled, since the class that Wrong names is in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("behindConfirmedCapitalized should not have callbacks: Value")
+    }
+
+    @Test
+    fun `rejects a capitalized import that only its own superclass confirms before a failed lowercase one`() {
+        val code = """
+        package com.example
+
+        import com.example.InnerA.fromSupA as BaseB
+        import com.example.InnerC.FROM_SUP_C as First
+        import com.example.Provider.VALUE as Value
+        import com.example.Settings.InSubpackage as BaseA
+
+        typealias Value = () -> Unit
+
+        interface First
+
+        open class BaseA {
+            open class SupA
+            open class SupC
+
+            val InSubpackage = 1
+        }
+
+        object Settings : BaseA()
+
+        open class SupA {
+            val fromSupA = 1
+        }
+
+        object OuterA : BaseA() {
+            open class MiddleA : SupA()
+        }
+
+        object InnerA : OuterA.MiddleA(), First
+
+        open class BaseB : BaseA() {
+            val VALUE = 1
+        }
+
+        open class SupC {
+            val FROM_SUP_C = 1
+        }
+
+        object OuterC : BaseB() {
+            open class MiddleC : SupC()
+        }
+
+        object InnerC : OuterC.MiddleC()
+
+        object Provider : BaseB()
+
+        fun behindFailedLowercase(value: Value) = value()
+        """
+        // Not compiled, since the class that BaseA names is in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("behindFailedLowercase should not have callbacks: Value")
+    }
+
+    @Test
     fun `keeps a right import that hides a type only together with the wrong one`() {
         val code = """
         package com.example

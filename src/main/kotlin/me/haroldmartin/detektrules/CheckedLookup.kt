@@ -80,7 +80,9 @@ internal class CheckedLookup {
     // is likely wrong if a failed check finds its member in this file without it. An assumption that doesn't rely on
     // itself is kept, and so is one that this file confirms, unless the object lacks the member once the assumption is
     // rejected. Several can hide a type together, and then only one has to be wrong: prefer ones whose object lacks
-    // the member then, then root causes not themselves repaired by another candidate, and then capitalized names.
+    // the member then, then capitalized names, then ones that fail their own check, and then root causes not themselves
+    // repaired by another candidate. Root causes come last, since two wrong imports can hide a right one's member
+    // together. Neither repairs it alone, so it looks like a root cause next to them.
     private fun Map<ObjectMember, Check>.hidingAssumptions(
         independent: List<ObjectMember>,
         wrongAssumptions: Set<ObjectMember>,
@@ -108,9 +110,9 @@ internal class CheckedLookup {
         val hiding = repairedBy.values.flatten().distinct()
         if (hiding.isEmpty()) return emptyList()
         val likely = hiding.filter { inheritedAnyway[it] == false }.ifEmpty { hiding }
-        val pool = likely.toSet()
-        val roots = likely.filter { repairedBy[it].orEmpty().none { repair -> repair in pool } }.ifEmpty { likely }
-        return roots.filter { it.isCapitalized }.ifEmpty { roots }
+        val capitalized = likely.filter { it.isCapitalized }.ifEmpty { likely }
+        val failed = capitalized.filter { it in independent }.ifEmpty { capitalized }
+        return failed.filter { repairedBy[it].orEmpty().none { repair -> repair in failed } }.ifEmpty { failed }
     }
 
     // A capitalized name is the more likely one to be wrong. Among those, one that decides a superclass for another
