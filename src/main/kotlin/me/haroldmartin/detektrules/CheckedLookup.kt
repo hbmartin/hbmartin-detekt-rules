@@ -76,20 +76,25 @@ internal class CheckedLookup {
     }
 
     // Only a superclass can bring in a nested type that hides the right one. So an assumption that decides a superclass
-    // is wrong if a failed check finds its member in this file without it, unless this file confirms the assumption.
-    // Several can hide a type together, and then only one has to be wrong: rather one that failed, and then a
-    // capitalized one. The others are checked again without it.
+    // is wrong if a failed check finds its member in this file without it. An assumption that doesn't rely on itself is
+    // kept, and so is one that this file confirms, unless the object lacks the member once the assumption is rejected.
+    // Several can hide a type together, and then only one has to be wrong: rather one whose object lacks the member
+    // then, and among those a capitalized one. The others are checked again without it.
     private fun Map<ObjectMember, Check>.hidingAssumptions(
         failed: List<ObjectMember>,
         wrongAssumptions: Set<ObjectMember>,
     ): List<ObjectMember> {
+        fun isInheritedAnyway(assumption: ObjectMember): Boolean =
+            check(assumption, wrongAssumptions + assumption).isInherited
+
         val hiding = failed.flatMap { member ->
-            get(member)?.superclassAssumptions.orEmpty().filter { assumption ->
-                assumption != member && get(assumption)?.isDeclared == false &&
-                    check(member, wrongAssumptions + assumption).isDeclared
-            }
+            get(member)?.superclassAssumptions.orEmpty().asSequence()
+                .filter { it != member && it in reliedOnBy(it) }
+                .filter { get(it)?.isDeclared == false || !isInheritedAnyway(it) }
+                .filter { check(member, wrongAssumptions + it).isDeclared }
+                .toList()
         }.distinct()
-        val likely = hiding.filter { get(it)?.isInherited == false }.ifEmpty { hiding }
+        val likely = hiding.filterNot(::isInheritedAnyway).ifEmpty { hiding }
         return likely.filter { it.isCapitalized }.ifEmpty { likely }
     }
 
