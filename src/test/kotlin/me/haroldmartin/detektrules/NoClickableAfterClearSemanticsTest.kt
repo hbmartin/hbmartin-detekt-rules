@@ -131,4 +131,172 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
         val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
         findings.map { it.entity.location.source.line } shouldBe listOf(18, 19, 20, 21, 22, 23, 44, 51)
     }
+
+    @Test
+    fun `reports a clearing block that can leave before it sets the click action`() {
+        val code = """
+            import androidx.compose.foundation.clickable
+            import androidx.compose.ui.Modifier
+            import androidx.compose.ui.semantics.SemanticsPropertyReceiver
+            import androidx.compose.ui.semantics.clearAndSetSemantics
+            import androidx.compose.ui.semantics.onClick
+
+            fun open(): Boolean = true
+
+            fun modifiers(onOpen: () -> Unit, isShown: Boolean, labels: List<String>) {
+                Modifier
+                    .clearAndSetSemantics {
+                        if (!isShown) return@clearAndSetSemantics
+                        onClick { open() }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        if (isShown) {
+                            if (labels.isEmpty()) return@clearAndSetSemantics
+                            onClick(label = "Hide") { open() }
+                        } else {
+                            onClick(label = "Show") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        labels.forEach { if (it.isEmpty()) return@clearAndSetSemantics }
+                        onClick { open() }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics(
+                        fun SemanticsPropertyReceiver.() {
+                            if (!isShown) return
+                            onClick { open() }
+                        },
+                    )
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        onClick(label = labels.firstOrNull() ?: return@clearAndSetSemantics) { open() }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        if (labels.firstOrNull()?.isEmpty() ?: return@clearAndSetSemantics) {
+                            onClick(label = "Empty") { open() }
+                        } else {
+                            onClick { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        labels.forEach { if (it.isEmpty()) return@forEach }
+                        onClick { open() }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        onClick { open() }
+                        if (!isShown) return@clearAndSetSemantics
+                        contentDescription = "Open"
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        if (isShown) {
+                            onClick(label = "Hide") { open() }
+                            return@clearAndSetSemantics
+                        } else {
+                            onClick(label = "Show") { open() }
+                        }
+                        contentDescription = "Open"
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics { run { onClick { open() } } }.clickable(onClick = onOpen)
+            }
+        """.trimIndent()
+        val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
+        findings.map { it.entity.location.source.line } shouldBe listOf(15, 25, 31, 39, 44, 53, 78)
+    }
+
+    @Test
+    fun `tells a when that always runs a branch from one that can skip them all`() {
+        val code = """
+            import androidx.compose.foundation.clickable
+            import androidx.compose.ui.Modifier
+            import androidx.compose.ui.semantics.clearAndSetSemantics
+            import androidx.compose.ui.semantics.onClick
+
+            fun open(): Boolean = true
+
+            enum class Mode { VIEW, EDIT }
+
+            sealed interface Target
+
+            class Item(val name: String) : Target
+
+            class Group(val size: Int) : Target
+
+            fun modifiers(onOpen: () -> Unit, isShown: Boolean, mode: Mode, target: Target, count: Int, any: Any) {
+                Modifier
+                    .clearAndSetSemantics {
+                        when (mode) {
+                            Mode.VIEW -> onClick(label = "View") { open() }
+                            Mode.EDIT -> onClick(label = "Edit") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (isShown) {
+                            true -> onClick(label = "Hide") { open() }
+                            false -> onClick(label = "Show") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (target) {
+                            is Item -> onClick(label = target.name) { open() }
+                            is Group -> onClick(label = "Group") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (count) {
+                            0 -> onClick { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (mode) {
+                            Mode.VIEW -> onClick(label = "View") { open() }
+                            Mode.EDIT -> open()
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (any) {
+                            is Item -> onClick(label = any.name) { open() }
+                            is Group -> onClick(label = "Group") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                if (any !is Target) return
+                Modifier
+                    .clearAndSetSemantics {
+                        when (any) {
+                            is Item -> onClick(label = any.name) { open() }
+                            is Group -> onClick(label = "Group") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+            }
+        """.trimIndent()
+        val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
+        findings.map { it.entity.location.source.line } shouldBe listOf(47, 55, 63, 72)
+    }
 }
