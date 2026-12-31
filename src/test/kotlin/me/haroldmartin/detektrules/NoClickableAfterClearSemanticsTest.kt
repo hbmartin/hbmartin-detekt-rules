@@ -775,6 +775,86 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
     }
 
     @Test
+    fun `tells a receiver that a scope function hands on from another one`() {
+        val code = """
+            import androidx.compose.foundation.clickable
+            import androidx.compose.ui.Modifier
+            import androidx.compose.ui.semantics.SemanticsPropertyReceiver
+            import androidx.compose.ui.semantics.clearAndSetSemantics
+            import androidx.compose.ui.semantics.onClick
+
+            fun open(): Boolean = true
+
+            fun SemanticsPropertyReceiver.styled(block: SemanticsPropertyReceiver.() -> Unit) = block()
+
+            fun modifiers(onOpen: () -> Unit, other: SemanticsPropertyReceiver) {
+                Modifier
+                    .clearAndSetSemantics {
+                        onClick { open() }
+                        with(other) { onClick(action = null) }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        onClick { open() }
+                        other.run { onClick(action = null) }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        onClick { open() }
+                        other.apply { run { onClick(action = null) } }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        onClick { open() }
+                        with(other) {
+                            onClick(action = null)
+                            return@clearAndSetSemantics
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        onClick { open() }
+                        with(this) { onClick(action = null) }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        onClick { open() }
+                        apply { run { onClick(action = null) } }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        onClick { open() }
+                        run { with((this)) { onClick(action = null) } }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        onClick { open() }
+                        styled { onClick(action = null) }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        onClick { open() }
+                        with(this) {
+                            onClick(action = null)
+                            return@clearAndSetSemantics
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+            }
+        """.trimIndent()
+        val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
+        findings.map { it.entity.location.source.line } shouldBe listOf(44, 50, 56, 62, 71)
+    }
+
+    @Test
     fun `judges an action of a type parameter by its bounds`() {
         val code = """
             import androidx.compose.foundation.clickable

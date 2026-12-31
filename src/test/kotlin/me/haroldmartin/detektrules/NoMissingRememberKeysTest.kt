@@ -277,7 +277,7 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
     }
 
     @Test
-    fun `takes a comparator of a sequence or a text, and a contract of an inherited member, as run at once`() {
+    fun `takes more standard functions and a contract of an inherited member as run at once`() {
         val code = """
             import androidx.compose.runtime.Composable
             import androidx.compose.runtime.getValue
@@ -295,7 +295,15 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                     return block()
                 }
 
+                @OptIn(ExperimentalContracts::class)
+                fun <R> applied(block: (T) -> R): R {
+                    contract { callsInPlace(block, InvocationKind.EXACTLY_ONCE) }
+                    return block(unit)
+                }
+
                 fun <R> kept(block: () -> R): () -> R = block
+
+                fun <R> held(block: (T) -> R): (T) -> R = block
             }
 
             class Stopwatch : Timer<String>("ms")
@@ -307,13 +315,17 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                 val last = remember(items) { items.asSequence().maxWith { a, b -> a.indexOf(query) - b.indexOf(query) } }
                 val letter = remember(name) { name.maxWithOrNull { a, b -> query.indexOf(a) - query.indexOf(b) } }
                 val timed = remember(watch) { watch.measured { query.length } }
+                val shown = remember(watch) { watch.applied { it + query } }
+                val pruned = remember(items) { items.toMutableList().apply { removeIf { it.contains(query) } } }
                 val lazy = remember(items) { items.asSequence().sortedWith { a, b -> a.indexOf(query) - b.indexOf(query) } }
                 val later = remember(watch) { watch.kept { query.length } }
-                return first.orEmpty().length + last.length + (letter?.code ?: 0) + timed + lazy.count() + later()
+                val held = remember(watch) { watch.held { it + query } }
+                return first.orEmpty().length + last.length + (letter?.code ?: 0) + timed + shown.length + pruned.size +
+                    lazy.count() + later() + held("s").length
             }
         """.trimIndent()
         val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
-        findings.map { it.entity.location.source.line } shouldBe listOf(25, 26, 27, 28)
+        findings.map { it.entity.location.source.line } shouldBe listOf(33, 34, 35, 36, 37, 38)
         findings.map { it.message.substringBefore(", which no key") }.distinct() shouldBe
             listOf("The remember calculation reads `query`")
     }

@@ -55,8 +55,8 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
  *   called where it is written, as in `{ query }()`. So does one that a function takes as a function
  *   and turns into a `String` or a number, as `joinToString { }` does, one for a parameter that the
  *   function's contract calls in place, one for an array constructor, and one for `sortedWith`,
- *   `sortWith`, `maxWith`, `maxWithOrNull`, `minWith`, `minWithOrNull`, `removeAll`, or `retainAll`.
- *   Assigning to the property is not a read.
+ *   `sortWith`, `maxWith`, `maxWithOrNull`, `minWith`, `minWithOrNull`, `removeAll`, `removeIf`, or
+ *   `retainAll`. Assigning to the property is not a read.
  *
  * A key mentions a value when the value's name appears anywhere in the key, so
  * `remember(user.id) { user.name }` is not reported. A `remember` without keys is not reported either:
@@ -182,17 +182,24 @@ private fun KaSession.isCalledInPlace(function: KtFunction): Boolean {
 
 // An array constructor fills the array with its lambda before it returns, and so does each of the standard functions
 // named below with the lambda that it takes, which is a comparator for most of them and not a function type.
-private fun runsAtOnce(callee: KaFunctionSymbol): Boolean {
+// `removeIf` is a member, so the one that a collection class overrides it with counts too.
+private fun KaSession.runsAtOnce(callee: KaFunctionSymbol): Boolean {
     val isArray = callee is KaConstructorSymbol && callee.returnType.fqNameString in ARRAY_FQ_NAMES
-    return isArray || callee.fqNameString in RUN_AT_ONCE_FQ_NAMES
+    return isArray || matchesOrOverrides(callee, RUN_AT_ONCE_FQ_NAMES)
 }
 
-// `contract { callsInPlace(block) }` promises that the function calls `block` before it returns and never after.
+// `contract { callsInPlace(block) }` promises that the function calls `block` before it returns and never after. A
+// class that inherits the function from a generic class has parameters of its own for it, as `StringRunner` has for
+// `fun <R> execute(block: (X) -> R)` of `Runner<X>`. The contract names the parameter of the declaration, so that
+// one is looked up by its position.
 @OptIn(KaExperimentalApi::class)
-private fun callsInPlace(callee: KaFunctionSymbol, parameter: KaValueParameterSymbol?): Boolean =
-    (callee as? KaNamedFunctionSymbol)?.contractEffects.orEmpty()
+private fun KaSession.callsInPlace(callee: KaFunctionSymbol, parameter: KaValueParameterSymbol?): Boolean {
+    val declared = callee.fakeOverrideOriginal as? KaNamedFunctionSymbol
+    val named = declared?.run { valueParameters.getOrNull(callee.valueParameters.indexOf(parameter)) }
+    val effects = declared?.contractEffects.orEmpty()
         .filterIsInstance<KaContractCallsInPlaceContractEffectDeclaration>()
-        .any { parameter != null && it.valueParameterReference.symbol == parameter }
+    return named != null && effects.any { it.valueParameterReference.symbol == named }
+}
 
 // `{ query }()`
 private fun KtLambdaExpression.isCalledWhereWritten(): Boolean {
@@ -222,6 +229,8 @@ private val ARRAY_FQ_NAMES = setOf(
 // Standard functions that are not inline and still call their lambda before they return. `sortedWith` on a sequence
 // is not one of them: it sorts when the sequence is run.
 private val RUN_AT_ONCE_FQ_NAMES = setOf(
+    "java.util.Collection.removeIf",
+    "kotlin.collections.MutableCollection.removeIf",
     "kotlin.collections.maxWith",
     "kotlin.collections.maxWithOrNull",
     "kotlin.collections.minWith",

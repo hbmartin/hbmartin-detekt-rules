@@ -9,7 +9,9 @@ import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
+import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtIfExpression
+import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
@@ -74,28 +76,57 @@ private fun KaSession.alwaysRunsBranch(expression: KtWhenExpression): Boolean {
 
 // Whether an `onClick` call sets a click action on the receiver of the clearing function, and `null` for any other
 // call. `onClick(action = null)` sets no action, and neither does an action that can be null whenever it is. A call
-// on the receiver of a lambda inside the clearing function, as in `run { onClick(action = null) }`, is not known to
-// be on the same receiver: it is never taken to set an action, and always taken to be able to unset one.
+// on the receiver of a lambda inside the clearing function, as in `run { onClick { open() } }`, may not run, so it is
+// never taken to set an action. It is taken to be able to unset one wherever that receiver can be the same one.
 private fun KaSession.setsAction(call: KtCallExpression, clearing: KtFunction): Boolean? {
     val onClick = resolvedFunctionCall(call)?.takeIf { it.symbol.fqNameString == ON_CLICK_FQ_NAME }
     val owner = onClick?.let { receiverOwnerOf(call) }
     val isNeverNull = onClick?.argumentFor(ACTION_PARAMETER)?.let { isNeverNull(it) } == true
-    val isInside = owner != null && owner != clearing && clearing.isAncestor(owner)
-    return if (owner == clearing) isNeverNull else false.takeIf { isInside && !isNeverNull }
+    return if (owner == clearing) isNeverNull else false.takeIf { !isNeverNull && canBringReceiverOf(clearing, owner) }
 }
 
-// The function or class whose receiver the call is made on: the nearest one that has an `onClick` when no receiver is
-// written, or the one that a written `this` stands for, as `decorate` in `this@decorate.onClick { }`. `null` for any
-// other receiver, as in `other.onClick { }`.
-private fun KaSession.receiverOwnerOf(call: KtCallExpression): PsiElement? {
-    val written = call.getQualifiedExpressionForSelector()?.run { KtPsiUtil.safeDeparenthesize(receiverExpression) }
-    val onThis = (written as? KtThisExpression)?.let { thisReceiverOwner(it) }
-    val owner = if (written == null) implicitReceiverOf(call) else onThis
-    return owner?.psi
+// Whether the receiver that `owner` brings can be the one of the clearing function. `run` and `apply` hand their
+// lambda the value they are called on, and `with` the value it is given, so `run { }` and `with(this) { }` bring the
+// same receiver and `with(other) { }` brings another. What any other function hands its lambda is not known, so its
+// lambda is taken to be able to bring the same one.
+private tailrec fun KaSession.canBringReceiverOf(clearing: KtFunction, owner: PsiElement?): Boolean {
+    val isInside = owner != null && owner != clearing && clearing.isAncestor(owner)
+    val scope = ((owner as? KtFunctionLiteral)?.parent as? KtLambdaExpression)?.argumentCall()?.first
+    val handing = scope?.let { resolvedFunctionCall(it) }
+    val name = handing?.run { symbol.fqNameString }
+    val handed = when (name) {
+        WITH_FQ_NAME -> handing.argumentFor(RECEIVER_PARAMETER)?.let { thisOwnerOf(it) }
+        in SELF_SCOPE_FQ_NAMES -> scope?.let { receiverOwnerOf(it) }
+        else -> null
+    }
+    return when {
+        !isInside -> owner == clearing
+        name == WITH_FQ_NAME || name in SELF_SCOPE_FQ_NAMES -> canBringReceiverOf(clearing, handed)
+        else -> true
+    }
 }
+
+// The function or class whose receiver the call is made on: the nearest one that has the function when no receiver
+// is written, or the one that a written `this` stands for, as `decorate` in `this@decorate.onClick { }`. `null` for
+// any other receiver, as in `other.onClick { }`.
+private fun KaSession.receiverOwnerOf(call: KtCallExpression): PsiElement? {
+    val written = call.getQualifiedExpressionForSelector()?.receiverExpression
+    return if (written == null) implicitReceiverOf(call)?.psi else thisOwnerOf(written)
+}
+
+// The function or class whose receiver this expression is, when it is a `this`.
+private fun KaSession.thisOwnerOf(expression: KtExpression): PsiElement? =
+    (KtPsiUtil.safeDeparenthesize(expression) as? KtThisExpression)?.let { thisReceiverOwner(it) }?.psi
 
 private const val ACTION_PARAMETER = "action"
 
 private const val BOOLEAN_FQ_NAME = "kotlin.Boolean"
 
 private const val ON_CLICK_FQ_NAME = "androidx.compose.ui.semantics.onClick"
+
+private const val RECEIVER_PARAMETER = "receiver"
+
+private const val WITH_FQ_NAME = "kotlin.with"
+
+// Scope functions that hand their lambda the value they are called on.
+private val SELF_SCOPE_FQ_NAMES = setOf("kotlin.apply", "kotlin.run")
