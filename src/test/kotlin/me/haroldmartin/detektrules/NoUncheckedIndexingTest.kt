@@ -1354,6 +1354,49 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
     }
 
     @Test
+    fun `reports index zero on an ifEmpty result of a new collection that its block or its default hands on`() {
+        val code = """
+        var changing: MutableList<Int> = mutableListOf()
+        val resets = mutableListOf<() -> Unit>()
+        fun MutableList<Int>.publish() { changing = this }
+        class Item(val size: Int)
+        fun kept(source: List<Int>) {
+            val counted: List<Int> = source.toMutableList().also { println(it.size + it.first()) }
+            val looped: List<Int> = mutableListOf<Int>().apply { source.forEach { add(it) } }
+            val sorted: List<Int> = source.toMutableList().apply { if (size > 1) sort() }
+            val logged: List<Int> = source.toMutableList().also { println(source.joinToString { x -> "${'$'}{it.size}" }) }
+            val items: List<Item> = mutableListOf(Item(1)).also { println(it.first().size) }
+            val c: List<Int> = counted.ifEmpty { listOf(0) }
+            val d: List<Int> = looped.ifEmpty { listOf(0) }
+            val e: List<Int> = sorted.ifEmpty { listOf(0) }
+            val f: List<Item> = items.ifEmpty { listOf(Item(0)) }
+            val o: List<Int> = logged.ifEmpty { listOf(0) }
+            println(listOf<Any>(c[0], d[0], e[0], f[0], o[0]))
+        }
+        fun handedOn(backup: MutableList<Int>) {
+            val sliced: List<Int> = mutableListOf(1).also { changing = it.subList(0, it.size) }
+            val slicedHere: List<Int> = mutableListOf(1).apply { changing = subList(0, size) }
+            val published: List<Int> = mutableListOf(1).apply { publish() }
+            val publishedIt: List<Int> = mutableListOf(1).also { it.publish() }
+            val captured: List<Int> = mutableListOf(1).also { list -> resets.add { list.clear() } }
+            val capturedHere: List<Int> = mutableListOf(1).apply { resets.add { clear() } }
+            val g: List<Int> = sliced.ifEmpty { listOf(0) }
+            val h: List<Int> = slicedHere.ifEmpty { listOf(0) }
+            val i: List<Int> = published.ifEmpty { listOf(0) }
+            val j: List<Int> = publishedIt.ifEmpty { listOf(0) }
+            val k: List<Int> = captured.ifEmpty { listOf(0) }
+            val l: List<Int> = capturedHere.ifEmpty { listOf(0) }
+            val m: List<Int> = mutableListOf<Int>().ifEmpty { backup.ifEmpty { listOf(0) } }
+            val n: List<Int> = mutableListOf<Int>().ifEmpty { return@ifEmpty backup.ifEmpty { listOf(0) } }
+            println(listOf<Any>(g[0], h[0], i[0], j[0], k[0], l[0], m[0], n[0]))
+        }
+        """
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe
+            listOf("g[0]", "h[0]", "i[0]", "j[0]", "k[0]", "l[0]", "m[0]", "n[0]")
+    }
+
+    @Test
     fun `exempts regex groupValues destructuring and componentN when the constant pattern has that group`() {
         val code = """
         private val PAIR = Regex("(\\d+)-(\\d+)")

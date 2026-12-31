@@ -40,7 +40,8 @@ private fun KaSession.subjectTypeOf(expression: KtWhenExpression): KaType? {
 }
 
 // Whether a value that the branches leave out can be one of the class. `UnknownCase` stands for the values of a type
-// that no list of branches can cover, such as an interface next to the sealed type.
+// that no list of branches can cover, such as an interface next to the sealed type. The compiler gives nothing else for
+// a projected value, as in `when (holder.value)` with a `Holder<out Target>`, so there the type alone decides.
 @OptIn(KaIdeApi::class)
 private fun KaSession.isCaseOf(missing: KaWhenMissingCase, covered: KaClassSymbol): Boolean = when (missing) {
     is KaWhenMissingCase.TypeCase -> {
