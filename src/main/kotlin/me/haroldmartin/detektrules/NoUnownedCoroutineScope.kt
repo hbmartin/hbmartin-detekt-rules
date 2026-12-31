@@ -74,30 +74,6 @@ class NoUnownedCoroutineScope(config: Config) :
     }
 }
 
-// What leaves the coroutine with nothing that can cancel it. Keeping the scope and cancelling it helps only when the
-// job is the scope's own.
-private enum class Unowned {
-    SCOPE,
-    JOB_OF_BUILDER,
-    NON_CANCELLABLE,
-    ;
-
-    fun advice(builder: String): String = when (this) {
-        SCOPE -> "Launch from a scope that has an owner, or keep this one and cancel it"
-
-        JOB_OF_BUILDER -> {
-            "The job passed to `$builder` replaces the scope's own, so keeping the scope would not help. " +
-                "Launch from a scope that has an owner and leave the job out"
-        }
-
-        NON_CANCELLABLE -> {
-            "`NonCancellable` takes no cancellation, so keeping the scope would not help. Launch from a scope that " +
-                "has an owner, and keep `NonCancellable` to `withContext(NonCancellable) { }` around the part that " +
-                "has to finish"
-        }
-    }
-}
-
 // The call that takes this call's value as its receiver or as one of its arguments, with nothing in between.
 private fun KtCallExpression.directUser(): KtCallExpression? {
     val value = generateSequence<KtExpression>(this) { it.outerValueWrapper() }.lastOrNull() ?: this
@@ -107,12 +83,12 @@ private fun KtCallExpression.directUser(): KtCallExpression? {
 
 // The name of the coroutine builder and what leaves its coroutine without an owner, when `scope` makes a new scope
 // that has none and `user` starts a coroutine in it.
-private fun KaSession.builderInNewScope(scope: KtCallExpression, user: KtCallExpression): Pair<String, Unowned>? {
+private fun KaSession.builderInNewScope(scope: KtCallExpression, user: KtCallExpression): Pair<String, UnownedCause>? {
     val started = resolvedFunctionCall(user)
     val builder = started?.run { symbol.fqNameString }?.let(BUILDER_NAMES::get)
     val isNewScope = resolvedFunction(scope)?.fqNameString in SCOPE_FACTORY_FQ_NAMES
     val cause = started?.takeIf { isNewScope && scope.isScopeOf(it) }?.let { unownedCause(scope, it) }
-    return cause?.let { found -> builder?.let { it to found } }
+    return if (builder != null && cause != null) builder to cause else null
 }
 
 // A flow operator starts its coroutine in the argument for `scope`. Any other argument is only a value, as the
@@ -127,18 +103,22 @@ private fun KtCallExpression.isScopeOf(started: KaFunctionCall<*>): Boolean {
 // and `async` add their own `context` argument after it. In `a + b` the job of `b` replaces the job of `a`, so the
 // last part that has a job decides: the coroutine has an owner, and there is nothing to report, unless nothing can
 // cancel that job.
-private fun KaSession.unownedCause(scope: KtCallExpression, started: KaFunctionCall<*>): Unowned? {
+private fun KaSession.unownedCause(scope: KtCallExpression, started: KaFunctionCall<*>): UnownedCause? {
     val ofScope = scope.valueArguments.singleOrNull()?.getArgumentExpression()
-    val inBuilder = started.argumentFor(CONTEXT_PARAMETER)?.contextParts()?.lastOrNull { hasJob(it) }
-    val deciding = inBuilder ?: ofScope?.contextParts()?.lastOrNull { hasJob(it) }
+    val inBuilder = started.argumentFor(CONTEXT_PARAMETER)?.let { lastPartWithJob(it) }
+    val deciding = inBuilder ?: ofScope?.let { lastPartWithJob(it) }
     return when {
-        deciding == null -> Unowned.SCOPE
-        isNonCancellable(deciding) -> Unowned.NON_CANCELLABLE
+        deciding == null -> UnownedCause.SCOPE
+        isNonCancellable(deciding) -> UnownedCause.NON_CANCELLABLE
         !isOwnerless(deciding) -> null
-        inBuilder != null -> Unowned.JOB_OF_BUILDER
-        else -> Unowned.SCOPE
+        inBuilder != null -> UnownedCause.JOB_OF_BUILDER
+        else -> UnownedCause.SCOPE
     }
 }
+
+// The part of `a + b + c` whose job the context ends up with.
+private fun KaSession.lastPartWithJob(context: KtExpression): KtExpression? =
+    context.contextParts().lastOrNull { hasJob(it) }
 
 // `a + b + c` in the order written.
 private fun KtExpression.contextParts(): List<KtExpression> {
