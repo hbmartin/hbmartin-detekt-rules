@@ -1357,6 +1357,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
     fun `reports index zero on an ifEmpty result of a new collection that its block or its default hands on`() {
         val code = """
         var changing: MutableList<Int> = mutableListOf()
+        var changingRows: MutableList<MutableList<Int>> = mutableListOf()
         val resets = mutableListOf<() -> Unit>()
         fun MutableList<Int>.publish() { changing = this }
         class Item(val size: Int)
@@ -1366,12 +1367,16 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
             val sorted: List<Int> = source.toMutableList().apply { if (size > 1) sort() }
             val logged: List<Int> = source.toMutableList().also { println(source.joinToString { x -> "${'$'}{it.size}" }) }
             val items: List<Item> = mutableListOf(Item(1)).also { println(it.first().size) }
+            val rows: List<List<Int>> = mutableListOf(source).also { println(it.first()); it[0] = source; it.removeAt(0) }
+            val rowsHere: List<List<Int>> = ArrayDeque(listOf(source)).apply { println(removeLast()) }
             val c: List<Int> = counted.ifEmpty { listOf(0) }
             val d: List<Int> = looped.ifEmpty { listOf(0) }
             val e: List<Int> = sorted.ifEmpty { listOf(0) }
             val f: List<Item> = items.ifEmpty { listOf(Item(0)) }
             val o: List<Int> = logged.ifEmpty { listOf(0) }
-            println(listOf<Any>(c[0], d[0], e[0], f[0], o[0]))
+            val p: List<List<Int>> = rows.ifEmpty { listOf(source) }
+            val q: List<List<Int>> = rowsHere.ifEmpty { listOf(source) }
+            println(listOf<Any>(c[0], d[0], e[0], f[0], o[0], p[0], q[0]))
         }
         fun handedOn(backup: MutableList<Int>) {
             val sliced: List<Int> = mutableListOf(1).also { changing = it.subList(0, it.size) }
@@ -1380,6 +1385,8 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
             val publishedIt: List<Int> = mutableListOf(1).also { it.publish() }
             val captured: List<Int> = mutableListOf(1).also { list -> resets.add { list.clear() } }
             val capturedHere: List<Int> = mutableListOf(1).apply { resets.add { clear() } }
+            val slicedRows: List<List<Int>> = mutableListOf(backup).also { changingRows = it.subList(0, it.size) }
+            val returned: List<Int> = mutableListOf(1).also { changing = it.onEach { x -> println(x) } }
             val g: List<Int> = sliced.ifEmpty { listOf(0) }
             val h: List<Int> = slicedHere.ifEmpty { listOf(0) }
             val i: List<Int> = published.ifEmpty { listOf(0) }
@@ -1388,12 +1395,14 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
             val l: List<Int> = capturedHere.ifEmpty { listOf(0) }
             val m: List<Int> = mutableListOf<Int>().ifEmpty { backup.ifEmpty { listOf(0) } }
             val n: List<Int> = mutableListOf<Int>().ifEmpty { return@ifEmpty backup.ifEmpty { listOf(0) } }
-            println(listOf<Any>(g[0], h[0], i[0], j[0], k[0], l[0], m[0], n[0]))
+            val r: List<List<Int>> = slicedRows.ifEmpty { listOf(backup) }
+            val s: List<Int> = returned.ifEmpty { listOf(0) }
+            println(listOf<Any>(g[0], h[0], i[0], j[0], k[0], l[0], m[0], n[0], r[0], s[0]))
         }
         """
         val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
         findings.map { it.entity.ktElement.text } shouldBe
-            listOf("g[0]", "h[0]", "i[0]", "j[0]", "k[0]", "l[0]", "m[0]", "n[0]")
+            listOf("g[0]", "h[0]", "i[0]", "j[0]", "k[0]", "l[0]", "m[0]", "n[0]", "r[0]", "s[0]")
     }
 
     @Test
