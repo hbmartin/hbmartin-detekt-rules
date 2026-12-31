@@ -5,13 +5,18 @@ import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.components.KaWhenMissingCase
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaNamedClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
+import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
 import org.jetbrains.kotlin.analysis.api.types.KaCapturedType
 import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
 import org.jetbrains.kotlin.analysis.api.types.KaIntersectionType
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
 import org.jetbrains.kotlin.name.StandardClassIds
+import org.jetbrains.kotlin.psi.KtPsiUtil
+import org.jetbrains.kotlin.psi.KtWhenCondition
+import org.jetbrains.kotlin.psi.KtWhenConditionIsPattern
 import org.jetbrains.kotlin.psi.KtWhenExpression
 
 // A `when` runs one of its branches every time when it has an `else`. One over a `Boolean`, an enum, or a sealed type
@@ -28,8 +33,16 @@ internal fun KaSession.alwaysRunsBranch(expression: KtWhenExpression): Boolean =
 
 @OptIn(KaIdeApi::class)
 private fun KaSession.coversSubject(expression: KtWhenExpression): Boolean {
-    val coverable = subjectTypeOf(expression)?.let { coverableClasses(it) }.orEmpty()
-    return coverable.any { covered -> expression.computeMissingCases().none { isCaseOf(it, covered) } }
+    val subject = subjectTypeOf(expression)?.lowerBoundIfFlexible() ?: return false
+    val missing by lazy(LazyThreadSafetyMode.NONE) { expression.computeMissingCases() }
+    return anyCoverableClass(subject) { symbol, bound ->
+        when {
+            missing.isEmpty() -> true
+            missing.any { isCaseOf(it, symbol) } -> false
+            bound == Bound.UNCHECKED -> coversSealedType(expression, subject, symbol)
+            else -> true
+        }
+    }
 }
 
 private fun KaSession.subjectTypeOf(expression: KtWhenExpression): KaType? {
@@ -40,8 +53,8 @@ private fun KaSession.subjectTypeOf(expression: KtWhenExpression): KaType? {
 }
 
 // Whether a value that the branches leave out can be one of the class. `UnknownCase` stands for the values of a type
-// that no list of branches can cover, such as an interface next to the sealed type. The compiler gives nothing else for
-// a projected value, as in `when (holder.value)` with a `Holder<out Target>`, so there the type alone decides.
+// that no list of branches can cover, such as an interface next to the sealed type. For a projected value the
+// compiler can give only `UnknownCase`, so a bound that it does not enforce needs a separate check of the branches.
 @OptIn(KaIdeApi::class)
 private fun KaSession.isCaseOf(missing: KaWhenMissingCase, covered: KaClassSymbol): Boolean = when (missing) {
     is KaWhenMissingCase.TypeCase -> {
@@ -66,21 +79,77 @@ private fun KaSession.isCaseOf(missing: KaWhenMissingCase, covered: KaClassSymbo
     }
 }
 
-// The enum and sealed classes, and `Boolean`, among the types that a value of this type has. A Java platform type is
-// judged by its lower bound, since from Kotlin 2.0 a `when` over it throws on null.
-private fun KaSession.coverableClasses(type: KaType, depth: Int = 0): List<KaClassSymbol> {
-    if (depth >= MAX_TYPE_DEPTH) return emptyList()
-    return when (val expanded = type.lowerBoundIfFlexible().fullyExpandedType) {
-        is KaDefinitelyNotNullType -> coverableClasses(expanded.original, depth + 1)
-        is KaIntersectionType -> expanded.conjuncts.flatMap { coverableClasses(it, depth + 1) }
-        is KaTypeParameterType -> expanded.symbol.upperBounds.flatMap { coverableClasses(it, depth + 1) }
-        is KaCapturedType -> expanded.directSupertypes.flatMap { coverableClasses(it, depth + 1) }.toList()
-        else -> listOfNotNull(expanded.expandedSymbol?.takeIf { it.isCoverable })
+private enum class Bound { ORDINARY, PROJECTED, UNCHECKED }
+
+// Use upper bounds for reads, including for `in` projections where the type argument is a lower bound.
+private fun KaSession.anyCoverableClass(
+    type: KaType,
+    bound: Bound = Bound.ORDINARY,
+    depth: Int = 0,
+    matches: (KaClassSymbol, Bound) -> Boolean,
+): Boolean {
+    if (depth >= MAX_TYPE_DEPTH) return false
+    val expanded = type.lowerBoundIfFlexible().fullyExpandedType
+    val bounds = when (expanded) {
+        is KaCapturedType -> expanded.directSupertypes.toList()
+        is KaTypeParameterType -> expanded.symbol.upperBounds
+        is KaDefinitelyNotNullType -> listOf(expanded.original)
+        is KaIntersectionType -> expanded.conjuncts
+        else -> null
     }
+    return if (bounds == null) {
+        val symbol = expanded.expandedSymbol
+        symbol != null && symbol.isCoverable && matches(symbol, bound)
+    } else {
+        bounds.withIndex().any { (index, upper) ->
+            anyCoverableClass(
+                type = upper,
+                bound = bound.forUpperBound(expanded, upper, index),
+                depth = depth + 1,
+                matches = matches,
+            )
+        }
+    }
+}
+
+// For `Holder<out T>` the compiler judges by the first bound on T. For a star the bounds are on the capture
+// itself. A smart cast such as `h.value is OpenItem` can leave the capture alongside `OpenItem` in an intersection.
+// That capture no longer guarantees a branch will run. Other conjuncts keep their own evidence.
+private fun Bound.forUpperBound(type: KaType, upper: KaType, index: Int): Bound = when {
+    this == Bound.UNCHECKED -> Bound.UNCHECKED
+    type is KaIntersectionType && upper is KaCapturedType -> Bound.UNCHECKED
+    type is KaCapturedType || this == Bound.PROJECTED -> if (index == 0) Bound.PROJECTED else Bound.UNCHECKED
+    else -> Bound.ORDINARY
 }
 
 private val KaClassSymbol.isCoverable: Boolean
     get() = classKind == KaClassKind.ENUM_CLASS || modality == KaSymbolModality.SEALED ||
         classId == StandardClassIds.Boolean
+
+// The Analysis API can omit inheritors outside the analyzed sources. Only use this proof for a local, nonempty
+// hierarchy. A guard can fail, and `is Special` does not cover its open parent `OpenItem`.
+private fun KaSession.coversSealedType(expression: KtWhenExpression, subject: KaType, symbol: KaClassSymbol): Boolean {
+    if (symbol !is KaNamedClassSymbol || symbol.modality != KaSymbolModality.SEALED || !isSourceClass(symbol)) {
+        return false
+    }
+    val children = symbol.sealedClassInheritors
+    val conditions = expression.entries.filter { it.guard == null }.flatMap { it.conditions.asList() }
+    val hasNull = conditions.any { it.plainExpression?.let(KtPsiUtil::isNullConstant) == true }
+    val covered = conditions.mapNotNull { coveredClass(it) }.toSet()
+    val areCovered = children.isNotEmpty() && children.all { isSourceClass(it) && it in covered }
+    return areCovered && (!subject.isNullable || hasNull)
+}
+
+private fun KaSession.isSourceClass(symbol: KaNamedClassSymbol): Boolean =
+    symbol.origin == KaSymbolOrigin.SOURCE && symbol.containingModule == useSiteModule &&
+        !symbol.isExpect && !symbol.isActual
+
+private fun KaSession.coveredClass(condition: KtWhenCondition): KaClassSymbol? =
+    if (condition is KtWhenConditionIsPattern) {
+        if (condition.isNegated) null else condition.typeReference?.run { type.expandedSymbol }
+    } else {
+        val value = condition.plainExpression?.let { valueIdentity(it) }
+        (value as? ValueIdentity.Singleton)?.symbol as? KaClassSymbol
+    }
 
 private const val MAX_TYPE_DEPTH = 8
