@@ -3,8 +3,11 @@ package me.haroldmartin.detektrules
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaSourceModule
+import org.jetbrains.kotlin.analysis.api.renderer.types.impl.KaTypeRendererForSource
+import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassLikeSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaTypeAliasSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaType
@@ -19,6 +22,7 @@ import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
+import org.jetbrains.kotlin.types.Variance
 
 // The first `actual` class or typealias that the type leads to.
 internal fun KaSession.actualBehind(type: KaType): KaClassLikeSymbol? =
@@ -69,7 +73,8 @@ internal fun KaSession.actualsFor(expect: KtNamedDeclaration): Sequence<KtNamedD
 // `getExpectsForActual` needs a module for each source set, while detekt puts all of them in one, where it finds
 // nothing. So the two sides are looked up by what an `actual` declaration has to repeat: the names that lead to it, its
 // kind, whether it is an extension, and the names of its parameters. Overloads that differ only in types are told apart
-// where both sides write those types alike. An `actual` declaration can also write what a typealias stands for.
+// by what those types resolve to. Where none agrees, as when only the `actual` declaration names the class that an
+// `expect` one stands for, all of them count.
 @OptIn(KaExperimentalApi::class)
 private fun KaSession.counterpartsOf(
     declaration: KtNamedDeclaration,
@@ -83,7 +88,8 @@ private fun KaSession.counterpartsOf(
         .filter { it.packageFqName == packageName }
         .flatMap { it.declarationsAt(names) }
         .filter { isOtherSide(it) && it.hasShapeOf(declaration) }
-    return candidates.filter { it.writtenInputs == declaration.writtenInputs }.ifEmpty { candidates }
+    val inputs = inputTypes(declaration)
+    return candidates.filter { inputTypes(it) == inputs }.ifEmpty { candidates }
 }
 
 private fun KtDeclarationContainer.declarationsAt(names: List<String?>): List<KtNamedDeclaration> {
@@ -111,9 +117,16 @@ private val KtNamedDeclaration.parameterNames: List<String?>?
 private val KtNamedDeclaration.isExtension: Boolean
     get() = (this as? KtCallableDeclaration)?.receiverTypeReference != null
 
-// The types of the receiver and the parameters as they are written.
-private val KtNamedDeclaration.writtenInputs: List<String?>
-    get() = listOf((this as? KtCallableDeclaration)?.receiverTypeReference?.text) +
-        (this as? KtNamedFunction)?.valueParameters.orEmpty().map { it.typeReference?.text }
+// The types of the receiver and the parameters. They are compared as text, since `T` in an `expect` declaration and in
+// its `actual` one are different type parameters.
+@OptIn(KaExperimentalApi::class)
+private fun KaSession.inputTypes(declaration: KtNamedDeclaration): List<String> {
+    val symbol = declaration.symbol
+    val receiver = (symbol as? KaCallableSymbol)?.receiverParameter?.returnType
+    val parameters = (symbol as? KaFunctionSymbol)?.valueParameters.orEmpty().map { it.returnType }
+    return (listOfNotNull(receiver) + parameters).map {
+        it.fullyExpandedType.render(KaTypeRendererForSource.WITH_QUALIFIED_NAMES, Variance.INVARIANT)
+    }
+}
 
 private const val MAX_ALIAS_STEPS = 16

@@ -783,6 +783,59 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironment
     }
 
     @Test
+    fun `tells overloads apart by what their types are and not by how they are written`() {
+        // `Key` is a `String` in the common file and an `Int` in the platform's.
+        ExpectActualFixture(
+            commonTypes = """
+            package shared
+
+            expect class Bag<E>
+            """.trimIndent(),
+            platformTypes = """
+            package shared
+
+            class Backing<E> : MutableList<E> by mutableListOf()
+
+            actual typealias Bag<E> = Backing<E>
+            """.trimIndent(),
+            commonApi = """
+            package shared
+
+            import kotlin.String as Key
+
+            expect fun load(key: Key): MutableList<Int> // reported
+
+            expect fun load(key: Int): Bag<Int>
+
+            expect fun Key.loaded(): MutableList<Int> // reported
+
+            expect fun Int.loaded(): Bag<Int>
+
+            expect fun <T> all(keys: List<T>, key: Key): MutableList<Int> // reported
+
+            expect fun <T> all(keys: List<T>, key: Int): Bag<Int>
+            """.trimIndent(),
+            platformApi = """
+            package shared
+
+            import kotlin.Int as Key
+
+            actual fun load(key: String): MutableList<Int> = mutableListOf()
+
+            actual fun load(key: Key): Bag<Int> = Backing() // reported
+
+            actual fun String.loaded(): MutableList<Int> = mutableListOf()
+
+            actual fun Key.loaded(): Bag<Int> = Backing() // reported
+
+            actual fun <T> all(keys: List<T>, key: String): MutableList<Int> = mutableListOf()
+
+            actual fun <T> all(keys: List<T>, key: Key): Bag<Int> = Backing() // reported
+            """.trimIndent(),
+        ).shouldReportMarkedLines(env) { MutableTypeShouldBePrivate(Config.empty) }
+    }
+
+    @Test
     fun `matches allowedTypes through an expect class in either file order`() {
         fun shouldReport(allowed: String, vararg reported: String) {
             val functions = listOf("bag" to "Bag<Int>", "openBag" to "OpenBag", "subBag" to "SubBag", "raw" to "Raw")
