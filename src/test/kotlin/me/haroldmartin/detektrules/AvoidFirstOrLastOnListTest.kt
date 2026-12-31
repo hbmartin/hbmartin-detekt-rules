@@ -653,6 +653,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
     fun `reports first on an ifEmpty result of a new collection that its block or its default hands on`() {
         val code = """
         var changing: MutableList<Int> = mutableListOf()
+        var changingRows: MutableList<MutableList<Int>> = mutableListOf()
         val resets = mutableListOf<() -> Unit>()
         fun MutableList<Int>.publish() { changing = this }
         class Item(val size: Int)
@@ -662,12 +663,16 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
             val sorted: List<Int> = source.toMutableList().apply { if (size > 1) sort() }
             val logged: List<Int> = source.toMutableList().also { println(source.joinToString { x -> "${'$'}{it.size}" }) }
             val items: List<Item> = mutableListOf(Item(1)).also { println(it[0].size) }
+            val rows: List<List<Int>> = mutableListOf(source).also { println(it[0]); it[0] = source; it.removeAt(0) }
+            val rowsHere: List<List<Int>> = ArrayDeque(listOf(source)).apply { println(removeLast()) }
             val c: List<Int> = counted.ifEmpty { listOf(0) }
             val d: List<Int> = looped.ifEmpty { listOf(0) }
             val e: List<Int> = sorted.ifEmpty { listOf(0) }
             val f: List<Item> = items.ifEmpty { listOf(Item(0)) }
             val o: List<Int> = logged.ifEmpty { listOf(0) }
-            println(listOf<Any>(c.first(), d.first(), e.first(), f.first(), o.first()))
+            val p: List<List<Int>> = rows.ifEmpty { listOf(source) }
+            val q: List<List<Int>> = rowsHere.ifEmpty { listOf(source) }
+            println(listOf<Any>(c.first(), d.first(), e.first(), f.first(), o.first(), p.first(), q.first()))
         }
         fun handedOn(backup: MutableList<Int>) {
             val sliced: List<Int> = mutableListOf(1).also { changing = it.subList(0, it.size) }
@@ -676,6 +681,8 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
             val publishedIt: List<Int> = mutableListOf(1).also { it.publish() }
             val captured: List<Int> = mutableListOf(1).also { list -> resets.add { list.clear() } }
             val capturedHere: List<Int> = mutableListOf(1).apply { resets.add { clear() } }
+            val slicedRows: List<List<Int>> = mutableListOf(backup).also { changingRows = it.subList(0, it.size) }
+            val returned: List<Int> = mutableListOf(1).also { changing = it.onEach { x -> println(x) } }
             val g: List<Int> = sliced.ifEmpty { listOf(0) }
             val h: List<Int> = slicedHere.ifEmpty { listOf(0) }
             val i: List<Int> = published.ifEmpty { listOf(0) }
@@ -684,11 +691,13 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
             val l: List<Int> = capturedHere.ifEmpty { listOf(0) }
             val m: List<Int> = mutableListOf<Int>().ifEmpty { backup.ifEmpty { listOf(0) } }
             val n: List<Int> = mutableListOf<Int>().ifEmpty { return@ifEmpty backup.ifEmpty { listOf(0) } }
-            println(listOf<Any>(g.first(), h.first(), i.first(), j.first(), k.first(), l.first(), m.first(), n.first()))
+            val r: List<List<Int>> = slicedRows.ifEmpty { listOf(backup) }
+            val s: List<Int> = returned.ifEmpty { listOf(0) }
+            println(listOf<Any>(g.first(), h.first(), i.first(), j.first(), k.first(), l.first(), m.first(), n.first(), r.first(), s.first()))
         }
         """
         val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         findings.map { it.entity.ktElement.parent.text } shouldBe
-            listOf("g.first()", "h.first()", "i.first()", "j.first()", "k.first()", "l.first()", "m.first()", "n.first()")
+            listOf("g.first()", "h.first()", "i.first()", "j.first()", "k.first()", "l.first()", "m.first()", "n.first()", "r.first()", "s.first()")
     }
 }

@@ -3,7 +3,12 @@ package me.haroldmartin.detektrules
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.resolution.KaFunctionCall
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaTypeParameterSymbol
+import org.jetbrains.kotlin.analysis.api.types.KaClassType
+import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtArrayAccessExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpression
@@ -77,9 +82,22 @@ private val KtExpression.isCallOrVariable: Boolean
 // Only the functions and properties of the standard collections are known not to store their receiver. The result of
 // one can still be the receiver itself, as for `onEach { }`, or a view of it, as for `subList()` and `iterator()`.
 private fun KaSession.keepsReceiver(call: KtExpression): Boolean {
-    val isStandard = resolvedCallableOf(call)?.isInPackage(COLLECTION_PACKAGES) == true
-    return isStandard && call.expressionType?.let { isOrExtendsAnyOf(it, VIEW_FQ_NAMES) } != true
+    val callable = resolvedCallableOf(call)?.takeIf { it.isInPackage(COLLECTION_PACKAGES) }
+    val isView = call.expressionType?.let { isOrExtendsAnyOf(it, VIEW_FQ_NAMES) } == true
+    return callable != null && (!isView || givesElement(callable))
 }
+
+// Whether the declared result is an element of the receiver, as for `first()`, `get()`, and `removeAt()`. In a list of
+// lists that is a collection too, but not the one that holds it.
+private fun KaSession.givesElement(callable: KaCallableSymbol): Boolean {
+    val declared = callable.fakeOverrideOriginal
+    val receiver = declaredReceiverType(declared)
+    val elements = (receiver?.unwrap() as? KaClassType)?.typeArguments.orEmpty().mapNotNull { it.type?.typeParameter }
+    return declared.returnType.typeParameter in elements
+}
+
+private val KaType.typeParameter: KaTypeParameterSymbol?
+    get() = (unwrap() as? KaTypeParameterType)?.symbol
 
 // Whether the code runs before the block returns, and not later from a lambda, a local function, or an object there.
 private fun KaSession.runsWithin(code: KtExpression, block: KtFunction): Boolean = code.parents
