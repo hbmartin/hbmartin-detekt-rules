@@ -302,18 +302,42 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                     val make = { Shown().length }
                     make
                 }
+                val built = remember(id) {
+                    class Shown {
+                        val text: String get() = query
+                        val length = text.length
+                    }
+                    Shown().length
+                }
+                val plain = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    listOf(1).sumOf { Shown().length }
+                }
+                val kept = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    val make = { Shown().length }
+                    make
+                }
                 query = "next"
-                return label.text.length + stale.size + keyed.size + length + held + later() + written.text.length + made()
+                return label.text.length + stale.size + keyed.size + length + held + later() + written.text.length +
+                    made() + built + plain + kept()
             }
         """.trimIndent()
         val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
         // A getter runs when its property is read: with the calculation in `length` and `held`, after it in `label`
-        // and `later`. Writing the property, as in `written`, runs no getter, and neither does declaring a class
-        // whose initializer reads it, as in `made`.
+        // and `later`. Writing the property, as in `written`, runs no getter. What a class reads when it is made runs
+        // with the calculation where the calculation makes one, as in `built` and `plain`, and later where it only
+        // declares the class, as in `made` and `kept`.
         findings.map { it.entity.location.source.line to it.message.substringBefore(", which no key") } shouldBe listOf(
             19 to "The remember calculation reads `value`",
             21 to "The remember calculation reads `query`",
             26 to "The remember calculation reads `query`",
+            57 to "The remember calculation reads `query`",
+            64 to "The remember calculation reads `query`",
         )
     }
 
