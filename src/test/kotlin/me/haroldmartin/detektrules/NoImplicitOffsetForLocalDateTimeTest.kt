@@ -250,5 +250,25 @@ internal class NoImplicitOffsetForLocalDateTimeTest(private val env: KotlinEnvir
         )
     }
 
+    @Test
+    fun `judges a preferred offset of a type parameter by its bounds`() {
+        val code = """
+            import java.time.LocalDateTime
+            import java.time.ZoneId
+            import java.time.ZoneOffset
+            import java.time.ZonedDateTime
+
+            fun <T : ZoneOffset?> maybe(local: LocalDateTime, zone: ZoneId, preferred: T) {
+                ZonedDateTime.ofLocal(local, zone, preferred)
+                if (preferred != null) ZonedDateTime.ofLocal(local, zone, preferred)
+            }
+
+            fun <T : ZoneOffset> sure(local: LocalDateTime, zone: ZoneId, preferred: T) {
+                ZonedDateTime.ofLocal(local, zone, preferred)
+            }
+        """.trimIndent()
+        lint(code).map { it.entity.location.source.line } shouldBe listOf(7)
+    }
+
     private fun lint(code: String): List<Finding> = NoImplicitOffsetForLocalDateTime(Config.empty).lintWithContext(env, code)
 }

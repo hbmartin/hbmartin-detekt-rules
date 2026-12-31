@@ -144,9 +144,6 @@ private fun KaSession.isOwnerless(part: KtExpression): Boolean {
     return isNewJob || plain.expressionType?.let { isOrExtendsAnyOf(it, NON_CANCELLABLE_FQ_NAMES) } == true
 }
 
-private fun KaSession.isNeverNull(expression: KtExpression): Boolean =
-    expression.expressionType?.let { !effectiveTypeOf(expression, it).isMarkedNullable } == true
-
 private const val SCOPE_PARAMETER = "scope"
 
 private const val CONTEXT_PARAMETER = "context"

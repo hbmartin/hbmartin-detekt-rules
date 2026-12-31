@@ -85,6 +85,17 @@ internal fun KaSession.effectiveTypeOf(expression: KtExpression?, fallback: KaTy
     return plain?.smartCastInfo?.smartCastType ?: plain?.expressionType ?: fallback
 }
 
+// The same for an expression that has no type to fall back on.
+internal fun KaSession.effectiveTypeOf(expression: KtExpression): KaType? {
+    val plain = KtPsiUtil.safeDeparenthesize(expression)
+    return plain.smartCastInfo?.smartCastType ?: plain.expressionType
+}
+
+// Whether the expression cannot be null where it is evaluated. A type parameter is judged by its bounds, so a value
+// of type `T : Job?` can be null. A value from Java counts as never null, as it does where Kotlin code uses it.
+internal fun KaSession.isNeverNull(expression: KtExpression): Boolean =
+    effectiveTypeOf(expression)?.let { !it.lowerBoundIfFlexible().isNullable } == true
+
 // Whether dominating `is` checks, `when` patterns, or casts prove `target` implements any of `fqNames`, catching
 // sibling intersection smart casts (such as `list is MutableCollection<*>` at `list[1]`) that K2 does not materialize
 // on calls matching the base type.

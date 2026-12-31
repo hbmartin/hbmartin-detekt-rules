@@ -10,12 +10,10 @@ import org.jetbrains.kotlin.analysis.api.resolution.KaFunctionCall
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaEnumEntrySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.name
-import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
-import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
@@ -100,10 +98,9 @@ private fun KaSession.picksOffset(call: KtCallExpression, resolved: KaFunctionCa
     val arguments = resolved.valueArgumentMapping.entries.associate {
         it.value.symbol.returnType.fqNameString to it.key
     }
-    val isFixedOffset = arguments[ZONE_ID_FQ_NAME]?.let(::effectiveExpressionType)
+    val isFixedOffset = arguments[ZONE_ID_FQ_NAME]?.let { effectiveTypeOf(it) }
         ?.let { isOrExtendsAnyOf(it, ZONE_OFFSET_FQ_NAMES) } == true
-    val isOffsetPreferred = arguments[ZONE_OFFSET_FQ_NAME]?.let(::effectiveExpressionType)
-        ?.let { !it.lowerBoundIfFlexible().isNullable } == true
+    val isOffsetPreferred = arguments[ZONE_OFFSET_FQ_NAME]?.let { isNeverNull(it) } == true
     return !isFixedOffset && !isOffsetPreferred && !isOverlapSettled(call)
 }
 
@@ -125,7 +122,7 @@ private fun KaSession.leavesTransitionImplicit(resolved: KaFunctionCall<*>): Boo
     val zoneArg = resolved.valueArgumentMapping.entries
         .firstOrNull { it.value.symbol.returnType.fqNameString == KOTLINX_TIME_ZONE_FQ_NAME }
         ?.key
-    val isFixedZoneArg = zoneArg?.let(::effectiveExpressionType)
+    val isFixedZoneArg = zoneArg?.let { effectiveTypeOf(it) }
         ?.let { isOrExtendsAnyOf(it, KOTLINX_FIXED_OFFSET_ZONE_FQ_NAMES) } == true
     val isInZone = KOTLINX_TIME_ZONE_FQ_NAME in given ||
         resolved.dispatchReceiver?.run { type.fqNameString } == KOTLINX_TIME_ZONE_FQ_NAME
@@ -146,7 +143,7 @@ private fun KaSession.measuresLocalDateTimes(call: KtCallExpression, name: Strin
 }
 
 private fun KaSession.isJavaLocalDateTime(expression: KtExpression?): Boolean =
-    expression?.let(::effectiveExpressionType)?.fqNameString == LOCAL_DATE_TIME_FQ_NAME
+    expression?.let { effectiveTypeOf(it) }?.fqNameString == LOCAL_DATE_TIME_FQ_NAME
 
 // The entry that the name (or a local `val` holding it) stands for decides, so import aliases and local aliases work.
 private fun KaSession.isTimeBasedUnit(expression: KtExpression?): Boolean {
@@ -170,11 +167,6 @@ private fun KaSession.isDerivedLocal(expression: KtExpression?): Boolean {
     return (call as? KtCallExpression)
         ?.let { resolvedFunction(it) }
         ?.let { matchesOrOverrides(it, DERIVING_FQ_NAMES) } == true
-}
-
-private fun KaSession.effectiveExpressionType(expression: KtExpression): KaType? {
-    val plain = KtPsiUtil.safeDeparenthesize(expression)
-    return plain.smartCastInfo?.smartCastType ?: plain.expressionType
 }
 
 private const val ZONE_MESSAGE = "This picks an offset for a local date-time by itself: the earlier one where " +

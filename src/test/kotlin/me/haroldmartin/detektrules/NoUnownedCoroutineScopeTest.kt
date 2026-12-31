@@ -203,4 +203,25 @@ internal class NoUnownedCoroutineScopeTest(private val env: KotlinEnvironmentCon
         val findings = NoUnownedCoroutineScope(Config.empty).lintWithContext(env, code)
         findings.map { it.entity.location.source.line } shouldBe listOf(9, 10, 11)
     }
+
+    @Test
+    fun `judges a parent of a type parameter by its bounds`() {
+        val code = """
+            import kotlinx.coroutines.CoroutineScope
+            import kotlinx.coroutines.Job
+            import kotlinx.coroutines.SupervisorJob
+            import kotlinx.coroutines.launch
+
+            fun <T : Job?> maybe(parent: T) {
+                CoroutineScope(SupervisorJob(parent)).launch { println("a") }
+                if (parent != null) CoroutineScope(SupervisorJob(parent)).launch { println("b") }
+            }
+
+            fun <T : Job> sure(parent: T) {
+                CoroutineScope(SupervisorJob(parent)).launch { println("c") }
+            }
+        """.trimIndent()
+        val findings = NoUnownedCoroutineScope(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line } shouldBe listOf(7)
+    }
 }

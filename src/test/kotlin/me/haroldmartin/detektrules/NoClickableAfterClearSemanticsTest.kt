@@ -773,4 +773,25 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
         val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
         findings.map { it.entity.location.source.line } shouldBe listOf(10, 22, 28)
     }
+
+    @Test
+    fun `judges an action of a type parameter by its bounds`() {
+        val code = """
+            import androidx.compose.foundation.clickable
+            import androidx.compose.ui.Modifier
+            import androidx.compose.ui.semantics.clearAndSetSemantics
+            import androidx.compose.ui.semantics.onClick
+
+            fun <T : (() -> Boolean)?> maybe(onOpen: () -> Unit, action: T) {
+                Modifier.clearAndSetSemantics { onClick(action = action) }.clickable(onClick = onOpen)
+                if (action != null) Modifier.clearAndSetSemantics { onClick(action = action) }.clickable(onClick = onOpen)
+            }
+
+            fun <T : () -> Boolean> sure(onOpen: () -> Unit, action: T) {
+                Modifier.clearAndSetSemantics { onClick(action = action) }.clickable(onClick = onOpen)
+            }
+        """.trimIndent()
+        val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
+        findings.map { it.entity.location.source.line } shouldBe listOf(7)
+    }
 }

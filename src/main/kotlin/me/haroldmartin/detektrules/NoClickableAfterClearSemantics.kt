@@ -201,8 +201,7 @@ private fun KaSession.effectBefore(element: PsiElement, clearing: KtFunction): B
 private fun KaSession.setsAction(call: KtCallExpression, clearing: KtFunction): Boolean? {
     val onClick = resolvedFunctionCall(call)?.takeIf { it.symbol.fqNameString == ON_CLICK_FQ_NAME }
     val owner = onClick?.let { receiverOwnerOf(call) }
-    val action = onClick?.argumentFor(ACTION_PARAMETER)
-    val isNeverNull = action?.expressionType?.let { !effectiveTypeOf(action, it).isMarkedNullable } == true
+    val isNeverNull = onClick?.argumentFor(ACTION_PARAMETER)?.let { isNeverNull(it) } == true
     val isInside = owner != null && owner != clearing && clearing.isAncestor(owner)
     return if (owner == clearing) isNeverNull else false.takeIf { isInside && !isNeverNull }
 }
