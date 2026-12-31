@@ -12,6 +12,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
 import org.jetbrains.kotlin.analysis.api.types.KaIntersectionType
 import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.idea.references.KtReference
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
@@ -136,6 +137,10 @@ private fun KaSession.checkedReference(expression: KtExpression?): StableReferen
 // The variable that a name refers to: a parameter, a local variable, or a property.
 internal fun KaSession.resolvedVariable(expression: KtExpression?): KaVariableSymbol? =
     (expression as? KtNameReferenceExpression)?.resolveToCall()?.run { successfulVariableAccessCall()?.symbol }
+
+// The variable that a name stands for, also where the name is called, as in `make()`.
+internal fun KaSession.namedVariable(name: KtNameReferenceExpression): KaVariableSymbol? =
+    name.references.filterIsInstance<KtReference>().firstOrNull()?.resolveToSymbol() as? KaVariableSymbol
 
 // A plain `val` holds its initializer unless a custom getter, a delegate, an override, or an expect/external/Java
 // getter replaces it.
