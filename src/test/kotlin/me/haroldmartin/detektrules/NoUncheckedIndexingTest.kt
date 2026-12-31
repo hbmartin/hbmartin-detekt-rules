@@ -1406,6 +1406,31 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
     }
 
     @Test
+    fun `reports both kinds of unsafe access after a deferred callback empties a new list`() {
+        val code = """
+            var reset: () -> Unit = {}
+            inline fun defer(crossinline block: () -> Unit): () -> Unit = { block() }
+            fun <F : () -> Unit> eager(block: F): Unit = block()
+
+            fun read(flag: Boolean) {
+                val rows: List<Int> = mutableListOf(1).apply {
+                    reset = defer(if (flag) { { clear() } } else { { clear() } })
+                }
+                val stable: List<Int> = mutableListOf(1).apply { eager { clear() } }
+                val checked = rows.ifEmpty { listOf(0) }
+                val safe = stable.ifEmpty { listOf(0) }
+                reset()
+                println(checked[0] + safe[0])
+                println(checked.first() + safe.first())
+            }
+        """.trimIndent()
+        val indexing = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
+        indexing.map { it.entity.ktElement.text } shouldBe listOf("checked[0]")
+        val first = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        first.map { it.entity.ktElement.parent.text } shouldBe listOf("checked.first()")
+    }
+
+    @Test
     fun `exempts regex groupValues destructuring and componentN when the constant pattern has that group`() {
         val code = """
         private val PAIR = Regex("(\\d+)-(\\d+)")
