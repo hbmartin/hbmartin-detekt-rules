@@ -405,9 +405,21 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                     val make = { Shown(1).length }
                     make
                 }
+                val ticked = remember(id) {
+                    class `Shown now`(seed: Int) {
+                        val length = query.length + seed
+                    }
+                    `Shown now`(1).length
+                }
+                val tickedReference = remember(id) {
+                    class `Shown now`(seed: Int) {
+                        val length = query.length + seed
+                    }
+                    listOf(1).map(::`Shown now`).size
+                }
                 query = "next"
                 return built + made() + plain + kept() + wide + named + second + silent + referred + waiting() +
-                    chained()
+                    chained() + ticked + tickedReference
             }
         """.trimIndent()
         val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
@@ -415,8 +427,9 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
         // `plain`, through an object or a class that extends it in `wide`, `named`, `second` and `silent`, whichever
         // constructor that one calls, and through a reference to the constructor in `referred`. A lambda that the
         // calculation hands on makes one later, as in `made`, `kept` and `waiting`, and so it is for a class that
-        // makes more of itself, as in `chained`.
-        findings.map { it.entity.location.source.line } shouldBe listOf(10, 25, 38, 44, 51, 60, 71)
+        // makes more of itself, as in `chained`. A name in backticks is the same name, as in `ticked` and
+        // `tickedReference`.
+        findings.map { it.entity.location.source.line } shouldBe listOf(10, 25, 38, 44, 51, 60, 71, 95, 101)
     }
 
     @Test
@@ -480,16 +493,49 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                     }
                     fixed.text.length + shown.hashCode()
                 }
+                val got = remember(id) {
+                    val shown = object {
+                        val text: String get() = query
+                    }
+                    (shown::text).get().length
+                }
+                val invoked = remember(id) {
+                    val shown = object {
+                        val text: String get() = query
+                    }
+                    shown::text.invoke().length
+                }
+                val called = remember(id) {
+                    val shown = object {
+                        val text: String get() = query
+                    }
+                    (shown::text)().length
+                }
+                val held = remember(id) {
+                    val shown = object {
+                        val text: String get() = query
+                    }
+                    listOf(shown::text)
+                }
+                val typedGot = remember(id) {
+                    val shown: Label = object : Label {
+                        override val text: String get() = query
+                    }
+                    (shown::text).get().length
+                }
                 query = "next"
-                return chain + unread.hashCode() + circle.hashCode() + named().length + bound() + typed + other
+                return chain + unread.hashCode() + circle.hashCode() + named().length + bound() + typed + other + got +
+                    invoked + called + held.size + typedGot
             }
         """.trimIndent()
         val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
         // The calculation reads `query` through a getter that another getter reads in `chain`, through the receiver of
         // a reference in `bound`, and through the interface that the object is held as in `typed`. It reads nothing
         // where no getter is read, as in `unread` and `circle`, where the property is only named, as in `named`, and
-        // where the property of another object is read, as in `other`.
-        findings.map { it.entity.location.source.line } shouldBe listOf(14, 38, 44)
+        // where the property of another object is read, as in `other`. A reference that is called where it stands
+        // reads the property, as in `got`, `invoked`, `called` and `typedGot`, and one that is handed on does not, as
+        // in `held`.
+        findings.map { it.entity.location.source.line } shouldBe listOf(14, 38, 44, 59, 65, 71, 83)
     }
 
     @Test
