@@ -12,7 +12,6 @@ import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.analysis.api.symbols.name
-import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
@@ -144,13 +143,14 @@ private fun KaSession.setsActionInTry(expression: KtTryExpression, clearing: KtF
 // type that the subject has where the `when` stands. A smart cast to an enum or a sealed type brings the demand, as
 // in `if (mode != null) when (mode) { }`, and one from a sealed type to an open class lifts it. A subject variable
 // that names no type, as in `when (val found = find()) { }`, has the type of its value. A value from Java can be
-// null without the compiler asking for a branch for that, and a `when` without branches runs none.
+// null without the compiler asking for a branch for that, but since Kotlin 2.0 the `when` then throws, so the block
+// does not go on without a branch having run. A `when` without branches runs none.
 private fun KaSession.alwaysRunsBranch(expression: KtWhenExpression): Boolean {
     val variable = expression.subjectVariable
     val value = variable?.initializer.takeIf { variable?.typeReference == null }
     val subject = if (variable == null) expression.subjectExpression else value
-    val type = (subject?.expressionType?.let { effectiveTypeOf(subject, it) } ?: variable?.returnType)
-        ?.takeIf { it !is KaFlexibleType }
+    val known = subject?.expressionType?.let { effectiveTypeOf(subject, it) } ?: variable?.returnType
+    val type = known?.lowerBoundIfFlexible()
     val isEnumOrSealed = type?.expandedSymbol
         ?.run { classKind == KaClassKind.ENUM_CLASS || modality == KaSymbolModality.SEALED } == true
     val isCovered = expression.elseExpression != null || isEnumOrSealed || type?.fqNameString == BOOLEAN_FQ_NAME

@@ -928,21 +928,73 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
                         }
                     }
                     .clickable(onClick = onOpen)
+            }
+        """.trimIndent()
+        val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
+        // The first six chains have an action however they end. Since Compose 1.5 an `onClick` that passes no action
+        // keeps the one that an earlier `onClick` set, in a `finally` block as anywhere else. The last three can end
+        // with none: a return before any `onClick`, a `catch` block without one, and a return inside the `finally`
+        // block.
+        findings.map { it.entity.location.source.line } shouldBe listOf(78, 88, 98)
+    }
+
+    @Test
+    fun `takes a when over a value from Java to run a branch when its branches cover every value`() {
+        // A platform type is the subject here, so this snippet needs Java types. CI checks it on Ubuntu and Windows.
+        val code = """
+            import androidx.compose.foundation.clickable
+            import androidx.compose.ui.Modifier
+            import androidx.compose.ui.semantics.clearAndSetSemantics
+            import androidx.compose.ui.semantics.onClick
+            import java.net.Proxy
+
+            fun open(): Boolean = true
+
+            fun modifiers(onOpen: () -> Unit, proxy: Proxy, text: String) {
                 Modifier
                     .clearAndSetSemantics {
-                        when (java.lang.Boolean.valueOf("true")) {
-                            true -> onClick(label = "Show") { open() }
-                            false -> onClick(label = "Hide") { open() }
+                        when (java.lang.Boolean.valueOf(text)) {
+                            true -> onClick(label = "Hide") { open() }
+                            false -> onClick(label = "Show") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (java.lang.Boolean.valueOf(text)) {
+                            true -> onClick(label = "Hide") { open() }
+                            false -> onClick(label = "Show") { open() }
+                            null -> onClick(label = "Open") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (val type = proxy.type()) {
+                            Proxy.Type.DIRECT -> onClick(label = type.name) { open() }
+                            Proxy.Type.HTTP, Proxy.Type.SOCKS -> onClick(label = "Proxy") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (java.lang.Boolean.valueOf(text)) {
+                            true -> onClick(label = "Hide") { open() }
+                            false -> open()
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (java.lang.String.valueOf(proxy)) {
+                            "DIRECT" -> onClick { open() }
                         }
                     }
                     .clickable(onClick = onOpen)
             }
         """.trimIndent()
         val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
-        // The first six chains have an action however they end. Since Compose 1.5 an `onClick` that passes no action
-        // keeps the one that an earlier `onClick` set, in a `finally` block as anywhere else. The last four can end
-        // with none: a return before any `onClick`, a `catch` block without one, a return inside the `finally`
-        // block, and a `when` over a value from Java, which can be null and then runs no branch.
-        findings.map { it.entity.location.source.line } shouldBe listOf(78, 88, 98, 106)
+        // The last two can end with no action: one branch sets none, and a `when` over a `String` can skip them all.
+        findings.map { it.entity.location.source.line } shouldBe listOf(42, 49)
     }
 }
