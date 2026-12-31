@@ -59,7 +59,9 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
  *   function's contract calls in place, one for an array constructor, and one for `sortedWith`,
  *   `sortWith`, `maxWith`, `maxWithOrNull`, `minWith`, `minWithOrNull`, `removeAll`, `removeIf`, or
  *   `retainAll`. A getter runs as part of the calculation when the calculation reads its property, as
- *   in `object { val text get() = query }.text`. Assigning to the property is not a read.
+ *   in `object { val text get() = query }.text`. Assigning to the property is not a read. The
+ *   initializers of a class that the calculation declares run as part of it when the calculation calls
+ *   the constructor itself.
  *
  * A key mentions a value when the value's name appears anywhere in the key, so
  * `remember(user.id) { user.name }` is not reported. A `remember` without keys is not reported either:
@@ -154,16 +156,19 @@ private val PsiElement.isDestructuredParameter: Boolean
 
 // A delegated property reads its delegate on every use, so a lambda that is kept and called later sees the new
 // value. A read is an input only when it runs with the calculation: written straight in the block, or inside
-// lambdas that are called in place. Assigning to the property reads nothing.
+// lambdas that are called in place. Assigning to the property reads nothing. A read in the initializers of a class
+// that the block declares runs when the class is made.
 private fun KaSession.isReadInPlace(name: KtNameReferenceExpression, block: KtLambdaExpression): Boolean {
     val around = name.parents.takeWhile { it != block.functionLiteral }
-    return !name.isAssignedTo && around.all { code ->
+    val initialized = around.takeWhile { it !is KtPropertyAccessor }.filterIsInstance<KtClass>()
+    val isRun = around.all { code ->
         when (code) {
             is KtFunction -> isCalledInPlace(code)
             is KtPropertyAccessor -> isReadByCalculation(code, block)
             else -> true
         }
     }
+    return !name.isAssignedTo && isRun && initialized.all { isMadeByCalculation(it, block, CLASS_STEPS) }
 }
 
 // `query = ""` and `holder.text = ""` write the property. `+=` reads it first.
@@ -176,16 +181,37 @@ private val KtNameReferenceExpression.isAssignedTo: Boolean
 
 // The getter of a property runs when the property is read. In an object that the calculation makes and hands on,
 // that is later, so what the getter reads is no input. It is one when the calculation reads the property itself, as
-// in `object { val text get() = query }.text.length`: in the block or in lambdas that are called in place. A read
-// inside another getter is not followed, and neither is one in a class that the block declares, which runs when the
-// class is made. Assigning to the property runs its setter only.
+// in `object { val text get() = query }.text.length`. A read inside another getter is not followed. Assigning to
+// the property runs its setter only.
 private fun KaSession.isReadByCalculation(accessor: KtPropertyAccessor, block: KtLambdaExpression): Boolean {
     val property = accessor.property.takeIf { accessor.isGetter }
     val reads = block.collectDescendantsOfType<KtNameReferenceExpression> { it.getReferencedName() == property?.name }
     return reads.any { read ->
         val isOutside = property?.isAncestor(read) == false && resolvedVariable(read)?.psi == property
-        isOutside && !read.isAssignedTo && read.parents.takeWhile { it != block.functionLiteral }
-            .all { it !is KtPropertyAccessor && it !is KtClass && (it !is KtFunction || isCalledInPlace(it)) }
+        isOutside && !read.isAssignedTo && runsWithCalculation(read, block, CLASS_STEPS)
+    }
+}
+
+// Code in the block runs with the calculation when it stands in the block itself, in lambdas that are called in
+// place, or in the initializers of a class that the block declares and makes in such a place. Code in a getter is
+// not followed. `classSteps` is how many times the walk may go on from a class to a call that makes one.
+private fun KaSession.runsWithCalculation(code: PsiElement, block: KtLambdaExpression, classSteps: Int): Boolean =
+    code.parents.takeWhile { it != block.functionLiteral }.all { around ->
+        when (around) {
+            is KtPropertyAccessor -> false
+            is KtClass -> isMadeByCalculation(around, block, classSteps)
+            is KtFunction -> isCalledInPlace(around)
+            else -> true
+        }
+    }
+
+// `class Shown { val length = query.length }` reads `query` when a `Shown` is made, not where the class is declared.
+// `Shown().length` in the block makes one with the calculation, and `{ Shown().length }` makes one later.
+private fun KaSession.isMadeByCalculation(made: KtClass, block: KtLambdaExpression, classSteps: Int): Boolean {
+    val calls = block.collectDescendantsOfType<KtCallExpression> { it.calleeExpression?.text == made.name }
+    return classSteps > 0 && calls.any { call ->
+        val callee = resolvedFunctionCall(call)?.symbol as? KaConstructorSymbol
+        callee?.returnType?.expandedSymbol?.psi == made && runsWithCalculation(call, block, classSteps - 1)
     }
 }
 
@@ -238,6 +264,9 @@ private fun KtLambdaExpression.isCalledWhereWritten(): Boolean {
 
 // One key and the calculation.
 private const val MIN_KEYED_ARGUMENTS = 2
+
+// A class that the block declares, and one more that makes it.
+private const val CLASS_STEPS = 2
 
 private const val CALCULATION = "calculation"
 
