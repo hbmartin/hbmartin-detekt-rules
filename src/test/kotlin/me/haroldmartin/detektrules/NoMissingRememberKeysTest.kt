@@ -3,9 +3,13 @@ package me.haroldmartin.detektrules
 import dev.detekt.api.Config
 import dev.detekt.test.junit.KotlinCoreEnvironmentTest
 import dev.detekt.test.lintWithContext
+import dev.detekt.test.utils.KotlinAnalysisApiEngine
 import dev.detekt.test.utils.KotlinEnvironmentContainer
 import io.kotest.matchers.shouldBe
+import org.jetbrains.kotlin.config.LanguageVersionSettingsImpl
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
 
 @KotlinCoreEnvironmentTest
 internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentContainer) {
@@ -1288,6 +1292,113 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                     val make = ::Shown
                     later(make)
                 }
+            }
+        """.trimIndent()
+        val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
+        findings.map { it.entity.location.source.line } shouldBe expectedReportedLines(code)
+    }
+
+    @Test
+    fun `follows eager comparator consumers and standard search and replacement callbacks`() {
+        val code = """
+            import androidx.compose.runtime.getValue
+            import androidx.compose.runtime.mutableStateOf
+            import androidx.compose.runtime.remember
+
+            fun screen(items: List<String>) {
+                val query by remember { mutableStateOf("") }
+                remember(items) { items.sortedWith(compareBy { it.indexOf(query) }) } // reported
+                remember(items) { items.minWith(compareByDescending { it.indexOf(query) }) } // reported
+                remember(items) { items.sortedWith(compareBy<String> { it.length }.thenBy { it.indexOf(query) }) } // reported
+                remember(items) { items.sortedWith(compareBy<String> { it.indexOf(query) }.reversed()) } // reported
+                remember(items) { items.sortedWith(compareBy<String>({ it.length }, { it.indexOf(query) })) } // reported
+                remember(items) { items.toTypedArray().sortedArrayWith(compareBy { it.indexOf(query) }) } // reported
+                remember(items) { items.asSequence().isSortedWith(compareBy { it.indexOf(query) }) } // reported
+                remember(items) { compareBy<String> { it.indexOf(query) } }
+                remember(items) { items.asSequence().sortedWith(compareBy { it.indexOf(query) }) }
+                remember(items) { Regex("x").replace(items.joinToString()) { query } } // reported
+                remember(items) { items.joinToString().replace(Regex("x")) { query } } // reported
+                remember(items) { items.binarySearch { it.indexOf(query) } } // reported
+                remember(items) { items.binarySearchBy(0) { it.indexOf(query) } } // reported
+                remember(items) { items.toMutableList().removeIf { it.contains(query) } } // reported
+            }
+        """.trimIndent()
+        val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
+        findings.map { it.entity.location.source.line } shouldBe expectedReportedLines(code)
+    }
+
+    @Test
+    fun `recognizes removeIf on compiled Java overrides without parameter metadata`(@TempDir dir: Path) {
+        val jar = compileJavaFixture(
+            env,
+            dir,
+            "RemoveList",
+            """
+            package fixture;
+            public class RemoveList extends java.util.ArrayList<String> {
+                @Override
+                public boolean removeIf(java.util.function.Predicate<? super String> predicate) {
+                    return super.removeIf(predicate);
+                }
+            }
+            """.trimIndent(),
+        )
+        val code = """
+            import androidx.compose.runtime.getValue
+            import androidx.compose.runtime.mutableStateOf
+            import androidx.compose.runtime.remember
+            import fixture.RemoveList
+
+            fun screen(items: RemoveList) {
+                val query by remember { mutableStateOf("") }
+                remember(items) { items.removeIf { it.contains(query) } } // reported
+            }
+        """.trimIndent()
+        val settings = LanguageVersionSettingsImpl.DEFAULT
+        val findings = KotlinAnalysisApiEngine().use { engine ->
+            val file = engine.compile(
+                code, listOf(COMPOSE_RUNTIME_STUBS.trimIndent()), env.javaSourceRoots,
+                env.jvmClasspathRoots + listOf(jar), false, settings,
+            )
+            NoMissingRememberKeys(Config.empty).visitFile(file, settings)
+        }
+        findings.map { it.entity.location.source.line } shouldBe expectedReportedLines(code)
+    }
+
+    @Test
+    fun `recognizes direct calls in more helper forms and only runs an abstract SAM operation`() {
+        val code = """
+            import androidx.compose.runtime.getValue
+            import androidx.compose.runtime.mutableStateOf
+            import androidx.compose.runtime.remember
+
+            fun runBlock(block: () -> Unit) { block() }
+            fun String.runExtension(block: String.() -> Int): Int = this.block()
+            fun runStored(block: () -> Int): Int {
+                val result = block()
+                return result
+            }
+            open class Runner {
+                open fun runOpen(block: () -> Int): Int = block()
+            }
+            fun interface Reader {
+                fun read(): Int
+                operator fun invoke(): () -> Int = { read() }
+            }
+            fun readNow(block: Reader): Int = block.read()
+            fun readLater(block: Reader): () -> Int = block()
+            fun interface Invoker { operator fun invoke(): Int }
+            fun invokeNow(block: Invoker): Int = block()
+
+            fun screen(id: Int, runner: Runner) {
+                val query by remember { mutableStateOf("") }
+                remember(id) { runBlock { println(query) } } // reported
+                remember(id) { "x".runExtension { indexOf(query) } } // reported
+                remember(id) { runStored { query.length } } // reported
+                remember(id to runner) { runner.runOpen { query.length } } // reported
+                remember(id) { readNow { query.length } } // reported
+                remember(id) { readLater { query.length } }
+                remember(id) { invokeNow { query.length } } // reported
             }
         """.trimIndent()
         val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)

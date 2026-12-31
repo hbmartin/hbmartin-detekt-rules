@@ -57,7 +57,8 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
  *   part of the calculation when it is invoked where it is written, passed to an ordinary inline
  *   function parameter, or called in place by a contract. The rule also recognizes direct invocation
  *   in a simple helper body, array initializers, and eager standard library callbacks such as
- *   `joinToString { }` and `sortedWith`. A getter runs as part of the calculation when the
+ *   `joinToString { }` and `Regex.replace`. A comparator selector counts when an eager consumer,
+ *   such as `sortedWith(compareBy { … })`, uses it during the calculation. A getter runs when the
  *   calculation reads its property, as in `object { val text get() = query }.text`, directly or
  *   through another getter. Assigning to the property is not a read, and neither is a reference to it
  *   such as `shown::text`, unless it is called where it stands, as in `(shown::text).get()`. The
@@ -196,7 +197,7 @@ internal fun KaSession.runsWithCalculation(
             }
 
             is KtFunction -> {
-                ((around as? KtFunctionLiteral)?.parent as? KtLambdaExpression)?.let(::isCalledInPlace) != true
+                ((around as? KtFunctionLiteral)?.parent as? KtLambdaExpression)?.let(::mayCallInPlace) != true
             }
 
             else -> {

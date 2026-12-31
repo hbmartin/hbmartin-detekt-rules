@@ -177,10 +177,7 @@ class MutableTypeShouldBePrivate(config: Config) :
     private fun KaSession.isAllowedType(type: KaType, visited: Set<KaDeclarationSymbol> = emptySet()): Boolean {
         val unwrapped = type.fullyExpandedType.unwrap()
         val own = unwrapped.expandedSymbol
-        val actualTypes = own?.takeUnless { it in visited }?.let { actualsOf(it) }.orEmpty()
-            .filterIsInstance<KaTypeAliasSymbol>()
-            .map { it.expandedType }
-            .toList()
+        val actualTypes = own?.takeUnless { it in visited }?.let(::allowedActualTypes).orEmpty().toList()
         val isNarrower = own != null && !own.isMutableNamed && actualTypes.isEmpty()
         val supertypes = if (isNarrower) mutableClasses(type) else emptySequence()
         val names = (listOfNotNull(own).asSequence() + aliasTypes(type).map { it.symbol } + supertypes).flatMap {
@@ -196,6 +193,16 @@ class MutableTypeShouldBePrivate(config: Config) :
             actualTypes.any { isAllowedType(it, visited + listOfNotNull(own)) }
     }
 }
+
+// Test an expect type against alias targets and nested classifiers actualized by an enclosing alias.
+private fun KaSession.allowedActualTypes(symbol: KaClassLikeSymbol): Sequence<KaType> =
+    actualsOf(symbol).mapNotNull { actual ->
+        when {
+            actual is KaTypeAliasSymbol -> actual.expandedType
+            actual is KaClassSymbol && !actual.isActual -> actual.defaultType
+            else -> null
+        }
+    }
 
 // `fun <C : MutableCollection<E>> Flow<E>.toCollection(destination: C): C` returns a type that its caller chooses,
 // usually by passing the destination in, so the function has no read-only type to return in its place.

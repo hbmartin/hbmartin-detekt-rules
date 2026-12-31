@@ -853,6 +853,9 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironment
                 expect fun load(): MutableList<Int>
                 context(key: Int)
                 expect fun load(): Bag<Int>
+                expect fun copy(input: List<Bag<Int>>): Bag<Int>
+                expect fun Bag<Int>.copy(): Bag<Int>
+                expect fun copy(input: String): MutableList<Int> // reported
             """.trimIndent(),
             platformApi = """
                 package shared
@@ -860,6 +863,9 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironment
                 actual fun load(): MutableList<Int> = mutableListOf()
                 context(key: Int)${if (allowBag) "" else " // reported"}
                 actual fun load(): Backing<Int> = Backing()
+                actual fun copy(input: List<Backing<Int>>): Backing<Int> = Backing()${if (allowBag) "" else " // reported"}
+                actual fun Backing<Int>.copy(): Backing<Int> = this${if (allowBag) "" else " // reported"}
+                actual fun copy(input: String): MutableList<Int> = mutableListOf()
             """.trimIndent(),
         )
         fixture(false).shouldReportMarkedLines(env) { MutableTypeShouldBePrivate(Config.empty) }
@@ -870,7 +876,7 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironment
 
     @Test
     fun `finds nested mutable classifiers through an enclosing actual typealias`() {
-        ExpectActualFixture(
+        fun fixture(allowNested: Boolean) = ExpectActualFixture(
             commonTypes = """
                 package shared
                 expect class Outer {
@@ -878,16 +884,12 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironment
                         class Leaf
                     }
                     class Plain
+                    fun member(): Nested
+                    val property: Nested
                 }
             """.trimIndent(),
             platformTypes = """
                 package shared
-                class Backing {
-                    class Nested : MutableList<Int> by mutableListOf() {
-                        class Leaf : MutableSet<Int> by mutableSetOf()
-                    }
-                    class Plain : List<Int> by listOf()
-                }
                 actual typealias Outer = Backing
             """.trimIndent(),
             commonApi = """
@@ -898,12 +900,24 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironment
             """.trimIndent(),
             platformApi = """
                 package shared
-                actual fun nested(): Outer.Nested = TODO() // reported
+                class Backing {
+                    class Nested : MutableList<Int> by mutableListOf() {
+                        class Leaf : MutableSet<Int> by mutableSetOf()
+                    }
+                    class Plain : List<Int> by listOf()
+                    fun member(): Nested = Nested()${if (allowNested) "" else " // reported"}
+                    val property: Nested get() = Nested()${if (allowNested) "" else " // reported"}
+                }
+                actual fun nested(): Outer.Nested = TODO()${if (allowNested) "" else " // reported"}
                 actual fun leaf(): Outer.Nested.Leaf = TODO() // reported
                 actual fun plain(): Outer.Plain = TODO()
-                fun platformOnly(): Backing.Nested = TODO() // reported
+                fun platformOnly(): Backing.Nested = TODO()${if (allowNested) "" else " // reported"}
             """.trimIndent(),
-        ).shouldReportMarkedLines(env) { MutableTypeShouldBePrivate(Config.empty) }
+        )
+        fixture(false).shouldReportMarkedLines(env) { MutableTypeShouldBePrivate(Config.empty) }
+        fixture(true).shouldReportMarkedLines(env) {
+            MutableTypeShouldBePrivate(TestConfig("allowedTypes" to listOf("shared[.]Backing[.]Nested")))
+        }
     }
 
     @Test
