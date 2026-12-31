@@ -9,7 +9,6 @@ import dev.detekt.api.Rule
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.contracts.description.KaContractCallsInPlaceContractEffectDeclaration
-import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
@@ -51,12 +50,12 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
  * - a local delegated property such as `var query by remember { mutableStateOf("") }`, when the
  *   calculation itself reads it. A delegated property reads its state on every use, so a lambda or a
  *   property getter that the calculation hands out and that runs later sees the current value and needs
- *   no key. That is why
- *   a callback read through `rememberUpdatedState` needs none. A lambda passed to an inline function,
- *   such as `filter { }`, runs as part of the calculation. So does one that a function takes as a
- *   function and turns into a `String` or a number, as `joinToString { }` does, one for a parameter
- *   that the function's contract calls in place, one for an array constructor, and one for
- *   `sortedWith`, `sortWith`, `maxWith`, `minWith`, `removeAll`, or `retainAll`.
+ *   no key. That is why a callback read through `rememberUpdatedState` needs none. A lambda passed to
+ *   an inline function, such as `filter { }`, runs as part of the calculation, and so does one that is
+ *   called where it is written, as in `{ query }()`. So does one that a function takes as a function
+ *   and turns into a `String` or a number, as `joinToString { }` does, one for a parameter that the
+ *   function's contract calls in place, one for an array constructor, and one for `sortedWith`,
+ *   `sortWith`, `maxWith`, `maxWithOrNull`, `minWith`, `minWithOrNull`, `removeAll`, or `retainAll`.
  *   Assigning to the property is not a read.
  *
  * A key mentions a value when the value's name appears anywhere in the key, so
@@ -105,7 +104,7 @@ class NoMissingRememberKeys(config: Config) :
 
 // The names that the calculation of a keyed `remember` reads without a key that mentions them.
 private fun KaSession.unkeyedInputs(call: KtCallExpression): List<String> {
-    val resolved = call.resolveToCall()?.successfulFunctionCallOrNull()
+    val resolved = resolvedFunctionCall(call)
     val arguments = resolved?.takeIf { it.symbol.fqNameString == REMEMBER_FQ_NAME }?.valueArgumentMapping.orEmpty()
     val (calculations, keys) = arguments.entries.partition { it.value.symbol.name.asString() == CALCULATION }
     val block = calculations.singleOrNull()?.run { KtPsiUtil.safeDeparenthesize(key) } as? KtLambdaExpression
@@ -170,7 +169,7 @@ private fun KaSession.isReadInPlace(name: KtNameReferenceExpression, block: KtLa
 private fun KaSession.isCalledInPlace(function: KtFunction): Boolean {
     val lambda = (function as? KtFunctionLiteral)?.parent as? KtLambdaExpression
     val (call, argument) = lambda?.argumentCall() ?: return lambda?.isCalledWhereWritten() == true
-    val resolved = call.resolveToCall()?.successfulFunctionCallOrNull()
+    val resolved = resolvedFunctionCall(call)
     val mapping = resolved?.valueArgumentMapping.orEmpty()
     val parameter = argument.getArgumentExpression()?.let { mapping[it] }?.symbol
     val isInline = (resolved?.symbol as? KaNamedFunctionSymbol)?.isInline == true
@@ -220,7 +219,8 @@ private val ARRAY_FQ_NAMES = setOf(
     "kotlin.ShortArray",
 )
 
-// Standard functions that are not inline and still call their lambda before they return.
+// Standard functions that are not inline and still call their lambda before they return. `sortedWith` on a sequence
+// is not one of them: it sorts when the sequence is run.
 private val RUN_AT_ONCE_FQ_NAMES = setOf(
     "kotlin.collections.maxWith",
     "kotlin.collections.maxWithOrNull",
@@ -230,6 +230,14 @@ private val RUN_AT_ONCE_FQ_NAMES = setOf(
     "kotlin.collections.retainAll",
     "kotlin.collections.sortWith",
     "kotlin.collections.sortedWith",
+    "kotlin.sequences.maxWith",
+    "kotlin.sequences.maxWithOrNull",
+    "kotlin.sequences.minWith",
+    "kotlin.sequences.minWithOrNull",
+    "kotlin.text.maxWith",
+    "kotlin.text.maxWithOrNull",
+    "kotlin.text.minWith",
+    "kotlin.text.minWithOrNull",
 )
 
 // Types whose values cannot hold a lambda to call later.
