@@ -1040,7 +1040,8 @@ private val BUILDER_FUNCTION_FQ_NAMES = setOf(
 // Whether the parameter that `argument` is passed for is definitely a mutable collection on a Java declaration
 // (including a Java subclass specializing a generic Java base class, or a Java method overridden in Kotlin).
 // Reading from Java-owned symbols ensures a Kotlin subclass specializing a generic Java class
-// (`class Box : JavaBox<ArrayList<String>>()`) does not count as Java-required.
+// (`class Box : JavaBox<ArrayList<String>>()`) does not count as Java-required. A Java subclass that specializes a
+// generic Kotlin class owns the inherited function too, so the declaration that it was made from has to be Java.
 private fun KaSession.requiresMutableJavaParameter(call: KtCallExpression, argument: KtValueArgument): Boolean {
     val resolved = resolvedFunctionCall(call) ?: return false
     val bound = argument.getArgumentExpression()?.let { resolved.valueArgumentMapping[it]?.symbol }
@@ -1049,7 +1050,9 @@ private fun KaSession.requiresMutableJavaParameter(call: KtCallExpression, argum
     val javaDeclarations = index?.let {
         (sequenceOf(symbol) + symbol.allOverriddenSymbols)
             .filter { candidate ->
-                candidate.origin in JAVA_ORIGINS || candidate.containingDeclaration?.origin in JAVA_ORIGINS
+                val isJavaOwned = candidate.origin in JAVA_ORIGINS ||
+                    candidate.containingDeclaration?.origin in JAVA_ORIGINS
+                isJavaOwned && candidate.fakeOverrideOriginal.origin in JAVA_ORIGINS
             }
             .filterIsInstance<KaFunctionSymbol>()
     }

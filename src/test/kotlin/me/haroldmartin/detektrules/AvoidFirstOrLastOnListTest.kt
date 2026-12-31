@@ -607,4 +607,45 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
         findings.map { it.entity.ktElement.text } shouldBe listOf("first()", "first()", "first()", "first()")
         findings.map { it.entity.location.source.line } shouldBe listOf(11, 11, 11, 15)
     }
+
+    @Test
+    fun `does not report an accessor on an ifEmpty result of a mutable collection that nothing else holds`() {
+        val code = """
+        var cache: List<Int> = emptyList()
+        fun store(items: List<Int>) { cache = items }
+        fun made(source: List<Int>, text: String) {
+            val mapped: List<Int> = source.mapTo(mutableListOf()) { it + 1 }
+            val filled: List<Int> = mutableListOf<Int>().apply { addAll(source) }
+            val changed: List<Int> = source.toMutableList().also { it += 1; it[0] = 2; it.add(3) }
+            val queue: List<Int> = ArrayDeque(source)
+            val inPlace: List<Int> = source.toMutableList().ifEmpty { listOf(0) }
+            val direct: List<Char> = text.toMutableList().ifEmpty { listOf('a') }
+            println(mapped.ifEmpty { listOf(0) }.first())
+            val a: List<Int> = mapped.ifEmpty { listOf(0) }
+            val b: List<Int> = filled.ifEmpty { listOf(0) }
+            val c: List<Int> = changed.ifEmpty { listOf(0) }
+            val d: List<Int> = queue.ifEmpty { listOf(0) }
+            println(a.first() + b.first() + c.first() + d.first() + inPlace.first())
+            println(direct.first())
+        }
+        class Wrapper(private val inner: MutableList<Int>) : MutableList<Int> by inner
+        fun shared(source: List<Int>, buffer: MutableList<Int>) {
+            val stored: List<Int> = mutableListOf(1).also { cache = it }
+            val passed: List<Int> = mutableListOf(1).apply { store(this) }
+            val referenced: List<Int> = mutableListOf(1).also(::store)
+            val filled: List<Int> = source.mapTo(buffer) { it + 1 }
+            val same: List<Int> = buffer.apply { add(1) }
+            val wrapped: List<Int> = Wrapper(buffer)
+            val e: List<Int> = stored.ifEmpty { listOf(0) }
+            val f: List<Int> = passed.ifEmpty { listOf(0) }
+            val g: List<Int> = referenced.ifEmpty { listOf(0) }
+            val h: List<Int> = filled.ifEmpty { listOf(0) }
+            val i: List<Int> = same.ifEmpty { listOf(0) }
+            val j: List<Int> = wrapped.ifEmpty { listOf(0) }
+            println(e.first() + f.first() + g.first() + h.first() + i.first() + j.first())
+        }
+        """
+        val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.parent.text } shouldBe listOf("e.first()", "f.first()", "g.first()", "h.first()", "i.first()", "j.first()")
+    }
 }

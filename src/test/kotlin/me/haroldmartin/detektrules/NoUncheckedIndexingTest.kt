@@ -1313,6 +1313,47 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
     }
 
     @Test
+    fun `does not report index zero on an ifEmpty result of a mutable collection that nothing else holds`() {
+        val code = """
+        var cache: List<Int> = emptyList()
+        fun store(items: List<Int>) { cache = items }
+        fun made(source: List<Int>, text: String) {
+            val mapped: List<Int> = source.mapTo(mutableListOf()) { it + 1 }
+            val filled: List<Int> = mutableListOf<Int>().apply { addAll(source) }
+            val changed: List<Int> = source.toMutableList().also { it += 1; it[0] = 2; it.add(3) }
+            val queue: List<Int> = ArrayDeque(source)
+            val inPlace: List<Int> = source.toMutableList().ifEmpty { listOf(0) }
+            val direct: List<Char> = text.toMutableList().ifEmpty { listOf('a') }
+            println(mapped.ifEmpty { listOf(0) }[0])
+            val a: List<Int> = mapped.ifEmpty { listOf(0) }
+            val b: List<Int> = filled.ifEmpty { listOf(0) }
+            val c: List<Int> = changed.ifEmpty { listOf(0) }
+            val d: List<Int> = queue.ifEmpty { listOf(0) }
+            println(a[0] + b[0] + c[0] + d[0] + inPlace[0])
+            println(direct[0])
+        }
+        class Wrapper(private val inner: MutableList<Int>) : MutableList<Int> by inner
+        fun shared(source: List<Int>, buffer: MutableList<Int>) {
+            val stored: List<Int> = mutableListOf(1).also { cache = it }
+            val passed: List<Int> = mutableListOf(1).apply { store(this) }
+            val referenced: List<Int> = mutableListOf(1).also(::store)
+            val filled: List<Int> = source.mapTo(buffer) { it + 1 }
+            val same: List<Int> = buffer.apply { add(1) }
+            val wrapped: List<Int> = Wrapper(buffer)
+            val e: List<Int> = stored.ifEmpty { listOf(0) }
+            val f: List<Int> = passed.ifEmpty { listOf(0) }
+            val g: List<Int> = referenced.ifEmpty { listOf(0) }
+            val h: List<Int> = filled.ifEmpty { listOf(0) }
+            val i: List<Int> = same.ifEmpty { listOf(0) }
+            val j: List<Int> = wrapped.ifEmpty { listOf(0) }
+            println(e[0] + f[0] + g[0] + h[0] + i[0] + j[0])
+        }
+        """
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf("e[0]", "f[0]", "g[0]", "h[0]", "i[0]", "j[0]")
+    }
+
+    @Test
     fun `exempts regex groupValues destructuring and componentN when the constant pattern has that group`() {
         val code = """
         private val PAIR = Regex("(\\d+)-(\\d+)")
