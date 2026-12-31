@@ -134,10 +134,10 @@ internal class CheckedLookup {
     // member together. Neither repairs it alone, so it looks like a root cause next to them.
     private fun likelyHiding(hiding: Map<ObjectMember, Map<ObjectMember, Check>>): List<ObjectMember> {
         val withoutSelf = hiding.values.flatMap { it.entries }.associate { it.toPair() }
-        val lacking = withoutSelf.filterValues { !it.isInherited }.ifEmpty { withoutSelf }.keys.toList()
-        val capitalized = lacking.filter { it.isCapitalized }.ifEmpty { lacking }
+        val lacking = withoutSelf.filterValues { !it.isInherited }.ifEmpty { withoutSelf }.keys
+        val capitalized = lacking.filter { it.isCapitalized }.ifEmpty { lacking.toList() }
         val failed = capitalized.filter { it in hiding }.ifEmpty { capitalized }
-        return failed.filter { hiding[it].orEmpty().keys.none { repair -> repair in failed } }.ifEmpty { failed }
+        return failed.filter { hiding[it].orEmpty().keys.none { repair -> repair in lacking } }.ifEmpty { failed }
     }
 
     // Checks `member` after rejecting these assumptions and the ones that no longer hold as a result. Those can also
