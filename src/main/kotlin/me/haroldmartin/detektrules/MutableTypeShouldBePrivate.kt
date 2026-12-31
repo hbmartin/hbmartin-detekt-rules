@@ -7,6 +7,7 @@ import dev.detekt.api.Finding
 import dev.detekt.api.RequiresAnalysisApi
 import dev.detekt.api.Rule
 import dev.detekt.api.config
+import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassLikeSymbol
@@ -17,6 +18,8 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaScriptSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolVisibility
+import org.jetbrains.kotlin.analysis.api.symbols.KaTypeAliasSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaTypeParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.name
 import org.jetbrains.kotlin.analysis.api.types.KaType
@@ -41,12 +44,14 @@ import org.jetbrains.kotlin.psi.KtUserType
  * type instead, e.g. with `_mutableStateFlow.asStateFlow()`. An override is reported when it exposes
  * mutability that is not already covered by an inherited declaration. An `actual` declaration is not
  * reported: it has to match its `expect` declaration, which is reported where it is written. One whose
- * type is itself an `actual` class or typealias is still checked, since `expect class Bag` does not
- * show that `actual class Bag` is a `MutableList`. Local declarations, private declarations, and
- * members of private or local classes are exempt, and so is a function that returns one of its own
- * type parameters, such as `fun <C : MutableCollection<T>> copyTo(destination: C): C`, since its
- * caller chooses that type. Types matching a regex in `allowedTypes` are permitted, including import
- * aliases in explicit type annotations and type parameters whose mutable upper bounds are allowed.
+ * type involves an `actual` class or typealias (directly, through a typealias, as a supertype, or as
+ * a type-parameter bound) is still checked unless its corresponding `expect` class already exposes
+ * mutability, since `expect class Bag` does not show that `actual class Bag` is a `MutableList`.
+ * Local declarations, private declarations, and members of private or local classes are exempt, and
+ * so is a function that returns one of its own type parameters, such as
+ * `fun <C : MutableCollection<T>> copyTo(destination: C): C`, since its caller chooses that type.
+ * Types matching a regex in `allowedTypes` are permitted, including import aliases in explicit type
+ * annotations and type parameters whose mutable upper bounds are all allowed.
  *
  * <noncompliant>
  * val state = MutableStateFlow(0)
@@ -143,23 +148,32 @@ class MutableTypeShouldBePrivate(config: Config) :
         return isExposed(callable) && isMutable(declaredType) && !isAllowed(declaredType, typeReference)
     }
 
-    private fun KaSession.isAllowed(type: KaType, typeReference: KtTypeReference?, depth: Int = 0): Boolean {
-        if (depth >= MAX_ALLOW_DEPTH) return false
-        val isWrittenAllowed = typeReference?.typeElement.writtenTypeName()?.let(::matchesAllowedType) == true
-        val unwrapped = type.fullyExpandedType.unwrap()
-        val isAllowedByBounds = unwrapped is KaTypeParameterType && unwrapped.symbol.upperBounds
-            .filter { isMutable(it.upperBoundIfFlexible()) }
-            .let { bounds ->
-                bounds.isNotEmpty() && bounds.all { isAllowed(it.upperBoundIfFlexible(), null, depth + 1) }
-            }
-        val isAllowedByNames = unwrapped !is KaTypeParameterType && allowlistNames(type).any(::matchesAllowedType)
-        return isWrittenAllowed || isAllowedByBounds || isAllowedByNames
+    private fun KaSession.isAllowed(type: KaType, typeReference: KtTypeReference?): Boolean {
+        if (allowedTypes.isEmpty()) return false
+        val written = typeReference?.typeElement.writtenTypeName()
+        val isWrittenAllowed = written != null && allowedTypes.any { it.matches(written) }
+        return isWrittenAllowed || isAllowedType(type)
     }
 
-    private fun matchesAllowedType(name: String): Boolean = allowedTypes.any { it.matches(name) }
+    // The type's own class and typealias always count. The Mutable* supertypes only count when the type itself is a
+    // class that isn't Mutable*, so that allowing e.g. `MutableList` also allows `ArrayList`, while allowing
+    // `MutableSharedFlow` does not allow `MutableStateFlow` and allowing `MutableCollection` does not allow
+    // `T : MutableList<Int>`. A type parameter is allowed when every mutable upper bound is allowed.
+    private fun KaSession.isAllowedType(type: KaType, visited: Set<KaTypeParameterSymbol> = emptySet()): Boolean {
+        val unwrapped = type.fullyExpandedType.unwrap()
+        val own = unwrapped.expandedSymbol
+        val supertypes = if (own != null && !own.isMutableNamed) mutableSupertypes(type) else emptyList()
+        val names = (listOfNotNull(own) + aliasSymbols(type) + supertypes).flatMap {
+            listOfNotNull(it.name?.asString(), it.classId?.run { asSingleFqName().asString() })
+        }
+        val parameter = (unwrapped as? KaTypeParameterType)?.run { symbol.takeUnless { it in visited } }
+        val isAllowedByBounds = parameter?.let { param ->
+            val mutableBounds = param.upperBounds.map { it.upperBoundIfFlexible() }.filter { isMutable(it) }
+            mutableBounds.isNotEmpty() && mutableBounds.all { isAllowedType(it, visited + param) }
+        } == true
+        return names.any { name -> allowedTypes.any { it.matches(name) } } || isAllowedByBounds
+    }
 }
-
-private const val MAX_ALLOW_DEPTH = 8
 
 // `fun <C : MutableCollection<E>> Flow<E>.toCollection(destination: C): C` returns a type that its caller chooses,
 // usually by passing the destination in, so the function has no read-only type to return in its place.
@@ -190,12 +204,41 @@ private fun KaCallableSymbol.sourceTypeReference(): KtTypeReference? = when (val
 
 // An `actual` declaration has to have the type of its `expect` declaration, which is checked where it is written.
 // What an `actual` class or typealias is on its own platform does not show there, though: `expect class Bag` says
-// nothing of `actual class Bag : MutableList<Int>`. So a declaration of such a type is checked on each platform.
+// nothing of `actual class Bag : MutableList<Int>`. So a declaration whose type involves a mutable `actual` class or
+// typealias is checked on each platform unless its corresponding `expect` class already exposes mutability.
+@OptIn(KaExperimentalApi::class)
 private fun KaSession.isLeftToExpect(declaration: KtModifierListOwner, callable: KaCallableSymbol): Boolean {
+    if (!declaration.hasModifier(KtTokens.ACTUAL_KEYWORD)) return false
     val type = callable.returnType.upperBoundIfFlexible()
-    return declaration.hasModifier(KtTokens.ACTUAL_KEYWORD) &&
-        listOfNotNull(type.abbreviation?.symbol, type.expandedSymbol).none { it.isActual }
+    return mutableActualSymbols(type).none { actual ->
+        val expects = actual.getExpectsForActual().filterIsInstance<KaClassSymbol>()
+        expects.isEmpty() || expects.none { isMutable(it.defaultType) }
+    }
 }
+
+private fun KaSession.mutableActualSymbols(
+    type: KaType,
+    visited: Set<KaTypeParameterSymbol> = emptySet(),
+): Sequence<KaClassLikeSymbol> {
+    val unwrapped = type.unwrap()
+    val direct = sequenceOf(type) + unwrapped.allSupertypes
+    val symbols = direct.flatMap { aliasSymbols(it) + listOfNotNull(it.unwrap().expandedSymbol) }
+    val parameter = (unwrapped as? KaTypeParameterType)?.run { symbol.takeUnless { it in visited } }
+    val fromBounds = parameter?.let { param ->
+        param.upperBounds.asSequence().flatMap { mutableActualSymbols(it, visited + param) }
+    }.orEmpty()
+    return symbols.filter { symbol ->
+        val underlying = when (symbol) {
+            is KaClassSymbol -> symbol.defaultType
+            is KaTypeAliasSymbol -> symbol.expandedType.upperBoundIfFlexible()
+        }
+        symbol.isActual && isMutable(underlying)
+    } + fromBounds
+}
+
+private fun KaSession.aliasSymbols(type: KaType): Sequence<KaClassLikeSymbol> =
+    generateSequence(type.abbreviation) { (it.symbol as? KaTypeAliasSymbol)?.run { expandedType.abbreviation } }
+        .map { it.symbol }
 
 internal val KtProperty.declaredTypeReference: KtTypeReference?
     get() = typeReference ?: getter?.typeReference
@@ -216,15 +259,3 @@ private fun KaSession.mutableSupertypes(type: KaType): List<KaClassSymbol> = mut
 
 private fun KaSession.isMutable(type: KaType): Boolean =
     type.expandedSymbol?.isMutableNamed == true || mutableSupertypes(type).isNotEmpty()
-
-// The type's own class and typealias always count. The Mutable* supertypes only count when the type itself
-// isn't Mutable*, so that allowing e.g. `MutableList` also allows `ArrayList`, but allowing
-// `MutableSharedFlow` does not allow `MutableStateFlow`.
-private fun KaSession.allowlistNames(type: KaType): List<String> {
-    val own = type.expandedSymbol
-    val owners = listOfNotNull<KaClassLikeSymbol>(own, type.abbreviation?.symbol)
-    val supertypes = if (own?.isMutableNamed == true) emptyList() else mutableSupertypes(type)
-    return (owners + supertypes).flatMap {
-        listOfNotNull(it.name?.asString(), it.classId?.run { asSingleFqName().asString() })
-    }
-}

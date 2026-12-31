@@ -353,27 +353,76 @@ internal class AvoidMutableCollectionsContractTest(private val env: KotlinEnviro
         val code = """
             abstract class Buffer : AbstractMutableList<Int>()
             abstract class SharedBuffer : Buffer()
+            abstract class MutableBuffer : AbstractMutableList<Int>()
+            abstract class SharedMutable : MutableBuffer()
 
             fun buffer(items: Buffer): Buffer = items
             fun shared(items: SharedBuffer): SharedBuffer = items
+            fun mutableBuffer(items: MutableBuffer): MutableBuffer = items
+            fun sharedMutable(items: SharedMutable): SharedMutable = items
             fun <T : Buffer> bounded(items: T): T = items
             fun <T : SharedBuffer> narrower(items: T): T = items
-            fun <T : U, U : Buffer> chained(items: T): U = items
+            fun <A : B, B : C, C : D, D : E, E : Buffer> chained(items: A): E = items
+            fun <T> comparable(items: T): T where T : Buffer, T : Comparable<Int> = items
+            fun <T> mixed(items: T): T where T : Buffer, T : MutableSet<Int> = items
+            fun <T : MutableList<Int>> listBounded(items: T): T = items
         """.trimIndent()
         val allowBuffer = TestConfig("allowedTypes" to listOf("Buffer"))
         val written = "AbstractMutableList<Int>"
-        // `shared` twice, then the bound of `narrower` and its two uses of `T`.
-        sites(code, allowBuffer) shouldBe listOf(written, "SharedBuffer", "SharedBuffer", "SharedBuffer", "T", "T")
+        sites(code, allowBuffer) shouldBe listOf(
+            written,
+            written,
+            "MutableBuffer",
+            "SharedBuffer",
+            "SharedBuffer",
+            "MutableBuffer",
+            "MutableBuffer",
+            "SharedMutable",
+            "SharedMutable",
+            "SharedBuffer",
+            "T",
+            "T",
+            "T",
+            "T",
+            "MutableSet<Int>",
+            "MutableList<Int>",
+            "T",
+            "T",
+        )
 
-        val allowBoth = TestConfig("allowedTypes" to listOf("Buffer", "SharedBuffer"))
-        sites(code, allowBoth) shouldBe listOf(written)
+        // Allowing a `Mutable*` class still does not allow subclasses that extend it.
+        val allowMutableBuffer = TestConfig("allowedTypes" to listOf("MutableBuffer"))
+        sites(code, allowMutableBuffer).filter { it == "MutableBuffer" || it == "SharedMutable" } shouldBe
+            listOf("SharedMutable", "SharedMutable")
 
-        val allowMutableCollection = TestConfig("allowedTypes" to listOf("MutableCollection"))
+        // Allowing `MutableCollection` does not allow `<T : MutableList<Int>>`, while allowing `MutableList` does.
+        val allowCollection = TestConfig("allowedTypes" to listOf("MutableCollection"))
+        sites(code, allowCollection).takeLast(3) shouldBe listOf("MutableList<Int>", "T", "T")
+
+        val allowClasses = TestConfig(
+            "allowedTypes" to listOf("Buffer", "SharedBuffer", "MutableBuffer", "SharedMutable"),
+        )
+        sites(code, allowClasses) shouldBe listOf(
+            written,
+            written,
+            "T",
+            "T",
+            "MutableSet<Int>",
+            "MutableList<Int>",
+            "T",
+            "T",
+        )
+
+        val allowAll = TestConfig(
+            "allowedTypes" to listOf("Buffer", "SharedBuffer", "MutableBuffer", "SharedMutable", "MutableSet", "MutableList"),
+        )
+        sites(code, allowAll) shouldBe emptyList()
+
         val boundedCode = """
             fun <T : MutableList<Int>> acceptMutableList(items: T): T = items
             fun acceptCollection(items: MutableCollection<Int>): MutableCollection<Int> = items
         """.trimIndent()
-        sites(boundedCode, allowMutableCollection) shouldBe listOf("MutableList<Int>", "T", "T")
+        sites(boundedCode, allowCollection) shouldBe listOf("MutableList<Int>", "T", "T")
 
         val multiBoundCode = """
             abstract class AllowedList : AbstractMutableList<Int>()

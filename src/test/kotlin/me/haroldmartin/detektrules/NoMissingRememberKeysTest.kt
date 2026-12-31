@@ -292,19 +292,32 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                             set(value) = println(value)
                     }
                     holder.text = "new"
+                    with(holder) { text = "again" }
                     holder
                 }
+                val compound = remember(id) {
+                    val shown = object {
+                        var text: String
+                            get() = query
+                            set(value) = println(value)
+                    }
+                    shown.text += "!"
+                    shown
+                }
                 query = "next"
-                return label.text.length + stale.size + keyed.size + length + held + later() + written.text.length
+                return label.text.length + stale.size + keyed.size + length + held + later() + written.text.length +
+                    compound.text.length
             }
         """.trimIndent()
         val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
-        // A getter runs when its property is read: with the calculation in `length` and `held`, after it in `label`
-        // and `later`. Writing the property, as in `written`, runs no getter.
+        // A getter runs when its property is read: with the calculation in `length`, `held`, and `compound` (`+=`
+        // reads before writing), after it in `label` and `later`. Writing the property, as in `written`, runs no
+        // getter.
         findings.map { it.entity.location.source.line to it.message.substringBefore(", which no key") } shouldBe listOf(
             19 to "The remember calculation reads `value`",
             21 to "The remember calculation reads `query`",
             26 to "The remember calculation reads `query`",
+            50 to "The remember calculation reads `query`",
         )
     }
 

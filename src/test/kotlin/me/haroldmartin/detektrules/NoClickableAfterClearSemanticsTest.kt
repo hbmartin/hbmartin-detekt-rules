@@ -928,6 +928,19 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
                             onClick(label = "Show") { open() }
                         } catch (expected: IllegalStateException) {
                             onClick(label = "Retry") { open() }
+                        } catch (expected: IllegalArgumentException) {
+                            onClick(label = "Fallback") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        try {
+                            open()
+                        } catch (expected: IllegalStateException) {
+                            if (isShown) return@clearAndSetSemantics
+                        } finally {
+                            onClick(label = "Show") { open() }
                         }
                     }
                     .clickable(onClick = onOpen)
@@ -947,6 +960,8 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
                             open()
                             onClick(label = "Show") { open() }
                         } catch (expected: IllegalStateException) {
+                            onClick(label = "Retry") { open() }
+                        } catch (expected: IllegalArgumentException) {
                             open()
                         }
                     }
@@ -961,14 +976,20 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
                         }
                     }
                     .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        apply { onClick { open() } }
+                        with(this) { onClick { open() } }
+                    }
+                    .clickable(onClick = onOpen)
             }
         """.trimIndent()
         val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
-        // The first six chains have an action however they end. Since Compose 1.5 an `onClick` that passes no action
-        // keeps the one that an earlier `onClick` set, in a `finally` block as anywhere else. The last three can end
-        // with none: a return before any `onClick`, a `catch` block without one, and a return inside the `finally`
-        // block.
-        findings.map { it.entity.location.source.line } shouldBe listOf(78, 88, 98)
+        // The first seven chains have an action however they end. Since Compose 1.5 an `onClick` that passes no action
+        // keeps the one that an earlier `onClick` set, in a `finally` block as anywhere else. The last four can end
+        // with none: a return before any `onClick`, a second `catch` block without one, a return inside the `finally`
+        // block, and `onClick` calls inside `apply`/`with` scope functions.
+        findings.map { it.entity.location.source.line } shouldBe listOf(91, 103, 113, 119)
     }
 
     @Test
