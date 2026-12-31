@@ -1038,4 +1038,290 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
         findings.map { it.message.substringBefore(", which no key") }.distinct() shouldBe
             listOf("The remember calculation reads `query`")
     }
+
+    @Test
+    fun `follows a constructor reference to where a local val, a branch, or invoke calls it`() {
+        val code = """
+            import androidx.compose.runtime.Composable
+            import androidx.compose.runtime.getValue
+            import androidx.compose.runtime.mutableStateOf
+            import androidx.compose.runtime.remember
+            import androidx.compose.runtime.setValue
+
+            operator fun <T> (() -> T).invoke(times: Int): Int = times
+
+            @Composable
+            fun Screen(id: Int): Int {
+                var query by remember { mutableStateOf("") }
+                val heldCalled = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    val make = ::Shown
+                    make().length
+                }
+                val heldInvoked = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    val make = (::Shown)
+                    make.invoke().length
+                }
+                val heldPassed = remember(id) {
+                    class Shown(val n: Int) {
+                        val length = query.length + n
+                    }
+                    val make: (Int) -> Shown = ::Shown
+                    val again = make
+                    listOf(1).map(again).size
+                }
+                val heldDefault = remember(id) {
+                    class Shown(val length: Int = query.length)
+                    val make: () -> Shown = ::Shown
+                    make().length
+                }
+                val heldDefaultPassed = remember(id) {
+                    class Shown(val length: Int = query.length)
+                    val make = ::Shown
+                    make(1).length
+                }
+                val heldSecondary = remember(id) {
+                    class Shown {
+                        val length: Int
+                        constructor() {
+                            length = query.length
+                        }
+                    }
+                    val make = ::Shown
+                    make().length
+                }
+                val heldDeferred = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    val make = ::Shown
+                    val later = { make().length }
+                    later
+                }
+                val heldUnused = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    val make = ::Shown
+                    make to id
+                }
+                val heldShadowed = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    val make = ::Shown
+                    val size = run {
+                        val make = { 1 }
+                        make()
+                    }
+                    make to size
+                }
+                val ifBranch = remember(id) {
+                    class Shown(val n: Int) {
+                        val length = query.length + n
+                    }
+                    class Other(val n: Int)
+                    listOf(1).map(if (id > 0) ::Other else ::Shown).size
+                }
+                val whenBranch = remember(id) {
+                    class Shown(val n: Int) {
+                        val length = query.length + n
+                    }
+                    val given: ((Int) -> Shown)? = null
+                    listOf(1).map(
+                        when {
+                            id > 0 -> given ?: ::Shown
+                            else -> { n -> error(n) }
+                        },
+                    ).size
+                }
+                val blockBranch = remember(id) {
+                    class Shown(val length: Int = query.length)
+                    val make: () -> Shown = if (id > 0) {
+                        println(id)
+                        ::Shown
+                    } else {
+                        { Shown(1) }
+                    }
+                    make().length
+                }
+                val lambdaBranch = remember(id) { listOf("a").filter(if (id > 0) { { it == query } } else { { true } }).size }
+                val branchDeferred = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    val make = if (id > 0) ::Shown else null
+                    make
+                }
+                val invoked = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    (::Shown).invoke().length
+                }
+                val lambdaInvoked = remember(id) { { query.length }.invoke() }
+                val extensionInvoked = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    (::Shown).invoke(2)
+                }
+                val extensionCalled = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    (::Shown)(2)
+                }
+                val extensionHeld = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    val make = ::Shown
+                    make(2)
+                }
+                val extensionLambda = remember(id) { { query.length }(2) }
+                val extensionBranch = remember(id) { (if (id > 0) { { query.length } } else { { 0 } })(2) }
+                val checked = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    val make = ::Shown
+                    checkNotNull(make)
+                }
+                val checkedCalled = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    val make = ::Shown
+                    with(make) { this().length }
+                    checkNotNull(make)
+                    make().length
+                }
+                val checkedLambda = remember(id) { requireNotNull({ query.length }) }
+                val compared = remember(id) {
+                    listOf("a").maxOfWith({ a, b -> a.indexOf(query) - b.indexOf(query) }, { it }).length
+                }
+                query = "next"
+                return heldCalled + heldInvoked + heldPassed + heldDefault + heldDefaultPassed + heldSecondary +
+                    heldDeferred() + heldUnused.second + heldShadowed.second + ifBranch + whenBranch + blockBranch +
+                    lambdaBranch + (if (branchDeferred == null) 0 else 1) + invoked + lambdaInvoked + extensionInvoked +
+                    extensionCalled + extensionHeld + extensionLambda + extensionBranch + checked.hashCode() +
+                    checkedCalled + checkedLambda() + compared
+            }
+        """.trimIndent()
+        val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
+        // Holding a reference makes nothing. The class is made where the `val` that holds it is called or passed on,
+        // so not in `heldUnused` or `branchDeferred`, only later in `heldDeferred`, and through another `val` of the
+        // same name in `heldShadowed`. `heldDefaultPassed` passes the argument that the default stands in for, and the
+        // extension that `extensionInvoked` and the four after it call never calls its receiver. An inline function
+        // that takes a function as any value, as in `checked` and `checkedLambda`, hands it on, while one that takes
+        // a comparator calls it, as in `compared`.
+        findings.map { finding ->
+            val line = code.lines()[finding.entity.location.source.line - 1]
+            line.trim().substringAfter("val ").substringBefore(" =")
+        } shouldBe listOf(
+            "heldCalled",
+            "heldInvoked",
+            "heldPassed",
+            "heldDefault",
+            "heldSecondary",
+            "ifBranch",
+            "whenBranch",
+            "blockBranch",
+            "lambdaBranch",
+            "invoked",
+            "lambdaInvoked",
+            "checkedCalled",
+            "compared",
+        )
+        findings.map { it.message.substringBefore(", which no key") }.distinct() shouldBe
+            listOf("The remember calculation reads `query`")
+    }
+
+    @Test
+    fun `takes a constructor default after a vararg as omitted unless a reference passes the vararg as an array`() {
+        val code = """
+            import androidx.compose.runtime.Composable
+            import androidx.compose.runtime.getValue
+            import androidx.compose.runtime.mutableStateOf
+            import androidx.compose.runtime.remember
+            import androidx.compose.runtime.setValue
+
+            @Composable
+            fun Screen(id: Int): Int {
+                var query by remember { mutableStateOf("") }
+                val spread = remember(id) {
+                    class Shown(vararg val xs: Int, val length: Int = query.length)
+                    listOf(1).mapIndexed(::Shown).size
+                }
+                val none = remember(id) {
+                    class Shown(vararg val xs: Int, val length: Int = query.length)
+                    run(::Shown).length
+                }
+                val array = remember(id) {
+                    class Shown(vararg val xs: Int, val length: Int = query.length)
+                    listOf(intArrayOf(1)).map(::Shown).size
+                }
+                val arrayAndLength = remember(id) {
+                    class Shown(vararg val xs: Int, val length: Int = query.length)
+                    val make: (IntArray, Int) -> Shown = ::Shown
+                    make(intArrayOf(1), 2).length
+                }
+                val unadapted = remember(id) {
+                    class Shown(vararg val names: String, val length: Int = query.length)
+                    val make = ::Shown
+                    make(arrayOf("a"), 2).length
+                }
+                val unsigned = remember(id) {
+                    @OptIn(ExperimentalUnsignedTypes::class)
+                    class Shown(vararg val sizes: UInt, val length: Int = query.length)
+                    val make = ::Shown
+                    make(uintArrayOf(1u), 2).length
+                }
+                val otherType = remember(id) {
+                    class Shown(vararg val names: String, val length: Int = query.length)
+                    val make: (String, Int) -> Shown = ::Shown
+                    make("a", 2).length
+                }
+                val skipped = remember(id) {
+                    class Shown(vararg val xs: Int, val length: Int = query.length, val name: String = "")
+                    val make: (Int, Int, String) -> Shown = ::Shown
+                    make(1, 2, "a").length
+                }
+                val named = remember(id) {
+                    class Shown(vararg val xs: Int, val length: Int = 0, val name: String = query)
+                    val make: (Int, Int, String) -> Shown = ::Shown
+                    make(1, 2, "a").length
+                }
+                val arrays = remember(id) {
+                    class Shown(vararg val names: String, val more: Array<out String> = arrayOf(query))
+                    val make = ::Shown
+                    make(arrayOf("a"), arrayOf("b")).more.size
+                }
+                val before = remember(id) {
+                    class Shown(val length: Int = query.length, vararg val xs: Int)
+                    listOf(1).mapIndexed(::Shown).size
+                }
+                query = "next"
+                return spread + none + array + arrayAndLength + unadapted + unsigned + otherType + skipped +
+                    named + arrays + before
+            }
+        """.trimIndent()
+        val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
+        // Both arguments in `spread` go to the `vararg`, and the one in `array` is the `vararg`. In `arrayAndLength`,
+        // `unadapted`, `unsigned`, `otherType` and `arrays` the second argument has a type of its own or follows an
+        // array, so it is not one for the `vararg`. In `skipped` the second one is, and only the name follows, which
+        // is the default that reads `query` in `named`. In `before` the length comes first.
+        findings.map { finding ->
+            val line = code.lines()[finding.entity.location.source.line - 1]
+            line.trim().substringAfter("val ").substringBefore(" =")
+        } shouldBe listOf("spread", "none", "array", "skipped")
+        findings.map { it.message.substringBefore(", which no key") }.distinct() shouldBe
+            listOf("The remember calculation reads `query`")
+    }
 }

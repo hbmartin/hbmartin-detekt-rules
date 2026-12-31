@@ -12,9 +12,11 @@ import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtConstructor
 import org.jetbrains.kotlin.psi.KtConstructorDelegationCall
+import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtParameter
+import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtSuperTypeCallEntry
 import org.jetbrains.kotlin.psi.KtSuperTypeListEntry
 import org.jetbrains.kotlin.psi.KtUserType
@@ -22,7 +24,7 @@ import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 
 // `class Shown { val length = query.length }` reads `query` when a `Shown` is made, not where the class is declared.
 // That happens through a direct constructor call (`Shown()`), a subclass or anonymous object (`object : Shown() {}`,
-// `class Sub : Shown()`), or a constructor reference passed to an in-place call (`items.map(::Shown)`).
+// `class Sub : Shown()`), or a constructor reference that the calculation calls (`items.map(::Shown)`).
 internal fun KaSession.isMadeByCalculation(
     made: KtClass,
     block: KtLambdaExpression,
@@ -45,12 +47,12 @@ internal fun KaSession.isMadeByCalculation(
     }
     val hasReference = references.any { ref ->
         val callee = resolvedCallable(ref) as? KaConstructorSymbol
-        callee?.containingDeclaration?.psi == made && isCalledInPlace(ref) && runsWithCalculation(ref, block, visited)
+        callee?.containingDeclaration?.psi == made && isCalledByCalculation(ref, block, visited)
     }
     return hasDirectCall || hasSupertype || hasReference
 }
 
-// A secondary constructor runs when a call, supertype entry, delegation call (`this(...)`/`super(...)`), or in-place
+// A secondary constructor runs when a call, supertype entry, delegation call (`this(...)`/`super(...)`), or called
 // constructor reference invokes it. A constructor parameter's default value runs only when such a call omits it.
 internal fun KaSession.isConstructorRun(
     target: PsiElement,
@@ -78,9 +80,26 @@ internal fun KaSession.isConstructorRun(
         val callee = resolvedCallable(ref) as? KaConstructorSymbol
         val isMatching = callee?.run { fakeOverrideOriginal.psi } == constructor &&
             (defaultParameter == null || omitsDefault(ref, defaultParameter))
-        isMatching && isCalledInPlace(ref) && runsWithCalculation(ref, block, visited)
+        isMatching && isCalledByCalculation(ref, block, visited)
     }
     return hasCall || hasReference
+}
+
+// A reference such as `::Shown` makes a `Shown` where it is called: where it stands, as in `items.map(::Shown)`, or,
+// when a local `val` holds it, where that one is called or passed on, as in `val make = ::Shown` with `make()`.
+private fun KaSession.isCalledByCalculation(
+    function: KtExpression,
+    block: KtLambdaExpression,
+    visited: Set<PsiElement>,
+): Boolean {
+    val holder = (function.outermostResult.parent as? KtProperty)?.takeIf { it.isLocal && !it.isVar && it !in visited }
+    val uses = block.takeIf { holder != null }
+        ?.collectDescendantsOfType<KtNameReferenceExpression> { it.getReferencedName() == holder?.name }
+        .orEmpty()
+    val isCalledHere = isCalledInPlace(function) && runsWithCalculation(function, block, visited)
+    return isCalledHere || uses.any { use ->
+        namedVariable(use)?.psi == holder && isCalledByCalculation(use, block, visited + setOfNotNull(holder))
+    }
 }
 
 private val KtCallElement.calledConstructorName: String?
@@ -92,13 +111,20 @@ private val KtCallElement.calledConstructorName: String?
 
 // Callable reference adaptation binds positional prefix arguments, so a trailing parameter's default runs when the
 // adapted function type accepts at most `index` arguments (excluding the implicit outer receiver of an unbound inner
-// class constructor reference).
+// class constructor reference). A `vararg` before the parameter also takes the arguments after its own that have the
+// same type, so the default runs then too. From the first one of another type on, each goes to the parameter at its
+// position, as the `Int` in `(String, Int) -> Shown` does, and so does each after a `vararg` passed as one array.
 @OptIn(KaExperimentalApi::class)
 private fun KaSession.omitsDefault(reference: KtCallableReferenceExpression, parameter: KtParameter): Boolean {
     val constructor = parameter.parent?.parent as? KtConstructor<*>
     val owner = constructor?.getContainingClassOrObject() as? KtClass
-    val arity = (reference.expressionType as? KaFunctionType)?.run { parameterTypes.size }
     val isUnboundInner = owner?.isInner() == true && reference.resolveCall()?.dispatchReceiver == null
-    val passed = arity?.let { if (isUnboundInner) it - 1 else it }
-    return constructor != null && passed != null && passed <= constructor.valueParameters.indexOf(parameter)
+    val receivers = if (isUnboundInner) 1 else 0
+    val passed = (reference.expressionType as? KaFunctionType)?.run { parameterTypes.drop(receivers) }
+    val index = constructor?.valueParameters.orEmpty().indexOf(parameter)
+    val vararg = constructor?.valueParameters.orEmpty().indexOfFirst { it.isVarArg }
+    val spread = passed?.takeIf { vararg in 0 until index && index < it.size }?.slice(vararg..index).orEmpty()
+    val element = spread.firstOrNull()?.takeIf { it.fqNameString !in ARRAY_FQ_NAMES }
+    val isTakenByVararg = element != null && spread.all { it.semanticallyEquals(element) }
+    return passed != null && (passed.size <= index || isTakenByVararg)
 }
