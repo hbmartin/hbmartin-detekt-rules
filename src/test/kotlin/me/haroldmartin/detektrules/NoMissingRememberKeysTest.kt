@@ -591,4 +591,415 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
         findings.map { it.message.substringBefore(", which no key") }.distinct() shouldBe
             listOf("The remember calculation reads `query`")
     }
+
+    @Test
+    fun `handles superclass construction, getters, nesting, and backticks in local classes`() {
+        val code = """
+            import androidx.compose.runtime.Composable
+            import androidx.compose.runtime.getValue
+            import androidx.compose.runtime.mutableStateOf
+            import androidx.compose.runtime.remember
+            import androidx.compose.runtime.setValue
+
+            @Composable
+            fun Screen(id: Int): Int {
+                var query by remember { mutableStateOf("") }
+                val anonSub = remember(id) {
+                    open class Shown {
+                        val length = query.length
+                    }
+                    object : Shown() {}.length
+                }
+                val anonSubGetter = remember(id) {
+                    open class Shown {
+                        val text: String get() = query
+                        val length = text.length
+                    }
+                    object : Shown() {}.length
+                }
+                val anonSubDeferred = remember(id) {
+                    open class Shown {
+                        val length = query.length
+                    }
+                    val make = { object : Shown() {}.length }
+                    make
+                }
+                val genericSub = remember(id) {
+                    open class Shown<T> {
+                        val length = query.length
+                    }
+                    object : Shown<String>() {}.length
+                }
+                val namedSub = remember(id) {
+                    open class Shown {
+                        val length = query.length
+                    }
+                    class Sub : Shown()
+                    Sub().length
+                }
+                val namedSubDeferred = remember(id) {
+                    open class Shown {
+                        val length = query.length
+                    }
+                    class Sub : Shown()
+                    val make = { Sub().length }
+                    make
+                }
+                val superCtor = remember(id) {
+                    open class Shown {
+                        val length = query.length
+                    }
+                    class Sub : Shown {
+                        constructor() : super()
+                    }
+                    Sub().length
+                }
+                val implicitSuper = remember(id) {
+                    open class Shown {
+                        val length = query.length
+                    }
+                    class Sub : Shown {
+                        constructor()
+                    }
+                    Sub().length
+                }
+                val classInGetter = remember(id) {
+                    val shown = object {
+                        val text: String
+                            get() {
+                                class Formatter {
+                                    val value = query
+                                }
+                                return Formatter().value
+                            }
+                    }
+                    shown.text.length
+                }
+                val madeInGetter = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    val holder = object {
+                        val shown: Shown get() = Shown()
+                    }
+                    holder.shown.length
+                }
+                val chainedGetter = remember(id) {
+                    val shown = object {
+                        val text: String get() = query
+                        val size: Int get() = text.length
+                    }
+                    shown.size
+                }
+                val madeWithDeferredGetter = remember(id) {
+                    class Shown {
+                        val text: String get() = query
+                    }
+                    val shown = Shown()
+                    val read = { shown.text.length }
+                    read
+                }
+                val deepChain = remember(id) {
+                    class Leaf {
+                        val length = query.length
+                    }
+                    class Mid {
+                        val leaf = Leaf()
+                    }
+                    class Outer {
+                        val mid = Mid()
+                    }
+                    Outer().mid.leaf.length
+                }
+                val selfRecursiveDeferred = remember(id) {
+                    class Node(depth: Int) {
+                        val length = query.length
+                        val next: Node? = if (depth > 0) Node(depth - 1) else null
+                    }
+                    val make = { Node(1).length }
+                    make
+                }
+                val initBlock = remember(id) {
+                    class Shown {
+                        val length: Int
+                        init {
+                            length = query.length
+                        }
+                    }
+                    Shown().length
+                }
+                val initBlockDeferred = remember(id) {
+                    class Shown {
+                        val length: Int
+                        init {
+                            length = query.length
+                        }
+                    }
+                    val make = { Shown().length }
+                    make
+                }
+                val backticked = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    `Shown`().length
+                }
+                val innerClass = remember(id) {
+                    open class Outer {
+                        inner class Inner {
+                            val length = query.length
+                        }
+                    }
+                    fun makeOuter() = Outer()
+                    makeOuter().Inner().length
+                }
+                val innerClassDeferred = remember(id) {
+                    class Outer {
+                        inner class Inner {
+                            val length = query.length
+                        }
+                    }
+                    val outer = Outer()
+                    val make = { outer.Inner().length }
+                    make
+                }
+                val shadowed = remember(id) {
+                    val deferred = run {
+                        class Shown {
+                            val length = query.length
+                        }
+                        val make = { Shown().length }
+                        make
+                    }
+                    val eager = run {
+                        class Shown {
+                            val length = 1
+                        }
+                        Shown().length
+                    }
+                    val result = { deferred() + eager }
+                    result
+                }
+                query = "next"
+                return anonSub + anonSubGetter + anonSubDeferred() + genericSub + namedSub + namedSubDeferred() +
+                    superCtor + implicitSuper + classInGetter + madeInGetter + chainedGetter +
+                    madeWithDeferredGetter() + deepChain + selfRecursiveDeferred() + initBlock + initBlockDeferred() +
+                    backticked + innerClass + innerClassDeferred() + shadowed()
+            }
+        """.trimIndent()
+        val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
+        val reported = findings.map { finding ->
+            val line = code.lines()[finding.entity.location.source.line - 1]
+            line.trim().substringAfter("val ").substringBefore(" =")
+        }
+        reported shouldBe listOf(
+            "anonSub",
+            "anonSubGetter",
+            "genericSub",
+            "namedSub",
+            "superCtor",
+            "implicitSuper",
+            "classInGetter",
+            "madeInGetter",
+            "chainedGetter",
+            "deepChain",
+            "initBlock",
+            "backticked",
+            "innerClass",
+        )
+        findings.map { it.message.substringBefore(", which no key") }.distinct() shouldBe
+            listOf("The remember calculation reads `query`")
+    }
+
+    @Test
+    fun `handles constructor references, secondary constructors, and constructor defaults`() {
+        val code = """
+            import androidx.compose.runtime.Composable
+            import androidx.compose.runtime.getValue
+            import androidx.compose.runtime.mutableStateOf
+            import androidx.compose.runtime.remember
+            import androidx.compose.runtime.setValue
+
+            @Composable
+            fun Screen(id: Int): Int {
+                var query by remember { mutableStateOf("") }
+                val refInMap = remember(id) {
+                    class Shown(val n: Int) {
+                        val length = query.length + n
+                    }
+                    listOf(1).map(::Shown).first().length
+                }
+                val refInRun = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    run(::Shown).length
+                }
+                val refCalledInPlace = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    (::Shown)().length
+                }
+                val refDeferred = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    val make = ::Shown
+                    make
+                }
+                val refLazySeq = remember(id) {
+                    class Shown(val n: Int) {
+                        val length = query.length + n
+                    }
+                    listOf(1).asSequence().map(::Shown).toList().size
+                }
+                val defaultUsed = remember(id) {
+                    class Shown(val length: Int = query.length)
+                    Shown().length
+                }
+                val defaultSkipped = remember(id) {
+                    class Shown(val length: Int = query.length)
+                    Shown(1).length
+                }
+                val defaultViaSuper = remember(id) {
+                    open class Shown(val length: Int = query.length)
+                    object : Shown() {}.length
+                }
+                val defaultSkippedViaSuper = remember(id) {
+                    open class Shown(val length: Int = query.length)
+                    object : Shown(1) {}.length
+                }
+                val defaultViaImplicitSuper = remember(id) {
+                    open class Shown(val length: Int = query.length)
+                    class Sub : Shown {
+                        constructor()
+                    }
+                    Sub().length
+                }
+                val defaultViaRefUsed = remember(id) {
+                    class Shown(val length: Int = query.length)
+                    run(::Shown).length
+                }
+                val defaultViaRefSkipped = remember(id) {
+                    class Shown(val length: Int = query.length)
+                    listOf(1).map(::Shown).first().length
+                }
+                val defaultGenericUsed = remember(id) {
+                    class Shown<T>(val length: Int = query.length)
+                    Shown<String>().length
+                }
+                val secondaryBody = remember(id) {
+                    class Shown {
+                        val length: Int
+                        constructor() {
+                            length = query.length
+                        }
+                    }
+                    Shown().length
+                }
+                val secondaryBodyDeferred = remember(id) {
+                    class Shown {
+                        val length: Int
+                        constructor() {
+                            length = query.length
+                        }
+                    }
+                    val make = { Shown().length }
+                    make
+                }
+                val secondaryThisArg = remember(id) {
+                    class Shown(val length: Int) {
+                        constructor() : this(query.length)
+                    }
+                    Shown().length
+                }
+                val secondaryUnused = remember(id) {
+                    class Shown(val length: Int) {
+                        constructor() : this(query.length)
+                    }
+                    Shown(1).length
+                }
+                val secondaryChained = remember(id) {
+                    open class Shown {
+                        val length: Int
+                        constructor() {
+                            length = query.length
+                        }
+                        constructor(n: Int) {
+                            length = n
+                        }
+                    }
+                    class Sub : Shown {
+                        constructor() : super()
+                    }
+                    Sub().length
+                }
+                val secondaryOtherSuper = remember(id) {
+                    open class Shown {
+                        val length: Int
+                        constructor() {
+                            length = query.length
+                        }
+                        constructor(n: Int) {
+                            length = n
+                        }
+                    }
+                    class Sub : Shown {
+                        constructor() : super(1)
+                    }
+                    Sub().length
+                }
+                val unboundInnerRef = remember(id) {
+                    class Outer {
+                        inner class Inner(val length: Int = query.length)
+                    }
+                    listOf(Outer()).map(Outer::Inner).first().length
+                }
+                val boundInnerRef = remember(id) {
+                    class Outer {
+                        inner class Inner(val length: Int = query.length)
+                    }
+                    val outer = Outer()
+                    run(outer::Inner).length
+                }
+                val implicitInnerRef = remember(id) {
+                    class Outer {
+                        inner class Inner(val length: Int = query.length)
+                        val length = run(::Inner).length
+                    }
+                    Outer().length
+                }
+                query = "next"
+                return refInMap + refInRun + refCalledInPlace + refDeferred().length + refLazySeq + defaultUsed +
+                    defaultSkipped + defaultViaSuper + defaultSkippedViaSuper + defaultViaImplicitSuper +
+                    defaultViaRefUsed + defaultViaRefSkipped + defaultGenericUsed + secondaryBody +
+                    secondaryBodyDeferred() + secondaryThisArg + secondaryUnused + secondaryChained +
+                    secondaryOtherSuper + unboundInnerRef + boundInnerRef + implicitInnerRef
+            }
+        """.trimIndent()
+        val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
+        val reported = findings.map { finding ->
+            val line = code.lines()[finding.entity.location.source.line - 1]
+            line.trim().substringAfter("val ").substringBefore(" =")
+        }
+        reported shouldBe listOf(
+            "refInMap",
+            "refInRun",
+            "refCalledInPlace",
+            "defaultUsed",
+            "defaultViaSuper",
+            "defaultViaImplicitSuper",
+            "defaultViaRefUsed",
+            "defaultGenericUsed",
+            "secondaryBody",
+            "secondaryThisArg",
+            "secondaryChained",
+            "unboundInnerRef",
+            "boundInnerRef",
+            "implicitInnerRef",
+        )
+        findings.map { it.message.substringBefore(", which no key") }.distinct() shouldBe
+            listOf("The remember calculation reads `query`")
+    }
 }
