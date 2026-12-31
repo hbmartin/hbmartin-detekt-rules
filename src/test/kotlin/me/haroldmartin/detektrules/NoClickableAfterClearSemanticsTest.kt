@@ -980,10 +980,42 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
             import androidx.compose.ui.semantics.clearAndSetSemantics
             import androidx.compose.ui.semantics.onClick
             import java.net.Proxy
+            import java.util.concurrent.atomic.AtomicReference
 
             fun open(): Boolean = true
 
-            fun modifiers(onOpen: () -> Unit, proxy: Proxy, text: String) {
+            enum class Mode { VIEW, EDIT }
+
+            sealed interface Target
+
+            class Item(val name: String) : Target
+
+            class Group(val size: Int) : Target
+
+            fun <T : Mode> typedJavaModifier(
+                onOpen: () -> Unit,
+                ref: AtomicReference<T>,
+                outRef: AtomicReference<out Mode>,
+            ) {
+                Modifier
+                    .clearAndSetSemantics {
+                        when (ref.get()) {
+                            Mode.VIEW -> onClick(label = "View") { open() }
+                            Mode.EDIT -> onClick(label = "Edit") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (outRef.get()) {
+                            Mode.VIEW -> onClick(label = "View") { open() }
+                            Mode.EDIT -> onClick(label = "Edit") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+            }
+
+            fun modifiers(onOpen: () -> Unit, proxy: Proxy, text: String, target: Target) {
                 Modifier
                     .clearAndSetSemantics {
                         when (java.lang.Boolean.valueOf(text)) {
@@ -1011,9 +1043,43 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
                     .clickable(onClick = onOpen)
                 Modifier
                     .clearAndSetSemantics {
+                        when (AtomicReference(target).get()) {
+                            is Item -> onClick(label = "Item") { open() }
+                            is Group -> onClick(label = "Group") { open() }
+                        }
+                        contentDescription = "Target"
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (val type: Proxy.Type? = proxy.type()) {
+                            Proxy.Type.DIRECT -> onClick(label = type.name) { open() }
+                            Proxy.Type.HTTP, Proxy.Type.SOCKS -> onClick(label = "Proxy") { open() }
+                            null -> onClick(label = "None") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
                         when (java.lang.Boolean.valueOf(text)) {
                             true -> onClick(label = "Hide") { open() }
                             false -> open()
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (java.lang.Boolean.valueOf(text)) {
+                            true -> onClick(label = "Hide") { open() }
+                            false -> onClick(label = "Show") { open() }
+                            null -> open()
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (val raw: Any = proxy.type()) {
+                            Proxy.Type.DIRECT -> onClick(label = raw.toString()) { open() }
                         }
                     }
                     .clickable(onClick = onOpen)
@@ -1027,7 +1093,157 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
             }
         """.trimIndent()
         val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
-        // The last two can end with no action: one branch sets none, and a `when` over a `String` can skip them all.
-        findings.map { it.entity.location.source.line } shouldBe listOf(42, 49)
+        // The last four can end with no action: a `false` branch sets none, an explicit `null` branch sets none, a
+        // subject widened to `Any` can skip all branches, and a `when` over a `String` can skip them all.
+        findings.map { it.entity.location.source.line } shouldBe listOf(92, 101, 108, 115)
+    }
+
+    @Test
+    fun `judges nullable, aliased, parenthesized, projected, and cyclic-bound when subjects`() {
+        val code = """
+            import androidx.compose.foundation.clickable
+            import androidx.compose.ui.Modifier
+            import androidx.compose.ui.semantics.clearAndSetSemantics
+            import androidx.compose.ui.semantics.onClick
+
+            fun open(): Boolean = true
+
+            enum class Mode { VIEW, EDIT }
+
+            sealed interface Target
+
+            open class OpenItem(val name: String) : Target
+
+            class Special(name: String) : OpenItem(name)
+
+            class Group(val size: Int) : Target
+
+            typealias Flag = Boolean
+            typealias NullableFlag = Boolean?
+
+            class Holder<T>(val value: T)
+
+            class ModeHolder<T : Mode>(val value: T)
+
+            fun <T : Comparable<T>> cyclic(onOpen: () -> Unit, item: T) {
+                Modifier
+                    .clearAndSetSemantics {
+                        when (item) {
+                            item -> onClick(label = "Same") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+            }
+
+            fun modifiers(
+                onOpen: () -> Unit,
+                flag: Flag,
+                maybeFlag: NullableFlag,
+                mode: Mode?,
+                outMode: Holder<out Mode>,
+                starMode: ModeHolder<*>,
+                inBoundedMode: ModeHolder<in Mode>,
+                inMode: Holder<in Mode>,
+                starAny: Holder<*>,
+                outOpenItem: Holder<out OpenItem>,
+            ) {
+                Modifier
+                    .clearAndSetSemantics {
+                        when (flag) {
+                            true -> onClick(label = "Hide") { open() }
+                            false -> onClick(label = "Show") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (maybeFlag) {
+                            true -> onClick(label = "Hide") { open() }
+                            false -> onClick(label = "Show") { open() }
+                            null -> onClick(label = "Open") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (mode) {
+                            Mode.VIEW -> onClick(label = "View") { open() }
+                            Mode.EDIT -> onClick(label = "Edit") { open() }
+                            null -> onClick(label = "None") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                if (mode != null) {
+                    Modifier
+                        .clearAndSetSemantics {
+                            when ((mode)) {
+                                Mode.VIEW -> onClick(label = "View") { open() }
+                                Mode.EDIT -> onClick(label = "Edit") { open() }
+                            }
+                        }
+                        .clickable(onClick = onOpen)
+                }
+                Modifier
+                    .clearAndSetSemantics {
+                        when (outMode.value) {
+                            Mode.VIEW -> onClick(label = "View") { open() }
+                            Mode.EDIT -> onClick(label = "Edit") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (starMode.value) {
+                            Mode.VIEW -> onClick(label = "View") { open() }
+                            Mode.EDIT -> onClick(label = "Edit") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (inBoundedMode.value) {
+                            Mode.VIEW -> onClick(label = "View") { open() }
+                            Mode.EDIT -> onClick(label = "Edit") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (inMode.value) {
+                            Mode.VIEW -> onClick(label = "View") { open() }
+                            Mode.EDIT -> onClick(label = "Edit") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (starAny.value) {
+                            Mode.VIEW -> onClick(label = "View") { open() }
+                            Mode.EDIT -> onClick(label = "Edit") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (outOpenItem.value) {
+                            is Special -> onClick(label = "Special") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (mode) {
+                            Mode.VIEW -> onClick(label = "View") { open() }
+                            Mode.EDIT -> onClick(label = "Edit") { open() }
+                            null -> open()
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+            }
+        """.trimIndent()
+        val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
+        // Reported: cyclic non-exhaustive bound, contravariant `Holder<in Mode>`, unbounded `Holder<*>`, open-subtype
+        // `Holder<out OpenItem>`, and nullable `Mode?` whose `null` branch sets no action.
+        findings.map { it.entity.location.source.line } shouldBe listOf(32, 114, 122, 129, 138)
     }
 }
