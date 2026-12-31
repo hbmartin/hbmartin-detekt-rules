@@ -3,6 +3,7 @@ package me.haroldmartin.detektrules
 import dev.detekt.api.Config
 import dev.detekt.api.Finding
 import dev.detekt.api.Rule
+import dev.detekt.test.TestConfig
 import dev.detekt.test.junit.KotlinCoreEnvironmentTest
 import dev.detekt.test.utils.KotlinAnalysisApiEngine
 import dev.detekt.test.utils.KotlinEnvironmentContainer
@@ -28,13 +29,18 @@ internal class JavaMutableParametersTest(private val env: KotlinEnvironmentConta
             source = """
                 package fixture;
                 import java.util.ArrayList;
+                import java.util.HashMap;
                 import java.util.List;
                 public class JavaSink {
                     public JavaSink(ArrayList<String> names) {}
                     public static void putArrayList(String key, ArrayList<String> names) {}
+                    public static void putHashMap(String key, HashMap<String, String> values) {}
                     public static void putList(String key, List<String> names) {}
                     public static <T> void putAny(T value) {}
                     public void keep(ArrayList<String> names) {}
+                    public static class Box<T> {
+                        public void put(T value) {}
+                    }
                 }
             """.trimIndent(),
         )
@@ -45,29 +51,45 @@ internal class JavaMutableParametersTest(private val env: KotlinEnvironmentConta
         val code = """
             import fixture.JavaSink
             import java.util.ArrayList
+            import java.util.LinkedHashMap
 
-            class KotlinSink(names: ArrayList<String>) : JavaSink(names)
+            class InheritedSink(names: ArrayList<String>) : JavaSink(names)
+
+            class OverridingSink(names: ArrayList<String>) : JavaSink(names) {
+                override fun keep(names: ArrayList<String>) = super.keep(names)
+            }
+
+            class StringListBox : JavaSink.Box<ArrayList<String>>()
 
             fun takesMutable(names: MutableList<String>) = names.size
 
-            fun send(names: List<String>, sink: KotlinSink) {
+            fun send(names: List<String>, inherited: InheritedSink, overriding: OverridingSink, box: StringListBox) {
                 JavaSink.putArrayList("direct", ArrayList(names))
                 JavaSink.putArrayList("factory", arrayListOf("a"))
                 JavaSink.putArrayList("built", ArrayList<String>().apply { addAll(names) })
                 JavaSink.putArrayList("branch", if (names.isEmpty()) arrayListOf() else ArrayList(names))
                 JavaSink.putArrayList("lambda", run { ArrayList(names) })
                 JavaSink(arrayListOf("constructor"))
-                sink.keep(arrayListOf("inherited"))
+                inherited.keep(arrayListOf("inherited"))
+                overriding.keep(arrayListOf("overridden"))
 
                 JavaSink.putList("read-only", mutableListOf("b"))
                 JavaSink.putAny(mutableListOf("c"))
                 val held = arrayListOf("d")
                 JavaSink.putArrayList("held", held)
                 takesMutable(mutableListOf("e"))
-                KotlinSink(arrayListOf("f"))
+                InheritedSink(arrayListOf("f"))
+                box.put(arrayListOf("specialized"))
+            }
+
+            fun withAllowedHashMap() {
+                JavaSink.putHashMap("linked", LinkedHashMap())
             }
         """
         lint(AvoidMutableCollections(Config.empty), code).map { it.entity.ktElement.text } shouldBe listOf(
+            "ArrayList<String>",
+            "ArrayList<String>",
+            "ArrayList<String>",
             "ArrayList<String>",
             "MutableList<String>",
             "mutableListOf(\"b\")",
@@ -75,7 +97,12 @@ internal class JavaMutableParametersTest(private val env: KotlinEnvironmentConta
             "arrayListOf(\"d\")",
             "mutableListOf(\"e\")",
             "arrayListOf(\"f\")",
+            "arrayListOf(\"specialized\")",
         )
+
+        val allowHashMap = TestConfig("allowedTypes" to listOf("HashMap"))
+        lint(AvoidMutableCollections(allowHashMap), "import fixture.JavaSink\nimport java.util.LinkedHashMap\n" +
+            "fun send() { JavaSink.putHashMap(\"k\", LinkedHashMap()) }") shouldBe emptyList()
     }
 
     private fun lint(rule: Rule, code: String): List<Finding> {

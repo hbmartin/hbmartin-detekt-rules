@@ -1,5 +1,6 @@
 package me.haroldmartin.detektrules
 
+import com.intellij.psi.PsiElement
 import dev.detekt.api.Config
 import dev.detekt.api.Entity
 import dev.detekt.api.Finding
@@ -20,12 +21,16 @@ import org.jetbrains.kotlin.idea.references.KtReference
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
+import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.KtPropertyAccessor
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtValueArgumentName
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
@@ -40,11 +45,13 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
  *
  * Two kinds of value count:
  *
- * - a parameter of a function or a lambda around the call. Wherever the calculation uses it, it keeps
- *   the value that the parameter had when the calculation ran;
+ * - a parameter of a function or a lambda around the call, including the names that a lambda
+ *   destructures its parameter into. Wherever the calculation uses it, it keeps the value that the
+ *   parameter had when the calculation ran;
  * - a local delegated property such as `var query by remember { mutableStateOf("") }`, when the
- *   calculation itself reads it. A delegated property reads its state on every use, so a lambda that
- *   the calculation hands out and that runs later sees the current value and needs no key. That is why
+ *   calculation itself reads it. A delegated property reads its state on every use, so a lambda or a
+ *   property getter that the calculation hands out and that runs later sees the current value and needs
+ *   no key. That is why
  *   a callback read through `rememberUpdatedState` needs none. A lambda passed to an inline function,
  *   such as `filter { }`, runs as part of the calculation. So does one that a function takes as a
  *   function and turns into a `String` or a number, as `joinToString { }` does, one for a parameter
@@ -124,7 +131,8 @@ private fun KaSession.variablesIn(expression: KtExpression): List<Pair<KtNameRef
 
 // A value that can differ from one composition to the next, declared outside the calculation: a parameter of a
 // function or a lambda around it, or a local delegated property that the calculation reads while it runs. The
-// implicit `it` has no declaration of its own, so the lambda that it belongs to stands in for one.
+// implicit `it` has no declaration of its own, so the lambda that it belongs to stands in for one. A name that a
+// lambda destructures its parameter into is a local variable to the compiler and a parameter to the reader.
 private fun KaSession.isCompositionInput(
     name: KtNameReferenceExpression,
     variable: KaVariableSymbol,
@@ -132,18 +140,25 @@ private fun KaSession.isCompositionInput(
 ): Boolean {
     val declaration = variable.psi ?: variable.containingDeclaration?.psi
     val isOutside = declaration != null && block?.isAncestor(declaration) == false
+    val isParameter = variable is KaValueParameterSymbol || declaration?.isDestructuredParameter == true
     val isDelegate = (declaration as? KtProperty)?.let { it.isLocal && it.hasDelegate() } == true
     val isReadDelegate = isDelegate && block != null && isReadInPlace(name, block)
-    return isOutside && (variable is KaValueParameterSymbol || isReadDelegate)
+    return isOutside && (isParameter || isReadDelegate)
 }
+
+// `{ (key, value) -> }`
+private val PsiElement.isDestructuredParameter: Boolean
+    get() = this is KtDestructuringDeclarationEntry && (parent as? KtDestructuringDeclaration)?.parent is KtParameter
 
 // A delegated property reads its delegate on every use, so a lambda that is kept and called later sees the new
 // value. A read is an input only when it runs with the calculation: written straight in the block, or inside
-// lambdas that are called in place. Assigning to the property reads nothing.
+// lambdas that are called in place. The getter of a property, as in an object that the calculation makes, runs when
+// the property is read. Assigning to the property reads nothing.
 private fun KaSession.isReadInPlace(name: KtNameReferenceExpression, block: KtLambdaExpression): Boolean {
     val isAssigned = (name.parent as? KtBinaryExpression)?.let { it.operationToken == KtTokens.EQ && it.left == name }
-    val enclosing = name.parents.takeWhile { it != block.functionLiteral }.filterIsInstance<KtFunction>()
-    return isAssigned != true && enclosing.all { isCalledInPlace(it) }
+    val enclosing = name.parents.takeWhile { it != block.functionLiteral }
+        .filter { it is KtFunction || it is KtPropertyAccessor }
+    return isAssigned != true && enclosing.all { it is KtFunction && isCalledInPlace(it) }
 }
 
 // A lambda passed to an inline function runs inside that call, as the ones for `filter`, `map` and `let` do. One

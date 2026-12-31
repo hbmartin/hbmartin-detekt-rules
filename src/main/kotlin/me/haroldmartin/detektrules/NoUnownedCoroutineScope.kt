@@ -28,8 +28,9 @@ import org.jetbrains.kotlin.psi.KtQualifiedExpression
  * passed to a constructor, or returned is not reported.
  *
  * A scope that takes its job from somewhere else has an owner and is not reported either: one made
- * from the `coroutineContext` of another scope or of the running coroutine, as in
- * `CoroutineScope(owner.coroutineContext + Dispatchers.IO)`, or from a `Job` that something holds,
+ * from the `coroutineContext` of another scope or of the running coroutine, or from the `context` of
+ * a `Continuation`, as in `CoroutineScope(owner.coroutineContext + Dispatchers.IO)`, or from a `Job`
+ * that something holds,
  * including `Job(parent)` and `SupervisorJob(parent)` with a parent that cannot be null and has an
  * owner itself. Adding a new `Job()` or `SupervisorJob()`, or `NonCancellable`, after it replaces
  * that job, so the coroutine is on its own again and is reported:
@@ -116,7 +117,8 @@ private fun KtExpression.contextParts(): List<KtExpression> {
     return sum?.run { listOfNotNull(left, right).flatMap { it.contextParts() } } ?: listOf(plain)
 }
 
-// A `Job`, or the context of a scope or of the running coroutine, which has the job of that scope or coroutine.
+// A `Job`, or the context of a scope, of a continuation, or of the running coroutine, which has the job of that
+// scope or coroutine.
 // `GlobalScope` has an empty context, so reading it brings no job.
 private fun KaSession.hasJob(part: KtExpression): Boolean {
     val selector = (part as? KtQualifiedExpression)?.selectorExpression ?: part
@@ -168,6 +170,7 @@ private val OWNER_CONTEXT_FQ_NAMES = setOf(
     "kotlinx.coroutines.CoroutineScope.coroutineContext",
     "kotlinx.coroutines.currentCoroutineContext",
     "kotlin.coroutines.coroutineContext",
+    "kotlin.coroutines.Continuation.context",
 )
 
 private val EMPTY_CONTEXT_FQ_NAMES = setOf("kotlinx.coroutines.GlobalScope.coroutineContext")

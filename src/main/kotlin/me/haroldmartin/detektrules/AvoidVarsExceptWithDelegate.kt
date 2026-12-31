@@ -24,8 +24,9 @@ import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
  * Compose. By default the rule checks every scope, including the body of a function. Set
  * `allowPrivateAndLocal` to allow `var`s in private declarations and local scopes, and set the same
  * option on `AvoidMutableCollections` to allow a plain local loop that fills a list. An
- * `override var` is not reported, since it has to match the declaration that it overrides; that
- * declaration is reported where it is written. `lateinit var`s are left to `NoLateinitVar`.
+ * `override var` is not reported, since the rule has no type resolution and cannot distinguish
+ * implementing an inherited `var` (reported where it is written) from overriding a `val` with a `var`.
+ * `lateinit var`s are left to `NoLateinitVar`.
  *
  * <noncompliant>
  * var counter = 0
@@ -90,7 +91,7 @@ class AvoidVarsExceptWithDelegate(config: Config) :
 // `mutable\w*StateOf` adds Compose's primitive state holders, such as `mutableIntStateOf`.
 private val DEFAULT_ALLOWED_DELEGATES = listOf("remember\\w*", "mutableState\\w*", "mutable\\w*StateOf")
 
-// A `lateinit var` is left to NoLateinitVar, and an `override var` can't be anything but a `var`.
+// A `lateinit var` is left to NoLateinitVar, and `override var` is skipped without type resolution.
 private val UNREPORTED_MODIFIERS = listOf(KtTokens.LATEINIT_KEYWORD, KtTokens.OVERRIDE_KEYWORD)
 
 // Private or local itself, or declared in something that is, e.g. a member of a private class.

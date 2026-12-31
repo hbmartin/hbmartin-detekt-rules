@@ -147,7 +147,7 @@ class MutableTypeShouldBePrivate(config: Config) :
 // `fun <C : MutableCollection<E>> Flow<E>.toCollection(destination: C): C` returns a type that its caller chooses,
 // usually by passing the destination in, so the function has no read-only type to return in its place.
 private fun returnsOwnTypeParameter(function: KaFunctionSymbol): Boolean =
-    (function.returnType as? KaTypeParameterType)?.symbol in function.typeParameters
+    (function.returnType.unwrap() as? KaTypeParameterType)?.symbol in function.typeParameters
 
 private val OVERRIDE_ORIGINS = setOf(KaSymbolOrigin.SUBSTITUTION_OVERRIDE, KaSymbolOrigin.INTERSECTION_OVERRIDE)
 

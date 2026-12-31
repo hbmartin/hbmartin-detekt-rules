@@ -7,20 +7,29 @@ import dev.detekt.api.RequiresAnalysisApi
 import dev.detekt.api.Rule
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaDeclarationSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaScriptSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
+import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolVisibility
+import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
+import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
 import org.jetbrains.kotlin.analysis.api.types.KaType
-import org.jetbrains.kotlin.lexer.KtTokens
-import org.jetbrains.kotlin.psi.KtCallableDeclaration
+import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
+import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
-import org.jetbrains.kotlin.psi.psiUtil.isPublic
 
 /**
- * Reports public functions and properties whose declared or inferred type is a `Deferred` or holds
- * one, as `List<Deferred<Thing>>` and `() -> Deferred<Thing>` do. Returning a `Deferred` leaks the
- * concurrency implementation to callers and makes crashes hard to trace when `await()` is called far
- * from where the failure happened. Prefer a suspend function returning the awaited value. Overrides
- * are not reported, since the declaration that they override is.
+ * Reports public functions, properties, and primary constructor `val`/`var` properties whose declared
+ * or inferred type is `Deferred` or holds one, as `List<Deferred<Thing>>` and `() -> Deferred<Thing>`
+ * do. Returning a `Deferred` leaks the concurrency implementation to callers and makes crashes hard
+ * to trace when `await()` is called far from where the failure happened. Prefer a suspend function
+ * returning the awaited value. Members of non-public or local classes are not reported, and an
+ * override is reported only when it introduces a `Deferred` exposure not already present on an
+ * overridden public declaration.
  *
  * <noncompliant>
  * fun fetchThing(): Deferred<Thing> = scope.async { api.getThing() }
@@ -42,50 +51,82 @@ class NoDeferredResultInPublicApi(config: Config) :
     RequiresAnalysisApi {
     override fun visitNamedFunction(function: KtNamedFunction) {
         super.visitNamedFunction(function)
-        if (!function.isReportableDeclaration() || !function.exposesDeferred()) return
-        report(
-            Finding(
-                entity = Entity.from(function),
-                message = "${function.name ?: "Function"} should return the awaited value from a suspend " +
-                    "function instead of a Deferred.",
-            ),
-        )
+        if (function.isLocal) return
+        val isExposing = analyzeWithSession(function) {
+            (function.symbol as? KaCallableSymbol)?.let { isUnaccountedDeferredExposure(it) } == true
+        }
+        if (isExposing) {
+            report(
+                Finding(
+                    entity = Entity.from(function),
+                    message = "${function.name ?: "Function"} should return the awaited value from a suspend " +
+                        "function instead of a Deferred.",
+                ),
+            )
+        }
     }
 
     override fun visitProperty(property: KtProperty) {
         super.visitProperty(property)
-        if (!property.isReportableDeclaration() || !property.exposesDeferred()) return
+        if (property.isLocal) return
+        val isExposing = analyzeWithSession(property) {
+            (property.symbol as? KaPropertySymbol)?.let { isUnaccountedDeferredExposure(it) } == true
+        }
+        if (isExposing) reportProperty(property, property.name)
+    }
+
+    override fun visitParameter(parameter: KtParameter) {
+        super.visitParameter(parameter)
+        if (!parameter.hasValOrVar()) return
+        val isExposing = analyzeWithSession(parameter) {
+            (parameter.symbol as? KaValueParameterSymbol)?.primaryConstructorProperty
+                ?.let { isUnaccountedDeferredExposure(it) } == true
+        }
+        if (isExposing) reportProperty(parameter, parameter.name)
+    }
+
+    private fun reportProperty(declaration: KtElement, name: String?) {
         report(
             Finding(
-                entity = Entity.from(property),
-                message = "${property.name ?: "Property"} should not expose a Deferred, " +
+                entity = Entity.from(declaration),
+                message = "${name ?: "Property"} should not expose a Deferred, " +
                     "prefer exposing the awaited value.",
             ),
         )
     }
 }
 
-private fun KtNamedFunction.isReportableDeclaration(): Boolean =
-    isPublic && !isLocal && !hasModifier(KtTokens.OVERRIDE_KEYWORD)
+private fun KaSession.isUnaccountedDeferredExposure(callable: KaCallableSymbol): Boolean =
+    isEffectivelyPublic(callable) && mentionsDeferred(callable.returnType, depth = 0) && !hasDeferredAncestor(callable)
 
-private fun KtProperty.isReportableDeclaration(): Boolean =
-    isPublic && !isLocal && !hasModifier(KtTokens.OVERRIDE_KEYWORD)
+// Public only when both the declaration and every enclosing class or object are public.
+private fun KaSession.isEffectivelyPublic(symbol: KaDeclarationSymbol): Boolean =
+    generateSequence(symbol) { it.containingDeclaration }
+        .takeWhile { it !is KaScriptSymbol }
+        .all { it.visibility == KaSymbolVisibility.PUBLIC }
 
-// The symbol's type is the written one where there is one and the inferred one otherwise.
-private fun KtCallableDeclaration.exposesDeferred(): Boolean = analyzeWithSession(this) {
-    (symbol as? KaCallableSymbol)?.run { mentionsDeferred(returnType, depth = 0) } == true
-}
+// A substituted override can expose `Deferred` even when the declaration it overrides returned a generic `T`.
+private fun KaSession.hasDeferredAncestor(callable: KaCallableSymbol): Boolean = callable.allOverriddenSymbols
+    .map { it.fakeOverrideOriginal }
+    .filter { it.origin !in OVERRIDE_ORIGINS }
+    .any { isEffectivelyPublic(it) && mentionsDeferred(it.returnType, depth = 0) }
 
-// The type itself, or one of its type arguments at any depth, which covers the result of a function type too.
-// Aliases are expanded.
+// `Deferred` itself, a type parameter bounded by it, or one held inside type arguments or a function's return type at
+// any depth. Aliases are expanded.
 private fun KaSession.mentionsDeferred(type: KaType, depth: Int): Boolean {
     val expanded = type.unwrap().fullyExpandedType
-    val arguments = (expanded as? KaClassType)?.allTypeArguments.orEmpty()
     val isDeferred = expanded.fqNameString == DEFERRED_FQ_NAME
-    val isNested = !isDeferred && depth < MAX_TYPE_DEPTH &&
-        arguments.any { it.type?.let { nested -> mentionsDeferred(nested, depth + 1) } == true }
+    val nested = when (expanded) {
+        is KaFunctionType -> listOf(expanded.returnType)
+        is KaClassType -> expanded.allTypeArguments.mapNotNull { it.type }
+        is KaTypeParameterType -> expanded.symbol.upperBounds
+        else -> emptyList()
+    }
+    val isNested = depth < MAX_TYPE_DEPTH && nested.any { mentionsDeferred(it, depth + 1) }
     return isDeferred || isNested
 }
+
+private val OVERRIDE_ORIGINS = setOf(KaSymbolOrigin.SUBSTITUTION_OVERRIDE, KaSymbolOrigin.INTERSECTION_OVERRIDE)
 
 private const val DEFERRED_FQ_NAME = "kotlinx.coroutines.Deferred"
 

@@ -129,7 +129,7 @@ class NoUncheckedIndexing(config: Config) :
     // is known to have.
     private fun KaSession.isChecked(expression: KtArrayAccessExpression, index: Int): Boolean =
         isProvenInBounds(access = expression, receiver = expression.arrayExpression, index = index) ||
-            isKnownRegexGroup(expression, index)
+            isKnownRegexGroup(expression.arrayExpression, index)
 
     // Literals, folded arithmetic, and `const val`s count as constant, but plain `val`s don't.
     private fun KaSession.constantIndex(expression: KtArrayAccessExpression): Int? =
@@ -167,7 +167,8 @@ private fun KaSession.uncheckedComponentCall(call: KtCallExpression): Int? {
 
 private fun KaSession.isComponentChecked(access: KtElement, source: KtExpression?, index: Int): Boolean {
     val isNonEmpty = index == 0 && isKnownNonEmpty(source)
-    return isNonEmpty || isProvenInBounds(access = access, receiver = source, index = index)
+    return isNonEmpty || isProvenInBounds(access = access, receiver = source, index = index) ||
+        isKnownRegexGroup(source, index)
 }
 
 // `component1()` to `component5()` of a list or an array each read a fixed index. A data class, a `Pair`, and a

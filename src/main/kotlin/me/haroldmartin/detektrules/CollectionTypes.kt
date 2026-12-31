@@ -80,26 +80,7 @@ internal class CollectionTypes(internal val session: KaSession, private val allo
         is KaFlexibleType -> isMutableCollection(expanded.lowerBound) && isMutableCollection(expanded.upperBound)
         is KaIntersectionType -> expanded.conjuncts.any(::isMutableCollection)
         is KaDefinitelyNotNullType -> isMutableCollection(expanded.original)
-        else -> isMutableClass(expanded) && !allowed.allows(session, written = type, expanded = expanded)
-    }
-
-    private fun isMutableClass(type: KaType): Boolean = with(session) {
-        type.hasMutableCollectionClassifier || mutabilitySupertypes(type).any(::isDefinitelyMutableClassifier)
-    }
-
-    private fun isDefinitelyMutableClassifier(type: KaType): Boolean = when (type) {
-        is KaFlexibleType -> {
-            type.lowerBound.hasMutableCollectionClassifier &&
-                type.upperBound.hasMutableCollectionClassifier
-        }
-
-        is KaDefinitelyNotNullType -> {
-            isDefinitelyMutableClassifier(type.original)
-        }
-
-        else -> {
-            type.hasMutableCollectionClassifier
-        }
+        else -> with(session) { isDefinitelyMutableClass(expanded) } && !allowed.allows(session, type, expanded)
     }
 
     fun exposesMutableAt(
@@ -3581,6 +3562,48 @@ internal val KaClassType.allTypeArguments: List<KaTypeProjection>
     get() = if (this is KaFunctionType) typeArguments else qualifiers.asReversed().flatMap { it.typeArguments }
 
 internal fun KaClassType.argumentType(index: Int): KaType? = allTypeArguments.getOrNull(index)?.type
+
+// Whether `type` is definitely a mutable collection regardless of `allowedTypes`, used for Java parameter checks.
+internal fun KaSession.isDefinitelyMutableCollection(type: KaType): Boolean =
+    when (val expanded = type.fullyExpandedType) {
+        is KaErrorType -> {
+            false
+        }
+
+        is KaFlexibleType -> {
+            isDefinitelyMutableCollection(expanded.lowerBound) && isDefinitelyMutableCollection(expanded.upperBound)
+        }
+
+        is KaIntersectionType -> {
+            expanded.conjuncts.any(::isDefinitelyMutableCollection)
+        }
+
+        is KaDefinitelyNotNullType -> {
+            isDefinitelyMutableCollection(expanded.original)
+        }
+
+        else -> {
+            isDefinitelyMutableClass(expanded)
+        }
+    }
+
+internal fun KaSession.isDefinitelyMutableClass(type: KaType): Boolean =
+    type.hasMutableCollectionClassifier || mutabilitySupertypes(type).any(::isDefinitelyMutableClassifier)
+
+private fun isDefinitelyMutableClassifier(type: KaType): Boolean = when (type) {
+    is KaFlexibleType -> {
+        type.lowerBound.hasMutableCollectionClassifier &&
+            type.upperBound.hasMutableCollectionClassifier
+    }
+
+    is KaDefinitelyNotNullType -> {
+        isDefinitelyMutableClassifier(type.original)
+    }
+
+    else -> {
+        type.hasMutableCollectionClassifier
+    }
+}
 
 // A type parameter of a mutable class, such as MutableEntry.value's V, is not itself a mutable classifier.
 private val KaType.hasMutableCollectionClassifier: Boolean

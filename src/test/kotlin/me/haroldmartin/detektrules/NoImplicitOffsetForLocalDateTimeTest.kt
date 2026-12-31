@@ -183,5 +183,72 @@ internal class NoImplicitOffsetForLocalDateTimeTest(private val env: KotlinEnvir
         findings.map { it.message.substringBefore(" ") } shouldBe listOf("toInstant(timeZone)", "toInstant(timeZone)", "Both")
     }
 
+    @Test
+    fun `handles smart-cast fixed zones, local ChronoUnit aliases, mixed Duration between, and offset derivations`() {
+        val code = """
+            import java.time.Duration
+            import java.time.Instant
+            import java.time.LocalDateTime
+            import java.time.LocalTime
+            import java.time.OffsetDateTime
+            import java.time.OffsetTime
+            import java.time.ZoneId
+            import java.time.ZoneOffset
+            import java.time.ZonedDateTime
+            import java.time.temporal.ChronoUnit
+            import kotlinx.datetime.FixedOffsetTimeZone
+            import kotlinx.datetime.TimeZone
+            import kotlinx.datetime.toInstant
+
+            fun ZonedDateTime.withEarlierOffsetAtOverlap(unused: Int): ZonedDateTime = also { unused.hashCode() }
+
+            fun <T : ZoneOffset?> checkJava(
+                local: LocalDateTime,
+                zoned: ZonedDateTime,
+                zone: ZoneId,
+                maybeOffset: T,
+                a: OffsetDateTime,
+                b: OffsetDateTime,
+                t1: OffsetTime,
+                t2: OffsetTime,
+                i1: Instant,
+                i2: Instant,
+            ) {
+                if (zone is ZoneOffset) {
+                    local.atZone(zone)
+                }
+                ZonedDateTime.ofLocal(local, zone, maybeOffset)
+                local.atZone(zone).withEarlierOffsetAtOverlap(0)
+                Duration.between(local, zoned)
+                val unit = ChronoUnit.HOURS
+                local.until(local, unit)
+                val ignored = listOf(
+                    a.toLocalDateTime() < b.toLocalDateTime(),
+                    a.toLocalTime() < b.toLocalTime(),
+                    t1.toLocalTime() < t2.toLocalTime(),
+                    LocalTime.ofInstant(i1, zone) < LocalTime.ofInstant(i2, zone),
+                )
+                println(ignored)
+            }
+
+            fun checkKotlinx(local: kotlinx.datetime.LocalDateTime, zone: TimeZone) {
+                if (zone is FixedOffsetTimeZone) {
+                    local.toInstant(zone)
+                }
+            }
+        """.trimIndent()
+        val findings = lint(code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "ZonedDateTime.ofLocal(local, zone, maybeOffset)",
+            "local.atZone(zone)",
+            "Duration.between(local, zoned)",
+            "local.until(local, unit)",
+            "a.toLocalDateTime() < b.toLocalDateTime()",
+            "a.toLocalTime() < b.toLocalTime()",
+            "t1.toLocalTime() < t2.toLocalTime()",
+            "LocalTime.ofInstant(i1, zone) < LocalTime.ofInstant(i2, zone)",
+        )
+    }
+
     private fun lint(code: String): List<Finding> = NoImplicitOffsetForLocalDateTime(Config.empty).lintWithContext(env, code)
 }

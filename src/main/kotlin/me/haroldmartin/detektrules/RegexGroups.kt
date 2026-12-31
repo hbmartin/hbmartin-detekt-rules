@@ -5,18 +5,17 @@ import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaEnumEntrySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
-import org.jetbrains.kotlin.psi.KtArrayAccessExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import java.util.regex.Pattern
 
-// Whether the access reads a group that a regular expression match is known to have: group 0, which is the whole
-// match, or a group that the constant pattern of the regular expression declares. `groupValues` holds an entry for
-// every group of the pattern, with an empty string for a group that took no part in the match.
-internal fun KaSession.isKnownRegexGroup(access: KtArrayAccessExpression, index: Int): Boolean {
-    val receiver = access.arrayExpression?.let(KtPsiUtil::safeDeparenthesize)
+// Whether reading `index` from `source` accesses a group that a regular expression match is known to have: group 0,
+// which is the whole match, or a group that the constant pattern of the regular expression declares. `groupValues`
+// holds an entry for every group of the pattern, with an empty string for a group that took no part in the match.
+internal fun KaSession.isKnownRegexGroup(source: KtExpression?, index: Int): Boolean {
+    val receiver = source?.let(KtPsiUtil::safeDeparenthesize)
     val groups = receiver as? KtQualifiedExpression
     val property = (groups?.selectorExpression ?: receiver)?.let { resolvedCallableOf(it) }
     val isGroupValues = property != null && matchesOrOverrides(property, GROUP_VALUES_FQ_NAMES)
