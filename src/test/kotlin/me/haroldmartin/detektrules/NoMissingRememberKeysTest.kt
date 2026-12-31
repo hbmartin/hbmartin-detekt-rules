@@ -1002,4 +1002,314 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
         findings.map { it.message.substringBefore(", which no key") }.distinct() shouldBe
             listOf("The remember calculation reads `query`")
     }
+
+    @Test
+    fun `handles invoked property references, setters, anonymous functions, and non-function inline parameters`() {
+        val code = """
+            import androidx.compose.runtime.Composable
+            import androidx.compose.runtime.getValue
+            import androidx.compose.runtime.mutableStateOf
+            import androidx.compose.runtime.remember
+            import androidx.compose.runtime.setValue
+
+            interface Label {
+                val text: String
+            }
+
+            interface MutableLabel {
+                var text: String
+            }
+
+            @Composable
+            fun Screen(id: Int): Int {
+                var query by remember { mutableStateOf("") }
+                val propRefGet = remember(id) {
+                    val shown = object {
+                        val text: String get() = query
+                    }
+                    (shown::text).get().length
+                }
+                val propRefCall = remember(id) {
+                    val shown = object {
+                        val text: String get() = query
+                    }
+                    (shown::text)().length
+                }
+                val propRefInvoke = remember(id) {
+                    val shown = object {
+                        val text: String get() = query
+                    }
+                    (shown::text).invoke().length
+                }
+                val propRefRun = remember(id) {
+                    val shown = object {
+                        val text: String get() = query
+                    }
+                    run(shown::text).length
+                }
+                val unboundPropMap = remember(id) {
+                    class Shown {
+                        val text: String get() = query
+                    }
+                    listOf(Shown()).map(Shown::text).size
+                }
+                val unboundPropGet = remember(id) {
+                    class Shown {
+                        val text: String get() = query
+                    }
+                    (Shown::text).get(Shown()).length
+                }
+                val ifacePropGet = remember(id) {
+                    val shown: Label = object : Label {
+                        override val text: String get() = query
+                    }
+                    (shown::text).get().length
+                }
+                val ctorRefInvoke = remember(id) {
+                    class Shown(val seed: Int) {
+                        val length = query.length + seed
+                    }
+                    (::Shown).invoke(1).length
+                }
+                val anonFnMap = remember(id) {
+                    listOf(1).map(fun(n: Int) = query.length + n).size
+                }
+                val anonFnCalled = remember(id) {
+                    (fun() = query.length)()
+                }
+                val setterAssign = remember(id) {
+                    val holder = object {
+                        var log: String = ""
+                            set(value) {
+                                field = value + query
+                            }
+                    }
+                    holder.log = "init"
+                    holder
+                }
+                val setterCompound = remember(id) {
+                    val holder = object {
+                        var log: String = ""
+                            set(value) {
+                                field = value + query
+                            }
+                    }
+                    holder.log += "!"
+                    holder
+                }
+                val setterViaRef = remember(id) {
+                    val holder = object {
+                        var log: String = ""
+                            set(value) {
+                                field = value + query
+                            }
+                    }
+                    (holder::log).set("init")
+                    holder
+                }
+                val ifaceSetter = remember(id) {
+                    val shown: MutableLabel = object : MutableLabel {
+                        override var text: String = ""
+                            set(value) {
+                                field = value + query
+                            }
+                    }
+                    shown.text = "init"
+                    shown
+                }
+                val genericDefaultUsed = remember(id) {
+                    class Shown<T>(val tag: T, val text: String = query)
+                    Shown(id).text.length
+                }
+                val genericDefaultSupplied = remember(id) {
+                    class Shown<T>(val tag: T, val text: String = query)
+                    Shown(id, "fixed").text.length
+                }
+                val printedCtorRef = remember(id) {
+                    class Shown(val seed: Int) {
+                        val length = query.length + seed
+                    }
+                    println(::Shown)
+                    id
+                }
+                val arrayOfCtorRef = remember(id) {
+                    class Shown(val seed: Int) {
+                        val length = query.length + seed
+                    }
+                    arrayOf(::Shown).size
+                }
+                val printedPropRef = remember(id) {
+                    val shown = object {
+                        val text: String get() = query
+                    }
+                    println(shown::text)
+                    shown
+                }
+                val deferredPropRefGet = remember(id) {
+                    val shown = object {
+                        val text: String get() = query
+                    }
+                    val later = { (shown::text).get().length }
+                    later
+                }
+                val setterUnread = remember(id) {
+                    val holder = object {
+                        var log: String = "fixed"
+                            set(value) {
+                                field = value + query
+                            }
+                    }
+                    holder.log.length
+                }
+                query = "next"
+                return propRefGet + propRefCall + propRefInvoke + propRefRun + unboundPropMap + unboundPropGet +
+                    ifacePropGet + ctorRefInvoke + anonFnMap + anonFnCalled + setterAssign.log.length +
+                    setterCompound.log.length + setterViaRef.log.length + ifaceSetter.text.length +
+                    genericDefaultUsed + genericDefaultSupplied + printedCtorRef + arrayOfCtorRef +
+                    printedPropRef.text.length + deferredPropRefGet() + setterUnread
+            }
+        """.trimIndent()
+        val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
+        val reported = findings.map { finding ->
+            val line = code.lines()[finding.entity.location.source.line - 1]
+            line.trim().substringAfter("val ").substringBefore(" =")
+        }
+        reported shouldBe listOf(
+            "propRefGet",
+            "propRefCall",
+            "propRefInvoke",
+            "propRefRun",
+            "unboundPropMap",
+            "unboundPropGet",
+            "ifacePropGet",
+            "ctorRefInvoke",
+            "anonFnMap",
+            "anonFnCalled",
+            "setterAssign",
+            "setterCompound",
+            "setterViaRef",
+            "ifaceSetter",
+            "genericDefaultUsed",
+        )
+        findings.map { it.message.substringBefore(", which no key") }.distinct() shouldBe
+            listOf("The remember calculation reads `query`")
+    }
+
+    @Test
+    fun `follows overridden getters through generic supertypes, local classes, casts, and null checks`() {
+        val code = """
+            import androidx.compose.runtime.Composable
+            import androidx.compose.runtime.getValue
+            import androidx.compose.runtime.mutableStateOf
+            import androidx.compose.runtime.remember
+            import androidx.compose.runtime.setValue
+
+            interface Label {
+                val text: String
+            }
+
+            interface Box<T> {
+                val value: T
+            }
+
+            interface StringBox : Box<String>
+
+            abstract class AbstractStringBox : Box<String>
+
+            interface GenericSubBox<U> : Box<U>
+
+            @Composable
+            fun Screen(id: Int): Int {
+                var query by remember { mutableStateOf("") }
+                val subGenericIface = remember(id) {
+                    val shown: StringBox = object : StringBox {
+                        override val value: String get() = query
+                    }
+                    shown.value.length
+                }
+                val abstractGeneric = remember(id) {
+                    val shown: AbstractStringBox = object : AbstractStringBox() {
+                        override val value: String get() = query
+                    }
+                    shown.value.length
+                }
+                val genericSubIface = remember(id) {
+                    val shown: GenericSubBox<String> = object : GenericSubBox<String> {
+                        override val value: String get() = query
+                    }
+                    shown.value.length
+                }
+                val localClassAsIface = remember(id) {
+                    class Shown : Label {
+                        override val text: String get() = query
+                    }
+                    val shown: Label = Shown()
+                    shown.text.length
+                }
+                val castObj = remember(id) {
+                    (object : Label {
+                        override val text: String get() = query
+                    } as Label).text.length
+                }
+                val notNullAssert = remember(id) {
+                    val shown: Label? = object : Label {
+                        override val text: String get() = query
+                    }
+                    shown!!.text.length
+                }
+                val chainedVal = remember(id) {
+                    val first: Label = object : Label {
+                        override val text: String get() = query
+                    }
+                    val second: Label = first
+                    second.text.length
+                }
+                val appliedObj = remember(id) {
+                    val shown: Label = object : Label {
+                        override val text: String get() = query
+                    }.apply {}
+                    shown.text.length
+                }
+                val otherStringBox = remember(id) {
+                    val shown: StringBox = object : StringBox {
+                        override val value: String get() = query
+                    }
+                    val fixed: StringBox = object : StringBox {
+                        override val value: String get() = "fixed"
+                    }
+                    fixed.value.length + shown.hashCode()
+                }
+                val otherClassLabel = remember(id) {
+                    class Shown : Label {
+                        override val text: String get() = query
+                    }
+                    val shown: Label = Shown()
+                    val fixed: Label = object : Label {
+                        override val text: String get() = "fixed"
+                    }
+                    fixed.text.length + shown.hashCode()
+                }
+                query = "next"
+                return subGenericIface + abstractGeneric + genericSubIface + localClassAsIface + castObj +
+                    notNullAssert + chainedVal + appliedObj + otherStringBox + otherClassLabel
+            }
+        """.trimIndent()
+        val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
+        val reported = findings.map { finding ->
+            val line = code.lines()[finding.entity.location.source.line - 1]
+            line.trim().substringAfter("val ").substringBefore(" =")
+        }
+        reported shouldBe listOf(
+            "subGenericIface",
+            "abstractGeneric",
+            "genericSubIface",
+            "localClassAsIface",
+            "castObj",
+            "notNullAssert",
+            "chainedVal",
+            "appliedObj",
+        )
+        findings.map { it.message.substringBefore(", which no key") }.distinct() shouldBe
+            listOf("The remember calculation reads `query`")
+    }
 }

@@ -20,6 +20,7 @@ import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
 import org.jetbrains.kotlin.idea.references.KtReference
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtClass
@@ -28,20 +29,17 @@ import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
-import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
-import org.jetbrains.kotlin.psi.KtObjectDeclaration
-import org.jetbrains.kotlin.psi.KtObjectLiteralExpression
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPropertyAccessor
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.KtUnaryExpression
 import org.jetbrains.kotlin.psi.KtValueArgumentName
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.containingClassOrObject
-import org.jetbrains.kotlin.psi.psiUtil.getOutermostParenthesizerOrThis
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.parents
 
@@ -59,18 +57,20 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
  * - a local delegated property such as `var query by remember { mutableStateOf("") }`, when the
  *   calculation itself reads it. A delegated property reads its state on every use, so a lambda or a
  *   property getter that the calculation hands out and that runs later sees the current value and needs
- *   no key. That is why a callback read through `rememberUpdatedState` needs none. A lambda passed to
- *   an inline function, such as `filter { }`, runs as part of the calculation, and so does one that is
- *   called where it is written, as in `{ query }()`. So does one that a function takes as a function
- *   and turns into a `String` or a number, as `joinToString { }` does, one for a parameter that the
- *   function's contract calls in place, one for an array constructor, and one for `sortedWith`,
- *   `sortWith`, `maxWith`, `maxWithOrNull`, `minWith`, `minWithOrNull`, `removeAll`, `removeIf`, or
- *   `retainAll`. A getter runs as part of the calculation when the calculation reads its property, as
- *   in `object { val text get() = query }.text`, directly or through another getter. Assigning to the
- *   property is not a read, and neither is a reference to it such as `shown::text`, unless it is called
- *   where it stands, as in `(shown::text).get()`. The constructors and initializers of a class that the
- *   calculation declares run as part of it when the calculation makes one itself, extends it with an
- *   object or a class, or passes its constructor reference to an in-place call.
+ *   no key. That is why a callback read through `rememberUpdatedState` needs none. A lambda or
+ *   anonymous function passed to an inline function's function-typed parameter, such as `filter { }`,
+ *   runs as part of the calculation, and so does one that is called where it is written, as in
+ *   `{ query }()`. So does one that a function takes as a function and turns into a `String` or a
+ *   number, as `joinToString { }` does, one for a parameter that the function's contract calls in
+ *   place, one for an array constructor, and one for `sortedWith`, `sortWith`, `maxWith`,
+ *   `maxWithOrNull`, `minWith`, `minWithOrNull`, `removeAll`, `removeIf`, or `retainAll`. A getter runs
+ *   as part of the calculation when the calculation reads its property, as in
+ *   `object { val text get() = query }.text`, directly, through another getter, or through a property
+ *   reference that it invokes in place such as `(shown::text).get()` or `map(Shown::text)`. A setter
+ *   runs when the calculation writes or mutates its property. Assigning to a property is not a read,
+ *   and neither is an uninvoked reference such as `shown::text`. The constructors and initializers of a
+ *   class that the calculation declares run as part of it when the calculation makes one itself,
+ *   extends it with an object or a class, or passes its constructor reference to an in-place call.
  *
  * A key mentions a value when the value's name appears anywhere in the key, so
  * `remember(user.id) { user.name }` is not reported. A `remember` without keys is not reported either:
@@ -81,7 +81,9 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
  * in a lambda that the calculation keeps in a local `val` and calls itself, and in a lazy sequence
  * that it runs itself, as in `asSequence().filter { }.toList()`. A read is reported although the
  * lambda runs later when an inline function wraps the lambda, as `compareBy { }` does, or when a
- * function keeps it and returns a `String` or a number.
+ * function keeps it and returns a `String` or a number. A read through a supertype or interface on a
+ * local object or class is matched when the receiver points back to that object or class, not through
+ * implicit receivers such as `with(shown) { text }`.
  *
  * <noncompliant>
  * val visible = remember(items) { items.filter { it.matches(query) } }
@@ -155,8 +157,9 @@ private fun KaSession.isCompositionInput(
     val isOutside = declaration != null && block?.isAncestor(declaration) == false
     val isParameter = variable is KaValueParameterSymbol || declaration?.isDestructuredParameter == true
     val isDelegate = (declaration as? KtProperty)?.let { it.isLocal && it.hasDelegate() } == true
-    val isRead = isDelegate && !name.isWrittenOrNamed
-    val isReadDelegate = isRead && block != null && runsWithCalculation(name, block, emptySet())
+    val reference = (name.parent as? KtCallableReferenceExpression)?.takeIf { it.callableReference == name }
+    val isRead = isDelegate && if (reference != null) isCalledInPlace(reference) else !name.isWriteOnly
+    val isReadDelegate = isRead && block != null && runsWithCalculation(reference ?: name, block, emptySet())
     return isOutside && (isParameter || isReadDelegate)
 }
 
@@ -164,32 +167,34 @@ private fun KaSession.isCompositionInput(
 private val PsiElement.isDestructuredParameter: Boolean
     get() = this is KtDestructuringDeclarationEntry && (parent as? KtDestructuringDeclaration)?.parent is KtParameter
 
-// `query = ""` and `holder.text = ""` write the property, and `holder::text` only names it. `+=` reads it first, and
-// so does a reference that is called where it stands.
-private val KtNameReferenceExpression.isWrittenOrNamed: Boolean
+// `query = ""` and `holder.text = ""` write the property without reading it. `+=` and `++` read it first.
+private val KtNameReferenceExpression.isWriteOnly: Boolean
     get() {
         val target = (parent as? KtQualifiedExpression)?.takeIf { it.selectorExpression == this } ?: this
         val assignment = target.parent as? KtBinaryExpression
-        val isWritten = assignment?.operationToken == KtTokens.EQ && assignment.left == target
-        val reference = (parent as? KtCallableReferenceExpression)?.takeIf { it.callableReference == this }
-        return isWritten || reference?.isCalledWhereItStands == false
+        return assignment?.operationToken == KtTokens.EQ && assignment.left == target
     }
 
-// `(holder::text)()`, `(holder::text).get()` and `holder::text.invoke()`. A reference that is kept in a variable and
-// called from there is not followed.
-private val KtCallableReferenceExpression.isCalledWhereItStands: Boolean
+// `holder.text = ""`, `holder.text += "!"`, and `holder.count++` invoke the setter.
+private val KtNameReferenceExpression.isMutated: Boolean
     get() {
-        val written = getOutermostParenthesizerOrThis()
-        val member = (written.parent as? KtQualifiedExpression)?.takeIf { it.receiverExpression == written }
-        val called = (member?.selectorExpression as? KtCallExpression)?.calleeExpression as? KtNameReferenceExpression
-        val isCalledByName = called?.getReferencedName() in REFERENCE_CALLS
-        return isCalledByName || (written.parent as? KtCallExpression)?.calleeExpression == written
+        val target = (parent as? KtQualifiedExpression)?.takeIf { it.selectorExpression == this } ?: this
+        val binary = target.parent as? KtBinaryExpression
+        val isAssignment = binary != null && binary.left == target &&
+            (binary.operationToken == KtTokens.EQ || binary.operationToken in KtTokens.AUGMENTED_ASSIGNMENTS)
+        val unary = target.parent as? KtUnaryExpression
+        val isIncrement = unary != null && unary.baseExpression == target &&
+            (unary.operationToken == KtTokens.PLUSPLUS || unary.operationToken == KtTokens.MINUSMINUS)
+        return isAssignment || isIncrement
     }
 
-// Code in the block runs with the calculation when it stands in the block itself, in lambdas that are called in
-// place, in getters that the calculation reads, or in the constructors and initializers of a class that the
-// calculation makes. Walking stops at the nearest enclosing boundary and transfers the check to that boundary's
-// read or construction sites, using `visited` to break cycles.
+private val KtFunction.callableValue: KtExpression?
+    get() = valueExpression.takeIf { isFunctionValue }
+
+// Code in the block runs with the calculation when it stands in the block itself, in lambdas or anonymous functions
+// that are called in place, in property accessors that the calculation triggers, or in the constructors and
+// initializers of a class that the calculation makes. Walking stops at the nearest enclosing boundary and transfers
+// the check to that boundary's access or construction sites, using `visited` to break cycles.
 internal fun KaSession.runsWithCalculation(
     code: PsiElement,
     block: KtLambdaExpression,
@@ -207,82 +212,95 @@ internal fun KaSession.runsWithCalculation(
             }
 
             is KtFunction -> {
-                ((around as? KtFunctionLiteral)?.parent as? KtLambdaExpression)?.let(::isCalledInPlace) != true
+                around.callableValue?.let(::isCalledInPlace) != true
             }
 
             else -> {
                 false
             }
         }
-    }
-    return when (boundary) {
-        null -> {
-            true
-        }
-
-        is KtPropertyAccessor -> {
-            boundary !in visited && isReadByCalculation(boundary, block, visited + boundary)
-        }
-
-        is KtParameter, is KtConstructor<*> -> {
-            boundary !in visited && isConstructorRun(boundary, block, visited + boundary)
-        }
-
-        is KtClass -> {
-            boundary !in visited && isMadeByCalculation(boundary, block, visited + boundary)
-        }
-
-        else -> {
-            false
-        }
+    } ?: return true
+    return when {
+        boundary in visited -> false
+        boundary is KtPropertyAccessor -> isAccessorRunByCalculation(boundary, block, visited + boundary)
+        boundary is KtParameter || boundary is KtConstructor<*> -> isConstructorRun(boundary, block, visited + boundary)
+        boundary is KtClass -> isMadeByCalculation(boundary, block, visited + boundary)
+        else -> false
     }
 }
 
-// The getter of a property runs when the property is read. In an object that the calculation makes and hands on,
-// that is later, so what the getter reads is no input. It is one when the calculation reads the property itself, as
-// in `object { val text get() = query }.text.length`, also through another getter that it reads. Assigning to the
-// property runs its setter only, and `holder::text` runs nothing.
-private fun KaSession.isReadByCalculation(
+// A getter runs when its property is read (directly, via compound assignment, or through an immediately invoked or
+// in-place property reference); a setter runs when its property is written (via `=`, `+=`, `++`/`--`, or `.set()`).
+private fun KaSession.isAccessorRunByCalculation(
     accessor: KtPropertyAccessor,
     block: KtLambdaExpression,
     visited: Set<PsiElement>,
 ): Boolean {
-    val property = accessor.property.takeIf { accessor.isGetter } ?: return false
-    val reads = block.collectDescendantsOfType<KtNameReferenceExpression> { it.getReferencedName() == property.name }
-    return reads.any { read ->
-        val isOutside = !property.isAncestor(read) && !read.isWrittenOrNamed
-        isOutside && readsProperty(read, property) && runsWithCalculation(read, block, visited)
+    val property = accessor.property
+    val accesses = block.collectDescendantsOfType<KtNameReferenceExpression> { it.getReferencedName() == property.name }
+    return accesses.any { access ->
+        val reference = (access.parent as? KtCallableReferenceExpression)?.takeIf { it.callableReference == access }
+        val isTrigger = when {
+            reference != null && accessor.isGetter -> isCalledInPlace(reference)
+            reference != null -> isCalledWhereWritten(reference, PROPERTY_SET_FQ_NAMES)
+            accessor.isGetter -> !access.isWriteOnly
+            else -> access.isMutated
+        }
+        val isOutsideTrigger = !accessor.isAncestor(access) && isTrigger
+        isOutsideTrigger && accessesProperty(access, reference, property) &&
+            runsWithCalculation(reference ?: access, block, visited)
     }
 }
 
-// A name reads the property when it stands for it. For a property of an object that overrides one, it also does
-// when it stands for the overridden one and is read from that object: written there, or held in a local `val`, as
-// in `val shown: Label = object : Label { override val text get() = query }` with `shown.text`.
-private fun KaSession.readsProperty(read: KtNameReferenceExpression, property: KtProperty?): Boolean {
-    val named = resolvedVariable(read)
-    val receiver = (read.parent as? KtQualifiedExpression)?.takeIf { it.selectorExpression == read }?.receiverExpression
-        ?: (read.parent as? KtCallableReferenceExpression)?.receiverExpression
-    val literal = (property?.containingClassOrObject as? KtObjectDeclaration)?.parent as? KtObjectLiteralExpression
-    val isFromObject = literal != null && receiver?.let { definitionOf(it) } == literal
-    val overridden = (property?.symbol as? KaCallableSymbol)?.takeIf { isFromObject }?.allOverriddenSymbols.orEmpty()
-    return property != null && (named?.psi == property || overridden.any { it == named })
+// A name accesses the property when it stands for it directly. For an overriding property on a local class or
+// anonymous object, it also matches when the access resolves to an overridden declaration (including substitution
+// fake overrides from generic supertypes) on a receiver whose origin creates an instance of that declaring type.
+private fun KaSession.accessesProperty(
+    access: KtNameReferenceExpression,
+    reference: KtCallableReferenceExpression?,
+    property: KtProperty,
+): Boolean {
+    val named = if (reference != null) resolvedCallable(reference) else resolvedVariable(access)
+    if (named?.psi == property) return true
+    val owner = property.containingClassOrObject
+    val receiver = reference?.receiverExpression
+        ?: (access.parent as? KtQualifiedExpression)?.takeIf { it.selectorExpression == access }?.receiverExpression
+    val isFromOwner = owner != null && receiver != null &&
+        receiverOrigin(receiver).expressionType?.expandedSymbol?.psi == owner
+    val target = named?.fakeOverrideOriginal
+    val overridden = (property.symbol as? KaCallableSymbol)?.takeIf { isFromOwner }?.allOverriddenSymbols.orEmpty()
+    return target != null && overridden.any { it.fakeOverrideOriginal == target }
 }
 
-// A lambda or callable reference passed to an inline function runs inside that call, as the ones for `filter`, `map`
-// and `let` do. One that another function declares as a function has been called by the time that function returns
-// when the result is a `String` or a number, as it is for `joinToString`: nothing in the result can call it later.
-// A `Boolean` proves less, since that is also what a function that only keeps the lambda gives, as `add { }` does.
-// Such a lambda, any other one, a local function, and an anonymous function can all be called later, unless the
-// function is known to run its lambda at once.
+// Follows local `val`s, null checks (`!!`, `?: return`), and unsafe casts (`as Label`) to the expression that
+// created the value, so `val b: Label = a; (b!! as Label).text` still points back to the object or class made there.
+private tailrec fun KaSession.receiverOrigin(
+    expression: KtExpression,
+    visited: Set<KtExpression> = emptySet(),
+): KtExpression {
+    val plain = withoutNullChecks(expression)
+    val isUnsafeCast = plain is KtBinaryExpressionWithTypeRHS &&
+        plain.operationReference.getReferencedNameElementType() == KtTokens.AS_KEYWORD
+    val next = if (isUnsafeCast) plain.left else definitionOf(plain).takeIf { it != plain }
+    return if (next == null || next in visited) plain else receiverOrigin(next, visited + plain)
+}
+
+// A lambda, anonymous function, or callable reference passed to an inline function's function-typed parameter runs
+// inside that call, as the ones for `filter`, `map`, and `let` do. One that another function declares as a function
+// has been called by the time that function returns when the result is a `String` or a number, as it is for
+// `joinToString`: nothing in the result can call it later. A `Boolean` proves less, since that is also what a
+// function that only keeps the lambda gives, as `add { }` does. Otherwise it runs in place only when invoked where
+// written or passed to a function known to run its callback before returning.
 internal fun KaSession.isCalledInPlace(expression: KtExpression): Boolean {
-    val (call, argument) = expression.argumentCall() ?: return expression.isCalledWhereWritten
+    val (call, argument) = expression.argumentCall()
+        ?: return isCalledWhereWritten(expression, PROPERTY_GET_FQ_NAMES)
     val resolved = resolvedFunctionCall(call)
     val mapping = resolved?.valueArgumentMapping.orEmpty()
     val parameter = argument.getArgumentExpression()?.let { mapping[it] }?.symbol
     val isInline = (resolved?.symbol as? KaNamedFunctionSymbol)?.isInline == true
-    val isInlined = isInline && parameter?.isNoinline == false
-    val isCalledForValue = resolved?.run { symbol.returnType.fqNameString } in PLAIN_VALUE_FQ_NAMES &&
-        parameter?.returnType is KaFunctionType
+    val isFunctionParam = parameter?.returnType is KaFunctionType
+    val isInlined = isInline && parameter?.isNoinline == false && isFunctionParam
+    val isCalledForValue = resolved?.run { symbol.returnType.fqNameString } in PLAIN_VALUE_FQ_NAMES && isFunctionParam
     val isRunAtOnce = resolved?.run { runsAtOnce(symbol) || callsInPlace(symbol, parameter) } == true
     return isInlined || isCalledForValue || isRunAtOnce
 }
@@ -308,19 +326,41 @@ private fun KaSession.callsInPlace(callee: KaFunctionSymbol, parameter: KaValueP
     return named != null && effects.any { it.valueParameterReference.symbol == named }
 }
 
-// `{ query }()` or `(::Shown)()`
-private val KtExpression.isCalledWhereWritten: Boolean
-    get() {
-        val outer = generateSequence(this) { it.outerValueWrapper() }.lastOrNull() ?: this
-        return (outer.parent as? KtCallExpression)?.calleeExpression == outer
-    }
+// `{ query }()`, `(::Shown)()`, `(shown::text)()`, `(shown::text).invoke()`, `(shown::text).get()`, or `.set(...)`.
+private fun KaSession.isCalledWhereWritten(callable: KtExpression, memberFqNames: Set<String>): Boolean {
+    val outer = generateSequence(callable) { it.outerValueWrapper() }.lastOrNull() ?: callable
+    val isDirectCall = memberFqNames == PROPERTY_GET_FQ_NAMES &&
+        (outer.parent as? KtCallExpression)?.calleeExpression == outer
+    val memberCall = (outer.parent as? KtQualifiedExpression)
+        ?.takeIf { it.receiverExpression == outer }
+        ?.selectorExpression as? KtCallExpression
+    val callee = memberCall?.let { resolvedFunctionCall(it)?.symbol }
+    val isInvoke = memberFqNames == PROPERTY_GET_FQ_NAMES &&
+        (callee as? KaNamedFunctionSymbol)?.run { isOperator && name.asString() == INVOKE_NAME } == true
+    val isMemberAccess = callee != null && matchesOrOverrides(callee, memberFqNames)
+    return isDirectCall || isInvoke || isMemberAccess
+}
 
 // One key and the calculation.
 private const val MIN_KEYED_ARGUMENTS = 2
 
 private const val CALCULATION = "calculation"
 
+private const val INVOKE_NAME = "invoke"
+
 private const val REMEMBER_FQ_NAME = "androidx.compose.runtime.remember"
+
+private val PROPERTY_GET_FQ_NAMES = setOf(
+    "kotlin.reflect.KProperty0.get",
+    "kotlin.reflect.KProperty1.get",
+    "kotlin.reflect.KProperty2.get",
+)
+
+private val PROPERTY_SET_FQ_NAMES = setOf(
+    "kotlin.reflect.KMutableProperty0.set",
+    "kotlin.reflect.KMutableProperty1.set",
+    "kotlin.reflect.KMutableProperty2.set",
+)
 
 private val ARRAY_FQ_NAMES = setOf(
     "kotlin.Array",
@@ -356,9 +396,6 @@ private val RUN_AT_ONCE_FQ_NAMES = setOf(
     "kotlin.text.minWith",
     "kotlin.text.minWithOrNull",
 )
-
-// What calls a reference to a property: `KProperty0.get` and the like, and `invoke`.
-private val REFERENCE_CALLS = setOf("get", "invoke")
 
 // Types whose values cannot hold a lambda to call later.
 private val PLAIN_VALUE_FQ_NAMES = setOf(

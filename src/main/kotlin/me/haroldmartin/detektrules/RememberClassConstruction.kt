@@ -3,6 +3,7 @@ package me.haroldmartin.detektrules
 import com.intellij.psi.PsiElement
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.resolution.KaFunctionCall
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
@@ -29,25 +30,23 @@ internal fun KaSession.isMadeByCalculation(
     visited: Set<PsiElement>,
 ): Boolean {
     val name = made.name ?: return false
-    val calls = block.collectDescendantsOfType<KtCallExpression> { it.calledConstructorName == name }
-    val hasDirectCall = calls.any { call ->
-        val callee = resolvedFunctionCall(call)?.symbol as? KaConstructorSymbol
-        callee?.containingDeclaration?.psi == made && runsWithCalculation(call, block, visited)
-    }
-    val supertypes = block.collectDescendantsOfType<KtSuperTypeListEntry> {
+    val hasDirectCall = block.collectDescendantsOfType<KtCallExpression> { it.calledConstructorName == name }
+        .any { call ->
+            val callee = resolvedFunctionCall(call)?.symbol as? KaConstructorSymbol
+            callee?.returnType?.expandedSymbol?.psi == made && runsWithCalculation(call, block, visited)
+        }
+    val hasSupertype = !hasDirectCall && block.collectDescendantsOfType<KtSuperTypeListEntry> {
         (it.typeReference?.typeElement as? KtUserType)?.referencedName == name
-    }
-    val hasSupertype = supertypes.any { entry ->
+    }.any { entry ->
         entry.typeReference?.type?.expandedSymbol?.psi == made && runsWithCalculation(entry, block, visited)
     }
-    val references = block.collectDescendantsOfType<KtCallableReferenceExpression> {
+    return hasDirectCall || hasSupertype || block.collectDescendantsOfType<KtCallableReferenceExpression> {
         it.callableReference.getReferencedName() == name
-    }
-    val hasReference = references.any { ref ->
+    }.any { ref ->
         val callee = resolvedCallable(ref) as? KaConstructorSymbol
-        callee?.containingDeclaration?.psi == made && isCalledInPlace(ref) && runsWithCalculation(ref, block, visited)
+        callee?.returnType?.expandedSymbol?.psi == made && isCalledInPlace(ref) &&
+            runsWithCalculation(ref, block, visited)
     }
-    return hasDirectCall || hasSupertype || hasReference
 }
 
 // A secondary constructor runs when a call, supertype entry, delegation call (`this(...)`/`super(...)`), or in-place
@@ -60,28 +59,29 @@ internal fun KaSession.isConstructorRun(
     val defaultParameter = target as? KtParameter
     val constructor = (defaultParameter?.parent?.parent ?: target) as? KtConstructor<*>
     val name = (constructor?.getContainingClassOrObject() as? KtClass)?.name ?: return false
-    val calls = block.collectDescendantsOfType<KtCallElement> {
+    val hasCall = block.collectDescendantsOfType<KtCallElement> {
         it is KtConstructorDelegationCall || it.calledConstructorName == name
-    }
-    val hasCall = calls.any { call ->
+    }.any { call ->
         val resolved = resolvedFunctionCall(call)
         val callee = resolved?.symbol as? KaConstructorSymbol
-        val isTargetUsed = defaultParameter == null ||
-            resolved?.valueArgumentMapping.orEmpty().values.none { it.symbol.psi == defaultParameter }
-        callee?.run { fakeOverrideOriginal.psi } == constructor && isTargetUsed &&
+        callee?.run { fakeOverrideOriginal.psi } == constructor &&
+            omitsDefaultArgument(resolved, defaultParameter) &&
             runsWithCalculation(call, block, visited)
     }
-    val references = block.collectDescendantsOfType<KtCallableReferenceExpression> {
+    return hasCall || block.collectDescendantsOfType<KtCallableReferenceExpression> {
         it.callableReference.getReferencedName() == name
-    }
-    val hasReference = references.any { ref ->
+    }.any { ref ->
         val callee = resolvedCallable(ref) as? KaConstructorSymbol
         val isMatching = callee?.run { fakeOverrideOriginal.psi } == constructor &&
             (defaultParameter == null || omitsDefault(ref, defaultParameter))
         isMatching && isCalledInPlace(ref) && runsWithCalculation(ref, block, visited)
     }
-    return hasCall || hasReference
 }
+
+private fun omitsDefaultArgument(resolved: KaFunctionCall<*>?, defaultParameter: KtParameter?): Boolean =
+    defaultParameter == null || resolved?.run { valueArgumentMapping.values }.orEmpty().none { bound ->
+        bound.symbol.psi == defaultParameter || bound.symbol.name.asString() == defaultParameter.name
+    }
 
 private val KtCallElement.calledConstructorName: String?
     get() = when (this) {
