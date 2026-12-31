@@ -3180,7 +3180,7 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
-    fun `finds a member that a self-confirming lowercase import hides where a supertype out of sight could have it`() {
+    fun `keeps a member import that a self-confirming lowercase import hides where a supertype out of sight could have it`() {
         val code = """
         package com.example
 
@@ -3337,7 +3337,11 @@ inline fun myinline(function: () -> Unit) {
 
         typealias Row = () -> Unit
 
-        open class Root
+        typealias Item = () -> Unit
+
+        open class Root {
+            class Item(val id: Int)
+        }
 
         open class Base : Root() {
             class Row(val id: Int)
@@ -3361,9 +3365,103 @@ inline fun myinline(function: () -> Unit) {
             fun classInSuperclass(row: Row) = row.id
         }
 
+        class RootConsumer : Root() {
+            fun classInRoot(item: Item) = item.id
+        }
+
         fun outsideSubclass(row: Row) = row()
         """
         // Not compiled, since the interface Extra is in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+    }
+
+    @Test
+    fun `keeps a confirmed lowercase import whose object has the member through an enclosing object`() {
+        val code = """
+        package com.example
+
+        import com.example.Inner.FROM_SUP as Root
+        import com.example.O2.value as Base
+        import com.other.Extra
+
+        typealias Row = () -> Unit
+
+        open class Root
+
+        open class Base : Root() {
+            class Row(val id: Int)
+
+            open class Sup {
+                val value = 1
+            }
+        }
+
+        open class Sup {
+            val FROM_SUP = 1
+        }
+
+        object O2 : Outer.Middle()
+
+        object Outer : Base() {
+            open class Middle : Sup()
+        }
+
+        object Inner : Extra, Outer.Middle()
+
+        class Consumer : Base() {
+            fun classInSuperclass(row: Row) = row.id
+        }
+
+        fun outsideSubclass(row: Row) = row()
+        """
+        // Not compiled, since the interface Extra is in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+    }
+
+    @Test
+    fun `does not take an import that only a later lookup reaches as one that holds`() {
+        val code = """
+        package com.example
+
+        import com.example.BadObj.InSubpackage as FakeParent
+        import com.example.Inner.FROM_SUP as Root
+        import com.example.O1.FROM_BASE as Base
+
+        typealias Row = () -> Unit
+
+        open class Root
+
+        open class Base : Root() {
+            class Row(val id: Int)
+            open class Sup
+            val FROM_BASE = 1
+        }
+
+        open class FakeParent {
+            val FROM_SUP = 1
+        }
+
+        open class Sup : FakeParent()
+
+        object BadObj
+
+        object O1 : Base()
+
+        object Outer : Base() {
+            open class Middle : Sup()
+        }
+
+        object Inner : Outer.Middle()
+
+        class Consumer : Base() {
+            fun classInSuperclass(row: Row) = row.id
+        }
+
+        fun outsideSubclass(row: Row) = row()
+        """
+        // Not compiled, since the class that FakeParent names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
         findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
     }
@@ -3412,7 +3510,7 @@ inline fun myinline(function: () -> Unit) {
 
         fun outsideSubclass(row: Row) = row()
         """
-        // Not compiled, since the class that Root names is in another file.
+        // Not compiled, since the class that Base names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
         findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
     }
