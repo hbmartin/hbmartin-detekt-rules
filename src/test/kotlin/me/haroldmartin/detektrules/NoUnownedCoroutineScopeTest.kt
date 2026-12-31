@@ -173,15 +173,17 @@ internal class NoUnownedCoroutineScopeTest(private val env: KotlinEnvironmentCon
                 CoroutineScope(CompletableDeferred<Unit>()).launch { println("e") }
                 CoroutineScope(CompletableDeferred(Unit)).launch { println("f") }
                 CoroutineScope(CompletableDeferred<Unit>(job)).launch { println("g") }
+                CoroutineScope(CompletableDeferred(value = job)).launch { println("g2") }
                 CoroutineScope(Dispatchers.Default + CompletableDeferred<Unit>(parent = null)).launch { println("h") }
                 CoroutineScope(Dispatchers.Default).launch(CompletableDeferred<Unit>(parent = job)) { println("i") }
                 CoroutineScope(made()).launch { println("j") }
+                with(GlobalScope) { CoroutineScope(coroutineContext).launch { println("k") } }
             }
 
             fun made(): Job = Job()
         """.trimIndent()
         val findings = NoUnownedCoroutineScope(Config.empty).lintWithContext(env, code)
-        findings.map { it.entity.location.source.line } shouldBe listOf(11, 12, 15, 16, 18)
+        findings.map { it.entity.location.source.line } shouldBe listOf(11, 12, 15, 16, 18, 19, 22)
     }
 
     @Test

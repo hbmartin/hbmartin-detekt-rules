@@ -21,7 +21,7 @@ internal val COMPOSE_MODIFIER_STUBS = arrayOf(
         var contentDescription: String
     }
 
-    fun SemanticsPropertyReceiver.onClick(label: String? = null, action: (() -> Boolean)?) {
+    fun SemanticsPropertyReceiver.onClick(label: String? = null, action: (() -> Boolean)? = null) {
         contentDescription = label + action?.invoke()
     }
 

@@ -874,4 +874,67 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
         val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
         findings.map { it.entity.location.source.line } shouldBe listOf(7)
     }
+
+    @Test
+    fun `reports clearing in finally after early return, in receiver before selector return, and via omitted action`() {
+        val code = """
+            import androidx.compose.foundation.clickable
+            import androidx.compose.ui.Modifier
+            import androidx.compose.ui.semantics.clearAndSetSemantics
+            import androidx.compose.ui.semantics.onClick
+
+            fun open(): Boolean = true
+
+            fun modifiers(onOpen: () -> Unit, isShown: Boolean) {
+                Modifier
+                    .clearAndSetSemantics {
+                        try {
+                            onClick(label = "Show") { open() }
+                            return@clearAndSetSemantics
+                        } finally {
+                            onClick(label = "Clear", action = null)
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        try {
+                            if (isShown) {
+                                onClick(label = "Show") { open() }
+                                return@clearAndSetSemantics
+                            }
+                        } finally {
+                            onClick(label = "Clear", action = null)
+                        }
+                        onClick(label = "Fallback") { open() }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        try {
+                            if (isShown) return@clearAndSetSemantics onClick(label = "Show") { open() }
+                        } finally {
+                            onClick(label = "Clear", action = null)
+                        }
+                        onClick(label = "Fallback") { open() }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        onClick(label = "Show") { open() }
+                        if (isShown) onClick(label = "Hide", action = null).also { return@clearAndSetSemantics }
+                        onClick(label = "Fallback") { open() }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        onClick(label = "Show") { open() }
+                        onClick(label = "Hide")
+                    }
+                    .clickable(onClick = onOpen)
+            }
+        """.trimIndent()
+        val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
+        findings.map { it.entity.location.source.line } shouldBe listOf(18, 31, 41, 48, 54)
+    }
 }
