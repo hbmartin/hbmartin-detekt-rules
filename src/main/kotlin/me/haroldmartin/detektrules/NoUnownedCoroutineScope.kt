@@ -61,15 +61,40 @@ class NoUnownedCoroutineScope(config: Config) :
     override fun visitCallExpression(expression: KtCallExpression) {
         super.visitCallExpression(expression)
         val user = expression.directUser() ?: return
-        val builder = analyzeWithSession(expression) { builderInNewScope(scope = expression, user = user) } ?: return
+        val (builder, cause) = analyzeWithSession(expression) { builderInNewScope(scope = expression, user = user) }
+            ?: return
         val scope = expression.calleeExpression?.text.orEmpty() + expression.argumentsHint
         report(
             Finding(
                 entity = Entity.from(expression),
                 message = "Nothing keeps the scope from `$scope`, so the coroutine that `$builder` starts in it can " +
-                    "never be cancelled. Launch from a scope that has an owner, or keep this one and cancel it",
+                    "never be cancelled. ${cause.advice(builder)}",
             ),
         )
+    }
+}
+
+// What leaves the coroutine with nothing that can cancel it. Keeping the scope and cancelling it helps only when the
+// job is the scope's own.
+private enum class Unowned {
+    SCOPE,
+    JOB_OF_BUILDER,
+    NON_CANCELLABLE,
+    ;
+
+    fun advice(builder: String): String = when (this) {
+        SCOPE -> "Launch from a scope that has an owner, or keep this one and cancel it"
+
+        JOB_OF_BUILDER -> {
+            "The job passed to `$builder` replaces the scope's own, so keeping the scope would not help. " +
+                "Launch from a scope that has an owner and leave the job out"
+        }
+
+        NON_CANCELLABLE -> {
+            "`NonCancellable` takes no cancellation, so keeping the scope would not help. Launch from a scope that " +
+                "has an owner, and keep `NonCancellable` to `withContext(NonCancellable) { }` around the part that " +
+                "has to finish"
+        }
     }
 }
 
@@ -80,14 +105,14 @@ private fun KtCallExpression.directUser(): KtCallExpression? {
     return receiving?.selectorExpression as? KtCallExpression ?: value.argumentCall()?.first
 }
 
-// The name of the coroutine builder, when `scope` makes a new scope that has no owner and `user` starts a coroutine
-// in it.
-private fun KaSession.builderInNewScope(scope: KtCallExpression, user: KtCallExpression): String? {
+// The name of the coroutine builder and what leaves its coroutine without an owner, when `scope` makes a new scope
+// that has none and `user` starts a coroutine in it.
+private fun KaSession.builderInNewScope(scope: KtCallExpression, user: KtCallExpression): Pair<String, Unowned>? {
     val started = resolvedFunctionCall(user)
     val builder = started?.run { symbol.fqNameString }?.let(BUILDER_NAMES::get)
     val isNewScope = resolvedFunction(scope)?.fqNameString in SCOPE_FACTORY_FQ_NAMES
-    val isUnowned = isNewScope && started != null && scope.isScopeOf(started) && !takesJobFromOwner(scope, started)
-    return builder?.takeIf { isUnowned }
+    val cause = started?.takeIf { isNewScope && scope.isScopeOf(it) }?.let { unownedCause(scope, it) }
+    return cause?.let { found -> builder?.let { it to found } }
 }
 
 // A flow operator starts its coroutine in the argument for `scope`. Any other argument is only a value, as the
@@ -100,14 +125,19 @@ private fun KtCallExpression.isScopeOf(started: KaFunctionCall<*>): Boolean {
 
 // `CoroutineScope(context)` keeps the job that the context has and makes one only when there is none, and `launch`
 // and `async` add their own `context` argument after it. In `a + b` the job of `b` replaces the job of `a`, so the
-// last part that has a job decides: the coroutine has an owner unless nothing can cancel that job.
-private fun KaSession.takesJobFromOwner(scope: KtCallExpression, started: KaFunctionCall<*>): Boolean {
+// last part that has a job decides: the coroutine has an owner, and there is nothing to report, unless nothing can
+// cancel that job.
+private fun KaSession.unownedCause(scope: KtCallExpression, started: KaFunctionCall<*>): Unowned? {
     val ofScope = scope.valueArguments.singleOrNull()?.getArgumentExpression()
-    val ofBuilder = started.valueArgumentMapping.entries
-        .firstOrNull { it.value.symbol.name.asString() == CONTEXT_PARAMETER }
-        ?.key
-    val deciding = listOfNotNull(ofScope, ofBuilder).flatMap { it.contextParts() }.lastOrNull { hasJob(it) }
-    return deciding != null && !isOwnerless(deciding)
+    val inBuilder = started.argumentFor(CONTEXT_PARAMETER)?.contextParts()?.lastOrNull { hasJob(it) }
+    val deciding = inBuilder ?: ofScope?.contextParts()?.lastOrNull { hasJob(it) }
+    return when {
+        deciding == null -> Unowned.SCOPE
+        isNonCancellable(deciding) -> Unowned.NON_CANCELLABLE
+        !isOwnerless(deciding) -> null
+        inBuilder != null -> Unowned.JOB_OF_BUILDER
+        else -> Unowned.SCOPE
+    }
 }
 
 // `a + b + c` in the order written.
@@ -136,13 +166,14 @@ private fun KaSession.isOwnerless(part: KtExpression): Boolean {
     val plain = KtPsiUtil.safeDeparenthesize(part)
     val call = ((plain as? KtQualifiedExpression)?.selectorExpression ?: plain) as? KtCallExpression
     val factory = call?.let { resolvedFunctionCall(it) }?.takeIf { it.symbol.fqNameString in JOB_FACTORY_FQ_NAMES }
-    val parent = factory?.run {
-        valueArgumentMapping.entries.firstOrNull { it.value.symbol.name.asString() == PARENT_PARAMETER }?.key
-    }
+    val parent = factory?.argumentFor(PARENT_PARAMETER)
     val hasOwner = parent != null && isNeverNull(parent) && !isOwnerless(parent)
     val isNewJob = factory != null && !hasOwner
-    return isNewJob || plain.expressionType?.let { isOrExtendsAnyOf(it, NON_CANCELLABLE_FQ_NAMES) } == true
+    return isNewJob || isNonCancellable(plain)
 }
+
+private fun KaSession.isNonCancellable(part: KtExpression): Boolean =
+    KtPsiUtil.safeDeparenthesize(part).expressionType?.let { isOrExtendsAnyOf(it, NON_CANCELLABLE_FQ_NAMES) } == true
 
 private const val SCOPE_PARAMETER = "scope"
 
