@@ -711,15 +711,183 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
                 }.clickable(onClick = onOpen)
             }
         """.trimIndent()
-        val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
-        findings.map { it.entity.ktElement.parent.text.substringAfter("label = \"").substringBefore("\"") } shouldBe
-            listOf(
-                "partial smart cast",
-                "partial after return",
-                "partial later bound",
-                "partial later enum",
-                "partial later Boolean",
-            )
+        reportedLabels(code) shouldBe listOf(
+            "partial smart cast",
+            "partial after return",
+            "partial later bound",
+            "partial later enum",
+            "partial later Boolean",
+        )
+    }
+
+    @Test
+    fun `checks a projected when with a later sealed bound or a smart cast to an open class`() {
+        val code = """
+            import androidx.compose.foundation.clickable
+            import androidx.compose.ui.Modifier
+            import androidx.compose.ui.semantics.clearAndSetSemantics
+            import androidx.compose.ui.semantics.onClick
+
+            interface Marker
+            sealed interface Target
+            open class OpenItem : Target
+            class Special : OpenItem(), Marker
+            class Other : OpenItem(), Marker
+            class Group : Target, Marker
+            class Holder<T>(val value: T)
+            class MarkerFirst<T>(val value: T) where T : Marker, T : Target
+
+            fun <T> projected(onOpen: () -> Unit, h: Holder<out T>) where T : Marker, T : Target {
+                Modifier.clearAndSetSemantics {
+                    when (h.value) {
+                        is Special -> onClick(label = "out") { true }
+                    }
+                }.clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics {
+                    when (h.value) {
+                        is OpenItem -> onClick(label = "whole out") { true }
+                        is Group -> onClick { true }
+                    }
+                }.clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics {
+                    when (h.value) {
+                        is Special -> onClick(label = "misses Other") { true }
+                        is Group -> onClick { true }
+                    }
+                }.clickable(onClick = onOpen)
+            }
+
+            fun star(onOpen: () -> Unit, h: MarkerFirst<*>) {
+                Modifier.clearAndSetSemantics {
+                    when (h.value) {
+                        is Special -> onClick(label = "star") { true }
+                    }
+                }.clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics {
+                    when (h.value) {
+                        is OpenItem -> onClick(label = "whole star") { true }
+                        is Group -> onClick { true }
+                    }
+                }.clickable(onClick = onOpen)
+            }
+
+            fun narrowed(onOpen: () -> Unit, h: Holder<out Target>) {
+                if (h.value !is OpenItem) return
+                Modifier.clearAndSetSemantics {
+                    when (h.value) {
+                        is Special -> onClick(label = "smart cast") { true }
+                    }
+                }.clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics {
+                    when (h.value) {
+                        is Special -> onClick(label = "smart cast with else") { true }
+                        else -> onClick { true }
+                    }
+                }.clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics {
+                    when (val f = h.value) {
+                        is Special -> onClick(label = "subject variable") { true }
+                    }
+                }.clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics {
+                    when (val f = h.value) {
+                        is Special -> onClick(label = "subject variable with else") { true }
+                        else -> onClick { true }
+                    }
+                }.clickable(onClick = onOpen)
+            }
+        """.trimIndent()
+        reportedLabels(code) shouldBe listOf("out", "misses Other", "star", "smart cast", "subject variable")
+    }
+
+    @Test
+    fun `requires unguarded coverage of each direct subtype of a projected sealed bound`() {
+        val code = """
+            import androidx.compose.foundation.clickable
+            import androidx.compose.ui.Modifier
+            import androidx.compose.ui.semantics.clearAndSetSemantics
+            import androidx.compose.ui.semantics.onClick
+
+            interface Marker
+            sealed interface Target {
+                object Empty : Target, Marker
+            }
+            sealed class Group : Target, Marker
+            class Small : Group()
+            class Large : Group()
+            class Holder<T>(val value: T)
+
+            fun <T> modifiers(onOpen: () -> Unit, h: Holder<out T>, enabled: Boolean) where T : Marker, T : Target {
+                Modifier.clearAndSetSemantics {
+                    when (h.value) {
+                        is Group -> onClick(label = "missing singleton") { true }
+                    }
+                }.clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics {
+                    when (h.value) {
+                        is Group -> onClick(label = "whole") { true }
+                        Target.Empty -> onClick { true }
+                    }
+                }.clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics {
+                    when (h.value) {
+                        is Group if enabled -> onClick(label = "guard") { true }
+                        Target.Empty -> onClick { true }
+                    }
+                }.clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics {
+                    when (h.value) {
+                        !is Group -> onClick(label = "negated") { true }
+                        Target.Empty -> onClick { true }
+                    }
+                }.clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics {
+                    when (h.value) {
+                        is Group -> onClick(label = "missing action") { true }
+                        Target.Empty -> Unit
+                    }
+                }.clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics {
+                    when (h.value) {
+                        is Small, is Large -> onClick(label = "nested") { true }
+                        Target.Empty -> onClick { true }
+                    }
+                }.clickable(onClick = onOpen)
+            }
+
+            fun <T> sealedFirst(onOpen: () -> Unit, h: Holder<out T>) where T : Target, T : Marker {
+                Modifier.clearAndSetSemantics {
+                    when (h.value) {
+                        is Small, is Large -> onClick(label = "sealed first") { true }
+                        Target.Empty -> onClick { true }
+                    }
+                }.clickable(onClick = onOpen)
+            }
+
+            fun <T> nullable(onOpen: () -> Unit, h: Holder<out T>) where T : Marker?, T : Target? {
+                Modifier.clearAndSetSemantics {
+                    when (h.value) {
+                        is Group -> onClick(label = "missing null") { true }
+                        Target.Empty -> onClick { true }
+                    }
+                }.clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics {
+                    when (h.value) {
+                        is Group -> onClick(label = "includes null") { true }
+                        Target.Empty, null -> onClick { true }
+                    }
+                }.clickable(onClick = onOpen)
+            }
+        """.trimIndent()
+        // Only the compiler can prove the nested cases here. It requires coverage when Target comes first.
+        reportedLabels(code) shouldBe listOf(
+            "missing singleton",
+            "guard",
+            "negated",
+            "missing action",
+            "nested",
+            "missing null",
+        )
     }
 
     @Test
@@ -1367,4 +1535,8 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
         // `Holder<out OpenItem>`, and nullable `Mode?` whose `null` branch sets no action.
         findings.map { it.entity.location.source.line } shouldBe listOf(32, 114, 122, 129, 138)
     }
+
+    private fun reportedLabels(code: String): List<String> =
+        NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
+            .map { it.entity.ktElement.parent.text.substringAfter("label = \"").substringBefore("\"") }
 }
