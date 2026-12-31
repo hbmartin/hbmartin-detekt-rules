@@ -260,4 +260,28 @@ internal class NoUnownedCoroutineScopeTest(private val env: KotlinEnvironmentCon
             13 to keepNonCancellable,
         )
     }
+
+    @Test
+    fun `respects smart casts to Job and NonCancellable`() {
+        val code = """
+            import kotlin.coroutines.CoroutineContext
+            import kotlinx.coroutines.CoroutineScope
+            import kotlinx.coroutines.Job
+            import kotlinx.coroutines.NonCancellable
+            import kotlinx.coroutines.launch
+
+            fun start(context: CoroutineContext, job: Job) {
+                if (context is Job) {
+                    CoroutineScope(context).launch { println("owned") }
+                }
+                if (job is NonCancellable) {
+                    CoroutineScope(job).launch { println("non-cancellable") }
+                }
+            }
+        """.trimIndent()
+        val findings = NoUnownedCoroutineScope(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line to ("`NonCancellable`" in it.message) } shouldBe listOf(
+            12 to true,
+        )
+    }
 }

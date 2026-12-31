@@ -367,6 +367,21 @@ internal class AvoidMutableCollectionsContractTest(private val env: KotlinEnviro
 
         val allowBoth = TestConfig("allowedTypes" to listOf("Buffer", "SharedBuffer"))
         sites(code, allowBoth) shouldBe listOf(written)
+
+        val allowMutableCollection = TestConfig("allowedTypes" to listOf("MutableCollection"))
+        val boundedCode = """
+            fun <T : MutableList<Int>> acceptMutableList(items: T): T = items
+            fun acceptCollection(items: MutableCollection<Int>): MutableCollection<Int> = items
+        """.trimIndent()
+        sites(boundedCode, allowMutableCollection) shouldBe listOf("MutableList<Int>", "T", "T")
+
+        val multiBoundCode = """
+            abstract class AllowedList : AbstractMutableList<Int>()
+            fun <T> acceptBoth(items: T): T where T : AllowedList, T : MutableSet<Int> = items
+            fun <T : AllowedList> acceptOnlyAllowed(items: T): T = items
+        """.trimIndent()
+        val allowList = TestConfig("allowedTypes" to listOf("AllowedList"))
+        sites(multiBoundCode, allowList) shouldBe listOf(written, "T", "T", "MutableSet<Int>")
     }
 
     private fun composeSites(code: String, config: Config): List<String> = AvoidMutableCollections(config)

@@ -214,4 +214,56 @@ internal class NoDeferredResultInPublicApiTest(private val env: KotlinEnvironmen
         val findings = NoDeferredResultInPublicApi(Config.empty).lintWithContext(env, code)
         findings.map { it.entity.location.source.line } shouldBe listOf(12, 16, 18, 20)
     }
+
+    @Test
+    fun `reports an expect declaration and not the actual one that has to match it`() {
+        val code = """
+        import kotlinx.coroutines.Deferred
+
+        expect fun fetchThing(): Deferred<String>
+
+        actual fun fetchThing(): Deferred<String> = TODO()
+
+        expect class Loader(pending: Deferred<String>) {
+            val pending: Deferred<String>
+        }
+
+        actual class Loader actual constructor(actual val pending: Deferred<String>) {
+            actual val extra: Deferred<String> = TODO()
+
+            val own: Deferred<String> = TODO()
+        }
+
+        actual typealias Handle = Deferred<String>
+
+        actual fun handle(): Handle = TODO()
+
+        actual fun handles(): List<Handle> = TODO()
+        """.trimIndent()
+        // An expect declaration and its actual one belong to different source sets, so one file with both does not
+        // compile.
+        val findings = NoDeferredResultInPublicApi(Config.empty)
+            .lintWithContext(env, code, allowCompilationErrors = true)
+        findings.map { it.entity.ktElement.text.substringBefore(" =") } shouldBe listOf(
+            "expect fun fetchThing(): Deferred<String>",
+            "val pending: Deferred<String>",
+            "val own: Deferred<String>",
+            "actual fun handle(): Handle",
+            "actual fun handles(): List<Handle>",
+        )
+    }
+
+    @Test
+    fun `reports a Deferred inside a definitely-non-null bounded type parameter`() {
+        val code = """
+        import kotlinx.coroutines.Deferred
+
+        fun <T : Deferred<Int>?> unwrapDeferred(value: T): T & Any = value ?: error("empty")
+        fun <T : Int?> unwrapPlain(value: T): T & Any = value ?: error("empty")
+        """.trimIndent()
+        val findings = NoDeferredResultInPublicApi(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text.substringBefore(" =") } shouldBe listOf(
+            "fun <T : Deferred<Int>?> unwrapDeferred(value: T): T & Any",
+        )
+    }
 }

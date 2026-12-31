@@ -520,6 +520,8 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
 
             enum class Mode { VIEW, EDIT }
 
+            interface Marker
+
             sealed interface Target
 
             open class Item(val name: String) : Target
@@ -529,6 +531,27 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
             class Group(val size: Int) : Target
 
             fun find(): Mode = Mode.VIEW
+
+            fun <T : Mode, N : Mode?> typedModifiers(onOpen: () -> Unit, mode: T, maybeMode: N) {
+                Modifier
+                    .clearAndSetSemantics {
+                        when (mode) {
+                            Mode.VIEW -> onClick(label = "View") { open() }
+                            Mode.EDIT -> onClick(label = "Edit") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                if (maybeMode != null) {
+                    Modifier
+                        .clearAndSetSemantics {
+                            when (maybeMode) {
+                                Mode.VIEW -> onClick(label = "View") { open() }
+                                Mode.EDIT -> onClick(label = "Edit") { open() }
+                            }
+                        }
+                        .clickable(onClick = onOpen)
+                }
+            }
 
             fun modifiers(onOpen: () -> Unit, mode: Mode?, target: Target, any: Any) {
                 if (mode != null) {
@@ -566,6 +589,16 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
                         }
                         .clickable(onClick = onOpen)
                 }
+                if (any is Target && any is Marker) {
+                    Modifier
+                        .clearAndSetSemantics {
+                            when (any) {
+                                is Item -> onClick(label = any.name) { open() }
+                                is Group -> onClick(label = "Group") { open() }
+                            }
+                        }
+                        .clickable(onClick = onOpen)
+                }
                 if (any is Target) {
                     Modifier
                         .clearAndSetSemantics {
@@ -586,7 +619,7 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
             }
         """.trimIndent()
         val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
-        findings.map { it.entity.location.source.line } shouldBe listOf(46, 54, 71)
+        findings.map { it.entity.location.source.line } shouldBe listOf(69, 77, 104)
     }
 
     @Test

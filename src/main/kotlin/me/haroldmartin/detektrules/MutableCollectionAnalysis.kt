@@ -395,8 +395,7 @@ internal class MutableCollectionAnalysis(
     private fun isRequiredByJava(expression: KtCallExpression): Boolean {
         val result = generateSequence<KtExpression>(expression, flow::enclosingResult).lastOrNull()
         val (call, argument) = result?.argumentCall() ?: return false
-        val parameterType = session.javaParameterType(call, argument)
-        return parameterType != null && with(session) { isDefinitelyMutableCollection(parameterType) }
+        return session.requiresMutableJavaParameter(call, argument)
     }
 
     private fun coveringResult(expression: KtExpression, type: KaType): KtExpression? {
@@ -1038,19 +1037,23 @@ private val BUILDER_FUNCTION_FQ_NAMES = setOf(
     "kotlinx.collections.immutable.mutate",
 )
 
-// The declared type of the parameter that `argument` is passed for, when the function is declared in Java or
-// overrides one that is. Reading the parameter from the original Java declaration ensures a Kotlin subclass
-// specializing a generic Java class (`class Box : JavaBox<ArrayList<String>>()`) does not count as Java-required.
-private fun KaSession.javaParameterType(call: KtCallExpression, argument: KtValueArgument): KaType? {
-    val resolved = resolvedFunctionCall(call) ?: return null
+// Whether the parameter that `argument` is passed for is definitely a mutable collection on a Java declaration
+// (including a Java subclass specializing a generic Java base class, or a Java method overridden in Kotlin).
+// Reading from Java-owned symbols ensures a Kotlin subclass specializing a generic Java class
+// (`class Box : JavaBox<ArrayList<String>>()`) does not count as Java-required.
+private fun KaSession.requiresMutableJavaParameter(call: KtCallExpression, argument: KtValueArgument): Boolean {
+    val resolved = resolvedFunctionCall(call) ?: return false
     val bound = argument.getArgumentExpression()?.let { resolved.valueArgumentMapping[it]?.symbol }
-    val parameters = resolved.symbol.valueParameters
-    val index = bound?.run { parameters.indexOf(this).takeIf { it >= 0 } }
-    val javaOwner = index?.let {
-        val symbol = resolved.symbol
+    val index = bound?.run { resolved.symbol.valueParameters.indexOf(this).takeIf { it >= 0 } }
+    val symbol = resolved.symbol
+    val javaDeclarations = index?.let {
         (sequenceOf(symbol) + symbol.allOverriddenSymbols)
-            .map { overridden -> overridden.fakeOverrideOriginal }
-            .firstOrNull { original -> original.origin in JAVA_ORIGINS } as? KaFunctionSymbol
+            .filter { candidate ->
+                candidate.origin in JAVA_ORIGINS || candidate.containingDeclaration?.origin in JAVA_ORIGINS
+            }
+            .filterIsInstance<KaFunctionSymbol>()
     }
-    return index?.let { argIndex -> javaOwner?.valueParameters?.getOrNull(argIndex)?.returnType }
+    return index != null && javaDeclarations?.any { owner ->
+        owner.valueParameters.getOrNull(index)?.run { isDefinitelyMutableCollection(returnType) } == true
+    } == true
 }
