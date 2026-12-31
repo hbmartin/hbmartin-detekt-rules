@@ -5,6 +5,7 @@ import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
+import org.jetbrains.kotlin.analysis.api.types.KaFlexibleType
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
@@ -55,20 +56,23 @@ private fun KaSession.effectOfOther(expression: KtExpression, clearing: KtFuncti
     expression.valueCall()?.let { setsAction(it, clearing) }
         ?: false.takeIf { canUnsetClickAction(expression, clearing) }
 
-// Whether an `onClick` anywhere in the element can set a null action on the receiver of the clearing function.
-internal fun KaSession.canUnsetClickAction(element: PsiElement, clearing: KtFunction): Boolean =
-    element.collectDescendantsOfType<KtCallExpression>().any { setsAction(it, clearing) == false }
+// Whether an `onClick` at or inside the element can set a null action on the receiver of the clearing function.
+internal fun KaSession.canUnsetClickAction(element: PsiElement, clearing: KtFunction): Boolean {
+    val calls = listOfNotNull(element as? KtCallExpression) + element.collectDescendantsOfType<KtCallExpression>()
+    return calls.any { setsAction(it, clearing) == false }
+}
 
-// A `when` runs one of its branches every time when it has an `else`. One over a `Boolean`, an enum, or a sealed type
-// does too, since it does not compile unless its branches cover every value. The compiler asks for that cover by the
-// type that the subject has where the `when` stands. A smart cast to an enum or a sealed type brings the demand, as
-// in `if (mode != null) when (mode) { }`, and one from a sealed type to an open class lifts it. A subject variable
-// that names no type, as in `when (val found = find()) { }`, has the type of its value.
+// A `when` runs one of its branches every time when it has an `else`. One over a non-platform `Boolean`, an enum, or
+// a sealed type does too, since it does not compile unless its branches cover every value. The compiler asks for that
+// cover by the type that the subject has where the `when` stands. A smart cast to an enum or a sealed type brings the
+// demand, as in `if (mode != null) when (mode) { }`, and one from a sealed type to an open class lifts it. A subject
+// variable that names no type, as in `when (val found = find()) { }`, has the type of its value.
 private fun KaSession.alwaysRunsBranch(expression: KtWhenExpression): Boolean {
     val variable = expression.subjectVariable
     val value = variable?.initializer.takeIf { variable?.typeReference == null }
     val subject = if (variable == null) expression.subjectExpression else value
-    val type = subject?.expressionType?.let { effectiveTypeOf(subject, it) } ?: variable?.returnType
+    val type = (subject?.expressionType?.let { effectiveTypeOf(subject, it) } ?: variable?.returnType)
+        ?.takeIf { it !is KaFlexibleType }
     val isEnumOrSealed = type?.expandedSymbol
         ?.run { classKind == KaClassKind.ENUM_CLASS || modality == KaSymbolModality.SEALED } == true
     return expression.elseExpression != null || isEnumOrSealed || type?.fqNameString == BOOLEAN_FQ_NAME

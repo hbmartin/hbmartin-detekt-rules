@@ -20,6 +20,7 @@ import org.jetbrains.kotlin.psi.KtTryExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
+import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 
 /**
@@ -110,21 +111,32 @@ private fun KaSession.leavesActionSet(clearing: KtFunction): Boolean {
 // Whether a click action is set when this `return` leaves the clearing function. An `onClick` that it hands back
 // decides, as in `return@clearAndSetSemantics onClick { collapse() }`. Otherwise the nearest `onClick` before it
 // does, looking first in its own block and then in the blocks around that one, as in
-// `if (expanded) { onClick { collapse() }; return@clearAndSetSemantics }`. With none before it, as in
-// `if (!enabled) return@clearAndSetSemantics`, the return leaves with no action.
+// `if (expanded) { onClick { collapse() }; return@clearAndSetSemantics }`. A `finally` block that can unset the
+// action runs after the `return` and undoes anything set before it.
 private fun KaSession.isSetAt(exit: KtReturnExpression, clearing: KtFunction): Boolean {
-    val around = exit.parentsWithSelf.takeWhile { it != clearing }
+    val around = exit.parentsWithSelf.takeWhile { it != clearing }.toList()
+    val isClearedInFinally = around.filterIsInstance<KtTryExpression>().any { tryExpr ->
+        val finallyBlock = tryExpr.finallyBlock?.takeIf { !it.isAncestor(exit) }
+        finallyBlock != null && canUnsetClickAction(finallyBlock, clearing)
+    }
     val isSet = clickActionEffectOf(exit.returnedExpression, clearing)
-        ?: around.firstNotNullOfOrNull { effectOutOfOrder(it, clearing) ?: effectBefore(it, clearing) }
-    return isSet == true
+        ?: around.firstNotNullOfOrNull { effectOutOfOrder(it, exit, clearing) ?: effectBefore(it, clearing) }
+    return !isClearedInFinally && isSet == true
 }
 
 // What leaving through this element can have done to the click action where the statements before the `return` do
-// not tell. A loop can have run all of its body in an earlier pass, a `try` part of its block before a `catch`, and
-// the block of a lambda is not read at all. An `onClick` in one of them that can set a null action leaves it unsure.
-private fun KaSession.effectOutOfOrder(element: PsiElement, clearing: KtFunction): Boolean? {
-    val isReadInOrder = element !is KtLoopExpression && element !is KtTryExpression && element !is KtFunction
-    return false.takeIf { !isReadInOrder && canUnsetClickAction(element, clearing) }
+// not tell. A loop can have run all of its body in an earlier pass, a `try` part of its block before a `catch`, a
+// receiver runs before a selector such as `.also { return@... }`, and a nested lambda's block is not read at all.
+private fun KaSession.effectOutOfOrder(element: PsiElement, exit: KtReturnExpression, clearing: KtFunction): Boolean? {
+    val isCleared = when (element) {
+        is KtLoopExpression, is KtTryExpression, is KtFunction -> canUnsetClickAction(element, clearing)
+
+        is KtQualifiedExpression -> element.selectorExpression?.isAncestor(exit) == true &&
+            canUnsetClickAction(element.receiverExpression, clearing)
+
+        else -> false
+    }
+    return false.takeIf { isCleared }
 }
 
 // What the statements before this one in its block do to the click action. The block of a lambda inside the clearing
