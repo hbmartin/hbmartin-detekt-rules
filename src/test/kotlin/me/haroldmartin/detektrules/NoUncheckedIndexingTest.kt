@@ -1431,6 +1431,49 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
     }
 
     @Test
+    fun `keeps collection warnings for deferred SAM operations and virtual overrides`() {
+        val code = """
+            var reset: () -> Unit = {}
+            fun interface Job {
+                fun run()
+                operator fun invoke() { reset = { run() } }
+            }
+            fun schedule(job: Job) = job.invoke()
+            fun runNow(job: Job) = job.run()
+            open class Runner {
+                open fun process(callback: () -> Unit) = callback()
+            }
+            class DeferredRunner : Runner() {
+                override fun process(callback: () -> Unit) { reset = callback }
+            }
+
+            fun fromSam() {
+                val rows: List<Int> = mutableListOf(1).apply { schedule { clear() } }
+                val stable: List<Int> = mutableListOf(1).apply { runNow { clear() } }
+                val checked = rows.ifEmpty { listOf(0) }
+                val safe = stable.ifEmpty { listOf(0) }
+                reset()
+                println(checked[0] + safe[0])
+                println(checked.first() + safe.first())
+            }
+
+            fun fromVirtual(runner: Runner) {
+                val rows: List<Int> = mutableListOf(1).apply { runner.process { clear() } }
+                val stable: List<Int> = mutableListOf(1).apply { Runner().process { clear() } }
+                val checked = rows.ifEmpty { listOf(0) }
+                val safe = stable.ifEmpty { listOf(0) }
+                reset()
+                println(checked[0] + safe[0])
+                println(checked.first() + safe.first())
+            }
+        """.trimIndent()
+        val indexing = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
+        indexing.map { it.entity.ktElement.text } shouldBe listOf("checked[0]", "checked[0]")
+        val first = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        first.map { it.entity.ktElement.parent.text } shouldBe listOf("checked.first()", "checked.first()")
+    }
+
+    @Test
     fun `exempts regex groupValues destructuring and componentN when the constant pattern has that group`() {
         val code = """
         private val PAIR = Regex("(\\d+)-(\\d+)")

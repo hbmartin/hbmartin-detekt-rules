@@ -101,7 +101,8 @@ private fun KaSession.isCalledByCalculation(
     while (pending.isNotEmpty()) {
         val use = pending.removeFirst()
         val result = use.outermostResult
-        if (isCalledInPlace(result) && runsWithCalculation(use, block, visited)) return true
+        val isCalled = mayCallInPlace(result)
+        if (isCalled && runsWithCalculation(use, block, visited)) return true
         val holder = (result.parent as? KtProperty)?.takeIf { it.isLocal && !it.isVar && expanded.add(it) }
         if (holder != null) {
             usesByName[holder.name].orEmpty().filterTo(pending) { namedVariable(it)?.psi == holder }
