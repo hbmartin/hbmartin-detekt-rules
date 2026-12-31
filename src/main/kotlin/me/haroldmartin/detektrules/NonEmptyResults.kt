@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtPsiUtil
@@ -44,21 +45,41 @@ private fun KaSession.holdsElements(written: KtExpression, depth: Int): Boolean 
 }
 
 // `ifEmpty` gives back its receiver whenever that has elements, so a `val` of the result can be the receiver itself,
-// and a mutable receiver (by type, dominating check, or an earlier `ifEmpty`) can lose its elements after the `val` is
-// set.
-private fun KaSession.sharesMutableReceiver(definition: KtExpression, depth: Int = 0): Boolean {
-    val call = ((definition as? KtQualifiedExpression)?.selectorExpression ?: definition) as? KtCallExpression
+// and a mutable receiver (by type, dominating check, an earlier `ifEmpty`, or a read-only `val` alias of a mutable
+// collection) can lose its elements after the `val` is set.
+private fun KaSession.sharesMutableReceiver(definition: KtExpression): Boolean {
+    val plain = KtPsiUtil.safeDeparenthesize(definition)
+    val call = ((plain as? KtQualifiedExpression)?.selectorExpression ?: plain) as? KtCallExpression
     val extension = call?.run {
         resolvedFunctionCall(this)?.takeIf { it.symbol.fqNameString in IF_EMPTY_FQ_NAMES }?.extensionReceiver
     } ?: return false
     val receiver = call.getQualifiedExpressionForSelector()?.receiverExpression
-    val receiverType = receiver?.expressionType?.let { effectiveTypeOf(receiver, it) } ?: extension.type
-    val isCheckedMutable = receiver != null && isCheckedAsMutable(access = call, receiver = receiver)
-    val chained = receiver?.run { definitionOf(this).takeIf { it != KtPsiUtil.safeDeparenthesize(this) } }
-    val isChainedMutable = chained?.let {
-        depth >= MAX_DEFINITION_DEPTH || sharesMutableReceiver(it, depth + 1)
-    } == true
-    return !hasFixedSize(receiverType) || isCheckedMutable || isChainedMutable
+    return if (receiver != null) {
+        hasMutableSource(receiver, access = call, depth = 0)
+    } else {
+        !hasFixedSize(extension.type)
+    }
+}
+
+private fun KaSession.hasMutableSource(expression: KtExpression, access: KtElement, depth: Int): Boolean {
+    if (depth >= MAX_DEFINITION_DEPTH) return true
+    val plain = KtPsiUtil.safeDeparenthesize(expression)
+    val type = plain.expressionType?.let { effectiveTypeOf(plain, it) }
+    val isMutableHere = type?.let { !hasFixedSize(it) } == true ||
+        isCheckedAsMutable(access = access, receiver = plain)
+    val nestedCall = ((plain as? KtQualifiedExpression)?.selectorExpression ?: plain) as? KtCallExpression
+    val nestedExtension = nestedCall?.run {
+        resolvedFunctionCall(this)?.takeIf { it.symbol.fqNameString in IF_EMPTY_FQ_NAMES }?.extensionReceiver
+    }
+    val nestedReceiver = nestedExtension?.let { nestedCall.getQualifiedExpressionForSelector()?.receiverExpression }
+    val isMutableNested = when {
+        nestedReceiver != null -> hasMutableSource(nestedReceiver, access = nestedCall, depth = depth + 1)
+        nestedExtension != null -> !hasFixedSize(nestedExtension.type)
+        else -> false
+    }
+    val defined = definitionOf(plain).takeIf { it != plain }
+    val isMutableDefined = defined != null && hasMutableSource(defined, access = access, depth = depth + 1)
+    return isMutableHere || isMutableNested || isMutableDefined
 }
 
 private fun KaSession.isNonEmptyCall(call: KtCallExpression, depth: Int): Boolean {

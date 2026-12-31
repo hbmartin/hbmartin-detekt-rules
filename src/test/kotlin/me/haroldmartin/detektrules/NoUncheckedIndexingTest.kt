@@ -1289,13 +1289,18 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
     }
 
     @Test
-    fun `reports index zero on chained or checked-mutable ifEmpty results`() {
+    fun `reports index zero on chained, aliased, or checked-mutable ifEmpty results`() {
         val code = """
         fun chained(buffer: MutableList<Int>, xs: List<Int>) {
             val first: List<Int> = buffer.ifEmpty { listOf(0) }
             val second: List<Int> = first.ifEmpty { listOf(1) }
+            val direct: List<Int> = buffer.ifEmpty { listOf(0) }.ifEmpty { listOf(1) }
+            val alias: List<Int> = buffer
+            val aliased: List<Int> = alias.ifEmpty { listOf(0) }
+            val safe: List<Int> = listOf(1)
+            val kept: List<Int> = safe.ifEmpty { listOf(2) }
             buffer.clear()
-            println(second[0])
+            println(second[0] + direct[0] + aliased[0] + kept[0])
             if (xs is MutableCollection<*>) {
                 val items: List<Int> = xs.ifEmpty { listOf(0) }
                 xs.clear()
@@ -1304,7 +1309,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
         }
         """
         val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
-        findings.map { it.entity.ktElement.text } shouldBe listOf("second[0]", "items[0]")
+        findings.map { it.entity.ktElement.text } shouldBe listOf("second[0]", "direct[0]", "aliased[0]", "items[0]")
     }
 
     @Test

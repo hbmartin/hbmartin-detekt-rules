@@ -399,6 +399,36 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironment
     }
 
     @Test
+    fun `allows bounded type parameters of an allowed class but not unlisted concrete subclasses or narrower Mutable bounds`() {
+        val code = """
+        open class Buffer : MutableList<Int> by mutableListOf()
+        class SharedBuffer : Buffer()
+
+        class Holder<T : Buffer, U : MutableList<Int>>(
+            val allowedBound: T,
+            val disallowedBound: U,
+            val subclass: SharedBuffer,
+        )
+        """.trimIndent()
+        val allowBuffer = TestConfig("allowedTypes" to listOf("Buffer"))
+        MutableTypeShouldBePrivate(allowBuffer).lintWithContext(env, code)
+            .map { it.entity.ktElement.text } shouldBe listOf(
+            "val disallowedBound: U",
+            "val subclass: SharedBuffer",
+        )
+
+        val allowMutableCollection = TestConfig("allowedTypes" to listOf("MutableCollection"))
+        val boundedCode = """
+        class ListHolder<U : MutableList<Int>>(
+            val disallowedBound: U,
+            val allowedCollection: MutableCollection<Int>,
+        )
+        """.trimIndent()
+        MutableTypeShouldBePrivate(allowMutableCollection).lintWithContext(env, boundedCode)
+            .map { it.entity.ktElement.text } shouldBe listOf("val disallowedBound: U")
+    }
+
+    @Test
     fun `reports an expect declaration and not the actual one that has to match it`() {
         val code = """
         expect fun identitySet(): MutableSet<Any>

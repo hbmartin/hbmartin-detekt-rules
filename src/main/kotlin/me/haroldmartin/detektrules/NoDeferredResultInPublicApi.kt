@@ -17,7 +17,9 @@ import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
+import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtElement
+import org.jetbrains.kotlin.psi.KtModifierListOwner
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
@@ -27,9 +29,11 @@ import org.jetbrains.kotlin.psi.KtProperty
  * or inferred type is `Deferred` or holds one, as `List<Deferred<Thing>>` and `() -> Deferred<Thing>`
  * do. Returning a `Deferred` leaks the concurrency implementation to callers and makes crashes hard
  * to trace when `await()` is called far from where the failure happened. Prefer a suspend function
- * returning the awaited value. Members of non-public or local classes are not reported, and an
- * override is reported only when it introduces a `Deferred` exposure not already present on an
- * overridden public declaration.
+ * returning the awaited value. Members of non-public or local classes are not reported, an `actual`
+ * declaration is not reported unless its type mentions an `actual` class or typealias (whose
+ * expansion to `Deferred` does not show on the `expect` declaration), and an override is reported
+ * only when it introduces a `Deferred` exposure not already present on an overridden public
+ * declaration.
  *
  * <noncompliant>
  * fun fetchThing(): Deferred<Thing> = scope.async { api.getThing() }
@@ -53,7 +57,9 @@ class NoDeferredResultInPublicApi(config: Config) :
         super.visitNamedFunction(function)
         if (function.isLocal) return
         val isExposing = analyzeWithSession(function) {
-            (function.symbol as? KaCallableSymbol)?.let { isUnaccountedDeferredExposure(it) } == true
+            (function.symbol as? KaCallableSymbol)
+                ?.takeUnless { isLeftToExpect(function, it) }
+                ?.let { isUnaccountedDeferredExposure(it) } == true
         }
         if (isExposing) {
             report(
@@ -70,7 +76,9 @@ class NoDeferredResultInPublicApi(config: Config) :
         super.visitProperty(property)
         if (property.isLocal) return
         val isExposing = analyzeWithSession(property) {
-            (property.symbol as? KaPropertySymbol)?.let { isUnaccountedDeferredExposure(it) } == true
+            (property.symbol as? KaPropertySymbol)
+                ?.takeUnless { isLeftToExpect(property, it) }
+                ?.let { isUnaccountedDeferredExposure(it) } == true
         }
         if (isExposing) reportProperty(property, property.name)
     }
@@ -80,6 +88,7 @@ class NoDeferredResultInPublicApi(config: Config) :
         if (!parameter.hasValOrVar()) return
         val isExposing = analyzeWithSession(parameter) {
             (parameter.symbol as? KaValueParameterSymbol)?.primaryConstructorProperty
+                ?.takeUnless { isLeftToExpect(parameter, it) }
                 ?.let { isUnaccountedDeferredExposure(it) } == true
         }
         if (isExposing) reportProperty(parameter, parameter.name)
@@ -114,7 +123,7 @@ private fun KaSession.hasDeferredAncestor(callable: KaCallableSymbol): Boolean =
 // `Deferred` itself, a type parameter bounded by it, or one held inside type arguments or a function's return type at
 // any depth. Aliases are expanded.
 private fun KaSession.mentionsDeferred(type: KaType, depth: Int): Boolean {
-    val expanded = type.unwrap().fullyExpandedType
+    val expanded = type.fullyExpandedType.unwrap()
     val isDeferred = expanded.fqNameString == DEFERRED_FQ_NAME
     val nested = when (expanded) {
         is KaFunctionType -> listOf(expanded.returnType)
@@ -124,6 +133,25 @@ private fun KaSession.mentionsDeferred(type: KaType, depth: Int): Boolean {
     }
     val isNested = depth < MAX_TYPE_DEPTH && nested.any { mentionsDeferred(it, depth + 1) }
     return isDeferred || isNested
+}
+
+// An `actual` declaration has to have the type of its `expect` declaration, which is checked where it is written.
+// What an `actual` class or typealias expands to on its platform does not show there, though, so a declaration whose
+// type mentions one is still checked on each platform.
+private fun KaSession.isLeftToExpect(declaration: KtModifierListOwner, callable: KaCallableSymbol): Boolean =
+    declaration.hasModifier(KtTokens.ACTUAL_KEYWORD) && !mentionsActualType(callable.returnType, depth = 0)
+
+private fun KaSession.mentionsActualType(type: KaType, depth: Int): Boolean {
+    val isActual = listOfNotNull(type.abbreviation?.symbol, type.expandedSymbol).any { it.isActual }
+    val expanded = type.fullyExpandedType.unwrap()
+    val nested = when (expanded) {
+        is KaFunctionType -> listOf(expanded.returnType)
+        is KaClassType -> expanded.allTypeArguments.mapNotNull { it.type }
+        is KaTypeParameterType -> expanded.symbol.upperBounds
+        else -> emptyList()
+    }
+    val isNested = depth < MAX_TYPE_DEPTH && nested.any { mentionsActualType(it, depth + 1) }
+    return isActual || isNested
 }
 
 private val OVERRIDE_ORIGINS = setOf(KaSymbolOrigin.SUBSTITUTION_OVERRIDE, KaSymbolOrigin.INTERSECTION_OVERRIDE)
