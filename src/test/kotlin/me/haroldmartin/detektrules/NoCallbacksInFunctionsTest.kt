@@ -177,6 +177,29 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
+    fun `reports a callback on an expect function and not on the actual one that has to match it`() {
+        val code = """
+        expect fun fetch(done: (Int) -> Unit)
+
+        actual fun fetch(done: (Int) -> Unit) = done(1)
+
+        expect class Loader {
+            fun load(done: (Int) -> Unit)
+        }
+
+        actual class Loader {
+            actual fun load(done: (Int) -> Unit) = done(1)
+
+            fun reload(done: (Int) -> Unit) = done(2)
+        }
+        """
+        // Not compiled, since an expect declaration and its actual one belong to different source sets.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message.substringBefore(" should") } shouldBe listOf("fetch", "load", "reload")
+        findings.map { it.entity.location.source.line } shouldBe listOf(2, 7, 13)
+    }
+
+    @Test
     fun `reports nullable callbacks`() {
         val code = """
         fun nullable(callback: ((Int) -> Unit)?) = callback?.invoke(1)

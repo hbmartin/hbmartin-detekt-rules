@@ -92,9 +92,6 @@ jvmMain/org/koin/core/registry/PropertyRegistryExt.kt:47:48 AvoidMutableCollecti
 jvmMain/org/koin/core/registry/PropertyRegistryExt.kt:48:22 AvoidMutableCollections: Mutable collection type Properties used in Properties()
 jvmMain/org/koin/core/registry/PropertyRegistryExt.kt:59:25 AvoidMutableCollections: Mutable collection type Properties! used in System.getProperties()
 jvmMain/org/koin/core/registry/PropertyRegistryExt.kt:62:28 AvoidMutableCollections: Mutable collection type Properties used in System.getenv().toProperties()
-jvmMain/org/koin/mp/KoinPlatformTools.kt:36:5 NoCallbacksInFunctions: synchronized should not have callbacks: () -> R
-jvmMain/org/koin/mp/KoinPlatformTools.kt:37:5 MutableTypeShouldBePrivate: safeHashMap returns a mutable type. Return a read-only type or make it private.
 jvmMain/org/koin/mp/KoinPlatformTools.kt:37:38 AvoidMutableCollections: Mutable collection type MutableMap<K, V> used in MutableMap<K, V>
-jvmMain/org/koin/mp/KoinPlatformTools.kt:38:5 MutableTypeShouldBePrivate: safeSet returns a mutable type. Return a read-only type or make it private.
 jvmMain/org/koin/mp/KoinPlatformTools.kt:38:31 AvoidMutableCollections: Mutable collection type MutableSet<K> used in MutableSet<K>
 jvmMain/org/koin/mp/KoinPlatformTools.kt:38:73 AvoidMutableCollections: Mutable collection type ConcurrentHashMap<(K & Any..K?), Boolean!> used in ConcurrentHashMap()

@@ -26,7 +26,8 @@ import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
  * option on `AvoidMutableCollections` to allow a plain local loop that fills a list. An
  * `override var` is not reported, since the rule has no type resolution and cannot distinguish
  * implementing an inherited `var` (reported where it is written) from overriding a `val` with a `var`.
- * `lateinit var`s are left to `NoLateinitVar`.
+ * An `actual var` is not reported either: it has to match its `expect` declaration, which is reported
+ * where it is written. `lateinit var`s are left to `NoLateinitVar`.
  *
  * <noncompliant>
  * var counter = 0
@@ -91,8 +92,10 @@ class AvoidVarsExceptWithDelegate(config: Config) :
 // `mutable\w*StateOf` adds Compose's primitive state holders, such as `mutableIntStateOf`.
 private val DEFAULT_ALLOWED_DELEGATES = listOf("remember\\w*", "mutableState\\w*", "mutable\\w*StateOf")
 
-// A `lateinit var` is left to NoLateinitVar, and `override var` is skipped without type resolution.
-private val UNREPORTED_MODIFIERS = listOf(KtTokens.LATEINIT_KEYWORD, KtTokens.OVERRIDE_KEYWORD)
+// A `lateinit var` is left to NoLateinitVar, `override var` is skipped without type resolution, and an `actual var`
+// has to be the `var` that its `expect` declaration is.
+private val UNREPORTED_MODIFIERS =
+    listOf(KtTokens.LATEINIT_KEYWORD, KtTokens.OVERRIDE_KEYWORD, KtTokens.ACTUAL_KEYWORD)
 
 // Private or local itself, or declared in something that is, e.g. a member of a private class.
 private fun KtProperty.isPrivateOrLocal(): Boolean = isLocal || parentsWithSelf.any { it.isHidden() }

@@ -397,4 +397,32 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironment
             "fun <C : MutableList<Int>> makeList(): MutableList<Int> = mutableListOf()",
         )
     }
+
+    @Test
+    fun `reports an expect declaration and not the actual one that has to match it`() {
+        val code = """
+        expect fun identitySet(): MutableSet<Any>
+
+        actual fun identitySet(): MutableSet<Any> = mutableSetOf()
+
+        expect class Registry(names: MutableList<String>) {
+            val names: MutableList<String>
+        }
+
+        actual class Registry actual constructor(actual val names: MutableList<String>) {
+            actual val seen: MutableSet<String> = mutableSetOf()
+
+            val own: MutableSet<String> = mutableSetOf()
+        }
+        """.trimIndent()
+        // An expect declaration and its actual one belong to different source sets, so one file with both does not
+        // compile.
+        val findings = MutableTypeShouldBePrivate(Config.empty)
+            .lintWithContext(env, code, allowCompilationErrors = true)
+        findings.map { it.entity.ktElement.text.substringBefore(" =") } shouldBe listOf(
+            "expect fun identitySet(): MutableSet<Any>",
+            "val names: MutableList<String>",
+            "val own: MutableSet<String>",
+        )
+    }
 }

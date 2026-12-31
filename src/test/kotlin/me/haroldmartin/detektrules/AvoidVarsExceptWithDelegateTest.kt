@@ -4,6 +4,7 @@ import dev.detekt.api.Config
 import dev.detekt.api.Rule
 import dev.detekt.test.TestConfig
 import dev.detekt.test.lint
+import dev.detekt.test.utils.compileContentForTest
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
@@ -117,6 +118,29 @@ internal class AvoidVarsExceptWithDelegateTest {
         AvoidVarsExceptWithDelegate(Config.empty).reportedNames(code) shouldBe listOf("text", "size", "title", "own")
         AvoidVarsExceptWithDelegate(Config.empty).lint(code).map { it.entity.location.source.line } shouldBe
             listOf(3, 6, 7, 13)
+    }
+
+    @Test
+    fun `does not report an actual var but reports the expect var that it has to match`() {
+        val code = """
+        expect var retries: Int
+
+        actual var retries: Int = 3
+
+        expect class Settings {
+            var name: String
+        }
+
+        actual class Settings {
+            actual var name: String = "default"
+
+            var own: Int = 0
+        }
+        """
+        // Not compiled, since an expect declaration and its actual one belong to different source sets.
+        val findings = AvoidVarsExceptWithDelegate(Config.empty).lint(compileContentForTest(code))
+        findings.map { (it.entity.ktElement as? KtNamedDeclaration)?.name } shouldBe listOf("retries", "name", "own")
+        findings.map { it.entity.location.source.line } shouldBe listOf(2, 7, 13)
     }
 
     @Test

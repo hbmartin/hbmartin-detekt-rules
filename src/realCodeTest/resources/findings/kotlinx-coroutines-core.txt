@@ -655,7 +655,6 @@ jvmMain/future/Future.kt:158:46 DontForceCast: `future.get() as T` is an uncheck
 jvmMain/future/Future.kt:202:33 DontForceCast: `future.get() as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/future/Future.kt:218:37 NoVarsInConstructor: Disallowed `var` parameter @Volatile @JvmField var cont: Continuation<T>? in constructor for ContinuationHandler, please make it a val.
 jvmMain/future/Future.kt:226:32 DontForceCast: `result as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
-jvmMain/internal/Concurrent.kt:21:1 MutableTypeShouldBePrivate: identitySet returns a mutable type. Return a read-only type or make it private.
 jvmMain/internal/Concurrent.kt:22:64 AvoidMutableCollections: Mutable collection type MutableSet<E> used in MutableSet<E>
 jvmMain/internal/Concurrent.kt:23:31 AvoidMutableCollections: Mutable collection type IdentityHashMap<(E & Any..E?), Boolean!> used in IdentityHashMap(expectedSize)
 jvmMain/internal/ExceptionsConstructor.kt:24:53 DontForceCast: `exception.createCopy() as E?` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.

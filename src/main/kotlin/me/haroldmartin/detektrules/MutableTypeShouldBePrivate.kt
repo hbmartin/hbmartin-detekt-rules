@@ -21,6 +21,8 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.name
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
+import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.psi.KtModifierListOwner
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtNullableType
@@ -37,11 +39,13 @@ import org.jetbrains.kotlin.psi.KtUserType
  * `ArrayList`. Java classes that are only `Iterable` or `Iterator`, such as `java.nio.file.Path`, are
  * not reported. Mutation by consumers can lead to unexpected behavior, so prefer exposing a read-only
  * type instead, e.g. with `_mutableStateFlow.asStateFlow()`. An override is reported when it exposes
- * mutability that is not already covered by an inherited declaration. Local declarations, private
- * declarations, and members of private or local classes are exempt, and so is a function that returns
- * one of its own type parameters, such as `fun <C : MutableCollection<T>> copyTo(destination: C): C`,
- * since its caller chooses that type. Types matching a regex in `allowedTypes` are permitted,
- * including import aliases in explicit type annotations.
+ * mutability that is not already covered by an inherited declaration. An `actual` declaration is not
+ * reported: it has to match its `expect` declaration, which is reported where it is written. Local
+ * declarations, private declarations, and members of private or local classes are exempt, and so is a
+ * function that returns one of its own type parameters, such as
+ * `fun <C : MutableCollection<T>> copyTo(destination: C): C`, since its caller chooses that type.
+ * Types matching a regex in `allowedTypes` are permitted, including import aliases in explicit type
+ * annotations.
  *
  * <noncompliant>
  * val state = MutableStateFlow(0)
@@ -72,7 +76,7 @@ class MutableTypeShouldBePrivate(config: Config) :
 
     override fun visitProperty(property: KtProperty) {
         super.visitProperty(property)
-        if (property.isLocal) return
+        if (property.isLocal || property.isActual()) return
         val isExposedMutable = analyzeWithSession(property) {
             (property.symbol as? KaPropertySymbol)?.let { symbol ->
                 isUnaccountedMutableExposure(
@@ -86,7 +90,7 @@ class MutableTypeShouldBePrivate(config: Config) :
 
     override fun visitParameter(parameter: KtParameter) {
         super.visitParameter(parameter)
-        if (!parameter.hasValOrVar()) return
+        if (!parameter.hasValOrVar() || parameter.isActual()) return
         val isExposedMutable = analyzeWithSession(parameter) {
             (parameter.symbol as? KaValueParameterSymbol)?.primaryConstructorProperty
                 ?.let { isUnaccountedMutableExposure(it, parameter.typeReference) }
@@ -96,7 +100,7 @@ class MutableTypeShouldBePrivate(config: Config) :
 
     override fun visitNamedFunction(function: KtNamedFunction) {
         super.visitNamedFunction(function)
-        if (function.isLocal) return
+        if (function.isLocal || function.isActual()) return
         val isExposedMutable = analyzeWithSession(function) {
             !returnsOwnTypeParameter(function.symbol) &&
                 isUnaccountedMutableExposure(function.symbol, function.typeReference)
@@ -170,6 +174,9 @@ private fun KaCallableSymbol.sourceTypeReference(): KtTypeReference? = when (val
     is KtNamedFunction -> declaration.typeReference
     else -> null
 }
+
+// An `actual` declaration has to have the type of its `expect` declaration, which is checked where it is written.
+private fun KtModifierListOwner.isActual(): Boolean = hasModifier(KtTokens.ACTUAL_KEYWORD)
 
 internal val KtProperty.declaredTypeReference: KtTypeReference?
     get() = typeReference ?: getter?.typeReference

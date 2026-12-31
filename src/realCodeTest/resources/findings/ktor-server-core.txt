@@ -245,8 +245,6 @@ jvmMain/io/ktor/server/config/HoconDecoder.kt:140:13 WhenBranchSingleLineOrBrace
 jvmMain/io/ktor/server/config/HoconDecoder.kt:143:41 AvoidMutableCollections: Mutable collection type ConfigObject used in ConfigObject
 jvmMain/io/ktor/server/config/HoconDecoder.kt:157:31 AvoidMutableCollections: Mutable collection type ConfigObject! used in root()
 jvmMain/io/ktor/server/engine/ApplicationEnvironmentJvm.kt:20:5 AvoidVarsExceptWithDelegate: Property classLoader is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/engine/ApplicationEnvironmentJvm.kt:27:5 AvoidVarsExceptWithDelegate: Property log is a `var`iable, please make it a val.
-jvmMain/io/ktor/server/engine/ApplicationEnvironmentJvm.kt:34:5 AvoidVarsExceptWithDelegate: Property config is a `var`iable, please make it a val.
 jvmMain/io/ktor/server/engine/ClassLoaders.kt:52:54 DontForceCast: `getURLsMethod.invoke(ucpInstance) as Array<URL>?` uses an unsafe cast, safely cast with as? instead.
 jvmMain/io/ktor/server/engine/ClassLoaders.kt:71:10 AvoidMutableCollections: Mutable collection type HashSet<String> used in flatMapTo(HashSet<String>()) { packageName -> val segments = packageName.split('/') (1..segments.size).map { segments.subList(0, it).joinToString("/") } + packageName }
 jvmMain/io/ktor/server/engine/ClassLoaders.kt:71:20 AvoidMutableCollections: Mutable collection type HashSet<String> used in HashSet<String>()
