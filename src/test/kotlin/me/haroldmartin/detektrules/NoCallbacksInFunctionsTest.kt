@@ -177,6 +177,29 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
+    fun `reports a callback on an expect function and not on the actual one that has to match it`() {
+        val code = """
+        expect fun fetch(done: (Int) -> Unit)
+
+        actual fun fetch(done: (Int) -> Unit) = done(1)
+
+        expect class Loader {
+            fun load(done: (Int) -> Unit)
+        }
+
+        actual class Loader {
+            actual fun load(done: (Int) -> Unit) = done(1)
+
+            fun reload(done: (Int) -> Unit) = done(2)
+        }
+        """
+        // Not compiled, since an expect declaration and its actual one belong to different source sets.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message.substringBefore(" should") } shouldBe listOf("fetch", "load", "reload")
+        findings.map { it.entity.location.source.line } shouldBe listOf(2, 7, 13)
+    }
+
+    @Test
     fun `reports nullable callbacks`() {
         val code = """
         fun nullable(callback: ((Int) -> Unit)?) = callback?.invoke(1)
@@ -2766,6 +2789,274 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
+    fun `keeps a failed import repaired by a passing candidate when another failed candidate is a root`() {
+        val code = """
+        package com.example
+
+        import com.example.InnerA.FROM_SUP_A as GoodA
+        import com.example.InnerF.FROM_SUP_F as First
+        import com.example.Provider.InSubpackageB as WrongB
+        import com.example.Provider.VALUE as Value
+        import com.example.SettingsP.InSubpackageP as WrongP
+
+        typealias Row = () -> Unit
+        typealias Value = () -> Unit
+
+        interface First
+
+        open class WrongB {
+            open class SupF
+        }
+
+        open class WrongP : WrongB() {
+            open class SupA
+            val InSubpackageP = 1
+        }
+
+        open class GoodA : WrongB() {
+            class Row(val id: Int)
+            val VALUE = 1
+        }
+
+        open class SupA {
+            val FROM_SUP_A = 1
+        }
+
+        open class SupF {
+            val FROM_SUP_F = 1
+        }
+
+        object SettingsP : WrongP()
+
+        object OuterA : WrongP() {
+            open class MiddleA : SupA()
+        }
+
+        object InnerA : OuterA.MiddleA()
+
+        object OuterF : GoodA() {
+            open class MiddleF : SupF()
+        }
+
+        object InnerF : OuterF.MiddleF()
+
+        object Provider : GoodA(), First
+
+        class Consumer : GoodA() {
+            fun classInSuperclass(row: Row) = row.id
+        }
+
+        fun behindPassingHiderAndFailedRoot(value: Value) = value()
+        """
+        // Not compiled, since the classes that WrongB and WrongP name are in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("behindPassingHiderAndFailedRoot should not have callbacks: Value")
+    }
+
+    @Test
+    fun `keeps a failed import repaired by a lowercase candidate when another failed candidate is a root`() {
+        val code = """
+        package com.example
+
+        import com.example.HolderL.inSubpackageL as WrongL
+        import com.example.InnerA.FROM_SUP_A as GoodA
+        import com.example.InnerF.FROM_SUP_F as First
+        import com.example.Provider.InSubpackageB as WrongB
+        import com.example.Provider.VALUE as Value
+
+        typealias Row = () -> Unit
+        typealias Value = () -> Unit
+
+        interface First
+
+        open class WrongB {
+            open class SupF
+        }
+
+        open class WrongL {
+            open class SupA
+        }
+
+        open class GoodA : WrongB() {
+            class Row(val id: Int)
+            val VALUE = 1
+        }
+
+        open class SupA {
+            val FROM_SUP_A = 1
+        }
+
+        open class SupF {
+            val FROM_SUP_F = 1
+        }
+
+        object HolderL : First
+
+        object OuterA : WrongL() {
+            open class MiddleA : SupA()
+        }
+
+        object InnerA : OuterA.MiddleA()
+
+        object OuterF : GoodA() {
+            open class MiddleF : SupF()
+        }
+
+        object InnerF : OuterF.MiddleF()
+
+        object Provider : GoodA(), First
+
+        class Consumer : GoodA() {
+            fun classInSuperclass(row: Row) = row.id
+        }
+
+        fun behindLowercaseHiderAndFailedRoot(value: Value) = value()
+        """
+        // Not compiled, since the classes that WrongB and WrongL name are in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("behindLowercaseHiderAndFailedRoot should not have callbacks: Value")
+    }
+
+    @Test
+    fun `rejects mutually hiding capitalized superclasses without dropping an unrelated failed import`() {
+        val code = """
+        package com.example
+
+        import com.example.InnerA.InSubpackageA as BaseB
+        import com.example.InnerB.InSubpackageB as BaseA
+        import com.example.InnerC.FROM_SUP_C as Good
+        import com.example.Provider.TAG as Tag
+
+        typealias Row = () -> Unit
+
+        interface Tag
+
+        open class BaseA {
+            open class SupA
+            open class SupC
+            class Row(val id: Int)
+        }
+
+        open class SupA {
+            val InSubpackageA = 1
+        }
+
+        object OuterA : BaseA() {
+            open class MiddleA : SupA()
+        }
+
+        object InnerA : OuterA.MiddleA()
+
+        open class BaseB {
+            open class SupB
+        }
+
+        open class SupB {
+            fun InSubpackageB() = Unit
+        }
+
+        object OuterB : BaseB() {
+            open class MiddleB : SupB()
+        }
+
+        object InnerB : OuterB.MiddleB(), Tag
+
+        open class SupC {
+            val FROM_SUP_C = 1
+        }
+
+        object OuterC : BaseA() {
+            open class MiddleC : SupC()
+        }
+
+        object InnerC : OuterC.MiddleC()
+
+        open class Good {
+            class Row(val id: Int)
+            val TAG = 1
+        }
+
+        object Provider : Good()
+
+        class ExternalConsumer : BaseA() {
+            fun inExternalSubclass(row: Row) = row()
+        }
+
+        class GoodConsumer : Good() {
+            fun classInSuperclass(row: Row) = row.id
+        }
+        """
+        // Not compiled, since the classes that BaseA and BaseB name are in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("inExternalSubclass should not have callbacks: Row")
+    }
+
+    @Test
+    fun `keeps a passing capitalized import that repairs a failed capitalized one`() {
+        val code = """
+        package com.example
+
+        import com.example.InnerA.FROM_SUP_A as BaseB
+        import com.example.InnerB.InSubpackageB as BaseA
+        import com.example.InnerC.FROM_SUP_C as First
+        import com.example.Provider.VALUE as Value
+
+        typealias Value = () -> Unit
+
+        interface First
+
+        open class BaseA {
+            open class SupC
+        }
+
+        open class SupA
+
+        open class BaseB {
+            open class SupA {
+                val FROM_SUP_A = 1
+            }
+
+            open class SupB
+
+            val VALUE = 1
+        }
+
+        object OuterA : BaseB() {
+            open class MiddleA : SupA()
+        }
+
+        object InnerA : OuterA.MiddleA()
+
+        open class SupB {
+            fun InSubpackageB() = Unit
+        }
+
+        object OuterB : BaseB() {
+            open class MiddleB : SupB()
+        }
+
+        object InnerB : OuterB.MiddleB(), First
+
+        open class SupC {
+            val FROM_SUP_C = 1
+        }
+
+        object OuterC : BaseA() {
+            open class MiddleC : SupC()
+        }
+
+        object InnerC : OuterC.MiddleC()
+
+        object Provider : BaseB(), First
+
+        fun behindConfirmedCapitalizedRepairer(value: Value) = value()
+        """
+        // Not compiled, since the class that BaseA names is in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("behindConfirmedCapitalizedRepairer should not have callbacks: Value")
+    }
+
+    @Test
     fun `keeps a right import that hides a type only together with the wrong one`() {
         val code = """
         package com.example
@@ -2889,7 +3180,7 @@ inline fun myinline(function: () -> Unit) {
     }
 
     @Test
-    fun `finds a member that a self-confirming lowercase import hides where a supertype out of sight could have it`() {
+    fun `keeps a member import that a self-confirming lowercase import hides where a supertype out of sight could have it`() {
         val code = """
         package com.example
 
@@ -3046,7 +3337,11 @@ inline fun myinline(function: () -> Unit) {
 
         typealias Row = () -> Unit
 
-        open class Root
+        typealias Item = () -> Unit
+
+        open class Root {
+            class Item(val id: Int)
+        }
 
         open class Base : Root() {
             class Row(val id: Int)
@@ -3070,9 +3365,103 @@ inline fun myinline(function: () -> Unit) {
             fun classInSuperclass(row: Row) = row.id
         }
 
+        class RootConsumer : Root() {
+            fun classInRoot(item: Item) = item.id
+        }
+
         fun outsideSubclass(row: Row) = row()
         """
         // Not compiled, since the interface Extra is in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+    }
+
+    @Test
+    fun `keeps a confirmed lowercase import whose object has the member through an enclosing object`() {
+        val code = """
+        package com.example
+
+        import com.example.Inner.FROM_SUP as Root
+        import com.example.O2.value as Base
+        import com.other.Extra
+
+        typealias Row = () -> Unit
+
+        open class Root
+
+        open class Base : Root() {
+            class Row(val id: Int)
+
+            open class Sup {
+                val value = 1
+            }
+        }
+
+        open class Sup {
+            val FROM_SUP = 1
+        }
+
+        object O2 : Outer.Middle()
+
+        object Outer : Base() {
+            open class Middle : Sup()
+        }
+
+        object Inner : Extra, Outer.Middle()
+
+        class Consumer : Base() {
+            fun classInSuperclass(row: Row) = row.id
+        }
+
+        fun outsideSubclass(row: Row) = row()
+        """
+        // Not compiled, since the interface Extra is in another file.
+        val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
+        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+    }
+
+    @Test
+    fun `does not take an import that only a later lookup reaches as one that holds`() {
+        val code = """
+        package com.example
+
+        import com.example.BadObj.InSubpackage as FakeParent
+        import com.example.Inner.FROM_SUP as Root
+        import com.example.O1.FROM_BASE as Base
+
+        typealias Row = () -> Unit
+
+        open class Root
+
+        open class Base : Root() {
+            class Row(val id: Int)
+            open class Sup
+            val FROM_BASE = 1
+        }
+
+        open class FakeParent {
+            val FROM_SUP = 1
+        }
+
+        open class Sup : FakeParent()
+
+        object BadObj
+
+        object O1 : Base()
+
+        object Outer : Base() {
+            open class Middle : Sup()
+        }
+
+        object Inner : Outer.Middle()
+
+        class Consumer : Base() {
+            fun classInSuperclass(row: Row) = row.id
+        }
+
+        fun outsideSubclass(row: Row) = row()
+        """
+        // Not compiled, since the class that FakeParent names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
         findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
     }
@@ -3121,7 +3510,7 @@ inline fun myinline(function: () -> Unit) {
 
         fun outsideSubclass(row: Row) = row()
         """
-        // Not compiled, since the class that Root names is in another file.
+        // Not compiled, since the class that Base names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
         findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
     }

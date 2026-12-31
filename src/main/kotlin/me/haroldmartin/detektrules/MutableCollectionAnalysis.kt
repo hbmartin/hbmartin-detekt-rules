@@ -395,7 +395,8 @@ internal class MutableCollectionAnalysis(
     private fun isRequiredByJava(expression: KtCallExpression): Boolean {
         val result = generateSequence<KtExpression>(expression, flow::enclosingResult).lastOrNull()
         val (call, argument) = result?.argumentCall() ?: return false
-        return session.javaParameterType(call, argument)?.let(types::isMutableCollection) == true
+        val parameterType = session.javaParameterType(call, argument)
+        return parameterType != null && with(session) { isDefinitelyMutableCollection(parameterType) }
     }
 
     private fun coveringResult(expression: KtExpression, type: KaType): KtExpression? {
@@ -1037,10 +1038,19 @@ private val BUILDER_FUNCTION_FQ_NAMES = setOf(
     "kotlinx.collections.immutable.mutate",
 )
 
-// The declared type of the parameter that `argument` is passed for, when the function is declared in Java, also
-// when it is reached through a Kotlin subclass or with type arguments filled in.
+// The declared type of the parameter that `argument` is passed for, when the function is declared in Java or
+// overrides one that is. Reading the parameter from the original Java declaration ensures a Kotlin subclass
+// specializing a generic Java class (`class Box : JavaBox<ArrayList<String>>()`) does not count as Java-required.
 private fun KaSession.javaParameterType(call: KtCallExpression, argument: KtValueArgument): KaType? {
-    val resolved = call.resolveToCall()?.successfulFunctionCallOrNull()
-    val mapping = resolved?.takeIf { it.symbol.fakeOverrideOriginal.origin in JAVA_ORIGINS }?.valueArgumentMapping
-    return argument.getArgumentExpression()?.let { mapping?.get(it) }?.run { symbol.returnType }
+    val resolved = resolvedFunctionCall(call) ?: return null
+    val bound = argument.getArgumentExpression()?.let { resolved.valueArgumentMapping[it]?.symbol }
+    val parameters = resolved.symbol.valueParameters
+    val index = bound?.run { parameters.indexOf(this).takeIf { it >= 0 } }
+    val javaOwner = index?.let {
+        val symbol = resolved.symbol
+        (sequenceOf(symbol) + symbol.allOverriddenSymbols)
+            .map { overridden -> overridden.fakeOverrideOriginal }
+            .firstOrNull { original -> original.origin in JAVA_ORIGINS } as? KaFunctionSymbol
+    }
+    return index?.let { argIndex -> javaOwner?.valueParameters?.getOrNull(argIndex)?.returnType }
 }

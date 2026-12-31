@@ -9,6 +9,15 @@ import org.jetbrains.kotlin.psi.KtObjectDeclaration
 // Whether an object inherits the member that an import names can depend on that same import, as it does for
 // `import com.example.Settings.value as Base` next to `object Settings : Base()`. So a lookup assumes that the object
 // inherits the member. This checks each assumption on its own, and repeats the lookup without the wrong ones.
+//
+// Three shapes are known to be judged wrongly. Each needs several imports that decide each other's supertypes:
+// - Whether an import still confirms itself once it is rejected is judged with a lowercase name that became a guess
+//   taken as lost, and whether rejecting it uncovers a member with that name taken as kept. An import that is found
+//   wrong only through this difference is rejected although no single reading of the file makes it wrong.
+// - A name in `CONSTANT_CASE` starts with a capital, so a constant is ranked like a class in a package. Where a
+//   lowercase import is the wrong one, a right constant next to it can be rejected in its place.
+// - Imports are rejected one at a time and for good. Two wrong ones that hide a right one only together each look
+//   right when the other alone is rejected, so the right one goes when its name is capitalized.
 internal class CheckedLookup {
     // A member that an import looks for on an object.
     data class ObjectMember(val owner: KtObjectDeclaration, val name: String) {
@@ -79,13 +88,12 @@ internal class CheckedLookup {
         val independent = independentOf(failed)
         val hiding = hidingAssumptions(independent, wrongAssumptions)
         // An import that this file confirms isn't wrong just because it hides a member that the object can also have
-        // from a supertype in another file. Then both can be right. Only a lowercase name is still inherited once it
-        // is rejected.
+        // from a supertype in another file. Then both can be right. That holds for a lowercase name, which is taken
+        // for a member wherever the object has it from. A capitalized one stays a candidate.
         val wrong = hiding.mapValues { (member, assumptions) ->
-            assumptions.filterNot { (assumption, withoutSelf) ->
-                get(member)?.hasSupertypeOutOfSight == true &&
-                    get(assumption)?.isDeclared == true &&
-                    withoutSelf.isInherited
+            assumptions.filterKeys { assumption ->
+                val isConfirmed = get(member)?.hasSupertypeOutOfSight == true && get(assumption)?.isDeclared == true
+                !isConfirmed || assumption.isCapitalized
             }
         }
         val explained = hiding.keys.filter { wrong[it] != hiding[it] }
@@ -134,15 +142,16 @@ internal class CheckedLookup {
     // member together. Neither repairs it alone, so it looks like a root cause next to them.
     private fun likelyHiding(hiding: Map<ObjectMember, Map<ObjectMember, Check>>): List<ObjectMember> {
         val withoutSelf = hiding.values.flatMap { it.entries }.associate { it.toPair() }
-        val lacking = withoutSelf.filterValues { !it.isInherited }.ifEmpty { withoutSelf }.keys.toList()
-        val capitalized = lacking.filter { it.isCapitalized }.ifEmpty { lacking }
+        val lacking = withoutSelf.filterValues { !it.isInherited }.ifEmpty { withoutSelf }.keys
+        val capitalized = lacking.filter { it.isCapitalized }.ifEmpty { lacking.toList() }
         val failed = capitalized.filter { it in hiding }.ifEmpty { capitalized }
-        return failed.filter { hiding[it].orEmpty().keys.none { repair -> repair in failed } }.ifEmpty { failed }
+        return failed.filter { hiding[it].orEmpty().keys.none { repair -> repair in lacking } }.ifEmpty { failed }
     }
 
     // Checks `member` after rejecting these assumptions and the ones that no longer hold as a result. Those can also
     // rely on each other, so the independent ones go first. A lowercase name that this file confirmed can be left as a
-    // guess. That is enough to find another member behind it, but not to confirm the import that it relied on.
+    // guess. That is enough to find another member behind it, but not to confirm the import that it relied on. An
+    // assumption that only this lookup makes has no check from before, and is lost when its own check fails.
     private tailrec fun Map<ObjectMember, Check>.checkWithout(
         member: ObjectMember,
         rejected: Set<ObjectMember>,
@@ -152,7 +161,7 @@ internal class CheckedLookup {
         val checks = checkAll(check.assumptions, wrongAssumptions = rejected)
         val lost = checks.filter { (assumption, result) ->
             val before = get(assumption)
-            val isNoLongerInherited = before?.isInherited == true && !result.isInherited
+            val isNoLongerInherited = before?.isInherited != false && !result.isInherited
             val isLeftAsGuess = before?.isDeclared == true && !result.isDeclared
             if (isGuessEnough) isNoLongerInherited else isNoLongerInherited || isLeftAsGuess
         }.keys

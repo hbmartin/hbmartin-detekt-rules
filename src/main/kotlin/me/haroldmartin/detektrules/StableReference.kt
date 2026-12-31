@@ -78,13 +78,6 @@ internal fun KaSession.declaredIsOrExtendsAnyOf(type: KaType, fqNames: Set<Strin
 private val KaType.declaredBound: KaType
     get() = (this as? KaFlexibleType)?.upperBound ?: this
 
-// The type an expression is known to have where it is evaluated, including smart casts even when the surrounding
-// call did not need them.
-internal fun KaSession.effectiveTypeOf(expression: KtExpression?, fallback: KaType): KaType {
-    val plain = expression?.let(KtPsiUtil::safeDeparenthesize)
-    return plain?.smartCastInfo?.smartCastType ?: plain?.expressionType ?: fallback
-}
-
 // Whether dominating `is` checks, `when` patterns, or casts prove `target` implements any of `fqNames`, catching
 // sibling intersection smart casts (such as `list is MutableCollection<*>` at `list[1]`) that K2 does not materialize
 // on calls matching the base type.

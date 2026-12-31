@@ -1,5 +1,6 @@
 package me.haroldmartin.detektrules
 
+import com.intellij.psi.PsiElement
 import dev.detekt.api.Config
 import dev.detekt.api.Entity
 import dev.detekt.api.Finding
@@ -8,7 +9,6 @@ import dev.detekt.api.Rule
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.contracts.description.KaContractCallsInPlaceContractEffectDeclaration
-import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
@@ -20,12 +20,16 @@ import org.jetbrains.kotlin.idea.references.KtReference
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
+import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.KtPropertyAccessor
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtValueArgumentName
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
@@ -40,17 +44,19 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
  *
  * Two kinds of value count:
  *
- * - a parameter of a function or a lambda around the call. Wherever the calculation uses it, it keeps
- *   the value that the parameter had when the calculation ran;
+ * - a parameter of a function or a lambda around the call, including the names that a lambda
+ *   destructures its parameter into. Wherever the calculation uses it, it keeps the value that the
+ *   parameter had when the calculation ran;
  * - a local delegated property such as `var query by remember { mutableStateOf("") }`, when the
- *   calculation itself reads it. A delegated property reads its state on every use, so a lambda that
- *   the calculation hands out and that runs later sees the current value and needs no key. That is why
- *   a callback read through `rememberUpdatedState` needs none. A lambda passed to an inline function,
- *   such as `filter { }`, runs as part of the calculation. So does one that a function takes as a
- *   function and turns into a `String` or a number, as `joinToString { }` does, one for a parameter
- *   that the function's contract calls in place, one for an array constructor, and one for
- *   `sortedWith`, `sortWith`, `maxWith`, `minWith`, `removeAll`, or `retainAll`.
- *   Assigning to the property is not a read.
+ *   calculation itself reads it. A delegated property reads its state on every use, so a lambda or a
+ *   property getter that the calculation hands out and that runs later sees the current value and needs
+ *   no key. That is why a callback read through `rememberUpdatedState` needs none. A lambda passed to
+ *   an inline function, such as `filter { }`, runs as part of the calculation, and so does one that is
+ *   called where it is written, as in `{ query }()`. So does one that a function takes as a function
+ *   and turns into a `String` or a number, as `joinToString { }` does, one for a parameter that the
+ *   function's contract calls in place, one for an array constructor, and one for `sortedWith`,
+ *   `sortWith`, `maxWith`, `maxWithOrNull`, `minWith`, `minWithOrNull`, `removeAll`, `removeIf`, or
+ *   `retainAll`. Assigning to the property is not a read.
  *
  * A key mentions a value when the value's name appears anywhere in the key, so
  * `remember(user.id) { user.name }` is not reported. A `remember` without keys is not reported either:
@@ -98,7 +104,7 @@ class NoMissingRememberKeys(config: Config) :
 
 // The names that the calculation of a keyed `remember` reads without a key that mentions them.
 private fun KaSession.unkeyedInputs(call: KtCallExpression): List<String> {
-    val resolved = call.resolveToCall()?.successfulFunctionCallOrNull()
+    val resolved = resolvedFunctionCall(call)
     val arguments = resolved?.takeIf { it.symbol.fqNameString == REMEMBER_FQ_NAME }?.valueArgumentMapping.orEmpty()
     val (calculations, keys) = arguments.entries.partition { it.value.symbol.name.asString() == CALCULATION }
     val block = calculations.singleOrNull()?.run { KtPsiUtil.safeDeparenthesize(key) } as? KtLambdaExpression
@@ -124,7 +130,8 @@ private fun KaSession.variablesIn(expression: KtExpression): List<Pair<KtNameRef
 
 // A value that can differ from one composition to the next, declared outside the calculation: a parameter of a
 // function or a lambda around it, or a local delegated property that the calculation reads while it runs. The
-// implicit `it` has no declaration of its own, so the lambda that it belongs to stands in for one.
+// implicit `it` has no declaration of its own, so the lambda that it belongs to stands in for one. A name that a
+// lambda destructures its parameter into is a local variable to the compiler and a parameter to the reader.
 private fun KaSession.isCompositionInput(
     name: KtNameReferenceExpression,
     variable: KaVariableSymbol,
@@ -132,18 +139,25 @@ private fun KaSession.isCompositionInput(
 ): Boolean {
     val declaration = variable.psi ?: variable.containingDeclaration?.psi
     val isOutside = declaration != null && block?.isAncestor(declaration) == false
+    val isParameter = variable is KaValueParameterSymbol || declaration?.isDestructuredParameter == true
     val isDelegate = (declaration as? KtProperty)?.let { it.isLocal && it.hasDelegate() } == true
     val isReadDelegate = isDelegate && block != null && isReadInPlace(name, block)
-    return isOutside && (variable is KaValueParameterSymbol || isReadDelegate)
+    return isOutside && (isParameter || isReadDelegate)
 }
+
+// `{ (key, value) -> }`
+private val PsiElement.isDestructuredParameter: Boolean
+    get() = this is KtDestructuringDeclarationEntry && (parent as? KtDestructuringDeclaration)?.parent is KtParameter
 
 // A delegated property reads its delegate on every use, so a lambda that is kept and called later sees the new
 // value. A read is an input only when it runs with the calculation: written straight in the block, or inside
-// lambdas that are called in place. Assigning to the property reads nothing.
+// lambdas that are called in place. The getter of a property, as in an object that the calculation makes, runs when
+// the property is read. Assigning to the property reads nothing.
 private fun KaSession.isReadInPlace(name: KtNameReferenceExpression, block: KtLambdaExpression): Boolean {
     val isAssigned = (name.parent as? KtBinaryExpression)?.let { it.operationToken == KtTokens.EQ && it.left == name }
-    val enclosing = name.parents.takeWhile { it != block.functionLiteral }.filterIsInstance<KtFunction>()
-    return isAssigned != true && enclosing.all { isCalledInPlace(it) }
+    val enclosing = name.parents.takeWhile { it != block.functionLiteral }
+        .filter { it is KtFunction || it is KtPropertyAccessor }
+    return isAssigned != true && enclosing.all { it is KtFunction && isCalledInPlace(it) }
 }
 
 // A lambda passed to an inline function runs inside that call, as the ones for `filter`, `map` and `let` do. One
@@ -155,7 +169,7 @@ private fun KaSession.isReadInPlace(name: KtNameReferenceExpression, block: KtLa
 private fun KaSession.isCalledInPlace(function: KtFunction): Boolean {
     val lambda = (function as? KtFunctionLiteral)?.parent as? KtLambdaExpression
     val (call, argument) = lambda?.argumentCall() ?: return lambda?.isCalledWhereWritten() == true
-    val resolved = call.resolveToCall()?.successfulFunctionCallOrNull()
+    val resolved = resolvedFunctionCall(call)
     val mapping = resolved?.valueArgumentMapping.orEmpty()
     val parameter = argument.getArgumentExpression()?.let { mapping[it] }?.symbol
     val isInline = (resolved?.symbol as? KaNamedFunctionSymbol)?.isInline == true
@@ -168,17 +182,24 @@ private fun KaSession.isCalledInPlace(function: KtFunction): Boolean {
 
 // An array constructor fills the array with its lambda before it returns, and so does each of the standard functions
 // named below with the lambda that it takes, which is a comparator for most of them and not a function type.
-private fun runsAtOnce(callee: KaFunctionSymbol): Boolean {
+// `removeIf` is a member, so the one that a collection class overrides it with counts too.
+private fun KaSession.runsAtOnce(callee: KaFunctionSymbol): Boolean {
     val isArray = callee is KaConstructorSymbol && callee.returnType.fqNameString in ARRAY_FQ_NAMES
-    return isArray || callee.fqNameString in RUN_AT_ONCE_FQ_NAMES
+    return isArray || matchesOrOverrides(callee, RUN_AT_ONCE_FQ_NAMES)
 }
 
-// `contract { callsInPlace(block) }` promises that the function calls `block` before it returns and never after.
+// `contract { callsInPlace(block) }` promises that the function calls `block` before it returns and never after. A
+// class that inherits the function from a generic class has parameters of its own for it, as `StringRunner` has for
+// `fun <R> execute(block: (X) -> R)` of `Runner<X>`. The contract names the parameter of the declaration, so that
+// one is looked up by its position.
 @OptIn(KaExperimentalApi::class)
-private fun callsInPlace(callee: KaFunctionSymbol, parameter: KaValueParameterSymbol?): Boolean =
-    (callee as? KaNamedFunctionSymbol)?.contractEffects.orEmpty()
+private fun KaSession.callsInPlace(callee: KaFunctionSymbol, parameter: KaValueParameterSymbol?): Boolean {
+    val declared = callee.fakeOverrideOriginal as? KaNamedFunctionSymbol
+    val named = declared?.run { valueParameters.getOrNull(callee.valueParameters.indexOf(parameter)) }
+    val effects = declared?.contractEffects.orEmpty()
         .filterIsInstance<KaContractCallsInPlaceContractEffectDeclaration>()
-        .any { parameter != null && it.valueParameterReference.symbol == parameter }
+    return named != null && effects.any { it.valueParameterReference.symbol == named }
+}
 
 // `{ query }()`
 private fun KtLambdaExpression.isCalledWhereWritten(): Boolean {
@@ -205,8 +226,11 @@ private val ARRAY_FQ_NAMES = setOf(
     "kotlin.ShortArray",
 )
 
-// Standard functions that are not inline and still call their lambda before they return.
+// Standard functions that are not inline and still call their lambda before they return. `sortedWith` on a sequence
+// is not one of them: it sorts when the sequence is run.
 private val RUN_AT_ONCE_FQ_NAMES = setOf(
+    "java.util.Collection.removeIf",
+    "kotlin.collections.MutableCollection.removeIf",
     "kotlin.collections.maxWith",
     "kotlin.collections.maxWithOrNull",
     "kotlin.collections.minWith",
@@ -215,6 +239,14 @@ private val RUN_AT_ONCE_FQ_NAMES = setOf(
     "kotlin.collections.retainAll",
     "kotlin.collections.sortWith",
     "kotlin.collections.sortedWith",
+    "kotlin.sequences.maxWith",
+    "kotlin.sequences.maxWithOrNull",
+    "kotlin.sequences.minWith",
+    "kotlin.sequences.minWithOrNull",
+    "kotlin.text.maxWith",
+    "kotlin.text.maxWithOrNull",
+    "kotlin.text.minWith",
+    "kotlin.text.minWithOrNull",
 )
 
 // Types whose values cannot hold a lambda to call later.

@@ -279,16 +279,21 @@ internal class AvoidMutableCollectionsContractTest(private val env: KotlinEnviro
         val code = """
             import androidx.compose.runtime.mutableStateListOf
             import androidx.compose.runtime.mutableStateMapOf
+            import androidx.compose.runtime.mutableStateSetOf
             import androidx.compose.runtime.remember
             import androidx.compose.runtime.snapshots.SnapshotStateList
+            import androidx.compose.runtime.snapshots.SnapshotStateSet
 
             typealias Selection = SnapshotStateList<String>
 
             class Screen {
                 val selected = mutableStateListOf<String>()
                 val byId = mutableStateMapOf<Int, String>()
+                val seen = mutableStateSetOf<String>()
                 val typed: SnapshotStateList<String> = mutableStateListOf()
+                val typedSet: SnapshotStateSet<String> = mutableStateSetOf()
                 val aliased: Selection = mutableStateListOf()
+                fun <T : SnapshotStateList<String>> bounded(items: T): T = items
                 fun remembered() = remember { mutableStateListOf<String>() }
                 val widened: MutableList<String> = mutableStateListOf()
                 val nested = mutableStateListOf<MutableList<Int>>()
@@ -303,8 +308,13 @@ internal class AvoidMutableCollectionsContractTest(private val env: KotlinEnviro
             "SnapshotStateList<String>",
             "mutableStateListOf<String>()",
             "mutableStateMapOf<Int, String>()",
+            "mutableStateSetOf<String>()",
             "SnapshotStateList<String>",
+            "SnapshotStateSet<String>",
             "Selection",
+            "SnapshotStateList<String>",
+            "T",
+            "T",
             "remember { mutableStateListOf<String>() }",
             "mutableStateListOf<String>()",
             "MutableList<String>",
@@ -353,6 +363,8 @@ private const val COMPOSE_SNAPSHOT_STUBS = """
     class SnapshotStateList<T>(private val items: MutableList<T>) : MutableList<T> by items
 
     class SnapshotStateMap<K, V>(private val items: MutableMap<K, V>) : MutableMap<K, V> by items
+
+    class SnapshotStateSet<T>(private val items: MutableSet<T>) : MutableSet<T> by items
 """
 
 private const val COMPOSE_STATE_STUBS = """
@@ -360,10 +372,13 @@ private const val COMPOSE_STATE_STUBS = """
 
     import androidx.compose.runtime.snapshots.SnapshotStateList
     import androidx.compose.runtime.snapshots.SnapshotStateMap
+    import androidx.compose.runtime.snapshots.SnapshotStateSet
 
     fun <T> mutableStateListOf(): SnapshotStateList<T> = SnapshotStateList(mutableListOf())
 
     fun <K, V> mutableStateMapOf(): SnapshotStateMap<K, V> = SnapshotStateMap(mutableMapOf())
+
+    fun <T> mutableStateSetOf(): SnapshotStateSet<T> = SnapshotStateSet(mutableSetOf())
 
     fun <T> remember(calculation: () -> T): T = calculation()
 """

@@ -170,4 +170,48 @@ internal class NoDeferredResultInPublicApiTest(private val env: KotlinEnvironmen
         val findings = NoDeferredResultInPublicApi(Config.empty).lintWithContext(env, code)
         findings shouldHaveSize 2
     }
+
+    @Test
+    fun `checks effective visibility, bounded type params, constructor properties, narrowing overrides, and callback params`() {
+        val code = """
+        import kotlinx.coroutines.CompletableDeferred
+        import kotlinx.coroutines.CoroutineScope
+        import kotlinx.coroutines.Deferred
+        import kotlinx.coroutines.async
+
+        interface GenericSource<T> {
+            fun fetch(): T
+        }
+
+        class PublicHolder(
+            val exposed: Deferred<Int>,
+            private val hidden: Deferred<Int>,
+            paramOnly: Deferred<Int>,
+        ) : GenericSource<Deferred<Int>> {
+            override fun fetch(): Deferred<Int> = exposed
+            fun completable() = CompletableDeferred<Int>()
+            fun <T : Deferred<Int>> bounded(value: T): T = value
+            val callbackParam: (Deferred<Int>) -> Unit = { it.cancel() }
+            val callbackResult: () -> Deferred<Int> = { exposed }
+        }
+
+        private class PrivateHelper(private val scope: CoroutineScope, val pending: Deferred<Int>) {
+            fun fetch() = scope.async { 1 }
+            val result = scope.async { 2 }
+        }
+
+        internal class InternalHelper(private val scope: CoroutineScope) {
+            fun fetch() = scope.async { 1 }
+        }
+
+        fun withLocal(scope: CoroutineScope): Int {
+            class LocalHelper {
+                fun fetch() = scope.async { 1 }
+            }
+            return LocalHelper().hashCode()
+        }
+        """
+        val findings = NoDeferredResultInPublicApi(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line } shouldBe listOf(12, 16, 18, 20)
+    }
 }

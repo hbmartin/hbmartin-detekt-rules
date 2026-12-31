@@ -183,4 +183,79 @@ internal class NoUnownedCoroutineScopeTest(private val env: KotlinEnvironmentCon
         val findings = NoUnownedCoroutineScope(Config.empty).lintWithContext(env, code)
         findings.map { it.entity.location.source.line } shouldBe listOf(11, 12, 15, 16, 18)
     }
+
+    @Test
+    fun `reports NonCancellable and accepts Continuation context`() {
+        val code = """
+            import kotlin.coroutines.Continuation
+            import kotlinx.coroutines.CoroutineScope
+            import kotlinx.coroutines.Job
+            import kotlinx.coroutines.NonCancellable
+            import kotlinx.coroutines.launch
+
+            fun check(owner: CoroutineScope, continuation: Continuation<Unit>) {
+                CoroutineScope(continuation.context).launch { println("a") }
+                CoroutineScope(NonCancellable).launch { println("b") }
+                CoroutineScope(owner.coroutineContext + NonCancellable).launch { println("c") }
+                CoroutineScope(Job(NonCancellable)).launch { println("d") }
+            }
+        """.trimIndent()
+        val findings = NoUnownedCoroutineScope(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line } shouldBe listOf(9, 10, 11)
+    }
+
+    @Test
+    fun `judges a parent of a type parameter by its bounds`() {
+        val code = """
+            import kotlinx.coroutines.CoroutineScope
+            import kotlinx.coroutines.Job
+            import kotlinx.coroutines.SupervisorJob
+            import kotlinx.coroutines.launch
+
+            fun <T : Job?> maybe(parent: T) {
+                CoroutineScope(SupervisorJob(parent)).launch { println("a") }
+                if (parent != null) CoroutineScope(SupervisorJob(parent)).launch { println("b") }
+            }
+
+            fun <T : Job> sure(parent: T) {
+                CoroutineScope(SupervisorJob(parent)).launch { println("c") }
+            }
+        """.trimIndent()
+        val findings = NoUnownedCoroutineScope(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.location.source.line } shouldBe listOf(7)
+    }
+
+    @Test
+    fun `says what to change by what leaves the coroutine without an owner`() {
+        val code = """
+            import kotlinx.coroutines.CoroutineScope
+            import kotlinx.coroutines.Dispatchers
+            import kotlinx.coroutines.NonCancellable
+            import kotlinx.coroutines.SupervisorJob
+            import kotlinx.coroutines.async
+            import kotlinx.coroutines.launch
+
+            fun start(owner: CoroutineScope) {
+                CoroutineScope(Dispatchers.Default + SupervisorJob()).launch { println("a") }
+                CoroutineScope(owner.coroutineContext).launch(SupervisorJob()) { println("b") }
+                CoroutineScope(Dispatchers.Default).async(SupervisorJob(NonCancellable)) { 1 }
+                CoroutineScope(owner.coroutineContext + NonCancellable).launch { println("c") }
+                CoroutineScope(owner.coroutineContext).launch(NonCancellable) { println("d") }
+                CoroutineScope(SupervisorJob()).launch(owner.coroutineContext) { println("e") }
+            }
+        """.trimIndent()
+        val findings = NoUnownedCoroutineScope(Config.empty).lintWithContext(env, code)
+        val keepNonCancellable = "`NonCancellable` takes no cancellation, so keeping the scope would not help. " +
+            "Launch from a scope that has an owner, and keep `NonCancellable` to `withContext(NonCancellable) { }` " +
+            "around the part that has to finish"
+        findings.map { it.entity.location.source.line to it.message.substringAfter("cancelled. ") } shouldBe listOf(
+            9 to "Launch from a scope that has an owner, or keep this one and cancel it",
+            10 to "The job passed to `launch` replaces the scope's own, so keeping the scope would not help. " +
+                "Launch from a scope that has an owner and leave the job out",
+            11 to "The job passed to `async` replaces the scope's own, so keeping the scope would not help. " +
+                "Launch from a scope that has an owner and leave the job out",
+            12 to keepNonCancellable,
+            13 to keepNonCancellable,
+        )
+    }
 }

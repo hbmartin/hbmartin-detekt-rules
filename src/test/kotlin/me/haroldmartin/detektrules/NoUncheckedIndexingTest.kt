@@ -1287,4 +1287,46 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
         findings.map { it.entity.ktElement.text } shouldBe
             listOf("items[0]", "listOf(elements = empty)[0]", "ys[0]")
     }
+
+    @Test
+    fun `reports index zero on chained or checked-mutable ifEmpty results`() {
+        val code = """
+        fun chained(buffer: MutableList<Int>, xs: List<Int>) {
+            val first: List<Int> = buffer.ifEmpty { listOf(0) }
+            val second: List<Int> = first.ifEmpty { listOf(1) }
+            buffer.clear()
+            println(second[0])
+            if (xs is MutableCollection<*>) {
+                val items: List<Int> = xs.ifEmpty { listOf(0) }
+                xs.clear()
+                println(items[0])
+            }
+        }
+        """
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf("second[0]", "items[0]")
+    }
+
+    @Test
+    fun `exempts regex groupValues destructuring and componentN when the constant pattern has that group`() {
+        val code = """
+        private val PAIR = Regex("(\\d+)-(\\d+)")
+        fun parse(text: String, dynamic: Regex) {
+            val match = PAIR.find(text) ?: return
+            val (full, first, second) = match.groupValues
+            val (_, a, b, missing) = match.groupValues
+            println(match.groupValues.component1() + match.groupValues.component3() + match.groupValues.component4())
+            val dyn = dynamic.find(text) ?: return
+            val (dynFull) = dyn.groupValues
+            val (_, dynFirst) = dyn.groupValues
+            println(full + first + second + a + b + missing + dynFull + dynFirst)
+        }
+        """
+        val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "val (_, a, b, missing) = match.groupValues",
+            "component4()",
+            "val (_, dynFirst) = dyn.groupValues",
+        )
+    }
 }

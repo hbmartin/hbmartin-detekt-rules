@@ -25,10 +25,11 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
  *
  * Code that already follows that advice is not reported: a `suspend` function, whatever it takes,
  * and a parameter with a `suspend` function type such as `block: suspend () -> T`. Neither is an
- * `override`, which has to take what the declaration it overrides takes; that declaration is
- * reported where it is written. Receiver lambdas, extension functions, and inline functions are
- * permitted by default and can be reported with the `allowReceivers`, `allowExtensions`, and
- * `allowInline` options, and `ignoreAnnotated: ['Composable']` permits callbacks in composables.
+ * `override`, which has to take what the declaration it overrides takes, or an `actual` function,
+ * which has to take what its `expect` declaration takes; that declaration is reported where it is
+ * written. Receiver lambdas, extension functions, and inline functions are permitted by default and
+ * can be reported with the `allowReceivers`, `allowExtensions`, and `allowInline` options, and
+ * `ignoreAnnotated: ['Composable']` permits callbacks in composables.
  *
  * Nullable callbacks and typealiases declared in the same file (including nested, inherited,
  * companion-object, and explicitly imported or aliased typealiases) count too. Package-qualified
@@ -82,7 +83,8 @@ class NoCallbacksInFunctions(config: Config) :
             }
     }
 
-    // A suspend function runs in a coroutine already, and an override can't choose its parameters.
+    // A suspend function runs in a coroutine already, and neither an override nor an actual function can choose its
+    // parameters.
     private fun KtNamedFunction.isExempt(): Boolean {
         val isAllowedExtension = allowExtensions && isExtensionDeclaration()
         val isAllowedInline = allowInline && hasModifier(KtTokens.INLINE_KEYWORD)
@@ -93,7 +95,7 @@ class NoCallbacksInFunctions(config: Config) :
         ?.run { !isSuspend && (!allowReceivers || receiverTypeReference == null) } == true
 }
 
-private val EXEMPT_MODIFIERS = listOf(KtTokens.SUSPEND_KEYWORD, KtTokens.OVERRIDE_KEYWORD)
+private val EXEMPT_MODIFIERS = listOf(KtTokens.SUSPEND_KEYWORD, KtTokens.OVERRIDE_KEYWORD, KtTokens.ACTUAL_KEYWORD)
 
 // `suspend` stands before the function type that it belongs to: on the type reference, or inside the parentheses of a
 // nullable type.

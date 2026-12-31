@@ -385,4 +385,44 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironment
             "val exposed\n        get(): MutableList<Int> = mutableListOf(1)",
         )
     }
+
+    @Test
+    fun `does not report a function returning its own definitely-non-null mutable type parameter`() {
+        val code = """
+        fun <C : MutableList<Int>?> requireItems(items: C): C & Any = items ?: error("empty")
+        fun <C : MutableList<Int>> makeList(): MutableList<Int> = mutableListOf()
+        """.trimIndent()
+        val findings = MutableTypeShouldBePrivate(Config.empty).lintWithContext(env, code)
+        findings.map { it.entity.ktElement.text } shouldBe listOf(
+            "fun <C : MutableList<Int>> makeList(): MutableList<Int> = mutableListOf()",
+        )
+    }
+
+    @Test
+    fun `reports an expect declaration and not the actual one that has to match it`() {
+        val code = """
+        expect fun identitySet(): MutableSet<Any>
+
+        actual fun identitySet(): MutableSet<Any> = mutableSetOf()
+
+        expect class Registry(names: MutableList<String>) {
+            val names: MutableList<String>
+        }
+
+        actual class Registry actual constructor(actual val names: MutableList<String>) {
+            actual val seen: MutableSet<String> = mutableSetOf()
+
+            val own: MutableSet<String> = mutableSetOf()
+        }
+        """.trimIndent()
+        // An expect declaration and its actual one belong to different source sets, so one file with both does not
+        // compile.
+        val findings = MutableTypeShouldBePrivate(Config.empty)
+            .lintWithContext(env, code, allowCompilationErrors = true)
+        findings.map { it.entity.ktElement.text.substringBefore(" =") } shouldBe listOf(
+            "expect fun identitySet(): MutableSet<Any>",
+            "val names: MutableList<String>",
+            "val own: MutableSet<String>",
+        )
+    }
 }
