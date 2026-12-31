@@ -12,6 +12,7 @@ import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.analysis.api.symbols.name
+import org.jetbrains.kotlin.analysis.api.types.KaCapturedType
 import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
 import org.jetbrains.kotlin.analysis.api.types.KaIntersectionType
 import org.jetbrains.kotlin.analysis.api.types.KaType
@@ -43,8 +44,9 @@ import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
  * `onClick` on its own receiver as a statement of its own, with an action that cannot be null, is not
  * reported. Under a condition the call counts only when every branch makes it and one of them always
  * runs: an `if` with an `else`, or a `when` that has an `else` or goes over a `Boolean`, an enum, or a
- * sealed type. An `onClick` whose action can be null sets no action, and it takes none away: since
- * Compose 1.5 an `onClick` keeps the action of an earlier one when its own is null, so
+ * sealed type (including one from Java, since Kotlin 2.0 throws on an unhandled `null` rather than
+ * skipping every branch). An `onClick` whose action can be null sets no action, and it takes none away:
+ * since Compose 1.5 an `onClick` keeps the action of an earlier one when its own is null, so
  * `onClick { open() }; onClick(label = "Open", action = null)` leaves an action set. The block must
  * also not be able to return with no action set, as after `if (!enabled) return@clearAndSetSemantics`.
  * A return that follows an `onClick` of its own, as in
@@ -149,13 +151,14 @@ private fun KaSession.setsActionInTry(expression: KtTryExpression, clearing: KtF
 // that names no type, as in `when (val found = find()) { }`, has the type of its value. A value from Java can be
 // null without the compiler asking for a branch for that, but since Kotlin 2.0 the `when` then throws, so the block
 // does not go on without a branch having run. A `when` without branches runs none.
-private fun KaSession.alwaysRunsBranch(expression: KtWhenExpression): Boolean {
+private fun KaSession.alwaysRunsBranch(expression: KtWhenExpression): Boolean = expression.entries.isNotEmpty() &&
+    (expression.elseExpression != null || subjectTypeOf(expression)?.let { isExhaustiveType(it) } == true)
+
+private fun KaSession.subjectTypeOf(expression: KtWhenExpression): KaType? {
     val variable = expression.subjectVariable
     val value = variable?.initializer.takeIf { variable?.typeReference == null }
     val subject = if (variable == null) expression.subjectExpression else value
-    val type = subject?.expressionType?.let { effectiveTypeOf(subject, it) } ?: variable?.returnType
-    val isCovered = expression.elseExpression != null || type?.let { isExhaustiveType(it) } == true
-    return isCovered && expression.entries.isNotEmpty()
+    return subject?.let { effectiveTypeOf(it) } ?: variable?.returnType
 }
 
 // A Java platform type is judged by its lower bound, since from Kotlin 2.0 a `when` over it throws on null.
@@ -172,6 +175,10 @@ private fun KaSession.isExhaustiveType(type: KaType, depth: Int = 0): Boolean {
 
         is KaTypeParameterType -> {
             expanded.symbol.upperBounds.any { isExhaustiveType(it, depth + 1) }
+        }
+
+        is KaCapturedType -> {
+            expanded.directSupertypes.any { isExhaustiveType(it, depth + 1) }
         }
 
         else -> {
