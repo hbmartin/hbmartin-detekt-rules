@@ -294,6 +294,39 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                     holder.text = "new"
                     holder
                 }
+                query = "next"
+                return label.text.length + stale.size + keyed.size + length + held + later() + written.text.length
+            }
+        """.trimIndent()
+        val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
+        // A getter runs when its property is read: with the calculation in `length` and `held`, after it in `label`
+        // and `later`. Writing the property, as in `written`, runs no getter.
+        findings.map { it.entity.location.source.line to it.message.substringBefore(", which no key") } shouldBe listOf(
+            19 to "The remember calculation reads `value`",
+            21 to "The remember calculation reads `query`",
+            26 to "The remember calculation reads `query`",
+        )
+    }
+
+    @Test
+    fun `takes what a class reads when it is made as run where the calculation makes one`() {
+        val code = """
+            import androidx.compose.runtime.Composable
+            import androidx.compose.runtime.getValue
+            import androidx.compose.runtime.mutableStateOf
+            import androidx.compose.runtime.remember
+            import androidx.compose.runtime.setValue
+
+            @Composable
+            fun Screen(id: Int): Int {
+                var query by remember { mutableStateOf("") }
+                val built = remember(id) {
+                    class Shown {
+                        val text: String get() = query
+                        val length = text.length
+                    }
+                    Shown().length
+                }
                 val made = remember(id) {
                     class Shown {
                         val text: String get() = query
@@ -301,13 +334,6 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                     }
                     val make = { Shown().length }
                     make
-                }
-                val built = remember(id) {
-                    class Shown {
-                        val text: String get() = query
-                        val length = text.length
-                    }
-                    Shown().length
                 }
                 val plain = remember(id) {
                     class Shown {
@@ -322,23 +348,36 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                     val make = { Shown().length }
                     make
                 }
+                val wide = remember(id) {
+                    open class Shown {
+                        val length = query.length
+                    }
+                    object : Shown() {}.length
+                }
+                val named = remember(id) {
+                    open class Shown<T> {
+                        val length = query.length
+                    }
+                    class Wide : Shown<Int>()
+                    Wide().length
+                }
+                val waiting = remember(id) {
+                    open class Shown {
+                        val length = query.length
+                    }
+                    class Wide : Shown()
+                    val make = { Wide().length }
+                    make
+                }
                 query = "next"
-                return label.text.length + stale.size + keyed.size + length + held + later() + written.text.length +
-                    made() + built + plain + kept()
+                return built + made() + plain + kept() + wide + named + waiting()
             }
         """.trimIndent()
         val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
-        // A getter runs when its property is read: with the calculation in `length` and `held`, after it in `label`
-        // and `later`. Writing the property, as in `written`, runs no getter. What a class reads when it is made runs
-        // with the calculation where the calculation makes one, as in `built` and `plain`, and later where it only
-        // declares the class, as in `made` and `kept`.
-        findings.map { it.entity.location.source.line to it.message.substringBefore(", which no key") } shouldBe listOf(
-            19 to "The remember calculation reads `value`",
-            21 to "The remember calculation reads `query`",
-            26 to "The remember calculation reads `query`",
-            57 to "The remember calculation reads `query`",
-            64 to "The remember calculation reads `query`",
-        )
+        // Declaring a class runs nothing. Its initializers run where one is made: by the calculation in `built`,
+        // `plain`, `wide` and `named`, the last two through a class that extends it, and by a lambda that the
+        // calculation hands on in `made`, `kept` and `waiting`.
+        findings.map { it.entity.location.source.line } shouldBe listOf(10, 25, 38, 44)
     }
 
     @Test

@@ -19,8 +19,10 @@ import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
 import org.jetbrains.kotlin.idea.references.KtReference
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
+import org.jetbrains.kotlin.psi.KtCallElement
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtClass
+import org.jetbrains.kotlin.psi.KtConstructorCalleeExpression
 import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtExpression
@@ -33,6 +35,7 @@ import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPropertyAccessor
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
+import org.jetbrains.kotlin.psi.KtSimpleNameExpression
 import org.jetbrains.kotlin.psi.KtValueArgumentName
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
@@ -60,8 +63,8 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
  *   `sortWith`, `maxWith`, `maxWithOrNull`, `minWith`, `minWithOrNull`, `removeAll`, `removeIf`, or
  *   `retainAll`. A getter runs as part of the calculation when the calculation reads its property, as
  *   in `object { val text get() = query }.text`. Assigning to the property is not a read. The
- *   initializers of a class that the calculation declares run as part of it when the calculation calls
- *   the constructor itself.
+ *   initializers of a class that the calculation declares run as part of it when the calculation makes
+ *   one itself, or an object or a class that extends it.
  *
  * A key mentions a value when the value's name appears anywhere in the key, so
  * `remember(user.id) { user.name }` is not reported. A `remember` without keys is not reported either:
@@ -206,14 +209,23 @@ private fun KaSession.runsWithCalculation(code: PsiElement, block: KtLambdaExpre
     }
 
 // `class Shown { val length = query.length }` reads `query` when a `Shown` is made, not where the class is declared.
-// `Shown().length` in the block makes one with the calculation, and `{ Shown().length }` makes one later.
+// `Shown().length` in the block makes one with the calculation, and `{ Shown().length }` makes one later. Making an
+// `object : Shown() { }` or a `class Wide : Shown()` makes a `Shown` too.
 private fun KaSession.isMadeByCalculation(made: KtClass, block: KtLambdaExpression, classSteps: Int): Boolean {
-    val calls = block.collectDescendantsOfType<KtCallExpression> { it.calleeExpression?.text == made.name }
+    val calls = block.collectDescendantsOfType<KtCallElement> { it.calleeName == made.name }
     return classSteps > 0 && calls.any { call ->
         val callee = resolvedFunctionCall(call)?.symbol as? KaConstructorSymbol
         callee?.returnType?.expandedSymbol?.psi == made && runsWithCalculation(call, block, classSteps - 1)
     }
 }
+
+// The name in `Shown()`, and in the `Shown<Int>()` that a class or an object names as its supertype.
+private val KtCallElement.calleeName: String?
+    get() {
+        val callee = calleeExpression
+        val name = (callee as? KtConstructorCalleeExpression)?.constructorReferenceExpression ?: callee
+        return (name as? KtSimpleNameExpression)?.getReferencedName()
+    }
 
 // A lambda passed to an inline function runs inside that call, as the ones for `filter`, `map` and `let` do. One
 // that another function declares as a function has been called by the time that function returns when the result is
@@ -265,8 +277,8 @@ private fun KtLambdaExpression.isCalledWhereWritten(): Boolean {
 // One key and the calculation.
 private const val MIN_KEYED_ARGUMENTS = 2
 
-// A class that the block declares, and one more that makes it.
-private const val CLASS_STEPS = 2
+// A class that the block declares, one that extends it, and one that makes that one.
+private const val CLASS_STEPS = 3
 
 private const val CALCULATION = "calculation"
 
