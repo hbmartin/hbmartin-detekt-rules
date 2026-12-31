@@ -20,6 +20,7 @@ import org.jetbrains.kotlin.idea.references.KtReference
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtExpression
@@ -31,6 +32,7 @@ import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPropertyAccessor
 import org.jetbrains.kotlin.psi.KtPsiUtil
+import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtValueArgumentName
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
@@ -154,9 +156,8 @@ private val PsiElement.isDestructuredParameter: Boolean
 // value. A read is an input only when it runs with the calculation: written straight in the block, or inside
 // lambdas that are called in place. Assigning to the property reads nothing.
 private fun KaSession.isReadInPlace(name: KtNameReferenceExpression, block: KtLambdaExpression): Boolean {
-    val isAssigned = (name.parent as? KtBinaryExpression)?.let { it.operationToken == KtTokens.EQ && it.left == name }
     val around = name.parents.takeWhile { it != block.functionLiteral }
-    return isAssigned != true && around.all { code ->
+    return !name.isAssignedTo && around.all { code ->
         when (code) {
             is KtFunction -> isCalledInPlace(code)
             is KtPropertyAccessor -> isReadByCalculation(code, block)
@@ -165,17 +166,26 @@ private fun KaSession.isReadInPlace(name: KtNameReferenceExpression, block: KtLa
     }
 }
 
+// `query = ""` and `holder.text = ""` write the property. `+=` reads it first.
+private val KtNameReferenceExpression.isAssignedTo: Boolean
+    get() {
+        val target = (parent as? KtQualifiedExpression)?.takeIf { it.selectorExpression == this } ?: this
+        val assignment = target.parent as? KtBinaryExpression
+        return assignment?.operationToken == KtTokens.EQ && assignment.left == target
+    }
+
 // The getter of a property runs when the property is read. In an object that the calculation makes and hands on,
 // that is later, so what the getter reads is no input. It is one when the calculation reads the property itself, as
 // in `object { val text get() = query }.text.length`: in the block or in lambdas that are called in place. A read
-// inside another getter is not followed.
+// inside another getter is not followed, and neither is one in a class that the block declares, which runs when the
+// class is made. Assigning to the property runs its setter only.
 private fun KaSession.isReadByCalculation(accessor: KtPropertyAccessor, block: KtLambdaExpression): Boolean {
     val property = accessor.property.takeIf { accessor.isGetter }
     val reads = block.collectDescendantsOfType<KtNameReferenceExpression> { it.getReferencedName() == property?.name }
     return reads.any { read ->
         val isOutside = property?.isAncestor(read) == false && resolvedVariable(read)?.psi == property
-        isOutside && read.parents.takeWhile { it != block.functionLiteral }
-            .all { it !is KtPropertyAccessor && (it !is KtFunction || isCalledInPlace(it)) }
+        isOutside && !read.isAssignedTo && read.parents.takeWhile { it != block.functionLiteral }
+            .all { it !is KtPropertyAccessor && it !is KtClass && (it !is KtFunction || isCalledInPlace(it)) }
     }
 }
 
