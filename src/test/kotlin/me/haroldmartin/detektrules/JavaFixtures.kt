@@ -11,19 +11,20 @@ import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
 import javax.tools.ToolProvider
 
-// Compiles `fixture.<className>` against the environment's classpath and returns a jar with its classes. Java permits
+// Compiles `fixture.<className>` against the environment's classpath and `extraClasspath`, and returns a jar with its classes. Java permits
 // recursive star bounds that Kotlin rejects.
 internal fun compileJavaFixture(
     env: KotlinEnvironmentContainer,
     directory: Path,
     className: String,
     source: String,
+    extraClasspath: List<Path> = emptyList(),
 ): Path {
     val javaFile = directory.resolve("fixture/$className.java")
     Files.createDirectories(javaFile.parent)
     Files.writeString(javaFile, source)
     val classesDir = Files.createDirectories(directory.resolve("classes-$className"))
-    val classpath = env.jvmClasspathRoots.joinToString(File.pathSeparator)
+    val classpath = (env.jvmClasspathRoots + extraClasspath).joinToString(File.pathSeparator)
     val compiler = checkNotNull(ToolProvider.getSystemJavaCompiler())
     val stderr = ByteArrayOutputStream()
     val args = buildList {

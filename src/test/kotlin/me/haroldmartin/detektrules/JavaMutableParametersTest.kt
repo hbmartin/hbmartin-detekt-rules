@@ -14,11 +14,19 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 
+// A generic class declared in Kotlin, for the Java fixture to extend.
+open class KotlinBox<T> {
+    fun fill(items: MutableList<T>): Int = items.size
+}
+
 // A Java signature can ask for a mutable collection, as Android's `Intent.putStringArrayListExtra` does. The compiled
 // fixture stands in for such an API.
 @KotlinCoreEnvironmentTest
 internal class JavaMutableParametersTest(private val env: KotlinEnvironmentContainer) {
     private lateinit var fixtureJar: Path
+
+    // Where the compiled `KotlinBox` is.
+    private val kotlinClasses = Path.of(KotlinBox::class.java.protectionDomain.codeSource.location.toURI())
 
     @BeforeAll
     fun compileFixtures(@TempDir directory: Path) {
@@ -42,8 +50,10 @@ internal class JavaMutableParametersTest(private val env: KotlinEnvironmentConta
                         public void put(T value) {}
                     }
                     public static class JavaStringListBox extends Box<ArrayList<String>> {}
+                    public static class JavaKotlinBox extends me.haroldmartin.detektrules.KotlinBox<String> {}
                 }
             """.trimIndent(),
+            extraClasspath = listOf(kotlinClasses),
         )
     }
 
@@ -129,10 +139,24 @@ internal class JavaMutableParametersTest(private val env: KotlinEnvironmentConta
             listOf("LinkedHashMap<String, String>()")
     }
 
+    @Test
+    fun `reports a collection passed to a function declared in Kotlin that a Java class inherits`() {
+        val code = """
+            import fixture.JavaSink
+
+            fun send(inherited: JavaSink.JavaKotlinBox, box: JavaSink.JavaStringListBox) {
+                inherited.fill(mutableListOf("kotlin"))
+                box.put(arrayListOf("java"))
+            }
+        """
+        lint(AvoidMutableCollections(Config.empty), code).map { it.entity.ktElement.text } shouldBe
+            listOf("mutableListOf(\"kotlin\")")
+    }
+
     private fun lint(rule: Rule, code: String): List<Finding> {
         val settings = LanguageVersionSettingsImpl.DEFAULT
         return KotlinAnalysisApiEngine().use { engine ->
-            val classpath = env.jvmClasspathRoots + listOf(fixtureJar)
+            val classpath = env.jvmClasspathRoots + listOf(fixtureJar, kotlinClasses)
             rule.visitFile(
                 engine.compile(code.trimIndent(), emptyList(), env.javaSourceRoots, classpath, false, settings),
                 settings,

@@ -623,6 +623,106 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
     }
 
     @Test
+    fun `takes a when over a subject of more than one type to run a branch only when they cover one of them`() {
+        val code = """
+            import androidx.compose.foundation.clickable
+            import androidx.compose.ui.Modifier
+            import androidx.compose.ui.semantics.clearAndSetSemantics
+            import androidx.compose.ui.semantics.onClick
+
+            fun open(): Boolean = true
+
+            interface Marker
+
+            enum class Mode : Marker { VIEW, EDIT }
+
+            sealed interface Target
+
+            open class Item : Target
+
+            open class Group : Target
+
+            sealed interface Other
+
+            open class Left : Other
+
+            fun smartCast(onOpen: () -> Unit, target: Target, any: Any) {
+                if (target is Marker) {
+                    Modifier.clearAndSetSemantics {
+                        when (target) { is Item -> onClick(label = "partial smart cast") { open() } }
+                    }.clickable(onClick = onOpen)
+                    Modifier.clearAndSetSemantics {
+                        when (target) {
+                            is Item -> onClick(label = "whole smart cast") { open() }
+                            is Group -> onClick { open() }
+                        }
+                    }.clickable(onClick = onOpen)
+                }
+                if (any is Marker && any is Mode) {
+                    Modifier.clearAndSetSemantics {
+                        when (any) {
+                            Mode.VIEW -> onClick(label = "whole enum") { open() }
+                            Mode.EDIT -> onClick { open() }
+                        }
+                    }.clickable(onClick = onOpen)
+                }
+                if (any is Target && any is Other) {
+                    Modifier.clearAndSetSemantics {
+                        when (any) {
+                            is Item -> onClick(label = "one of two sealed types") { open() }
+                            is Group -> onClick { open() }
+                        }
+                    }.clickable(onClick = onOpen)
+                }
+                if (target !is Marker) return
+                Modifier.clearAndSetSemantics {
+                    when (target) { is Group -> onClick(label = "partial after return") { open() } }
+                }.clickable(onClick = onOpen)
+            }
+
+            fun <T> laterBound(onOpen: () -> Unit, target: T) where T : Marker, T : Target {
+                Modifier.clearAndSetSemantics {
+                    when (target) { is Item -> onClick(label = "partial later bound") { open() } }
+                }.clickable(onClick = onOpen)
+                Modifier.clearAndSetSemantics {
+                    when (target) {
+                        is Item -> onClick(label = "whole later bound") { open() }
+                        is Group -> onClick { open() }
+                    }
+                }.clickable(onClick = onOpen)
+            }
+
+            fun <T> laterEnum(onOpen: () -> Unit, mode: T) where T : Marker, T : Mode {
+                Modifier.clearAndSetSemantics {
+                    when (mode) { Mode.VIEW -> onClick(label = "partial later enum") { open() } }
+                }.clickable(onClick = onOpen)
+            }
+
+            fun <T> laterBoolean(onOpen: () -> Unit, isOpen: T) where T : Comparable<Boolean>, T : Boolean {
+                Modifier.clearAndSetSemantics {
+                    when (isOpen) { true -> onClick(label = "partial later Boolean") { open() } }
+                }.clickable(onClick = onOpen)
+            }
+
+            fun ruledOut(onOpen: () -> Unit, target: Target) {
+                if (target is Item) return
+                Modifier.clearAndSetSemantics {
+                    when (target) { is Group -> onClick(label = "ruled out before") { open() } }
+                }.clickable(onClick = onOpen)
+            }
+        """.trimIndent()
+        val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
+        findings.map { it.entity.ktElement.parent.text.substringAfter("label = \"").substringBefore("\"") } shouldBe
+            listOf(
+                "partial smart cast",
+                "partial after return",
+                "partial later bound",
+                "partial later enum",
+                "partial later Boolean",
+            )
+    }
+
+    @Test
     fun `takes an onClick that a return hands back as run before that exit`() {
         val code = """
             import androidx.compose.foundation.clickable
