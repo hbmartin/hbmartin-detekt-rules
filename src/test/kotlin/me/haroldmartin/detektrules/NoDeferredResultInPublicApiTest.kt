@@ -410,6 +410,135 @@ internal class NoDeferredResultInPublicApiTest(private val env: KotlinEnvironmen
     }
 
     @Test
+    fun `sees through an expect class to an actual typealias in either file order and reports the exposure once`() {
+        val fixture = ExpectActualFixture(
+            commonTypes = """
+            package shared
+
+            expect class Handle
+
+            expect class Box<T>
+
+            expect class Chained
+
+            expect class Plain
+
+            typealias Same = Handle
+
+            typealias Handles = List<Handle>
+
+            typealias BoxOf<T> = Box<T>
+            """.trimIndent(),
+            platformTypes = """
+            package shared
+
+            import kotlinx.coroutines.Deferred
+
+            actual typealias Handle = Deferred<String>
+
+            actual typealias Box<T> = List<T>
+
+            actual typealias Chained = Handle
+
+            actual typealias Plain = List<String>
+            """.trimIndent(),
+            commonApi = """
+            package shared
+
+            import kotlinx.coroutines.Deferred
+
+            expect fun handle(): Handle
+
+            expect fun same(): Same?
+
+            expect fun handles(): Handles
+
+            expect fun start(): () -> Handle
+
+            expect fun chained(): Chained
+
+            expect fun rewritten(): Handle
+
+            expect fun <T : Handle> bounded(): T
+
+            expect fun boxedHandle(): Box<Handle>
+
+            expect fun boxed(): Box<Deferred<String>> // reported
+
+            expect fun boxedThroughAlias(): BoxOf<Deferred<String>> // reported
+
+            expect fun direct(): Deferred<String> // reported
+
+            expect fun plain(): Plain
+
+            internal expect fun widened(): Deferred<String>
+
+            internal expect fun widenedHandle(): Handle
+
+            expect class Shelf(handle: Handle) {
+                val handle: Handle
+
+                val direct: Deferred<String> // reported
+            }
+
+            // No declaration of this package has the member on the platform, so nothing else reports it.
+            expect class Cabinet {
+                val handle: Handle // reported
+            }
+
+            fun onlyCommon(): Handle = handle() // reported
+
+            fun onlyCommonPlain(): Plain = plain()
+            """.trimIndent(),
+            platformApi = """
+            package shared
+
+            import kotlinx.coroutines.Deferred
+
+            actual fun handle(): Handle = TODO() // reported
+
+            actual fun same(): Same? = TODO() // reported
+
+            actual fun handles(): Handles = TODO() // reported
+
+            actual fun start(): () -> Handle = TODO() // reported
+
+            actual fun chained(): Chained = TODO() // reported
+
+            actual fun rewritten(): Deferred<String> = TODO() // reported
+
+            actual fun <T : Handle> bounded(): T = TODO() // reported
+
+            actual fun boxedHandle(): Box<Handle> = TODO() // reported
+
+            actual fun boxed(): Box<Deferred<String>> = TODO()
+
+            actual fun boxedThroughAlias(): BoxOf<Deferred<String>> = TODO()
+
+            actual fun direct(): Deferred<String> = TODO()
+
+            actual fun plain(): Plain = TODO()
+
+            public actual fun widened(): Deferred<String> = TODO() // reported
+
+            public actual fun widenedHandle(): Handle = TODO() // reported
+
+            actual class Shelf actual constructor(
+                actual val handle: Handle, // reported
+                actual val direct: Deferred<String>,
+            )
+
+            actual typealias Cabinet = other.Closet
+
+            fun onlyPlatform(): Handle = TODO() // reported
+
+            fun onlyPlatformPlain(): Plain = TODO()
+            """.trimIndent(),
+        )
+        fixture.shouldReportMarkedLines(env) { NoDeferredResultInPublicApi(Config.empty) }
+    }
+
+    @Test
     fun `reports a Deferred inside a definitely-non-null bounded type parameter`() {
         val code = """
         import kotlinx.coroutines.Deferred

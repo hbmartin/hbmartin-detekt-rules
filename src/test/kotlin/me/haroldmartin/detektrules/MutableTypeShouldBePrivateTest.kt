@@ -586,4 +586,299 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironment
         MutableTypeShouldBePrivate(allowList).lintWithContext(env, code)
             .map { it.entity.location.source.line } shouldBe listOf(7)
     }
+
+    @Test
+    fun `sees through an expect class to its actual one in either file order and reports the exposure once`() {
+        val fixture = ExpectActualFixture(
+            commonTypes = """
+            package shared
+
+            expect class Bag<E>
+
+            expect open class OpenBag {
+                class Pocket
+            }
+
+            expect class Chained
+
+            expect class Shown : MutableList<Int>
+
+            expect class Extending : OpenBag
+
+            expect class Plain
+
+            typealias SameBag = Bag<Int>
+
+            typealias Twice = SameBag
+
+            class SubBag : OpenBag()
+            """.trimIndent(),
+            platformTypes = """
+            package shared
+
+            class Backing<E> : MutableList<E> by mutableListOf()
+
+            actual typealias Bag<E> = Backing<E>
+
+            actual open class OpenBag : MutableList<Int> by mutableListOf() {
+                actual class Pocket : MutableSet<Int> by mutableSetOf()
+            }
+
+            actual typealias Chained = OpenBag
+
+            actual class Shown : MutableList<Int> by mutableListOf()
+
+            actual class Extending : OpenBag()
+
+            actual class Plain : List<Int> by listOf()
+            """.trimIndent(),
+            commonApi = """
+            package shared
+
+            expect fun bag(): Bag<Int>
+
+            expect fun nullableBag(): Bag<Int>?
+
+            expect fun sameBag(): SameBag
+
+            expect fun twice(): Twice
+
+            expect fun openBag(): OpenBag
+
+            expect fun pocket(): OpenBag.Pocket
+
+            expect fun chained(): Chained
+
+            expect fun subBag(): SubBag
+
+            expect fun extending(): Extending
+
+            expect fun rewritten(): Bag<Int>
+
+            expect fun inferred(): Bag<Int>
+
+            expect val spare: Bag<Int>
+
+            expect fun Bag(): Bag<Int>
+
+            expect fun shown(): Shown // reported
+
+            expect fun list(): MutableList<Int> // reported
+
+            expect fun plain(): Plain
+
+            expect fun String.sized(size: Int): Bag<Int>
+
+            expect fun Long.sized(size: Int): MutableList<Int> // reported
+
+            expect fun sized(size: Int): MutableList<Int> // reported
+
+            expect fun sized(size: Long): Bag<Int>
+
+            expect fun copied(bag: Bag<Int>): Bag<Int>
+
+            expect class Shelf(bag: Bag<Int>, shown: Shown) {
+                val bag: Bag<Int>
+
+                val shown: Shown // reported
+
+                class Drawer {
+                    fun deep(): OpenBag
+                }
+            }
+
+            expect class Box<T : OpenBag> {
+                val item: T
+            }
+
+            // No declaration of this package has the member on the platform, so nothing else reports it.
+            expect class Cabinet {
+                val bag: Bag<Int> // reported
+
+                val plain: Plain
+            }
+
+            fun onlyCommon(): Bag<Int> = bag() // reported
+
+            fun onlyCommonSub(): SubBag = subBag() // reported
+
+            fun onlyCommonPlain(): Plain = plain()
+
+            private fun hidden(): Bag<Int> = bag()
+
+            interface Holder {
+                val held: Bag<Int> // reported
+            }
+
+            class CommonHolder(override val held: Bag<Int>) : Holder
+            """.trimIndent(),
+            platformApi = """
+            package shared
+
+            actual fun bag(): Bag<Int> = Backing() // reported
+
+            actual fun nullableBag(): Bag<Int>? = null // reported
+
+            actual fun sameBag(): SameBag = Backing() // reported
+
+            actual fun twice(): Twice = Backing() // reported
+
+            actual fun openBag(): OpenBag = OpenBag() // reported
+
+            actual fun pocket(): OpenBag.Pocket = OpenBag.Pocket() // reported
+
+            actual fun chained(): Chained = OpenBag() // reported
+
+            actual fun subBag(): SubBag = SubBag() // reported
+
+            actual fun extending(): Extending = Extending() // reported
+
+            actual fun rewritten(): Backing<Int> = Backing() // reported
+
+            actual fun inferred() = Backing<Int>() // reported
+
+            actual val spare: Bag<Int> = Backing() // reported
+
+            actual fun Bag(): Bag<Int> = Backing() // reported
+
+            actual fun shown(): Shown = Shown()
+
+            actual fun list(): MutableList<Int> = mutableListOf()
+
+            actual fun plain(): Plain = Plain()
+
+            actual fun String.sized(size: Int): Bag<Int> = Backing() // reported
+
+            actual fun Long.sized(size: Int): MutableList<Int> = mutableListOf()
+
+            actual fun sized(size: Int): MutableList<Int> = mutableListOf()
+
+            actual fun sized(size: Long): Bag<Int> = Backing() // reported
+
+            actual fun copied(bag: Backing<Int>): Backing<Int> = bag // reported
+
+            actual class Shelf actual constructor(
+                actual val bag: Bag<Int>, // reported
+                actual val shown: Shown,
+            ) {
+                actual class Drawer {
+                    actual fun deep(): OpenBag = OpenBag() // reported
+                }
+            }
+
+            actual class Box<T : OpenBag> {
+                actual val item: T get() = TODO() // reported
+            }
+
+            actual typealias Cabinet = other.Closet
+
+            fun onlyPlatform(): Bag<Int> = Backing() // reported
+
+            fun onlyPlatformPlain(): Plain = Plain()
+
+            class PlatformHolder(override val held: Bag<Int>) : Holder
+            """.trimIndent(),
+        )
+        fixture.shouldReportMarkedLines(env) { MutableTypeShouldBePrivate(Config.empty) }
+    }
+
+    @Test
+    fun `tells overloads apart by what their types are and not by how they are written`() {
+        // `Key` is a `String` in the common file and an `Int` in the platform's.
+        ExpectActualFixture(
+            commonTypes = """
+            package shared
+
+            expect class Bag<E>
+            """.trimIndent(),
+            platformTypes = """
+            package shared
+
+            class Backing<E> : MutableList<E> by mutableListOf()
+
+            actual typealias Bag<E> = Backing<E>
+            """.trimIndent(),
+            commonApi = """
+            package shared
+
+            import kotlin.String as Key
+
+            expect fun load(key: Key): MutableList<Int> // reported
+
+            expect fun load(key: Int): Bag<Int>
+
+            expect fun Key.loaded(): MutableList<Int> // reported
+
+            expect fun Int.loaded(): Bag<Int>
+
+            expect fun <T> all(keys: List<T>, key: Key): MutableList<Int> // reported
+
+            expect fun <T> all(keys: List<T>, key: Int): Bag<Int>
+            """.trimIndent(),
+            platformApi = """
+            package shared
+
+            import kotlin.Int as Key
+
+            actual fun load(key: String): MutableList<Int> = mutableListOf()
+
+            actual fun load(key: Key): Bag<Int> = Backing() // reported
+
+            actual fun String.loaded(): MutableList<Int> = mutableListOf()
+
+            actual fun Key.loaded(): Bag<Int> = Backing() // reported
+
+            actual fun <T> all(keys: List<T>, key: String): MutableList<Int> = mutableListOf()
+
+            actual fun <T> all(keys: List<T>, key: Key): Bag<Int> = Backing() // reported
+            """.trimIndent(),
+        ).shouldReportMarkedLines(env) { MutableTypeShouldBePrivate(Config.empty) }
+    }
+
+    @Test
+    fun `matches allowedTypes through an expect class in either file order`() {
+        fun shouldReport(allowed: String, vararg reported: String) {
+            val functions = listOf("bag" to "Bag<Int>", "openBag" to "OpenBag", "subBag" to "SubBag", "raw" to "Raw")
+            ExpectActualFixture(
+                commonTypes = """
+                package shared
+
+                expect class Bag<E>
+
+                expect open class OpenBag
+
+                expect class Raw
+
+                class SubBag : OpenBag()
+                """.trimIndent(),
+                platformTypes = """
+                package shared
+
+                class Backing<E> : MutableList<E> by mutableListOf()
+
+                actual typealias Bag<E> = Backing<E>
+
+                actual open class OpenBag : MutableList<Int> by mutableListOf()
+
+                actual typealias Raw = MutableList<Int>
+                """.trimIndent(),
+                commonApi = "package shared\n\n" +
+                    functions.joinToString("\n") { (name, type) -> "expect fun $name(): $type" },
+                platformApi = "package shared\n\n" + functions.joinToString("\n") { (name, type) ->
+                    "actual fun $name(): $type = TODO()" + if (name in reported) " // reported" else ""
+                },
+            ).shouldReportMarkedLines(env) {
+                MutableTypeShouldBePrivate(TestConfig("allowedTypes" to listOf(allowed)))
+            }
+        }
+
+        shouldReport("Unrelated", "bag", "openBag", "subBag", "raw")
+        shouldReport("Bag", "openBag", "subBag", "raw")
+        shouldReport("shared.Backing", "openBag", "subBag", "raw")
+        shouldReport("OpenBag", "bag", "subBag", "raw")
+        shouldReport("Raw", "bag", "openBag", "subBag")
+        shouldReport("MutableList")
+        // `Raw` is itself a Mutable* type, which allowing its Mutable* supertype does not allow.
+        shouldReport("MutableCollection", "raw")
+    }
 }
