@@ -9,14 +9,7 @@ import dev.detekt.api.Rule
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
-import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
-import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.analysis.api.symbols.name
-import org.jetbrains.kotlin.analysis.api.types.KaCapturedType
-import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
-import org.jetbrains.kotlin.analysis.api.types.KaIntersectionType
-import org.jetbrains.kotlin.analysis.api.types.KaType
-import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
@@ -43,13 +36,13 @@ import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
  * modifier, or set `onClick` and the role in its block: a chain whose `clearAndSetSemantics { }` calls
  * `onClick` on its own receiver as a statement of its own, with an action that cannot be null, is not
  * reported. Under a condition the call counts only when every branch makes it and one of them always
- * runs: an `if` with an `else`, or a `when` that has an `else` or goes over a `Boolean`, an enum, or a
- * sealed type (including one from Java, since Kotlin 2.0 throws on an unhandled `null` rather than
- * skipping every branch). An `onClick` whose action can be null sets no action, and it takes none away:
- * since Compose 1.5 an `onClick` keeps the action of an earlier one when its own is null, so
- * `onClick { open() }; onClick(label = "Open", action = null)` leaves an action set. The block must
- * also not be able to return with no action set, as after `if (!enabled) return@clearAndSetSemantics`.
- * A return that follows an `onClick` of its own, as in
+ * runs: an `if` with an `else`, or a `when` that has an `else` or whose branches cover every value of
+ * a `Boolean`, an enum, or a sealed type (including one from Java, since Kotlin 2.0 throws on an
+ * unhandled `null` rather than skipping every branch). An `onClick` whose action can be null sets no
+ * action, and it takes none away: since Compose 1.5 an `onClick` keeps the action of an earlier one
+ * when its own is null, so `onClick { open() }; onClick(label = "Open", action = null)` leaves an
+ * action set. The block must also not be able to return with no action set, as after
+ * `if (!enabled) return@clearAndSetSemantics`. A return that follows an `onClick` of its own, as in
  * `if (expanded) { onClick { collapse() }; return@clearAndSetSemantics }`, leaves an action set, and
  * so does one that hands the call back, as in `return@clearAndSetSemantics onClick { collapse() }`.
  *
@@ -144,51 +137,6 @@ private fun KaSession.setsActionInTry(expression: KtTryExpression, clearing: KtF
     return setsAction(expression.finallyBlock?.finalExpression, clearing) || paths.all { setsAction(it, clearing) }
 }
 
-// A `when` runs one of its branches every time when it has an `else`. One over a `Boolean`, an enum, or a sealed type
-// does too, since it does not compile unless its branches cover every value. The compiler asks for that cover by the
-// type that the subject has where the `when` stands. A smart cast to an enum or a sealed type brings the demand, as
-// in `if (mode != null) when (mode) { }`, and one from a sealed type to an open class lifts it. A subject variable
-// that names no type, as in `when (val found = find()) { }`, has the type of its value. A value from Java can be
-// null without the compiler asking for a branch for that, but since Kotlin 2.0 the `when` then throws, so the block
-// does not go on without a branch having run. A `when` without branches runs none.
-private fun KaSession.alwaysRunsBranch(expression: KtWhenExpression): Boolean = expression.entries.isNotEmpty() &&
-    (expression.elseExpression != null || subjectTypeOf(expression)?.let { isExhaustiveType(it) } == true)
-
-private fun KaSession.subjectTypeOf(expression: KtWhenExpression): KaType? {
-    val variable = expression.subjectVariable
-    val value = variable?.initializer.takeIf { variable?.typeReference == null }
-    val subject = if (variable == null) expression.subjectExpression else value
-    return subject?.let { effectiveTypeOf(it) } ?: variable?.returnType
-}
-
-// A Java platform type is judged by its lower bound, since from Kotlin 2.0 a `when` over it throws on null.
-private fun KaSession.isExhaustiveType(type: KaType, depth: Int = 0): Boolean {
-    if (depth >= MAX_TYPE_DEPTH) return false
-    return when (val expanded = type.lowerBoundIfFlexible().fullyExpandedType) {
-        is KaDefinitelyNotNullType -> {
-            isExhaustiveType(expanded.original, depth + 1)
-        }
-
-        is KaIntersectionType -> {
-            expanded.conjuncts.any { isExhaustiveType(it, depth + 1) }
-        }
-
-        is KaTypeParameterType -> {
-            expanded.symbol.upperBounds.any { isExhaustiveType(it, depth + 1) }
-        }
-
-        is KaCapturedType -> {
-            expanded.directSupertypes.any { isExhaustiveType(it, depth + 1) }
-        }
-
-        else -> {
-            val isEnumOrSealed = expanded.expandedSymbol
-                ?.run { classKind == KaClassKind.ENUM_CLASS || modality == KaSymbolModality.SEALED } == true
-            isEnumOrSealed || expanded.fqNameString == BOOLEAN_FQ_NAME
-        }
-    }
-}
-
 // Whether a click action is set when this `return` leaves the clearing function: by an `onClick` that it hands back,
 // as in `return@clearAndSetSemantics onClick { collapse() }`, or by one that runs before it leaves, in its own block
 // or around that one, as in `if (expanded) { onClick { collapse() }; return@clearAndSetSemantics }`. With none, as in
@@ -222,11 +170,7 @@ private fun KaSession.isOnClickWithAction(call: KtCallExpression, clearing: KtFu
 
 private const val ACTION_PARAMETER = "action"
 
-private const val BOOLEAN_FQ_NAME = "kotlin.Boolean"
-
 private const val CLEAR_SEMANTICS_FQ_NAME = "androidx.compose.ui.semantics.clearAndSetSemantics"
-
-private const val MAX_TYPE_DEPTH = 8
 
 private const val ON_CLICK_FQ_NAME = "androidx.compose.ui.semantics.onClick"
 

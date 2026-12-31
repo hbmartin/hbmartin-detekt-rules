@@ -4,6 +4,7 @@ import dev.detekt.api.Config
 import dev.detekt.test.junit.KotlinCoreEnvironmentTest
 import dev.detekt.test.lintWithContext
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.shouldBe
 import dev.detekt.test.utils.KotlinEnvironmentContainer
 import org.junit.jupiter.api.Test
@@ -226,6 +227,7 @@ internal class NoDeferredResultInPublicApiTest(private val env: KotlinEnvironmen
 
         expect class Loader(pending: Deferred<String>) {
             val pending: Deferred<String>
+            val extra: Deferred<String>
         }
 
         actual class Loader actual constructor(actual val pending: Deferred<String>) {
@@ -247,10 +249,164 @@ internal class NoDeferredResultInPublicApiTest(private val env: KotlinEnvironmen
         findings.map { it.entity.ktElement.text.substringBefore(" =") } shouldBe listOf(
             "expect fun fetchThing(): Deferred<String>",
             "val pending: Deferred<String>",
+            "val extra: Deferred<String>",
             "val own: Deferred<String>",
             "actual fun handle(): Handle",
             "actual fun handles(): List<Handle>",
         )
+    }
+
+    @Test
+    fun `reports a public actual declaration when its expect declaration is not public`() {
+        val common = """
+        package shared
+
+        import kotlinx.coroutines.Deferred
+
+        internal expect fun hidden(id: Int): Deferred<String>
+
+        expect fun hidden(name: String): Deferred<String>
+
+        internal expect fun String.hidden(id: Int): Deferred<String>
+
+        internal expect val ready: Deferred<String>
+
+        expect val shown: Deferred<String>
+
+        internal expect class Loader(pending: Deferred<String>) {
+            val pending: Deferred<String>
+
+            fun load(): Deferred<String>
+
+            class Nested {
+                fun deep(): Deferred<String>
+            }
+        }
+
+        expect class Half {
+            internal fun load(): Deferred<String>
+
+            fun start(): Deferred<String>
+        }
+        """.trimIndent()
+        val platform = """
+        package shared
+
+        import kotlinx.coroutines.Deferred
+
+        public actual fun hidden(id: Int): Deferred<String> = TODO()
+
+        actual fun hidden(name: String): Deferred<String> = TODO()
+
+        internal actual fun String.hidden(id: Int): Deferred<String> = TODO()
+
+        public actual val ready: Deferred<String> = TODO()
+
+        actual val shown: Deferred<String> = TODO()
+
+        public actual class Loader actual constructor(actual val pending: Deferred<String>) {
+            actual fun load(): Deferred<String> = TODO()
+
+            actual class Nested {
+                actual fun deep(): Deferred<String> = TODO()
+            }
+        }
+
+        actual class Half {
+            public actual fun load(): Deferred<String> = TODO()
+
+            actual fun start(): Deferred<String> = TODO()
+        }
+
+        actual fun unmatched(): Deferred<String> = TODO()
+        """.trimIndent()
+        val findings = NoDeferredResultInPublicApi(Config.empty)
+            .lintWithContext(env, platform, common, allowCompilationErrors = true)
+        findings.map { it.entity.ktElement.text.substringBefore(" =") } shouldBe listOf(
+            "public actual fun hidden(id: Int): Deferred<String>",
+            "public actual val ready: Deferred<String>",
+            "actual val pending: Deferred<String>",
+            "actual fun load(): Deferred<String>",
+            "actual fun deep(): Deferred<String>",
+            "public actual fun load(): Deferred<String>",
+            // Nothing shows that this one is reported anywhere else.
+            "actual fun unmatched(): Deferred<String>",
+        )
+        val inCommon = NoDeferredResultInPublicApi(Config.empty)
+            .lintWithContext(env, common, platform, allowCompilationErrors = true)
+        inCommon.map { it.entity.ktElement.text } shouldBe listOf(
+            "expect fun hidden(name: String): Deferred<String>",
+            "expect val shown: Deferred<String>",
+            "fun start(): Deferred<String>",
+        )
+    }
+
+    @Test
+    fun `reports an actual declaration whose type leads to an actual typealias through other typealiases`() {
+        // The `expect` declarations come last, since `Handle` stands for whichever of the two classes comes first.
+        val code = """
+        import kotlinx.coroutines.Deferred
+
+        actual typealias Handle = Deferred<String>
+
+        typealias Handles = List<Handle>
+
+        typealias Same = Handle
+
+        typealias Twice = Same
+
+        typealias Boxed<T> = List<T>
+
+        typealias Plain = Deferred<String>
+
+        actual fun one(): Handle = TODO()
+
+        actual fun all(): Handles = TODO()
+
+        actual fun same(): Same = TODO()
+
+        actual fun nested(): List<Same> = TODO()
+
+        actual fun twice(): Twice? = TODO()
+
+        actual fun boxed(): Boxed<Same> = TODO()
+
+        actual fun start(): () -> Same = TODO()
+
+        actual fun plain(): Plain = TODO()
+
+        expect class Handle
+
+        expect fun one(): Handle
+
+        expect fun all(): Handles
+
+        expect fun same(): Same
+
+        expect fun nested(): List<Same>
+
+        expect fun twice(): Twice?
+
+        expect fun boxed(): Boxed<Same>
+
+        expect fun start(): () -> Same
+
+        expect fun plain(): Plain
+        """.trimIndent()
+        val findings = NoDeferredResultInPublicApi(Config.empty)
+            .lintWithContext(env, code, allowCompilationErrors = true)
+        val (actual, expected) = findings.map { it.entity.ktElement.text.substringBefore(" =") }
+            .partition { it.startsWith("actual") }
+        actual shouldBe listOf(
+            "actual fun one(): Handle",
+            "actual fun all(): Handles",
+            "actual fun same(): Same",
+            "actual fun nested(): List<Same>",
+            "actual fun twice(): Twice?",
+            "actual fun boxed(): Boxed<Same>",
+            "actual fun start(): () -> Same",
+        )
+        expected shouldContain "expect fun plain(): Plain"
     }
 
     @Test
