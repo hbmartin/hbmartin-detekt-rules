@@ -67,10 +67,10 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
  *   `sortWith`, `maxWith`, `maxWithOrNull`, `minWith`, `minWithOrNull`, `removeAll`, `removeIf`, or
  *   `retainAll`. A getter runs as part of the calculation when the calculation reads its property, as
  *   in `object { val text get() = query }.text`, directly or through another getter. Assigning to the
- *   property is not a read, and neither is a reference to it such as `shown::text`. The constructors
- *   and initializers of a class that the calculation declares run as part of it when the calculation
- *   makes one itself, extends it with an object or a class, or passes its constructor reference to an
- *   in-place call.
+ *   property is not a read, and neither is a reference to it such as `shown::text`, unless it is called
+ *   where it stands, as in `(shown::text).get()`. The constructors and initializers of a class that the
+ *   calculation declares run as part of it when the calculation makes one itself, extends it with an
+ *   object or a class, or passes its constructor reference to an in-place call.
  *
  * A key mentions a value when the value's name appears anywhere in the key, so
  * `remember(user.id) { user.name }` is not reported. A `remember` without keys is not reported either:
