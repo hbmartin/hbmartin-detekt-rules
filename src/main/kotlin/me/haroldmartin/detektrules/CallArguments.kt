@@ -3,12 +3,11 @@ package me.haroldmartin.detektrules
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.resolution.KaFunctionCall
 import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
-import org.jetbrains.kotlin.psi.KtCallElement
+import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
 
-// Resolves a call once when both its target function and its parameter-bound arguments are needed. The call can be
-// the `Base()` in the supertypes of a class or an object.
-internal fun KaSession.resolvedFunctionCall(call: KtCallElement): KaFunctionCall<*>? =
+// Resolves a call once when both its target function and its parameter-bound arguments are needed.
+internal fun KaSession.resolvedFunctionCall(call: KtCallExpression): KaFunctionCall<*>? =
     call.resolveToCall()?.successfulFunctionCallOrNull()
 
 // The arguments of a resolved call, each with the name of the parameter it is bound to, so that a named or reordered

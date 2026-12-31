@@ -361,23 +361,135 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                     class Wide : Shown<Int>()
                     Wide().length
                 }
+                val second = remember(id) {
+                    open class Shown {
+                        val length = query.length
+                    }
+                    class Wide : Shown {
+                        constructor() : super()
+                    }
+                    Wide().length
+                }
+                val silent = remember(id) {
+                    open class Shown {
+                        val length = query.length
+                    }
+                    class Wide : Shown {
+                        constructor(extra: Int) {
+                            println(extra)
+                        }
+                    }
+                    Wide(1).length
+                }
+                val referred = remember(id) {
+                    class Shown(seed: Int) {
+                        val length = query.length + seed
+                    }
+                    listOf(1).map(::Shown).size
+                }
                 val waiting = remember(id) {
                     open class Shown {
                         val length = query.length
                     }
-                    class Wide : Shown()
+                    class Wide : Shown {
+                        constructor() : super()
+                    }
                     val make = { Wide().length }
                     make
                 }
+                val chained = remember(id) {
+                    class Shown(depth: Int) {
+                        val next: Shown? = if (depth > 0) Shown(depth - 1) else null
+                        val length = query.length
+                    }
+                    val make = { Shown(1).length }
+                    make
+                }
                 query = "next"
-                return built + made() + plain + kept() + wide + named + waiting()
+                return built + made() + plain + kept() + wide + named + second + silent + referred + waiting() +
+                    chained()
             }
         """.trimIndent()
         val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
-        // Declaring a class runs nothing. Its initializers run where one is made: by the calculation in `built`,
-        // `plain`, `wide` and `named`, the last two through a class that extends it, and by a lambda that the
-        // calculation hands on in `made`, `kept` and `waiting`.
-        findings.map { it.entity.location.source.line } shouldBe listOf(10, 25, 38, 44)
+        // Declaring a class runs nothing. Its initializers run where one is made: by the calculation in `built` and
+        // `plain`, through an object or a class that extends it in `wide`, `named`, `second` and `silent`, whichever
+        // constructor that one calls, and through a reference to the constructor in `referred`. A lambda that the
+        // calculation hands on makes one later, as in `made`, `kept` and `waiting`, and so it is for a class that
+        // makes more of itself, as in `chained`.
+        findings.map { it.entity.location.source.line } shouldBe listOf(10, 25, 38, 44, 51, 60, 71)
+    }
+
+    @Test
+    fun `follows a getter through other getters, a reference and the type that it is read through`() {
+        val code = """
+            import androidx.compose.runtime.Composable
+            import androidx.compose.runtime.getValue
+            import androidx.compose.runtime.mutableStateOf
+            import androidx.compose.runtime.remember
+            import androidx.compose.runtime.setValue
+
+            interface Label {
+                val text: String
+            }
+
+            @Composable
+            fun Screen(id: Int): Int {
+                var query by remember { mutableStateOf("") }
+                val chain = remember(id) {
+                    object {
+                        val text: String get() = query
+                        val size: Int get() = text.length
+                    }.size
+                }
+                val unread = remember(id) {
+                    object {
+                        val text: String get() = query
+                        val size: Int get() = text.length
+                    }
+                }
+                val circle = remember(id) {
+                    object {
+                        val first: String get() = if (id > 0) query else second
+                        val second: String get() = first
+                    }
+                }
+                val named = remember(id) {
+                    val shown = object {
+                        val text: String get() = query
+                    }
+                    shown::text
+                }
+                val bound = remember(id) {
+                    val shown = object {
+                        val text: String get() = query
+                    }
+                    shown.text::length
+                }
+                val typed = remember(id) {
+                    val shown: Label = object : Label {
+                        override val text: String get() = query
+                    }
+                    shown.text.length
+                }
+                val other = remember(id) {
+                    val shown: Label = object : Label {
+                        override val text: String get() = query
+                    }
+                    val fixed: Label = object : Label {
+                        override val text: String get() = "fixed"
+                    }
+                    fixed.text.length + shown.hashCode()
+                }
+                query = "next"
+                return chain + unread.hashCode() + circle.hashCode() + named().length + bound() + typed + other
+            }
+        """.trimIndent()
+        val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
+        // The calculation reads `query` through a getter that another getter reads in `chain`, through the receiver of
+        // a reference in `bound`, and through the interface that the object is held as in `typed`. It reads nothing
+        // where no getter is read, as in `unread` and `circle`, where the property is only named, as in `named`, and
+        // where the property of another object is read, as in `other`.
+        findings.map { it.entity.location.source.line } shouldBe listOf(14, 38, 44)
     }
 
     @Test
