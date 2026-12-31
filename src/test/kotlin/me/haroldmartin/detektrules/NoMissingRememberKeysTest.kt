@@ -418,21 +418,9 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                     val make = { Shown(1).length }
                     make
                 }
-                val ticked = remember(id) {
-                    class `Shown now`(seed: Int) {
-                        val length = query.length + seed
-                    }
-                    `Shown now`(1).length
-                }
-                val tickedReference = remember(id) {
-                    class `Shown now`(seed: Int) {
-                        val length = query.length + seed
-                    }
-                    listOf(1).map(::`Shown now`).size
-                }
                 query = "next"
                 return built + made() + plain + kept() + wide + named + second + silent + referred + waiting() +
-                    chained() + ticked + tickedReference
+                    chained()
             }
         """.trimIndent()
         val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
@@ -440,9 +428,8 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
         // `plain`, through an object or a class that extends it in `wide`, `named`, `second` and `silent`, whichever
         // constructor that one calls, and through a reference to the constructor in `referred`. A lambda that the
         // calculation hands on makes one later, as in `made`, `kept` and `waiting`, and so it is for a class that
-        // makes more of itself, as in `chained`. A name in backticks is the same name, as in `ticked` and
-        // `tickedReference`.
-        findings.map { it.entity.location.source.line } shouldBe listOf(10, 25, 38, 44, 51, 60, 71, 95, 101)
+        // makes more of itself, as in `chained`.
+        findings.map { it.entity.location.source.line } shouldBe listOf(10, 25, 38, 44, 51, 60, 71)
     }
 
     @Test

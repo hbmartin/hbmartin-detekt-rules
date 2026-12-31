@@ -67,10 +67,9 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
  *   `sortWith`, `maxWith`, `maxWithOrNull`, `minWith`, `minWithOrNull`, `removeAll`, `removeIf`, or
  *   `retainAll`. A getter runs as part of the calculation when the calculation reads its property, as
  *   in `object { val text get() = query }.text`, directly or through another getter. Assigning to the
- *   property is not a read, and neither is a reference to it such as `shown::text`, unless it is called
- *   where it stands, as in `(shown::text).get()`. The initializers of a class that the calculation
- *   declares run as part of it when the calculation makes one itself, or an object or a class that
- *   extends it.
+ *   property is not a read, and neither is a reference to it such as `shown::text`. The initializers of
+ *   a class that the calculation declares run as part of it when the calculation makes one itself, or
+ *   an object or a class that extends it.
  *
  * A key mentions a value when the value's name appears anywhere in the key, so
  * `remember(user.id) { user.name }` is not reported. A `remember` without keys is not reported either:
@@ -239,15 +238,10 @@ private fun KaSession.readsProperty(read: KtNameReferenceExpression, property: K
 // reference such as `::Shown` is taken to be called where it stands. Making an object or a class that extends
 // `Shown` makes a `Shown` too, whichever constructor it calls and whether or not it names one.
 private fun KaSession.isMadeByCalculation(made: KtClass, block: KtLambdaExpression, seen: Set<PsiElement>): Boolean {
-    val calls = block
-        .collectDescendantsOfType<KtCallExpression> { call ->
-            (call.calleeExpression as? KtNameReferenceExpression)?.getReferencedName() == made.name
-        }
+    val calls = block.collectDescendantsOfType<KtCallExpression> { it.calleeExpression?.text == made.name }
         .filter { (resolvedFunctionCall(it)?.symbol as? KaConstructorSymbol)?.returnType?.expandedSymbol?.psi == made }
     val references = block
-        .collectDescendantsOfType<KtCallableReferenceExpression> { reference ->
-            reference.callableReference.getReferencedName() == made.name
-        }
+        .collectDescendantsOfType<KtCallableReferenceExpression> { it.callableReference.text == made.name }
         .filter { (resolvedCallable(it) as? KaConstructorSymbol)?.returnType?.expandedSymbol?.psi == made }
     val heirs = block.collectDescendantsOfType<KtClassOrObject> { heir ->
         heir.superTypeListEntries.any { it.typeReference?.type?.expandedSymbol?.psi == made }
