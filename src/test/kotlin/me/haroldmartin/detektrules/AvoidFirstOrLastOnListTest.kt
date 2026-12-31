@@ -584,13 +584,18 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
     }
 
     @Test
-    fun `reports an accessor on chained or checked-mutable ifEmpty results`() {
+    fun `reports an accessor on chained, aliased, or checked-mutable ifEmpty results`() {
         val code = """
         fun chained(buffer: MutableList<Int>, xs: List<Int>) {
             val first: List<Int> = buffer.ifEmpty { listOf(0) }
             val second: List<Int> = first.ifEmpty { listOf(1) }
+            val direct: List<Int> = buffer.ifEmpty { listOf(0) }.ifEmpty { listOf(1) }
+            val alias: List<Int> = buffer
+            val aliased: List<Int> = alias.ifEmpty { listOf(0) }
+            val safe: List<Int> = listOf(1)
+            val kept: List<Int> = safe.ifEmpty { listOf(2) }
             buffer.clear()
-            println(second.first())
+            println(second.first() + direct.first() + aliased.first() + kept.first())
             if (xs is MutableCollection<*>) {
                 val items: List<Int> = xs.ifEmpty { listOf(0) }
                 xs.clear()
@@ -599,6 +604,7 @@ internal class AvoidFirstOrLastOnListTest(private val env: KotlinEnvironmentCont
         }
         """
         val findings = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
-        findings.map { it.entity.location.source.line } shouldBe listOf(6, 10)
+        findings.map { it.entity.ktElement.text } shouldBe listOf("first()", "first()", "first()", "first()")
+        findings.map { it.entity.location.source.line } shouldBe listOf(11, 11, 11, 15)
     }
 }

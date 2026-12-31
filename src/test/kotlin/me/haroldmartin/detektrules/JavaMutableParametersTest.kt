@@ -41,6 +41,7 @@ internal class JavaMutableParametersTest(private val env: KotlinEnvironmentConta
                     public static class Box<T> {
                         public void put(T value) {}
                     }
+                    public static class JavaStringListBox extends Box<ArrayList<String>> {}
                 }
             """.trimIndent(),
         )
@@ -63,7 +64,13 @@ internal class JavaMutableParametersTest(private val env: KotlinEnvironmentConta
 
             fun takesMutable(names: MutableList<String>) = names.size
 
-            fun send(names: List<String>, inherited: InheritedSink, overriding: OverridingSink, box: StringListBox) {
+            fun send(
+                names: List<String>,
+                inherited: InheritedSink,
+                overriding: OverridingSink,
+                box: StringListBox,
+                javaBox: JavaSink.JavaStringListBox,
+            ) {
                 JavaSink.putArrayList("direct", ArrayList(names))
                 JavaSink.putArrayList("factory", arrayListOf("a"))
                 JavaSink.putArrayList("built", ArrayList<String>().apply { addAll(names) })
@@ -72,6 +79,7 @@ internal class JavaMutableParametersTest(private val env: KotlinEnvironmentConta
                 JavaSink(arrayListOf("constructor"))
                 inherited.keep(arrayListOf("inherited"))
                 overriding.keep(arrayListOf("overridden"))
+                javaBox.put(arrayListOf("java-specialized"))
 
                 JavaSink.putList("read-only", mutableListOf("b"))
                 JavaSink.putAny(mutableListOf("c"))
@@ -80,6 +88,7 @@ internal class JavaMutableParametersTest(private val env: KotlinEnvironmentConta
                 takesMutable(mutableListOf("e"))
                 InheritedSink(arrayListOf("f"))
                 box.put(arrayListOf("specialized"))
+                JavaSink.Box<ArrayList<String>>().put(arrayListOf("direct-generic"))
             }
 
             fun withAllowedHashMap() {
@@ -98,6 +107,8 @@ internal class JavaMutableParametersTest(private val env: KotlinEnvironmentConta
             "mutableListOf(\"e\")",
             "arrayListOf(\"f\")",
             "arrayListOf(\"specialized\")",
+            "ArrayList<String>",
+            "arrayListOf(\"direct-generic\")",
         )
 
         // Allowing `HashMap` allows neither the class that extends it nor a report on the argument that Java asks for.
@@ -111,6 +122,7 @@ internal class JavaMutableParametersTest(private val env: KotlinEnvironmentConta
                 JavaSink.putHashMap("k", LinkedHashMap())
                 val plain = HashMap<String, String>()
                 val linked = LinkedHashMap<String, String>()
+                println(plain.size + linked.size)
             }
         """
         lint(AvoidMutableCollections(allowHashMap), allowed).map { it.entity.ktElement.text } shouldBe

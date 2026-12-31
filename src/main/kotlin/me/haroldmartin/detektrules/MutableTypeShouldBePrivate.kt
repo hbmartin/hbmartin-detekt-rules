@@ -46,7 +46,7 @@ import org.jetbrains.kotlin.psi.KtUserType
  * members of private or local classes are exempt, and so is a function that returns one of its own
  * type parameters, such as `fun <C : MutableCollection<T>> copyTo(destination: C): C`, since its
  * caller chooses that type. Types matching a regex in `allowedTypes` are permitted, including import
- * aliases in explicit type annotations.
+ * aliases in explicit type annotations and type parameters whose mutable upper bounds are allowed.
  *
  * <noncompliant>
  * val state = MutableStateFlow(0)
@@ -143,15 +143,28 @@ class MutableTypeShouldBePrivate(config: Config) :
         return isExposed(callable) && isMutable(declaredType) && !isAllowed(declaredType, typeReference)
     }
 
-    private fun KaSession.isAllowed(type: KaType, typeReference: KtTypeReference?): Boolean =
-        (allowlistNames(type) + listOfNotNull(typeReference?.typeElement.writtenTypeName()))
-            .any { name -> allowedTypes.any { it.matches(name) } }
+    private fun KaSession.isAllowed(type: KaType, typeReference: KtTypeReference?, depth: Int = 0): Boolean {
+        if (depth >= MAX_ALLOW_DEPTH) return false
+        val isWrittenAllowed = typeReference?.typeElement.writtenTypeName()?.let(::matchesAllowedType) == true
+        val unwrapped = type.fullyExpandedType.unwrap()
+        val isAllowedByBounds = unwrapped is KaTypeParameterType && unwrapped.symbol.upperBounds
+            .filter { isMutable(it.upperBoundIfFlexible()) }
+            .let { bounds ->
+                bounds.isNotEmpty() && bounds.all { isAllowed(it.upperBoundIfFlexible(), null, depth + 1) }
+            }
+        val isAllowedByNames = unwrapped !is KaTypeParameterType && allowlistNames(type).any(::matchesAllowedType)
+        return isWrittenAllowed || isAllowedByBounds || isAllowedByNames
+    }
+
+    private fun matchesAllowedType(name: String): Boolean = allowedTypes.any { it.matches(name) }
 }
+
+private const val MAX_ALLOW_DEPTH = 8
 
 // `fun <C : MutableCollection<E>> Flow<E>.toCollection(destination: C): C` returns a type that its caller chooses,
 // usually by passing the destination in, so the function has no read-only type to return in its place.
-private fun returnsOwnTypeParameter(function: KaFunctionSymbol): Boolean =
-    (function.returnType.unwrap() as? KaTypeParameterType)?.symbol in function.typeParameters
+private fun KaSession.returnsOwnTypeParameter(function: KaFunctionSymbol): Boolean =
+    (function.returnType.fullyExpandedType.unwrap() as? KaTypeParameterType)?.symbol in function.typeParameters
 
 private val OVERRIDE_ORIGINS = setOf(KaSymbolOrigin.SUBSTITUTION_OVERRIDE, KaSymbolOrigin.INTERSECTION_OVERRIDE)
 

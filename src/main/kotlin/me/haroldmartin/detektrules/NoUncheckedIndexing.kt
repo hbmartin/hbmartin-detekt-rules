@@ -50,10 +50,11 @@ import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
  * after the check. A list from Java counts as read-only unless it is declared as a mutable type.
  * `lastIndex`, `indices`, and the `else` entry of a `when` with a subject are not recognized.
  *
- * `match.groupValues[0]` is never reported, and a higher group is not reported when the match comes
- * straight from `find`, `matchEntire`, or `matchAt` on a `Regex` whose constant pattern has that
- * group. A `Regex` built with `RegexOption.LITERAL` or `RegexOption.COMMENTS` is not trusted, since
- * those change what counts as a group.
+ * `match.groupValues[0]` (and `component1()` / destructuring the first entry) is never reported, and
+ * a higher group is not reported when the match comes straight from `find`, `matchEntire`, or
+ * `matchAt` on a `Regex` whose constant pattern has that group, whether indexed or destructured. A
+ * `Regex` built with `RegexOption.LITERAL` or `RegexOption.COMMENTS` is not trusted, since those
+ * change what counts as a group.
  *
  * <noncompliant>
  * val command = args[0]

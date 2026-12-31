@@ -133,7 +133,7 @@ private fun KtExpression.contextParts(): List<KtExpression> {
 private fun KaSession.hasJob(part: KtExpression): Boolean {
     val selector = (part as? KtQualifiedExpression)?.selectorExpression ?: part
     val read = (selector as? KtCallExpression)?.let { resolvedFunction(it) } ?: resolvedVariable(selector)
-    val isJob = part.expressionType?.let { isOrExtendsAnyOf(it, JOB_FQ_NAMES) } == true
+    val isJob = effectiveTypeOf(part)?.let { isOrExtendsAnyOf(it, JOB_FQ_NAMES) } == true
     val isOwnerContext = read != null && read.fqNameString !in EMPTY_CONTEXT_FQ_NAMES &&
         matchesOrOverrides(read, OWNER_CONTEXT_FQ_NAMES)
     return isJob || isOwnerContext
@@ -153,7 +153,7 @@ private fun KaSession.isOwnerless(part: KtExpression): Boolean {
 }
 
 private fun KaSession.isNonCancellable(part: KtExpression): Boolean =
-    KtPsiUtil.safeDeparenthesize(part).expressionType?.let { isOrExtendsAnyOf(it, NON_CANCELLABLE_FQ_NAMES) } == true
+    effectiveTypeOf(part)?.let { isOrExtendsAnyOf(it, NON_CANCELLABLE_FQ_NAMES) } == true
 
 private const val SCOPE_PARAMETER = "scope"
 

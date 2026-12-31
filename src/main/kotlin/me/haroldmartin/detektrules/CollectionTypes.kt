@@ -3587,7 +3587,7 @@ internal fun KaSession.isDefinitelyMutableCollection(type: KaType): Boolean =
         }
     }
 
-internal fun KaSession.isDefinitelyMutableClass(type: KaType): Boolean =
+private fun KaSession.isDefinitelyMutableClass(type: KaType): Boolean =
     type.hasMutableCollectionClassifier || mutabilitySupertypes(type).any(::isDefinitelyMutableClassifier)
 
 private fun isDefinitelyMutableClassifier(type: KaType): Boolean = when (type) {

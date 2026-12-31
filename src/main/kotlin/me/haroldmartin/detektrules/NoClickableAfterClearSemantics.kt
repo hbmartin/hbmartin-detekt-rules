@@ -12,6 +12,10 @@ import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.analysis.api.symbols.name
+import org.jetbrains.kotlin.analysis.api.types.KaDefinitelyNotNullType
+import org.jetbrains.kotlin.analysis.api.types.KaIntersectionType
+import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
@@ -149,12 +153,33 @@ private fun KaSession.alwaysRunsBranch(expression: KtWhenExpression): Boolean {
     val variable = expression.subjectVariable
     val value = variable?.initializer.takeIf { variable?.typeReference == null }
     val subject = if (variable == null) expression.subjectExpression else value
-    val known = subject?.expressionType?.let { effectiveTypeOf(subject, it) } ?: variable?.returnType
-    val type = known?.lowerBoundIfFlexible()
-    val isEnumOrSealed = type?.expandedSymbol
-        ?.run { classKind == KaClassKind.ENUM_CLASS || modality == KaSymbolModality.SEALED } == true
-    val isCovered = expression.elseExpression != null || isEnumOrSealed || type?.fqNameString == BOOLEAN_FQ_NAME
+    val type = subject?.expressionType?.let { effectiveTypeOf(subject, it) } ?: variable?.returnType
+    val isCovered = expression.elseExpression != null || type?.let { isExhaustiveType(it) } == true
     return isCovered && expression.entries.isNotEmpty()
+}
+
+// A Java platform type is judged by its lower bound, since from Kotlin 2.0 a `when` over it throws on null.
+private fun KaSession.isExhaustiveType(type: KaType, depth: Int = 0): Boolean {
+    if (depth >= MAX_TYPE_DEPTH) return false
+    return when (val expanded = type.lowerBoundIfFlexible().fullyExpandedType) {
+        is KaDefinitelyNotNullType -> {
+            isExhaustiveType(expanded.original, depth + 1)
+        }
+
+        is KaIntersectionType -> {
+            expanded.conjuncts.any { isExhaustiveType(it, depth + 1) }
+        }
+
+        is KaTypeParameterType -> {
+            expanded.symbol.upperBounds.any { isExhaustiveType(it, depth + 1) }
+        }
+
+        else -> {
+            val isEnumOrSealed = expanded.expandedSymbol
+                ?.run { classKind == KaClassKind.ENUM_CLASS || modality == KaSymbolModality.SEALED } == true
+            isEnumOrSealed || expanded.fqNameString == BOOLEAN_FQ_NAME
+        }
+    }
 }
 
 // Whether a click action is set when this `return` leaves the clearing function: by an `onClick` that it hands back,
@@ -182,17 +207,10 @@ private fun KaSession.isSetAround(element: PsiElement, exit: KtReturnExpression,
 private fun KaSession.isOnClickWithAction(call: KtCallExpression, clearing: KtFunction): Boolean {
     val onClick = resolvedFunctionCall(call)?.takeIf { it.symbol.fqNameString == ON_CLICK_FQ_NAME }
     val action = onClick?.argumentFor(ACTION_PARAMETER)
-    return action != null && isNeverNull(action) && receiverOwnerOf(call) == clearing
-}
-
-// The function or class whose receiver the call is made on: the nearest one that has an `onClick` when no receiver is
-// written, or the one that a written `this` stands for, as `decorate` in `this@decorate.onClick { }`. `null` for any
-// other receiver, as in `other.onClick { }`.
-private fun KaSession.receiverOwnerOf(call: KtCallExpression): PsiElement? {
     val written = call.getQualifiedExpressionForSelector()?.run { KtPsiUtil.safeDeparenthesize(receiverExpression) }
     val onThis = (written as? KtThisExpression)?.let { thisReceiverOwner(it) }
     val owner = if (written == null) implicitReceiverOf(call) else onThis
-    return owner?.psi
+    return action != null && isNeverNull(action) && owner?.psi == clearing
 }
 
 private const val ACTION_PARAMETER = "action"
@@ -200,6 +218,8 @@ private const val ACTION_PARAMETER = "action"
 private const val BOOLEAN_FQ_NAME = "kotlin.Boolean"
 
 private const val CLEAR_SEMANTICS_FQ_NAME = "androidx.compose.ui.semantics.clearAndSetSemantics"
+
+private const val MAX_TYPE_DEPTH = 8
 
 private const val ON_CLICK_FQ_NAME = "androidx.compose.ui.semantics.onClick"
 

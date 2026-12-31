@@ -137,8 +137,8 @@ private fun KaSession.measuresLocalDateTimes(call: KtCallExpression, name: Strin
     val receiver = call.getQualifiedExpressionForSelector()?.receiverExpression
     return when (name) {
         DURATION_BETWEEN_FQ_NAME -> arguments.isNotEmpty() && arguments.any { isJavaLocalDateTime(it) }
-        UNTIL_FQ_NAME -> isJavaLocalDateTime(arguments.firstOrNull()) && isTimeBasedUnit(arguments.lastOrNull())
-        else -> isTimeBasedUnit(receiver) && arguments.isNotEmpty() && arguments.all { isJavaLocalDateTime(it) }
+        UNTIL_FQ_NAME -> arguments.drop(1).singleOrNull()?.let { isTimeBasedUnit(it) } == true
+        else -> isTimeBasedUnit(receiver) && arguments.isNotEmpty() && arguments.any { isJavaLocalDateTime(it) }
     }
 }
 

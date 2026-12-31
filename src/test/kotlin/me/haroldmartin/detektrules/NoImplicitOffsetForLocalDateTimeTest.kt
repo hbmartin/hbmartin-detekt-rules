@@ -220,8 +220,13 @@ internal class NoImplicitOffsetForLocalDateTimeTest(private val env: KotlinEnvir
                 ZonedDateTime.ofLocal(local, zone, maybeOffset)
                 local.atZone(zone).withEarlierOffsetAtOverlap(0)
                 Duration.between(local, zoned)
+                ChronoUnit.HOURS.between(local, zoned)
+                ChronoUnit.HOURS.between(zoned, local)
+                ChronoUnit.HOURS.between(zoned, zoned)
                 val unit = ChronoUnit.HOURS
                 local.until(local, unit)
+                local.until(zoned, unit)
+                local.until(zoned, ChronoUnit.DAYS)
                 val ignored = listOf(
                     a.toLocalDateTime() < b.toLocalDateTime(),
                     a.toLocalTime() < b.toLocalTime(),
@@ -242,7 +247,10 @@ internal class NoImplicitOffsetForLocalDateTimeTest(private val env: KotlinEnvir
             "ZonedDateTime.ofLocal(local, zone, maybeOffset)",
             "local.atZone(zone)",
             "Duration.between(local, zoned)",
+            "ChronoUnit.HOURS.between(local, zoned)",
+            "ChronoUnit.HOURS.between(zoned, local)",
             "local.until(local, unit)",
+            "local.until(zoned, unit)",
             "a.toLocalDateTime() < b.toLocalDateTime()",
             "a.toLocalTime() < b.toLocalTime()",
             "t1.toLocalTime() < t2.toLocalTime()",
