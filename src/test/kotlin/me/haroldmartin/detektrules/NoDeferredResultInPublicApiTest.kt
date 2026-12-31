@@ -539,6 +539,29 @@ internal class NoDeferredResultInPublicApiTest(private val env: KotlinEnvironmen
     }
 
     @Test
+    fun `expands actual aliases without spending a level of nested type depth`() {
+        fun held(depth: Int): String = "List<".repeat(depth) + "Handle<Int>" + ">".repeat(depth)
+        ExpectActualFixture(
+            commonTypes = "package shared\nexpect interface Handle<out T>",
+            platformTypes = """
+                @file:Suppress("ACTUAL_TYPE_ALIAS_TO_CLASS_WITH_DECLARATION_SITE_VARIANCE")
+                package shared
+                actual typealias Handle<T> = kotlinx.coroutines.Deferred<T>
+            """.trimIndent(),
+            commonApi = """
+                package shared
+                expect fun atLimit(): ${held(8)}
+                expect fun overLimit(): ${held(9)}
+            """.trimIndent(),
+            platformApi = """
+                package shared
+                actual fun atLimit(): ${held(8)} = TODO() // reported
+                actual fun overLimit(): ${held(9)} = TODO()
+            """.trimIndent(),
+        ).shouldReportMarkedLines(env) { NoDeferredResultInPublicApi(Config.empty) }
+    }
+
+    @Test
     fun `reports a Deferred inside a definitely-non-null bounded type parameter`() {
         val code = """
         import kotlinx.coroutines.Deferred

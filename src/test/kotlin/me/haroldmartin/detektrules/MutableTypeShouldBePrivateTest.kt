@@ -836,6 +836,77 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironment
     }
 
     @Test
+    fun `matches context parameter overloads and carries allowed expect types to rewritten actual results`() {
+        fun fixture(allowBag: Boolean) = ExpectActualFixture(
+            commonTypes = """
+                package shared
+                expect class Bag<T>
+            """.trimIndent(),
+            platformTypes = """
+                package shared
+                class Backing<T> : MutableList<T> by mutableListOf()
+                actual typealias Bag<T> = Backing<T>
+            """.trimIndent(),
+            commonApi = """
+                package shared
+                context(key: String) // reported
+                expect fun load(): MutableList<Int>
+                context(key: Int)
+                expect fun load(): Bag<Int>
+            """.trimIndent(),
+            platformApi = """
+                package shared
+                context(key: String)
+                actual fun load(): MutableList<Int> = mutableListOf()
+                context(key: Int)${if (allowBag) "" else " // reported"}
+                actual fun load(): Backing<Int> = Backing()
+            """.trimIndent(),
+        )
+        fixture(false).shouldReportMarkedLines(env) { MutableTypeShouldBePrivate(Config.empty) }
+        fixture(true).shouldReportMarkedLines(env) {
+            MutableTypeShouldBePrivate(TestConfig("allowedTypes" to listOf("Bag")))
+        }
+    }
+
+    @Test
+    fun `finds nested mutable classifiers through an enclosing actual typealias`() {
+        ExpectActualFixture(
+            commonTypes = """
+                package shared
+                expect class Outer {
+                    class Nested {
+                        class Leaf
+                    }
+                    class Plain
+                }
+            """.trimIndent(),
+            platformTypes = """
+                package shared
+                class Backing {
+                    class Nested : MutableList<Int> by mutableListOf() {
+                        class Leaf : MutableSet<Int> by mutableSetOf()
+                    }
+                    class Plain : List<Int> by listOf()
+                }
+                actual typealias Outer = Backing
+            """.trimIndent(),
+            commonApi = """
+                package shared
+                expect fun nested(): Outer.Nested
+                expect fun leaf(): Outer.Nested.Leaf
+                expect fun plain(): Outer.Plain
+            """.trimIndent(),
+            platformApi = """
+                package shared
+                actual fun nested(): Outer.Nested = TODO() // reported
+                actual fun leaf(): Outer.Nested.Leaf = TODO() // reported
+                actual fun plain(): Outer.Plain = TODO()
+                fun platformOnly(): Backing.Nested = TODO() // reported
+            """.trimIndent(),
+        ).shouldReportMarkedLines(env) { MutableTypeShouldBePrivate(Config.empty) }
+    }
+
+    @Test
     fun `matches allowedTypes through an expect class in either file order`() {
         fun shouldReport(allowed: String, vararg reported: String) {
             val functions = listOf("bag" to "Bag<Int>", "openBag" to "OpenBag", "subBag" to "SubBag", "raw" to "Raw")

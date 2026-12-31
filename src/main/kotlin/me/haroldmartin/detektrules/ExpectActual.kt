@@ -9,6 +9,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaClassLikeSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaTypeAliasSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.name
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.lexer.KtTokens
@@ -45,8 +46,25 @@ private val KaType.aliasType: KaClassType?
 // `commonMain` before `jvmMain` that is the `expect` class, in the platform's files too.
 internal fun KaSession.actualsOf(symbol: KaClassLikeSymbol): Sequence<KaClassLikeSymbol> =
     (symbol.takeIf { it.isExpect }?.psi as? KtClassOrObject)
-        ?.let { expect -> actualsFor(expect).map { it.symbol }.filterIsInstance<KaClassLikeSymbol>() }
+        ?.let { expect ->
+            val direct = actualsFor(expect).map { it.symbol }.filterIsInstance<KaClassLikeSymbol>()
+            (direct + nestedActualsThroughAlias(symbol)).distinct()
+        }
         .orEmpty()
+
+// The enclosing alias supplies the actualization, so nested classifiers in its backing class need no modifier.
+private fun KaSession.nestedActualsThroughAlias(symbol: KaClassLikeSymbol): Sequence<KaClassLikeSymbol> {
+    val name = symbol.name
+    val owner = symbol.containingDeclaration as? KaClassLikeSymbol
+    if (name == null || owner == null) return emptySequence()
+    return actualsOf(owner).mapNotNull { actual ->
+        when {
+            actual is KaTypeAliasSymbol -> actual.expandedType.expandedSymbol
+            actual is KaClassSymbol && !actual.isActual -> actual
+            else -> null
+        }
+    }.flatMap { it.combinedDeclaredMemberScope.classifiers(listOf(name)).filterIsInstance<KaClassLikeSymbol>() }
+}
 
 // The `expect` classes that an `actual` class or typealias belongs to, none for any other one.
 internal fun KaSession.expectsOf(symbol: KaClassLikeSymbol): Sequence<KaClassLikeSymbol> =
@@ -63,8 +81,10 @@ internal val KaClassLikeSymbol.writtenTypes: List<KaType>
     }
 
 // The `expect` declarations in the analyzed sources that this `actual` one can belong to.
-internal fun KaSession.expectsFor(actual: KtNamedDeclaration): Sequence<KtNamedDeclaration> =
-    counterpartsOf(actual) { it.isExpected }
+internal fun KaSession.expectsFor(
+    actual: KtNamedDeclaration,
+    allowShapeFallback: Boolean = true,
+): Sequence<KtNamedDeclaration> = counterpartsOf(actual, allowShapeFallback) { it.isExpected }
 
 // The `actual` declarations in the analyzed sources that can belong to this `expect` one.
 internal fun KaSession.actualsFor(expect: KtNamedDeclaration): Sequence<KtNamedDeclaration> =
@@ -78,6 +98,7 @@ internal fun KaSession.actualsFor(expect: KtNamedDeclaration): Sequence<KtNamedD
 @OptIn(KaExperimentalApi::class)
 private fun KaSession.counterpartsOf(
     declaration: KtNamedDeclaration,
+    allowShapeFallback: Boolean = true,
     isOtherSide: (KtNamedDeclaration) -> Boolean,
 ): Sequence<KtNamedDeclaration> {
     val packageName = declaration.containingKtFile.packageFqName
@@ -89,7 +110,8 @@ private fun KaSession.counterpartsOf(
         .flatMap { it.declarationsAt(names) }
         .filter { isOtherSide(it) && it.hasShapeOf(declaration) }
     val inputs = inputTypes(declaration)
-    return candidates.filter { inputTypes(it) == inputs }.ifEmpty { candidates }
+    val matching = candidates.filter { inputTypes(it) == inputs }
+    return if (allowShapeFallback) matching.ifEmpty { candidates } else matching
 }
 
 private fun KtDeclarationContainer.declarationsAt(names: List<String?>): List<KtNamedDeclaration> {
@@ -117,16 +139,21 @@ private val KtNamedDeclaration.parameterNames: List<String?>?
 private val KtNamedDeclaration.isExtension: Boolean
     get() = (this as? KtCallableDeclaration)?.receiverTypeReference != null
 
-// The types of the receiver and the parameters. They are compared as text, since `T` in an `expect` declaration and in
-// its `actual` one are different type parameters.
+// Keep context parameters separate from value parameters and the extension receiver. Compare rendered types because
+// `T` in an `expect` declaration and in its `actual` one are different type parameters.
+private data class CallableInputs(val context: List<String>, val receiver: String?, val parameters: List<String>)
+
 @OptIn(KaExperimentalApi::class)
-private fun KaSession.inputTypes(declaration: KtNamedDeclaration): List<String> {
-    val symbol = declaration.symbol
-    val receiver = (symbol as? KaCallableSymbol)?.receiverParameter?.returnType
-    val parameters = (symbol as? KaFunctionSymbol)?.valueParameters.orEmpty().map { it.returnType }
-    return (listOfNotNull(receiver) + parameters).map {
+private fun KaSession.inputTypes(declaration: KtNamedDeclaration): CallableInputs {
+    val render: (KaType) -> String = {
         it.fullyExpandedType.render(KaTypeRendererForSource.WITH_QUALIFIED_NAMES, Variance.INVARIANT)
     }
+    val symbol = declaration.symbol as? KaCallableSymbol
+    return CallableInputs(
+        context = symbol?.contextParameters.orEmpty().map { render(it.returnType) },
+        receiver = symbol?.receiverParameter?.run { render(returnType) },
+        parameters = (symbol as? KaFunctionSymbol)?.valueParameters.orEmpty().map { render(it.returnType) },
+    )
 }
 
 private const val MAX_ALIAS_STEPS = 16

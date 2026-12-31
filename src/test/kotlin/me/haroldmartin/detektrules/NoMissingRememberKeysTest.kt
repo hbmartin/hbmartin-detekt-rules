@@ -216,7 +216,7 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
     }
 
     @Test
-    fun `does not follow a kept lambda or a lazy sequence, and takes a lambda that an inline function wraps as run`() {
+    fun `leaves kept lambdas lazy sequences and comparator selectors alone`() {
         val code = """
             import androidx.compose.runtime.Composable
             import androidx.compose.runtime.getValue
@@ -236,11 +236,12 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                 val lazy = remember(items) { items.asSequence().filter { it.contains(query) }.toList() }
                 val ordering = remember(id) { compareBy<String> { it.indexOf(query) } }
                 val token = remember(id) { register { query.length } }
-                return held + lazy.size + ordering.compare("a", "b") + token
+                val eager = remember(items) { items.sortedBy { it.indexOf(query) } } // reported
+                return held + lazy.size + ordering.compare("a", "b") + token + eager.size
             }
         """.trimIndent()
         val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
-        findings.map { it.entity.location.source.line } shouldBe listOf(17, 18)
+        findings.map { it.entity.location.source.line } shouldBe expectedReportedLines(code)
     }
 
     @Test
@@ -1244,6 +1245,56 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
     }
 
     @Test
+    fun `distinguishes direct and contracted calls from callbacks saved for later`() {
+        val code = """
+            import androidx.compose.runtime.getValue
+            import androidx.compose.runtime.mutableStateOf
+            import androidx.compose.runtime.remember
+            import kotlin.contracts.ExperimentalContracts
+            import kotlin.contracts.InvocationKind
+            import kotlin.contracts.contract
+
+            inline fun <T, F : () -> T> eager(block: F): T = block()
+            inline fun <T, F : () -> T> forwards(block: F): T = eager(block)
+            fun <F : (Int) -> String> withValue(block: F): String = block(1)
+            inline fun <T> later(crossinline block: () -> T): () -> T = { block() }
+
+            var queued: () -> Int = { 0 }
+            inline fun queue(crossinline block: () -> Int): Int {
+                queued = { block() }
+                return 0
+            }
+
+            @OptIn(ExperimentalContracts::class)
+            inline fun <T, F : () -> T> contracted(block: F): T {
+                contract { callsInPlace(block, InvocationKind.EXACTLY_ONCE) }
+                return block()
+            }
+
+            fun screen(id: Int) {
+                val query by remember { mutableStateOf("") }
+                remember(id) { eager { query.length } } // reported
+                remember(id) { withValue { query.repeat(it) } } // reported
+                remember(id) { contracted { query.length } } // reported
+                remember(id) { forwards { query.length } }
+                remember(id) { queue { query.length } }
+                remember(id) { checkNotNull { query.length } }
+                remember(id) { // reported
+                    class Shown { val length = query.length }
+                    eager(::Shown)
+                }
+                remember(id) {
+                    class Shown { val length = query.length }
+                    val make = ::Shown
+                    later(make)
+                }
+            }
+        """.trimIndent()
+        val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
+        findings.map { it.entity.location.source.line } shouldBe expectedReportedLines(code)
+    }
+
+    @Test
     fun `takes a constructor default after a vararg as omitted unless a reference passes the vararg as an array`() {
         val code = """
             import androidx.compose.runtime.Composable
@@ -1288,6 +1339,22 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                     val make: (String, Int) -> Shown = ::Shown
                     make("a", 2).length
                 }
+                val narrowed = remember(id) {
+                    class Shown(vararg val names: CharSequence, val tail: CharSequence = query)
+                    val make: (String, StringBuilder) -> Shown = ::Shown
+                    make("a", StringBuilder("b")).tail.length
+                }
+                val narrowedDirect = remember(id) {
+                    class Shown(vararg val names: CharSequence, val tail: CharSequence = query)
+                    listOf("a").zip(listOf(StringBuilder("b")), ::Shown).single().tail.length
+                }
+                val passedToInner = remember(id) {
+                    class Outer { inner class Inner(val length: Int = query.length) }
+                    val positional: (Outer, Int) -> Outer.Inner = Outer::Inner
+                    val extension: Outer.(Int) -> Outer.Inner = Outer::Inner
+                    val owner = Outer()
+                    positional(owner, 1).length + extension(owner, 2).length
+                }
                 val skipped = remember(id) {
                     class Shown(vararg val xs: Int, val length: Int = query.length, val name: String = "")
                     val make: (Int, Int, String) -> Shown = ::Shown
@@ -1309,7 +1376,7 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                 }
                 query = "next"
                 return spread + none + array + arrayAndLength + unadapted + unsigned + otherType + skipped +
-                    named + arrays + before
+                    named + arrays + before + narrowed + narrowedDirect + passedToInner
             }
         """.trimIndent()
         val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
@@ -1323,5 +1390,36 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
         } shouldBe listOf("spread", "none", "array", "skipped")
         findings.map { it.message.substringBefore(", which no key") }.distinct() shouldBe
             listOf("The remember calculation reads `query`")
+    }
+
+    @Test
+    fun `follows a branching chain of constructor aliases once per holder`() {
+        val aliases = (1..20).joinToString("\n") { index ->
+            val previous = "factory${index - 1}"
+            "    val factory$index = if (flag) $previous else $previous"
+        }
+        val code = """
+            import androidx.compose.runtime.getValue
+            import androidx.compose.runtime.mutableStateOf
+            import androidx.compose.runtime.remember
+
+            fun screen(flag: Boolean) {
+                val query by remember { mutableStateOf("") }
+                remember(flag) {
+                    class Shown { val length = query.length }
+                    val factory0 = ::Shown
+            $aliases
+                    factory20
+                }
+                remember(flag) { // reported
+                    class Shown { val length = query.length }
+                    val factory0 = ::Shown
+            $aliases
+                    factory20()
+                }
+            }
+        """.trimIndent()
+        val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
+        findings.map { it.entity.location.source.line } shouldBe expectedReportedLines(code)
     }
 }

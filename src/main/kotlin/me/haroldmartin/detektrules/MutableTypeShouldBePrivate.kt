@@ -148,7 +148,18 @@ class MutableTypeShouldBePrivate(config: Config) :
 
     private fun KaSession.exposesMutableType(callable: KaCallableSymbol, typeReference: KtTypeReference?): Boolean {
         val declaredType = callable.returnType.upperBoundIfFlexible()
-        return isExposed(callable) && isMutable(declaredType) && !isAllowed(declaredType, typeReference)
+        return isExposed(callable) && isMutable(declaredType) && !isAllowed(declaredType, typeReference) &&
+            !hasAllowedExpect(callable)
+    }
+
+    // An actual getter can spell the allowed expect type as its backing class. Only an unambiguous signature
+    // match can carry an exemption over to the platform declaration.
+    private fun KaSession.hasAllowedExpect(callable: KaCallableSymbol): Boolean {
+        val declaration = (callable.psi as? KtNamedDeclaration)?.takeIf { it.hasModifier(KtTokens.ACTUAL_KEYWORD) }
+        val counterpart = declaration?.takeIf { allowedTypes.isNotEmpty() }
+            ?.let { expectsFor(it, allowShapeFallback = false).singleOrNull()?.symbol as? KaCallableSymbol }
+        return counterpart != null &&
+            isAllowed(counterpart.returnType.upperBoundIfFlexible(), counterpart.sourceTypeReference())
     }
 
     private fun KaSession.isAllowed(type: KaType, typeReference: KtTypeReference?): Boolean {

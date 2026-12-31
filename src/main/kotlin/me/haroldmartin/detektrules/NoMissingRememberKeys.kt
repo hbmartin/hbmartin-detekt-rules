@@ -6,31 +6,23 @@ import dev.detekt.api.Entity
 import dev.detekt.api.Finding
 import dev.detekt.api.RequiresAnalysisApi
 import dev.detekt.api.Rule
-import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.contracts.description.KaContractCallsInPlaceContractEffectDeclaration
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
-import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
-import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaVariableSymbol
-import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtBinaryExpression
-import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtConstructor
-import org.jetbrains.kotlin.psi.KtContainerNode
 import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
-import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
@@ -41,8 +33,6 @@ import org.jetbrains.kotlin.psi.KtPropertyAccessor
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtValueArgumentName
-import org.jetbrains.kotlin.psi.KtWhenEntry
-import org.jetbrains.kotlin.psi.KtWhenExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.containingClassOrObject
 import org.jetbrains.kotlin.psi.psiUtil.getOutermostParenthesizerOrThis
@@ -63,13 +53,11 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
  * - a local delegated property such as `var query by remember { mutableStateOf("") }`, when the
  *   calculation itself reads it. A delegated property reads its state on every use, so a lambda or a
  *   property getter that the calculation hands out and that runs later sees the current value and needs
- *   no key. That is why a callback read through `rememberUpdatedState` needs none. A lambda passed to
- *   an inline function, such as `filter { }`, runs as part of the calculation, and so does one that is
- *   called where it is written, as in `{ query }()` or `{ query }.invoke()`. So does one that a
- *   function takes as a function and turns into a `String` or a number, as `joinToString { }` does,
- *   one for a parameter that the function's contract calls in place, one for an array constructor, and
- *   one for `sortedWith`, `sortWith`, `maxWith`, `maxWithOrNull`, `minWith`, `minWithOrNull`,
- *   `removeAll`, `removeIf`, or `retainAll`. A getter runs as part of the calculation when the
+ *   no key. That is why a callback read through `rememberUpdatedState` needs none. A lambda runs as
+ *   part of the calculation when it is invoked where it is written, passed to an ordinary inline
+ *   function parameter, or called in place by a contract. The rule also recognizes direct invocation
+ *   in a simple helper body, array initializers, and eager standard library callbacks such as
+ *   `joinToString { }` and `sortedWith`. A getter runs as part of the calculation when the
  *   calculation reads its property, as in `object { val text get() = query }.text`, directly or
  *   through another getter. Assigning to the property is not a read, and neither is a reference to it
  *   such as `shown::text`, unless it is called where it stands, as in `(shown::text).get()`. The
@@ -83,11 +71,8 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
  * it says that the value is computed once. Properties of a class, plain local `val`s, and values read
  * through `this` are not looked at.
  *
- * Where a lambda runs is judged by the function that takes it, which has two limits. A read is missed
- * in a lambda that the calculation keeps in a local `val` and calls itself, and in a lazy sequence
- * that it runs itself, as in `asSequence().filter { }.toList()`. A read is reported although the
- * lambda runs later when an inline function wraps the lambda, as `compareBy { }` does, or when a
- * function keeps it and returns a `String` or a number.
+ * The rule does not trace lambdas kept in a local `val`, callbacks forwarded between custom helpers,
+ * or lazy callbacks to their later invocation, as in `asSequence().filter { }.toList()`.
  *
  * <noncompliant>
  * val visible = remember(items) { items.filter { it.matches(query) } }
@@ -277,131 +262,12 @@ private fun KaSession.readsProperty(read: KtNameReferenceExpression, property: K
     return property != null && (named?.psi == property || overridden.any { it == named })
 }
 
-// A lambda or callable reference passed to an inline function runs inside that call, as the ones for `filter`, `map`
-// and `let` do. One that another function declares as a function has been called by the time that function returns
-// when the result is a `String` or a number, as it is for `joinToString`: nothing in the result can call it later.
-// A `Boolean` proves less, since that is also what a function that only keeps the lambda gives, as `add { }` does.
-// Such a lambda, any other one, a local function, and an anonymous function can all be called later, unless the
-// function is known to run its lambda at once. So can one that an inline function takes as any other value, as
-// `checkNotNull` does. A branch of an `if`, a `when`, or an elvis is judged as the whole.
-internal fun KaSession.isCalledInPlace(expression: KtExpression): Boolean {
-    val outer = expression.outermostResult
-    val (call, argument) = outer.argumentCall() ?: return isCalledWhereWritten(outer)
-    val resolved = resolvedFunctionCall(call)
-    val mapping = resolved?.valueArgumentMapping.orEmpty()
-    val parameter = argument.getArgumentExpression()?.let { mapping[it] }?.symbol
-    val isInline = (resolved?.symbol as? KaNamedFunctionSymbol)?.isInline == true
-    val isInlined = isInline && parameter?.run {
-        !isNoinline && (returnType is KaFunctionType || returnType.isFunctionalInterface)
-    } == true
-    val isCalledForValue = resolved?.run { symbol.returnType.fqNameString } in PLAIN_VALUE_FQ_NAMES &&
-        parameter?.returnType is KaFunctionType
-    val isRunAtOnce = resolved?.run { runsAtOnce(symbol) || callsInPlace(symbol, parameter) } == true
-    return isInlined || isCalledForValue || isRunAtOnce
-}
-
-// An array constructor fills the array with its lambda before it returns, and so does each of the standard functions
-// named below with the lambda that it takes, which is a comparator for most of them and not a function type.
-// `removeIf` is a member, so the one that a collection class overrides it with counts too.
-private fun KaSession.runsAtOnce(callee: KaFunctionSymbol): Boolean {
-    val isArray = callee is KaConstructorSymbol && callee.returnType.fqNameString in ARRAY_FQ_NAMES
-    return isArray || matchesOrOverrides(callee, RUN_AT_ONCE_FQ_NAMES)
-}
-
-// `contract { callsInPlace(block) }` promises that the function calls `block` before it returns and never after. A
-// class that inherits the function from a generic class has parameters of its own for it, as `StringRunner` has for
-// `fun <R> execute(block: (X) -> R)` of `Runner<X>`. The contract names the parameter of the declaration, so that
-// one is looked up by its position.
-@OptIn(KaExperimentalApi::class)
-private fun KaSession.callsInPlace(callee: KaFunctionSymbol, parameter: KaValueParameterSymbol?): Boolean {
-    val declared = callee.fakeOverrideOriginal as? KaNamedFunctionSymbol
-    val named = declared?.run { valueParameters.getOrNull(callee.valueParameters.indexOf(parameter)) }
-    val effects = declared?.contractEffects.orEmpty()
-        .filterIsInstance<KaContractCallsInPlaceContractEffectDeclaration>()
-    return named != null && effects.any { it.valueParameterReference.symbol == named }
-}
-
-// `{ query }()`, `(::Shown)()`, or `(::Shown).invoke()`. An extension named `invoke` need not call its receiver,
-// however the call is written.
-private fun KaSession.isCalledWhereWritten(function: KtExpression): Boolean {
-    val direct = (function.parent as? KtCallExpression)?.takeIf { it.calleeExpression == function }
-    val qualified = (function.parent as? KtQualifiedExpression)?.takeIf { it.receiverExpression == function }
-    val call = direct ?: qualified?.selectorExpression as? KtCallExpression
-    val called = call?.let { resolvedFunctionCall(it) }?.symbol as? KaNamedFunctionSymbol
-    return called?.run { name.asString() == INVOKE && !isExtension } == true
-}
-
-// The largest expression that has this one as its value: around parentheses and the like, and around the `if`, the
-// `when`, or the elvis that this one is a branch of.
-internal val KtExpression.outermostResult: KtExpression
-    get() = generateSequence(this) { it.outerValueWrapper() ?: it.enclosingBranching() }.lastOrNull() ?: this
-
-private fun KtExpression.enclosingBranching(): KtExpression? = when (val enclosing = parent) {
-    is KtContainerNode -> (enclosing.parent as? KtIfExpression)?.takeIf { it.then == this || it.`else` == this }
-    is KtWhenEntry -> enclosing.parent as? KtWhenExpression
-    is KtBlockExpression -> enclosing.takeIf { it.statements.lastOrNull() == this }
-    is KtBinaryExpression -> enclosing.takeIf { it.operationToken == KtTokens.ELVIS }
-    else -> null
-}
-
 // One key and the calculation.
 private const val MIN_KEYED_ARGUMENTS = 2
 
 private const val CALCULATION = "calculation"
 
-private const val INVOKE = "invoke"
-
 private const val REMEMBER_FQ_NAME = "androidx.compose.runtime.remember"
-
-internal val ARRAY_FQ_NAMES = setOf(
-    "kotlin.Array",
-    "kotlin.BooleanArray",
-    "kotlin.ByteArray",
-    "kotlin.CharArray",
-    "kotlin.DoubleArray",
-    "kotlin.FloatArray",
-    "kotlin.IntArray",
-    "kotlin.LongArray",
-    "kotlin.ShortArray",
-    "kotlin.UByteArray",
-    "kotlin.UIntArray",
-    "kotlin.ULongArray",
-    "kotlin.UShortArray",
-)
-
-// Standard functions that are not inline and still call their lambda before they return. `sortedWith` on a sequence
-// is not one of them: it sorts when the sequence is run.
-private val RUN_AT_ONCE_FQ_NAMES = setOf(
-    "java.util.Collection.removeIf",
-    "kotlin.collections.MutableCollection.removeIf",
-    "kotlin.collections.maxWith",
-    "kotlin.collections.maxWithOrNull",
-    "kotlin.collections.minWith",
-    "kotlin.collections.minWithOrNull",
-    "kotlin.collections.removeAll",
-    "kotlin.collections.retainAll",
-    "kotlin.collections.sortWith",
-    "kotlin.collections.sortedWith",
-    "kotlin.sequences.maxWith",
-    "kotlin.sequences.maxWithOrNull",
-    "kotlin.sequences.minWith",
-    "kotlin.sequences.minWithOrNull",
-    "kotlin.text.maxWith",
-    "kotlin.text.maxWithOrNull",
-    "kotlin.text.minWith",
-    "kotlin.text.minWithOrNull",
-)
 
 // The members that call a reference to a property: `KProperty0.get` and the like, and `invoke`.
 private val REFERENCE_CALLS = setOf("get", "invoke")
-
-// Types whose values cannot hold a lambda to call later.
-private val PLAIN_VALUE_FQ_NAMES = setOf(
-    "kotlin.String",
-    "kotlin.Byte",
-    "kotlin.Short",
-    "kotlin.Int",
-    "kotlin.Long",
-    "kotlin.Float",
-    "kotlin.Double",
-)

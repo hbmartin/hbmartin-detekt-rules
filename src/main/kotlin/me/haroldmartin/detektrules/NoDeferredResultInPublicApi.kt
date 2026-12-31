@@ -128,15 +128,16 @@ private fun KaSession.hasDeferredAncestor(callable: KaCallableSymbol): Boolean =
     .filter { it.origin !in OVERRIDE_ORIGINS }
     .any { isEffectivelyPublic(it) && mentionsDeferred(it.returnType, depth = 0) }
 
-// `Deferred` itself, a type parameter bounded by it, or one held inside type arguments or a function's return type at
-// any depth. Aliases are expanded, and so is an `expect` class whose `actual` declaration is a typealias.
-private fun KaSession.mentionsDeferred(type: KaType, depth: Int): Boolean {
-    val actualTypes = type.expandedSymbol?.let { actualsOf(it) }.orEmpty()
+// Follow actual aliases at the same depth as ordinary aliases. Only entering a held type spends a level.
+private fun KaSession.mentionsDeferred(
+    type: KaType,
+    depth: Int,
+    expandedAtDepth: Set<KaTypeAliasSymbol> = emptySet(),
+): Boolean {
+    val isHeld = depth < MAX_TYPE_DEPTH && heldTypes(type).any { mentionsDeferred(it, depth + 1) }
+    return isDeferred(type) || isHeld || type.expandedSymbol?.let(::actualsOf).orEmpty()
         .filterIsInstance<KaTypeAliasSymbol>()
-        .map { it.expandedType }
-    val nested = heldTypes(type).asSequence() + actualTypes
-    val isNested = depth < MAX_TYPE_DEPTH && nested.any { mentionsDeferred(it, depth + 1) }
-    return isDeferred(type) || isNested
+        .any { it !in expandedAtDepth && mentionsDeferred(it.expandedType, depth, expandedAtDepth + it) }
 }
 
 private fun KaSession.isDeferred(type: KaType): Boolean =
