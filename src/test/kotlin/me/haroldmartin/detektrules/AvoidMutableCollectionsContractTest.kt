@@ -433,6 +433,44 @@ internal class AvoidMutableCollectionsContractTest(private val env: KotlinEnviro
         sites(multiBoundCode, allowList) shouldBe listOf(written, "T", "T", "MutableSet<Int>")
     }
 
+    @Test
+    fun `an allowed type covers a value read from a projection of a generic class`() {
+        val code = """
+            abstract class Tags : AbstractMutableSet<String>()
+            class Holder<T>(private val item: T) { fun get(): T = item }
+            class Bounded<T : Tags>(private val item: T) { fun get(): T = item }
+            class Chained<A : Tags, B : A>(private val item: B) { fun get(): B = item }
+            class Both<T>(private val item: T) where T : Tags, T : MutableIterator<String> { fun get(): T = item }
+
+            fun invariant(holder: Holder<Tags>): Int = holder.get().size
+            fun projected(holder: Holder<out Tags>): Int = holder.get().size
+            fun star(holder: Bounded<*>): Int = holder.get().size
+            fun chained(holder: Chained<*, *>): Int = holder.get().size
+            fun both(holder: Both<*>): Int = holder.get().size
+            fun list(holder: Holder<out MutableList<Int>>): Int = holder.get().size
+        """.trimIndent()
+        val read = "get()"
+        val allowInterface = TestConfig("allowedTypes" to listOf("MutableSet"))
+        sites(code, allowInterface) shouldBe
+            listOf("T", "MutableIterator<String>", "T", "Both<*>", read, "MutableList<Int>", read)
+
+        val allowClass = TestConfig("allowedTypes" to listOf("Tags"))
+        sites(code, allowClass) shouldBe listOf(
+            "AbstractMutableSet<String>",
+            "T",
+            "MutableIterator<String>",
+            "T",
+            "Both<*>",
+            read,
+            "MutableList<Int>",
+            read,
+        )
+
+        // The projected type is a `MutableList`, which allowing `MutableCollection` does not cover.
+        val allowCollection = TestConfig("allowedTypes" to listOf("MutableCollection"))
+        sites(code, allowCollection).takeLast(2) shouldBe listOf("MutableList<Int>", read)
+    }
+
     private fun composeSites(code: String, config: Config): List<String> = AvoidMutableCollections(config)
         .lintWithContext(env, code, COMPOSE_STATE_STUBS, COMPOSE_SNAPSHOT_STUBS)
         .map { it.entity.ktElement.text }

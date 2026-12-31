@@ -7,7 +7,6 @@ import dev.detekt.api.Finding
 import dev.detekt.api.RequiresAnalysisApi
 import dev.detekt.api.Rule
 import dev.detekt.api.config
-import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassLikeSymbol
@@ -16,6 +15,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaDeclarationSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaPropertySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaScriptSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolVisibility
 import org.jetbrains.kotlin.analysis.api.symbols.KaTypeAliasSymbol
@@ -25,6 +25,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.name
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
 import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtModifierListOwner
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
@@ -44,9 +45,10 @@ import org.jetbrains.kotlin.psi.KtUserType
  * type instead, e.g. with `_mutableStateFlow.asStateFlow()`. An override is reported when it exposes
  * mutability that is not already covered by an inherited declaration. An `actual` declaration is not
  * reported: it has to match its `expect` declaration, which is reported where it is written. One whose
- * type involves an `actual` class or typealias (directly, through a typealias, as a supertype, or as
- * a type-parameter bound) is still checked unless its corresponding `expect` class already exposes
- * mutability, since `expect class Bag` does not show that `actual class Bag` is a `MutableList`.
+ * type is mutable only through an `actual` class or typealias (directly, through a typealias, as a
+ * supertype, or as a type-parameter bound) is still checked, since `expect class Bag` does not show
+ * that `actual class Bag` is a `MutableList`. It is not when the `expect` class, looked up in the
+ * analyzed sources, is mutable itself.
  * Local declarations, private declarations, and members of private or local classes are exempt, and
  * so is a function that returns one of its own type parameters, such as
  * `fun <C : MutableCollection<T>> copyTo(destination: C): C`, since its caller chooses that type.
@@ -204,37 +206,35 @@ private fun KaCallableSymbol.sourceTypeReference(): KtTypeReference? = when (val
 
 // An `actual` declaration has to have the type of its `expect` declaration, which is checked where it is written.
 // What an `actual` class or typealias is on its own platform does not show there, though: `expect class Bag` says
-// nothing of `actual class Bag : MutableList<Int>`. So a declaration whose type involves a mutable `actual` class or
-// typealias is checked on each platform unless its corresponding `expect` class already exposes mutability.
-@OptIn(KaExperimentalApi::class)
-private fun KaSession.isLeftToExpect(declaration: KtModifierListOwner, callable: KaCallableSymbol): Boolean {
-    if (!declaration.hasModifier(KtTokens.ACTUAL_KEYWORD)) return false
-    val type = callable.returnType.upperBoundIfFlexible()
-    return mutableActualSymbols(type).none { actual ->
-        val expects = actual.getExpectsForActual().filterIsInstance<KaClassSymbol>()
-        expects.isEmpty() || expects.none { isMutable(it.defaultType) }
+// nothing of `actual class Bag : MutableList<Int>`. So a declaration is left to its `expect` one only when the common
+// code shows that the type is mutable.
+private fun KaSession.isLeftToExpect(declaration: KtModifierListOwner, callable: KaCallableSymbol): Boolean =
+    declaration.hasModifier(KtTokens.ACTUAL_KEYWORD) && isMutableInCommon(callable.returnType)
+
+// Whether the type is mutable by what the common code shows of it. An `actual` class or typealias counts there as its
+// `expect` class, whether the type is written with it, extends it, or is bounded by it. Another way to a `Mutable*`
+// type still counts, as for `class ListStore : Base(), MutableList<Int>` next to an `actual abstract class Base`. The
+// supertypes of a Java class are not in the common code and hold no `actual` class.
+private fun KaSession.isMutableInCommon(type: KaType, visited: Set<KaSymbol> = emptySet()): Boolean {
+    val written = type.upperBoundIfFlexible()
+    val unwrapped = written.unwrap()
+    val own = unwrapped.expandedSymbol
+    val actual = (aliasSymbols(written) + listOfNotNull(own)).firstOrNull { it.isActual }
+    val shown = if (actual == null) listOfNotNull(own) else expectClassesOf(actual)
+    val supertypes = if (actual == null) unwrapped.directSupertypes.toList() else shown.flatMap { it.superTypes }
+    val step = actual ?: own ?: (unwrapped as? KaTypeParameterType)?.symbol
+    return when {
+        step == null || step in visited -> false
+        actual == null && own?.origin in JAVA_ORIGINS -> isMutable(written)
+        else -> shown.any { it.isMutableNamed } || supertypes.any { isMutableInCommon(it, visited + step) }
     }
 }
 
-private fun KaSession.mutableActualSymbols(
-    type: KaType,
-    visited: Set<KaTypeParameterSymbol> = emptySet(),
-): Sequence<KaClassLikeSymbol> {
-    val unwrapped = type.unwrap()
-    val direct = sequenceOf(type) + unwrapped.allSupertypes
-    val symbols = direct.flatMap { aliasSymbols(it) + listOfNotNull(it.unwrap().expandedSymbol) }
-    val parameter = (unwrapped as? KaTypeParameterType)?.run { symbol.takeUnless { it in visited } }
-    val fromBounds = parameter?.let { param ->
-        param.upperBounds.asSequence().flatMap { mutableActualSymbols(it, visited + param) }
-    }.orEmpty()
-    return symbols.filter { symbol ->
-        val underlying = when (symbol) {
-            is KaClassSymbol -> symbol.defaultType
-            is KaTypeAliasSymbol -> symbol.expandedType.upperBoundIfFlexible()
-        }
-        symbol.isActual && isMutable(underlying)
-    } + fromBounds
-}
+// The `expect` classes themselves, since their name can stand for the `actual` class when a type is read.
+private fun KaSession.expectClassesOf(actual: KaClassLikeSymbol): List<KaClassSymbol> =
+    (actual.psi as? KtNamedDeclaration)?.let(::expectsFor).orEmpty()
+        .mapNotNull { (it as? KtClassOrObject)?.symbol as? KaClassSymbol }
+        .toList()
 
 private fun KaSession.aliasSymbols(type: KaType): Sequence<KaClassLikeSymbol> =
     generateSequence(type.abbreviation) { (it.symbol as? KaTypeAliasSymbol)?.run { expandedType.abbreviation } }

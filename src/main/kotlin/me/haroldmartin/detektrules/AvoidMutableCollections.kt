@@ -34,14 +34,14 @@ import org.jetbrains.kotlin.psi.KtTypeReference
  * Two kinds of mutable collection are left alone. A type is not reported when the simple or fully
  * qualified name of its class, of its typealias, or of a `Mutable*` interface that its class
  * implements matches one of the `allowedTypes` regexes. A class that the type extends does not
- * count, and a type parameter is allowed when every mutable bound it has is allowed. The default
- * allows Compose's snapshot collections (`SnapshotStateList`, `SnapshotStateMap`, and
- * `SnapshotStateSet`), which are observable state rather than plain collections. A declaration
- * written as `MutableList<T>` is still reported, and so is a mutable type argument inside an
- * allowed type. And a call that builds a collection as the argument of a Java function whose
- * parameter is a mutable type, such as `intent.putStringArrayListExtra(key, ArrayList(names))`, is
- * not reported, since nothing read-only fits there; a variable that holds the collection first
- * still is.
+ * count, and a type parameter is allowed when every mutable bound it has is allowed. So is a value
+ * read from a projection such as `Holder<out Buffer>` or `Holder<*>`. The default allows Compose's
+ * snapshot collections (`SnapshotStateList`, `SnapshotStateMap`, and `SnapshotStateSet`), which are
+ * observable state rather than plain collections. A declaration written as `MutableList<T>` is still
+ * reported, and so is a mutable type argument inside an allowed type. And a call that builds a
+ * collection as the argument of a Java function whose parameter is a mutable type, such as
+ * `intent.putStringArrayListExtra(key, ArrayList(names))`, is not reported, since nothing read-only
+ * fits there; a variable that holds the collection first still is.
  *
  * Both modes inspect written and inferred signatures, including constructor properties, receivers,
  * context and value parameters, nested type arguments, callback inputs and results, aliases,
