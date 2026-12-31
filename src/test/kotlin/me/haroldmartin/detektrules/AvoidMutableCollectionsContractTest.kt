@@ -348,6 +348,27 @@ internal class AvoidMutableCollectionsContractTest(private val env: KotlinEnviro
             listOf("MutableIterator<String>", "mutableSetOf(1)", "mutableSetOf(2)", "mutableListOf(3)")
     }
 
+    @Test
+    fun `an allowed class covers a type parameter that it bounds but not a class that extends it`() {
+        val code = """
+            abstract class Buffer : AbstractMutableList<Int>()
+            abstract class SharedBuffer : Buffer()
+
+            fun buffer(items: Buffer): Buffer = items
+            fun shared(items: SharedBuffer): SharedBuffer = items
+            fun <T : Buffer> bounded(items: T): T = items
+            fun <T : SharedBuffer> narrower(items: T): T = items
+            fun <T : U, U : Buffer> chained(items: T): U = items
+        """.trimIndent()
+        val allowBuffer = TestConfig("allowedTypes" to listOf("Buffer"))
+        val written = "AbstractMutableList<Int>"
+        // `shared` twice, then the bound of `narrower` and its two uses of `T`.
+        sites(code, allowBuffer) shouldBe listOf(written, "SharedBuffer", "SharedBuffer", "SharedBuffer", "T", "T")
+
+        val allowBoth = TestConfig("allowedTypes" to listOf("Buffer", "SharedBuffer"))
+        sites(code, allowBoth) shouldBe listOf(written)
+    }
+
     private fun composeSites(code: String, config: Config): List<String> = AvoidMutableCollections(config)
         .lintWithContext(env, code, COMPOSE_STATE_STUBS, COMPOSE_SNAPSHOT_STUBS)
         .map { it.entity.ktElement.text }
