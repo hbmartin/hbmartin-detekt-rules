@@ -449,13 +449,25 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironment
 
         actual class Bag : MutableList<Int> by mutableListOf()
 
+        actual open class OpenBag : MutableList<Int> by mutableListOf()
+
+        class SubBag : OpenBag()
+
         actual typealias Sack = Backing
 
+        typealias CommonSack = Sack
+
         actual class Shelf actual constructor(actual val sack: Sack)
+
+        actual class BagBox<T : Bag> actual constructor(actual val item: T)
 
         actual fun bag(): Bag = Bag()
 
         actual fun sack(): Sack = Backing()
+
+        actual fun commonSack(): CommonSack = Backing()
+
+        actual fun subBag(): SubBag = SubBag()
 
         actual val spare: Bag = Bag()
         """.trimIndent()
@@ -469,9 +481,37 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironment
             "val own: MutableSet<String>",
             // What an actual class or typealias is on its platform does not show in the expect declaration.
             "actual val sack: Sack",
+            "actual val item: T",
             "actual fun bag(): Bag",
             "actual fun sack(): Sack",
+            "actual fun commonSack(): CommonSack",
+            "actual fun subBag(): SubBag",
             "actual val spare: Bag",
         )
+    }
+
+    @Test
+    fun `matches allowedTypes against type-parameter bounds the same way as AvoidMutableCollections`() {
+        val code = """
+        abstract class Buffer : AbstractMutableList<Int>()
+        abstract class SharedBuffer : Buffer()
+
+        class BufferBox<T : Buffer>(val items: T)
+        class SharedBox<T : SharedBuffer>(val items: T)
+        class ListBox<T : MutableList<Int>>(val items: T)
+        class MixedBox<T>(val items: T) where T : Buffer, T : MutableSet<Int>
+        class ComparableBox<T>(val items: T) where T : Buffer, T : Comparable<Int>
+        """.trimIndent()
+        val allowBuffer = TestConfig("allowedTypes" to listOf("Buffer"))
+        MutableTypeShouldBePrivate(allowBuffer).lintWithContext(env, code)
+            .map { it.entity.location.source.line } shouldBe listOf(5, 6, 7)
+
+        val allowCollection = TestConfig("allowedTypes" to listOf("MutableCollection"))
+        MutableTypeShouldBePrivate(allowCollection).lintWithContext(env, code)
+            .map { it.entity.location.source.line } shouldBe listOf(6, 7)
+
+        val allowList = TestConfig("allowedTypes" to listOf("MutableList"))
+        MutableTypeShouldBePrivate(allowList).lintWithContext(env, code)
+            .map { it.entity.location.source.line } shouldBe listOf(7)
     }
 }
