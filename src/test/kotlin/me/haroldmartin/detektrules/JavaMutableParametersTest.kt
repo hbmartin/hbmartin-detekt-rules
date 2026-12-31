@@ -100,9 +100,21 @@ internal class JavaMutableParametersTest(private val env: KotlinEnvironmentConta
             "arrayListOf(\"specialized\")",
         )
 
+        // Allowing `HashMap` allows neither the class that extends it nor a report on the argument that Java asks for.
         val allowHashMap = TestConfig("allowedTypes" to listOf("HashMap"))
-        lint(AvoidMutableCollections(allowHashMap), "import fixture.JavaSink\nimport java.util.LinkedHashMap\n" +
-            "fun send() { JavaSink.putHashMap(\"k\", LinkedHashMap()) }") shouldBe emptyList()
+        val allowed = """
+            import fixture.JavaSink
+            import java.util.HashMap
+            import java.util.LinkedHashMap
+
+            fun send() {
+                JavaSink.putHashMap("k", LinkedHashMap())
+                val plain = HashMap<String, String>()
+                val linked = LinkedHashMap<String, String>()
+            }
+        """
+        lint(AvoidMutableCollections(allowHashMap), allowed).map { it.entity.ktElement.text } shouldBe
+            listOf("LinkedHashMap<String, String>()")
     }
 
     private fun lint(rule: Rule, code: String): List<Finding> {

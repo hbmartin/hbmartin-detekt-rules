@@ -40,12 +40,13 @@ import org.jetbrains.kotlin.psi.KtUserType
  * not reported. Mutation by consumers can lead to unexpected behavior, so prefer exposing a read-only
  * type instead, e.g. with `_mutableStateFlow.asStateFlow()`. An override is reported when it exposes
  * mutability that is not already covered by an inherited declaration. An `actual` declaration is not
- * reported: it has to match its `expect` declaration, which is reported where it is written. Local
- * declarations, private declarations, and members of private or local classes are exempt, and so is a
- * function that returns one of its own type parameters, such as
- * `fun <C : MutableCollection<T>> copyTo(destination: C): C`, since its caller chooses that type.
- * Types matching a regex in `allowedTypes` are permitted, including import aliases in explicit type
- * annotations.
+ * reported: it has to match its `expect` declaration, which is reported where it is written. One whose
+ * type is itself an `actual` class or typealias is still checked, since `expect class Bag` does not
+ * show that `actual class Bag` is a `MutableList`. Local declarations, private declarations, and
+ * members of private or local classes are exempt, and so is a function that returns one of its own
+ * type parameters, such as `fun <C : MutableCollection<T>> copyTo(destination: C): C`, since its
+ * caller chooses that type. Types matching a regex in `allowedTypes` are permitted, including import
+ * aliases in explicit type annotations.
  *
  * <noncompliant>
  * val state = MutableStateFlow(0)
@@ -76,23 +77,21 @@ class MutableTypeShouldBePrivate(config: Config) :
 
     override fun visitProperty(property: KtProperty) {
         super.visitProperty(property)
-        if (property.isLocal || property.isActual()) return
+        if (property.isLocal) return
         val isExposedMutable = analyzeWithSession(property) {
-            (property.symbol as? KaPropertySymbol)?.let { symbol ->
-                isUnaccountedMutableExposure(
-                    symbol,
-                    property.declaredTypeReference,
-                )
-            }
+            (property.symbol as? KaPropertySymbol)
+                ?.takeUnless { isLeftToExpect(property, it) }
+                ?.let { isUnaccountedMutableExposure(it, property.declaredTypeReference) }
         }
         if (isExposedMutable == true) reportExposedMutable(property)
     }
 
     override fun visitParameter(parameter: KtParameter) {
         super.visitParameter(parameter)
-        if (!parameter.hasValOrVar() || parameter.isActual()) return
+        if (!parameter.hasValOrVar()) return
         val isExposedMutable = analyzeWithSession(parameter) {
             (parameter.symbol as? KaValueParameterSymbol)?.primaryConstructorProperty
+                ?.takeUnless { isLeftToExpect(parameter, it) }
                 ?.let { isUnaccountedMutableExposure(it, parameter.typeReference) }
         }
         if (isExposedMutable == true) reportExposedMutable(parameter)
@@ -100,9 +99,10 @@ class MutableTypeShouldBePrivate(config: Config) :
 
     override fun visitNamedFunction(function: KtNamedFunction) {
         super.visitNamedFunction(function)
-        if (function.isLocal || function.isActual()) return
+        if (function.isLocal) return
         val isExposedMutable = analyzeWithSession(function) {
             !returnsOwnTypeParameter(function.symbol) &&
+                !isLeftToExpect(function, function.symbol) &&
                 isUnaccountedMutableExposure(function.symbol, function.typeReference)
         }
         if (isExposedMutable) reportMutableResult(function)
@@ -176,7 +176,13 @@ private fun KaCallableSymbol.sourceTypeReference(): KtTypeReference? = when (val
 }
 
 // An `actual` declaration has to have the type of its `expect` declaration, which is checked where it is written.
-private fun KtModifierListOwner.isActual(): Boolean = hasModifier(KtTokens.ACTUAL_KEYWORD)
+// What an `actual` class or typealias is on its own platform does not show there, though: `expect class Bag` says
+// nothing of `actual class Bag : MutableList<Int>`. So a declaration of such a type is checked on each platform.
+private fun KaSession.isLeftToExpect(declaration: KtModifierListOwner, callable: KaCallableSymbol): Boolean {
+    val type = callable.returnType.upperBoundIfFlexible()
+    return declaration.hasModifier(KtTokens.ACTUAL_KEYWORD) &&
+        listOfNotNull(type.abbreviation?.symbol, type.expandedSymbol).none { it.isActual }
+}
 
 internal val KtProperty.declaredTypeReference: KtTypeReference?
     get() = typeReference ?: getter?.typeReference

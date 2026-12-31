@@ -414,6 +414,20 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironment
 
             val own: MutableSet<String> = mutableSetOf()
         }
+
+        class Backing : MutableList<Int> by mutableListOf()
+
+        actual class Bag : MutableList<Int> by mutableListOf()
+
+        actual typealias Sack = Backing
+
+        actual class Shelf actual constructor(actual val sack: Sack)
+
+        actual fun bag(): Bag = Bag()
+
+        actual fun sack(): Sack = Backing()
+
+        actual val spare: Bag = Bag()
         """.trimIndent()
         // An expect declaration and its actual one belong to different source sets, so one file with both does not
         // compile.
@@ -423,6 +437,11 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironment
             "expect fun identitySet(): MutableSet<Any>",
             "val names: MutableList<String>",
             "val own: MutableSet<String>",
+            // What an actual class or typealias is on its platform does not show in the expect declaration.
+            "actual val sack: Sack",
+            "actual fun bag(): Bag",
+            "actual fun sack(): Sack",
+            "actual val spare: Bag",
         )
     }
 }

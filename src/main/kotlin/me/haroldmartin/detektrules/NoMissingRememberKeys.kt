@@ -56,7 +56,8 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
  *   and turns into a `String` or a number, as `joinToString { }` does, one for a parameter that the
  *   function's contract calls in place, one for an array constructor, and one for `sortedWith`,
  *   `sortWith`, `maxWith`, `maxWithOrNull`, `minWith`, `minWithOrNull`, `removeAll`, `removeIf`, or
- *   `retainAll`. Assigning to the property is not a read.
+ *   `retainAll`. A getter runs as part of the calculation when the calculation reads its property, as
+ *   in `object { val text get() = query }.text`. Assigning to the property is not a read.
  *
  * A key mentions a value when the value's name appears anywhere in the key, so
  * `remember(user.id) { user.name }` is not reported. A `remember` without keys is not reported either:
@@ -151,13 +152,31 @@ private val PsiElement.isDestructuredParameter: Boolean
 
 // A delegated property reads its delegate on every use, so a lambda that is kept and called later sees the new
 // value. A read is an input only when it runs with the calculation: written straight in the block, or inside
-// lambdas that are called in place. The getter of a property, as in an object that the calculation makes, runs when
-// the property is read. Assigning to the property reads nothing.
+// lambdas that are called in place. Assigning to the property reads nothing.
 private fun KaSession.isReadInPlace(name: KtNameReferenceExpression, block: KtLambdaExpression): Boolean {
     val isAssigned = (name.parent as? KtBinaryExpression)?.let { it.operationToken == KtTokens.EQ && it.left == name }
-    val enclosing = name.parents.takeWhile { it != block.functionLiteral }
-        .filter { it is KtFunction || it is KtPropertyAccessor }
-    return isAssigned != true && enclosing.all { it is KtFunction && isCalledInPlace(it) }
+    val around = name.parents.takeWhile { it != block.functionLiteral }
+    return isAssigned != true && around.all { code ->
+        when (code) {
+            is KtFunction -> isCalledInPlace(code)
+            is KtPropertyAccessor -> isReadByCalculation(code, block)
+            else -> true
+        }
+    }
+}
+
+// The getter of a property runs when the property is read. In an object that the calculation makes and hands on,
+// that is later, so what the getter reads is no input. It is one when the calculation reads the property itself, as
+// in `object { val text get() = query }.text.length`: in the block or in lambdas that are called in place. A read
+// inside another getter is not followed.
+private fun KaSession.isReadByCalculation(accessor: KtPropertyAccessor, block: KtLambdaExpression): Boolean {
+    val property = accessor.property.takeIf { accessor.isGetter }
+    val reads = block.collectDescendantsOfType<KtNameReferenceExpression> { it.getReferencedName() == property?.name }
+    return reads.any { read ->
+        val isOutside = property?.isAncestor(read) == false && resolvedVariable(read)?.psi == property
+        isOutside && read.parents.takeWhile { it != block.functionLiteral }
+            .all { it !is KtPropertyAccessor && (it !is KtFunction || isCalledInPlace(it)) }
+    }
 }
 
 // A lambda passed to an inline function runs inside that call, as the ones for `filter`, `map` and `let` do. One

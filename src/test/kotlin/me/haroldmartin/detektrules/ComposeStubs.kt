@@ -21,7 +21,8 @@ internal val COMPOSE_MODIFIER_STUBS = arrayOf(
         var contentDescription: String
     }
 
-    fun SemanticsPropertyReceiver.onClick(label: String? = null, action: (() -> Boolean)? = null) {
+    // Compose gives `action` no default value, so `onClick(label = "Open")` does not compile.
+    fun SemanticsPropertyReceiver.onClick(label: String? = null, action: (() -> Boolean)?) {
         contentDescription = label + action?.invoke()
     }
 

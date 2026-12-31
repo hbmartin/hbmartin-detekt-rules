@@ -396,7 +396,7 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
     }
 
     @Test
-    fun `takes the last onClick before the block ends or returns as the one that counts`() {
+    fun `keeps the action of an earlier onClick when a later one passes none`() {
         val code = """
             import androidx.compose.foundation.clickable
             import androidx.compose.ui.Modifier
@@ -466,10 +466,27 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
                         contentDescription = "Show"
                     }
                     .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        onClick(label = "Show", action = action)
+                        onClick(label = "Hide", action = null)
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        if (isShown) {
+                            onClick(label = "Hide", action = null)
+                            return@clearAndSetSemantics
+                        }
+                        onClick(label = "Show") { open() }
+                    }
+                    .clickable(onClick = onOpen)
             }
         """.trimIndent()
+        // Since Compose 1.5 an onClick keeps the action of an earlier one when its own is null, so only the last two
+        // chains can end with none.
         val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
-        findings.map { it.entity.location.source.line } shouldBe listOf(18, 24, 30, 39)
+        findings.map { it.entity.location.source.line } shouldBe listOf(74, 83)
     }
 
     @Test
@@ -573,7 +590,7 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
     }
 
     @Test
-    fun `takes an onClick that a return hands back as the last one before that exit`() {
+    fun `takes an onClick that a return hands back as run before that exit`() {
         val code = """
             import androidx.compose.foundation.clickable
             import androidx.compose.ui.Modifier
@@ -628,14 +645,20 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
                         if (isShown) return@clearAndSetSemantics run { onClick(label = "Hide", action = null) }
                     }
                     .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        if (isShown) return@clearAndSetSemantics onClick(label = "Hide", action = action)
+                        onClick(label = "Show") { open() }
+                    }
+                    .clickable(onClick = onOpen)
             }
         """.trimIndent()
         val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
-        findings.map { it.entity.location.source.line } shouldBe listOf(20, 33, 39, 53)
+        findings.map { it.entity.location.source.line } shouldBe listOf(39, 59)
     }
 
     @Test
-    fun `takes an onClick that can be null in a place it does not read as one that may undo the action`() {
+    fun `does not take an onClick that can be null to undo the action wherever it stands`() {
         val code = """
             import androidx.compose.foundation.clickable
             import androidx.compose.ui.Modifier
@@ -730,10 +753,19 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
                         run { contentDescription = "Open" }
                     }
                     .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        run { onClick { open() } }
+                        for (label in labels) onClick(label = label) { open() }
+                        labels.forEach { onClick(label = it) { open() } }
+                    }
+                    .clickable(onClick = onOpen)
             }
         """.trimIndent()
+        // An onClick in a place that the rule does not read is not taken to set the action, as in the last chain, and
+        // one there that passes none does not undo an earlier one either.
         val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
-        findings.map { it.entity.location.source.line } shouldBe listOf(15, 25, 31, 41, 51, 63)
+        findings.map { it.entity.location.source.line } shouldBe listOf(100)
     }
 
     @Test
@@ -775,86 +807,6 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
     }
 
     @Test
-    fun `tells a receiver that a scope function hands on from another one`() {
-        val code = """
-            import androidx.compose.foundation.clickable
-            import androidx.compose.ui.Modifier
-            import androidx.compose.ui.semantics.SemanticsPropertyReceiver
-            import androidx.compose.ui.semantics.clearAndSetSemantics
-            import androidx.compose.ui.semantics.onClick
-
-            fun open(): Boolean = true
-
-            fun SemanticsPropertyReceiver.styled(block: SemanticsPropertyReceiver.() -> Unit) = block()
-
-            fun modifiers(onOpen: () -> Unit, other: SemanticsPropertyReceiver) {
-                Modifier
-                    .clearAndSetSemantics {
-                        onClick { open() }
-                        with(other) { onClick(action = null) }
-                    }
-                    .clickable(onClick = onOpen)
-                Modifier
-                    .clearAndSetSemantics {
-                        onClick { open() }
-                        other.run { onClick(action = null) }
-                    }
-                    .clickable(onClick = onOpen)
-                Modifier
-                    .clearAndSetSemantics {
-                        onClick { open() }
-                        other.apply { run { onClick(action = null) } }
-                    }
-                    .clickable(onClick = onOpen)
-                Modifier
-                    .clearAndSetSemantics {
-                        onClick { open() }
-                        with(other) {
-                            onClick(action = null)
-                            return@clearAndSetSemantics
-                        }
-                    }
-                    .clickable(onClick = onOpen)
-                Modifier
-                    .clearAndSetSemantics {
-                        onClick { open() }
-                        with(this) { onClick(action = null) }
-                    }
-                    .clickable(onClick = onOpen)
-                Modifier
-                    .clearAndSetSemantics {
-                        onClick { open() }
-                        apply { run { onClick(action = null) } }
-                    }
-                    .clickable(onClick = onOpen)
-                Modifier
-                    .clearAndSetSemantics {
-                        onClick { open() }
-                        run { with((this)) { onClick(action = null) } }
-                    }
-                    .clickable(onClick = onOpen)
-                Modifier
-                    .clearAndSetSemantics {
-                        onClick { open() }
-                        styled { onClick(action = null) }
-                    }
-                    .clickable(onClick = onOpen)
-                Modifier
-                    .clearAndSetSemantics {
-                        onClick { open() }
-                        with(this) {
-                            onClick(action = null)
-                            return@clearAndSetSemantics
-                        }
-                    }
-                    .clickable(onClick = onOpen)
-            }
-        """.trimIndent()
-        val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
-        findings.map { it.entity.location.source.line } shouldBe listOf(44, 50, 56, 62, 71)
-    }
-
-    @Test
     fun `judges an action of a type parameter by its bounds`() {
         val code = """
             import androidx.compose.foundation.clickable
@@ -876,7 +828,7 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
     }
 
     @Test
-    fun `reports clearing in finally after early return, in receiver before selector return, and via omitted action`() {
+    fun `reads a try by what its blocks set and keeps the action that a finally block passes none for`() {
         val code = """
             import androidx.compose.foundation.clickable
             import androidx.compose.ui.Modifier
@@ -928,13 +880,69 @@ internal class NoClickableAfterClearSemanticsTest(private val env: KotlinEnviron
                     .clickable(onClick = onOpen)
                 Modifier
                     .clearAndSetSemantics {
-                        onClick(label = "Show") { open() }
-                        onClick(label = "Hide")
+                        try {
+                            if (isShown) return@clearAndSetSemantics
+                            open()
+                        } finally {
+                            onClick(label = "Show") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        try {
+                            open()
+                            onClick(label = "Show") { open() }
+                        } catch (expected: IllegalStateException) {
+                            onClick(label = "Retry") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        try {
+                            if (isShown) return@clearAndSetSemantics
+                        } finally {
+                            onClick(label = "Clear", action = null)
+                        }
+                        onClick(label = "Fallback") { open() }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        try {
+                            open()
+                            onClick(label = "Show") { open() }
+                        } catch (expected: IllegalStateException) {
+                            open()
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        try {
+                            open()
+                        } finally {
+                            if (isShown) return@clearAndSetSemantics
+                            onClick(label = "Show") { open() }
+                        }
+                    }
+                    .clickable(onClick = onOpen)
+                Modifier
+                    .clearAndSetSemantics {
+                        when (java.lang.Boolean.valueOf("true")) {
+                            true -> onClick(label = "Show") { open() }
+                            false -> onClick(label = "Hide") { open() }
+                        }
                     }
                     .clickable(onClick = onOpen)
             }
         """.trimIndent()
         val findings = NoClickableAfterClearSemantics(Config.empty).lintWithContext(env, code, *COMPOSE_MODIFIER_STUBS)
-        findings.map { it.entity.location.source.line } shouldBe listOf(18, 31, 41, 48, 54)
+        // The first six chains have an action however they end. Since Compose 1.5 an `onClick` that passes no action
+        // keeps the one that an earlier `onClick` set, in a `finally` block as anywhere else. The last four can end
+        // with none: a return before any `onClick`, a `catch` block without one, a return inside the `finally`
+        // block, and a `when` over a value from Java, which can be null and then runs no branch.
+        findings.map { it.entity.location.source.line } shouldBe listOf(78, 88, 98, 106)
     }
 }
