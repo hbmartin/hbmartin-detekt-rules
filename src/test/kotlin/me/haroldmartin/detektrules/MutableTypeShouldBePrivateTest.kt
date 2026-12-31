@@ -491,6 +491,78 @@ internal class MutableTypeShouldBePrivateTest(private val env: KotlinEnvironment
     }
 
     @Test
+    fun `leaves an actual declaration to its expect one when the common code shows that the type is mutable`() {
+        // The `expect` declarations come last, since a name stands for whichever of the two classes comes first.
+        val code = """
+        package shared
+
+        class Backing : MutableList<Int> by mutableListOf()
+
+        actual class Shown : MutableList<Int> by mutableListOf()
+
+        actual typealias ShownAlias = Backing
+
+        actual class Hidden : MutableList<Int> by mutableListOf()
+
+        actual typealias HiddenAlias = Backing
+
+        actual abstract class Base : AbstractMutableList<Int>()
+
+        actual abstract class Derived : Base()
+
+        actual fun shown(): Shown = TODO()
+
+        actual fun shownAlias(): ShownAlias = TODO()
+
+        actual fun hidden(): Hidden = TODO()
+
+        actual fun hiddenAlias(): HiddenAlias = TODO()
+
+        actual fun derived(): Derived = TODO()
+
+        actual fun named(): MutableStore = TODO()
+
+        actual fun listed(): ListStore = TODO()
+
+        actual fun unnamed(): Store = TODO()
+
+        actual class ShownBound<T> actual constructor(actual val shownItem: T) where T : MutableCollection<Int>, T : Hidden
+
+        actual class HiddenBound<T : Hidden> actual constructor(actual val hiddenItem: T)
+
+        abstract class MutableStore : Base()
+
+        abstract class ListStore : Base(), MutableList<Int>
+
+        abstract class Store : Base()
+
+        expect class Shown : MutableList<Int>
+
+        expect class ShownAlias : MutableList<Int>
+
+        expect class Hidden
+
+        expect class HiddenAlias
+
+        expect abstract class Base()
+
+        expect abstract class Derived() : Base
+
+        expect fun shown(): Shown
+        """.trimIndent()
+        val findings = MutableTypeShouldBePrivate(Config.empty)
+            .lintWithContext(env, code, allowCompilationErrors = true)
+        findings.map { it.entity.ktElement.text.substringBefore(" =") } shouldBe listOf(
+            "actual fun hidden(): Hidden",
+            "actual fun hiddenAlias(): HiddenAlias",
+            "actual fun derived(): Derived",
+            "actual fun unnamed(): Store",
+            "actual val hiddenItem: T",
+            "expect fun shown(): Shown",
+        )
+    }
+
+    @Test
     fun `matches allowedTypes against type-parameter bounds the same way as AvoidMutableCollections`() {
         val code = """
         abstract class Buffer : AbstractMutableList<Int>()
