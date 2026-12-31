@@ -2,7 +2,7 @@ package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
-import org.jetbrains.kotlin.analysis.api.symbols.KaTypeParameterSymbol
+import org.jetbrains.kotlin.analysis.api.types.KaCapturedType
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
@@ -19,20 +19,15 @@ internal class AllowedCollectionTypes(private val patterns: List<Regex>) {
     // matches nothing. A class that it extends does not count: allowing `Buffer` or `MutableBuffer` says nothing of
     // `SharedBuffer : Buffer()` or `SharedBuffer : MutableBuffer()`. A type parameter is allowed when every mutable
     // upper bound is allowed, so allowing `SnapshotStateList` also allows `T : SnapshotStateList<String>` while
-    // allowing `MutableCollection` does not allow `T : MutableList<Int>`. MutableTypeShouldBePrivate reads its
-    // `allowedTypes` the same way, except that it also allows subtypes of any `Mutable*` supertype it flags.
+    // allowing `MutableCollection` does not allow `T : MutableList<Int>`. The same goes for a value read from a
+    // projection, such as `Holder<out Buffer>` or `Holder<*>`, whose type has bounds and no class of its own.
+    // MutableTypeShouldBePrivate reads its `allowedTypes` the same way, except that it also allows subtypes of any
+    // `Mutable*` supertype it flags.
     fun allows(session: KaSession, written: KaType, expanded: KaType): Boolean =
         patterns.isNotEmpty() && allows(session = session, written = written, expanded = expanded, visited = emptySet())
 
-    private fun allows(
-        session: KaSession,
-        written: KaType,
-        expanded: KaType,
-        visited: Set<KaTypeParameterSymbol>,
-    ): Boolean {
+    private fun allows(session: KaSession, written: KaType, expanded: KaType, visited: Set<KaType>): Boolean {
         val own = sequenceOf(written, written.abbreviation, expanded).mapNotNull { it?.classIdOrNull }
-        val unwrapped = expanded.unwrap()
-        val isAllowedByBounds = unwrapped is KaTypeParameterType && allowsTypeParameter(session, unwrapped, visited)
         val implemented = with(session) {
             mutabilitySupertypes(expanded)
                 .takeIf { expanded.classIdOrNull?.isMutableNamed == false }
@@ -41,20 +36,20 @@ internal class AllowedCollectionTypes(private val patterns: List<Regex>) {
                 .mapNotNull { it.classIdOrNull }
                 .filter { it.isMutableNamed }
         }
-        return isAllowedByBounds ||
+        return allowsBounds(session, expanded.unwrap(), visited) ||
             (own + implemented).any { classId -> matches.getOrPut(classId) { matchesName(classId) } }
     }
 
-    private fun allowsTypeParameter(
-        session: KaSession,
-        type: KaTypeParameterType,
-        visited: Set<KaTypeParameterSymbol>,
-    ): Boolean = with(session) {
-        val parameter = type.symbol.takeUnless { it in visited } ?: return false
-        val next = visited + parameter
-        val mutableBounds = parameter.upperBounds.filter { isDefinitelyMutableCollection(it) }
+    private fun allowsBounds(session: KaSession, type: KaType, visited: Set<KaType>): Boolean = with(session) {
+        val bounds = when (type) {
+            in visited -> emptyList()
+            is KaTypeParameterType -> type.symbol.upperBounds
+            is KaCapturedType -> type.directSupertypes.toList()
+            else -> emptyList()
+        }
+        val mutableBounds = bounds.filter { isDefinitelyMutableCollection(it) }
         mutableBounds.isNotEmpty() && mutableBounds.all { bound ->
-            allows(session = session, written = bound, expanded = bound.fullyExpandedType, visited = next)
+            allows(session = session, written = bound, expanded = bound.fullyExpandedType, visited = visited + type)
         }
     }
 
