@@ -523,9 +523,30 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                     }
                     (shown::text).get().length
                 }
+                val unbound = remember(id) {
+                    val shown: Label = object : Label {
+                        override val text: String get() = query
+                    }
+                    (Label::text).get(shown).length
+                }
+                val unboundCalled = remember(id) {
+                    val shown: Label = object : Label {
+                        override val text: String get() = query
+                    }
+                    (Label::text)(shown).length
+                }
+                val unboundOther = remember(id) {
+                    val shown: Label = object : Label {
+                        override val text: String get() = query
+                    }
+                    val fixed: Label = object : Label {
+                        override val text: String get() = "fixed"
+                    }
+                    (Label::text).get(fixed).length + shown.hashCode()
+                }
                 query = "next"
                 return chain + unread.hashCode() + circle.hashCode() + named().length + bound() + typed + other + got +
-                    invoked + called + held.size + typedGot
+                    invoked + called + held.size + typedGot + unbound + unboundCalled + unboundOther
             }
         """.trimIndent()
         val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
@@ -534,8 +555,10 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
         // where no getter is read, as in `unread` and `circle`, where the property is only named, as in `named`, and
         // where the property of another object is read, as in `other`. A reference that is called where it stands
         // reads the property, as in `got`, `invoked`, `called` and `typedGot`, and one that is handed on does not, as
-        // in `held`.
-        findings.map { it.entity.location.source.line } shouldBe listOf(14, 38, 44, 59, 65, 71, 83)
+        // in `held`. A reference that names only the type reads the property of the object that it is called with,
+        // as in `unbound` and `unboundCalled`, and not that of another object, as in `unboundOther`.
+        findings.map { it.entity.location.source.line } shouldBe
+            listOf(14, 38, 44, 59, 65, 71, 83, 89, 95)
     }
 
     @Test

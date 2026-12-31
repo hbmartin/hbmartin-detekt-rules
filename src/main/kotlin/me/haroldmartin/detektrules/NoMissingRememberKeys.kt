@@ -172,18 +172,20 @@ private val KtNameReferenceExpression.isWrittenOrNamed: Boolean
         val assignment = target.parent as? KtBinaryExpression
         val isWritten = assignment?.operationToken == KtTokens.EQ && assignment.left == target
         val reference = (parent as? KtCallableReferenceExpression)?.takeIf { it.callableReference == this }
-        return isWritten || reference?.isCalledWhereItStands == false
+        val isOnlyNamed = reference != null && reference.callWhereItStands == null
+        return isWritten || isOnlyNamed
     }
 
-// `(holder::text)()`, `(holder::text).get()` and `holder::text.invoke()`. A reference that is kept in a variable and
-// called from there is not followed.
-private val KtCallableReferenceExpression.isCalledWhereItStands: Boolean
+// The call in `(holder::text)()`, `(holder::text).get()` and `holder::text.invoke()`. A reference that is kept in a
+// variable and called from there is not followed.
+private val KtCallableReferenceExpression.callWhereItStands: KtCallExpression?
     get() {
         val written = getOutermostParenthesizerOrThis()
         val member = (written.parent as? KtQualifiedExpression)?.takeIf { it.receiverExpression == written }
-        val called = (member?.selectorExpression as? KtCallExpression)?.calleeExpression as? KtNameReferenceExpression
-        val isCalledByName = called?.getReferencedName() in REFERENCE_CALLS
-        return isCalledByName || (written.parent as? KtCallExpression)?.calleeExpression == written
+        val byName = (member?.selectorExpression as? KtCallExpression)?.takeIf { call ->
+            (call.calleeExpression as? KtNameReferenceExpression)?.getReferencedName() in REFERENCE_CALLS
+        }
+        return byName ?: (written.parent as? KtCallExpression)?.takeIf { it.calleeExpression == written }
     }
 
 // Code in the block runs with the calculation when it stands in the block itself, in lambdas that are called in
@@ -257,13 +259,18 @@ private fun KaSession.isReadByCalculation(
 
 // A name reads the property when it stands for it. For a property of an object that overrides one, it also does
 // when it stands for the overridden one and is read from that object: written there, or held in a local `val`, as
-// in `val shown: Label = object : Label { override val text get() = query }` with `shown.text`.
+// in `val shown: Label = object : Label { override val text get() = query }` with `shown.text`. A reference is read
+// from the object that it is taken from, as in `shown::text`, or called with, as in `(Label::text).get(shown)`.
 private fun KaSession.readsProperty(read: KtNameReferenceExpression, property: KtProperty?): Boolean {
     val named = resolvedVariable(read)
-    val receiver = (read.parent as? KtQualifiedExpression)?.takeIf { it.selectorExpression == read }?.receiverExpression
-        ?: (read.parent as? KtCallableReferenceExpression)?.receiverExpression
+    val reference = (read.parent as? KtCallableReferenceExpression)?.takeIf { it.callableReference == read }
+    val holders = listOfNotNull(
+        (read.parent as? KtQualifiedExpression)?.takeIf { it.selectorExpression == read }?.receiverExpression,
+        reference?.receiverExpression,
+        reference?.callWhereItStands?.valueArguments?.firstOrNull()?.getArgumentExpression(),
+    )
     val literal = (property?.containingClassOrObject as? KtObjectDeclaration)?.parent as? KtObjectLiteralExpression
-    val isFromObject = literal != null && receiver?.let { definitionOf(it) } == literal
+    val isFromObject = literal != null && holders.any { definitionOf(it) == literal }
     val overridden = (property?.symbol as? KaCallableSymbol)?.takeIf { isFromObject }?.allOverriddenSymbols.orEmpty()
     return property != null && (named?.psi == property || overridden.any { it == named })
 }
