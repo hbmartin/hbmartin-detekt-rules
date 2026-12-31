@@ -1135,17 +1135,56 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                     }
                     (::Shown).invoke(2)
                 }
+                val extensionCalled = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    (::Shown)(2)
+                }
+                val extensionHeld = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    val make = ::Shown
+                    make(2)
+                }
+                val extensionLambda = remember(id) { { query.length }(2) }
+                val extensionBranch = remember(id) { (if (id > 0) { { query.length } } else { { 0 } })(2) }
+                val checked = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    val make = ::Shown
+                    checkNotNull(make)
+                }
+                val checkedCalled = remember(id) {
+                    class Shown {
+                        val length = query.length
+                    }
+                    val make = ::Shown
+                    with(make) { this().length }
+                    checkNotNull(make)
+                    make().length
+                }
+                val checkedLambda = remember(id) { requireNotNull({ query.length }) }
+                val compared = remember(id) {
+                    listOf("a").maxOfWith({ a, b -> a.indexOf(query) - b.indexOf(query) }, { it }).length
+                }
                 query = "next"
                 return heldCalled + heldInvoked + heldPassed + heldDefault + heldDefaultPassed + heldSecondary +
                     heldDeferred() + heldUnused.second + heldShadowed.second + ifBranch + whenBranch + blockBranch +
-                    lambdaBranch + (if (branchDeferred == null) 0 else 1) + invoked + lambdaInvoked + extensionInvoked
+                    lambdaBranch + (if (branchDeferred == null) 0 else 1) + invoked + lambdaInvoked + extensionInvoked +
+                    extensionCalled + extensionHeld + extensionLambda + extensionBranch + checked.hashCode() +
+                    checkedCalled + checkedLambda() + compared
             }
         """.trimIndent()
         val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
         // Holding a reference makes nothing. The class is made where the `val` that holds it is called or passed on,
         // so not in `heldUnused` or `branchDeferred`, only later in `heldDeferred`, and through another `val` of the
         // same name in `heldShadowed`. `heldDefaultPassed` passes the argument that the default stands in for, and the
-        // extension in `extensionInvoked` never calls its receiver.
+        // extension that `extensionInvoked` and the four after it call never calls its receiver. An inline function
+        // that takes a function as any value, as in `checked` and `checkedLambda`, hands it on, while one that takes
+        // a comparator calls it, as in `compared`.
         findings.map { finding ->
             val line = code.lines()[finding.entity.location.source.line - 1]
             line.trim().substringAfter("val ").substringBefore(" =")
@@ -1161,6 +1200,8 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
             "lambdaBranch",
             "invoked",
             "lambdaInvoked",
+            "checkedCalled",
+            "compared",
         )
         findings.map { it.message.substringBefore(", which no key") }.distinct() shouldBe
             listOf("The remember calculation reads `query`")
@@ -1206,21 +1247,44 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                     val make = ::Shown
                     make(uintArrayOf(1u), 2).length
                 }
+                val otherType = remember(id) {
+                    class Shown(vararg val names: String, val length: Int = query.length)
+                    val make: (String, Int) -> Shown = ::Shown
+                    make("a", 2).length
+                }
+                val skipped = remember(id) {
+                    class Shown(vararg val xs: Int, val length: Int = query.length, val name: String = "")
+                    val make: (Int, Int, String) -> Shown = ::Shown
+                    make(1, 2, "a").length
+                }
+                val named = remember(id) {
+                    class Shown(vararg val xs: Int, val length: Int = 0, val name: String = query)
+                    val make: (Int, Int, String) -> Shown = ::Shown
+                    make(1, 2, "a").length
+                }
+                val arrays = remember(id) {
+                    class Shown(vararg val names: String, val more: Array<out String> = arrayOf(query))
+                    val make = ::Shown
+                    make(arrayOf("a"), arrayOf("b")).more.size
+                }
                 val before = remember(id) {
                     class Shown(val length: Int = query.length, vararg val xs: Int)
                     listOf(1).mapIndexed(::Shown).size
                 }
                 query = "next"
-                return spread + none + array + arrayAndLength + unadapted + unsigned + before
+                return spread + none + array + arrayAndLength + unadapted + unsigned + otherType + skipped +
+                    named + arrays + before
             }
         """.trimIndent()
         val findings = NoMissingRememberKeys(Config.empty).lintWithContext(env, code, COMPOSE_RUNTIME_STUBS)
         // Both arguments in `spread` go to the `vararg`, and the one in `array` is the `vararg`. In `arrayAndLength`,
-        // `unadapted` and `unsigned` the second argument is the length, and in `before` the first one is.
+        // `unadapted`, `unsigned`, `otherType` and `arrays` the second argument has a type of its own or follows an
+        // array, so it is not one for the `vararg`. In `skipped` the second one is, and only the name follows, which
+        // is the default that reads `query` in `named`. In `before` the length comes first.
         findings.map { finding ->
             val line = code.lines()[finding.entity.location.source.line - 1]
             line.trim().substringAfter("val ").substringBefore(" =")
-        } shouldBe listOf("spread", "none", "array")
+        } shouldBe listOf("spread", "none", "array", "skipped")
         findings.map { it.message.substringBefore(", which no key") }.distinct() shouldBe
             listOf("The remember calculation reads `query`")
     }

@@ -111,8 +111,9 @@ private val KtCallElement.calledConstructorName: String?
 
 // Callable reference adaptation binds positional prefix arguments, so a trailing parameter's default runs when the
 // adapted function type accepts at most `index` arguments (excluding the implicit outer receiver of an unbound inner
-// class constructor reference). A `vararg` before the parameter takes all the arguments from its own position on, so
-// the default runs then too, unless the function type passes the `vararg` as one array.
+// class constructor reference). A `vararg` before the parameter also takes the arguments after its own that have the
+// same type, so the default runs then too. From the first one of another type on, each goes to the parameter at its
+// position, as the `Int` in `(String, Int) -> Shown` does, and so does each after a `vararg` passed as one array.
 @OptIn(KaExperimentalApi::class)
 private fun KaSession.omitsDefault(reference: KtCallableReferenceExpression, parameter: KtParameter): Boolean {
     val constructor = parameter.parent?.parent as? KtConstructor<*>
@@ -122,6 +123,8 @@ private fun KaSession.omitsDefault(reference: KtCallableReferenceExpression, par
     val passed = (reference.expressionType as? KaFunctionType)?.run { parameterTypes.drop(receivers) }
     val index = constructor?.valueParameters.orEmpty().indexOf(parameter)
     val vararg = constructor?.valueParameters.orEmpty().indexOfFirst { it.isVarArg }
-    val isTakenByVararg = vararg in 0 until index && passed?.getOrNull(vararg)?.fqNameString !in ARRAY_FQ_NAMES
+    val spread = passed?.takeIf { vararg in 0 until index && index < it.size }?.slice(vararg..index).orEmpty()
+    val element = spread.firstOrNull()?.takeIf { it.fqNameString !in ARRAY_FQ_NAMES }
+    val isTakenByVararg = element != null && spread.all { it.semanticallyEquals(element) }
     return passed != null && (passed.size <= index || isTakenByVararg)
 }

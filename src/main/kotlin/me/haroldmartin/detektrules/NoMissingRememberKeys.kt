@@ -276,7 +276,8 @@ private fun KaSession.readsProperty(read: KtNameReferenceExpression, property: K
 // when the result is a `String` or a number, as it is for `joinToString`: nothing in the result can call it later.
 // A `Boolean` proves less, since that is also what a function that only keeps the lambda gives, as `add { }` does.
 // Such a lambda, any other one, a local function, and an anonymous function can all be called later, unless the
-// function is known to run its lambda at once. A branch of an `if`, a `when`, or an elvis is judged as the whole.
+// function is known to run its lambda at once. So can one that an inline function takes as any other value, as
+// `checkNotNull` does. A branch of an `if`, a `when`, or an elvis is judged as the whole.
 internal fun KaSession.isCalledInPlace(expression: KtExpression): Boolean {
     val outer = expression.outermostResult
     val (call, argument) = outer.argumentCall() ?: return isCalledWhereWritten(outer)
@@ -284,7 +285,9 @@ internal fun KaSession.isCalledInPlace(expression: KtExpression): Boolean {
     val mapping = resolved?.valueArgumentMapping.orEmpty()
     val parameter = argument.getArgumentExpression()?.let { mapping[it] }?.symbol
     val isInline = (resolved?.symbol as? KaNamedFunctionSymbol)?.isInline == true
-    val isInlined = isInline && parameter?.isNoinline == false
+    val isInlined = isInline && parameter?.run {
+        !isNoinline && (returnType is KaFunctionType || returnType.isFunctionalInterface)
+    } == true
     val isCalledForValue = resolved?.run { symbol.returnType.fqNameString } in PLAIN_VALUE_FQ_NAMES &&
         parameter?.returnType is KaFunctionType
     val isRunAtOnce = resolved?.run { runsAtOnce(symbol) || callsInPlace(symbol, parameter) } == true
@@ -312,12 +315,14 @@ private fun KaSession.callsInPlace(callee: KaFunctionSymbol, parameter: KaValueP
     return named != null && effects.any { it.valueParameterReference.symbol == named }
 }
 
-// `{ query }()`, `(::Shown)()`, or `(::Shown).invoke()`. An extension named `invoke` need not call its receiver.
+// `{ query }()`, `(::Shown)()`, or `(::Shown).invoke()`. An extension named `invoke` need not call its receiver,
+// however the call is written.
 private fun KaSession.isCalledWhereWritten(function: KtExpression): Boolean {
+    val direct = (function.parent as? KtCallExpression)?.takeIf { it.calleeExpression == function }
     val qualified = (function.parent as? KtQualifiedExpression)?.takeIf { it.receiverExpression == function }
-    val member = (qualified?.selectorExpression as? KtCallExpression)?.let { resolvedFunctionCall(it) }?.symbol
-    val isInvoked = (member as? KaNamedFunctionSymbol)?.run { name.asString() == INVOKE && !isExtension }
-    return isInvoked == true || (function.parent as? KtCallExpression)?.calleeExpression == function
+    val call = direct ?: qualified?.selectorExpression as? KtCallExpression
+    val called = call?.let { resolvedFunctionCall(it) }?.symbol as? KaNamedFunctionSymbol
+    return called?.run { name.asString() == INVOKE && !isExtension } == true
 }
 
 // The largest expression that has this one as its value: around parentheses and the like, and around the `if`, the
