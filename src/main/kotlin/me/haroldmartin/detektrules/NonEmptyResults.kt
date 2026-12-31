@@ -10,6 +10,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
@@ -47,7 +48,8 @@ private fun KaSession.holdsElements(written: KtExpression, depth: Int): Boolean 
 // `ifEmpty` gives back its receiver whenever that has elements, so a `val` of the result can be the receiver itself,
 // and a mutable receiver (by type, dominating check, an earlier `ifEmpty`, or a read-only `val` alias of a mutable
 // collection) can lose its elements after the `val` is set. One that is made on the spot, as in
-// `source.toMutableList().ifEmpty { }`, or that only a read-only `val` holds, has no other name to lose them by.
+// `source.toMutableList().ifEmpty { }`, or that only a read-only `val` holds, has no other name to lose them by. The
+// default can give back a mutable collection in the same way, as in `ifEmpty { backup.ifEmpty { listOf(0) } }`.
 private fun KaSession.sharesMutableReceiver(definition: KtExpression, depth: Int = 0): Boolean {
     val plain = KtPsiUtil.safeDeparenthesize(definition)
     val call = ((plain as? KtQualifiedExpression)?.selectorExpression ?: plain) as? KtCallExpression
@@ -55,11 +57,12 @@ private fun KaSession.sharesMutableReceiver(definition: KtExpression, depth: Int
         resolvedFunctionCall(this)?.takeIf { it.symbol.fqNameString in IF_EMPTY_FQ_NAMES }?.extensionReceiver
     } ?: return false
     val receiver = call.getQualifiedExpressionForSelector()?.receiverExpression
-    return if (receiver != null) {
+    val isReceiverShared = if (receiver != null) {
         hasMutableSource(receiver, access = call, depth = depth)
     } else {
         !hasFixedSize(extension.type)
     }
+    return isReceiverShared || call.defaultBody?.givenValue?.let { sharesMutableReceiver(it, depth + 1) } == true
 }
 
 private fun KaSession.hasMutableSource(expression: KtExpression, access: KtElement, depth: Int): Boolean {
@@ -99,14 +102,25 @@ private fun KaSession.hasElementArgument(call: KtCallExpression): Boolean {
 // the function without giving one. An earlier `return@ifEmpty` could give some other default, so it rules the lambda
 // out.
 private fun KaSession.hasNonEmptyDefault(call: KtCallExpression, depth: Int): Boolean {
-    val argument = call.valueArguments.singleOrNull()?.getArgumentExpression()?.let(KtPsiUtil::safeDeparenthesize)
-    val body = (argument as? KtLambdaExpression)?.bodyExpression
+    val body = call.defaultBody
     val last = body?.run { statements.lastOrNull() }
     val labeledReturns = body?.collectDescendantsOfType<KtReturnExpression> { it.getTargetLabel() != null }.orEmpty()
-    val returned = (last as? KtReturnExpression)?.takeIf { it in labeledReturns }?.returnedExpression
-    val isLeaving = returned == null && alwaysExits(last)
-    return labeledReturns.all { it == last } && (isLeaving || isKnownNonEmpty(returned ?: last, depth + 1))
+    val given = body?.givenValue
+    val isLeaving = given == last && alwaysExits(last)
+    return labeledReturns.all { it == last } && (isLeaving || isKnownNonEmpty(given, depth + 1))
 }
+
+private val KtCallExpression.defaultBody: KtBlockExpression?
+    get() = valueArguments.singleOrNull()?.getArgumentExpression()
+        ?.let { KtPsiUtil.safeDeparenthesize(it) as? KtLambdaExpression }
+        ?.bodyExpression
+
+// The value that a lambda gives at its end, by its last statement or by a `return@ifEmpty` there.
+private val KtBlockExpression.givenValue: KtExpression?
+    get() {
+        val last = statements.lastOrNull()
+        return (last as? KtReturnExpression)?.takeIf { it.getTargetLabel() != null }?.returnedExpression ?: last
+    }
 
 // `EnumEntries` is sealed and only the compiler makes one, so a value of that type always lists every entry.
 private fun KaSession.listsEnumEntries(type: KaType?): Boolean =
