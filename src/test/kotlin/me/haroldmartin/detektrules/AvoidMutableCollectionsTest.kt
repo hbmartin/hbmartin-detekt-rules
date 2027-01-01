@@ -155,6 +155,24 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
+    fun `allowPrivate checks newly mutable nested positions after substitution`() {
+        val code = """
+            interface Source<T> { val data: List<T> }
+
+            fun readOnly(): Source<List<Int>> = object : Source<List<Int>> {
+                override val data: List<MutableList<Int>> get() = error("unused") // reported
+            }
+            fun inferred(): Source<List<Int>> = object : Source<List<Int>> {
+                override val data = listOf(ArrayList<Int>()) // reported
+            }
+            fun alreadyMutable(): Any = object : Source<MutableList<Int>> { // local work
+                override val data: List<MutableList<Int>> get() = error("unused")
+            }
+        """
+        shouldReportOverrides(code)
+    }
+
+    @Test
     fun `allowPrivate keeps everything but the new mutable result of an override private`() {
         val code = """
             interface Named {
@@ -261,6 +279,42 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
                     override fun contents(): MutableList<Int> = mutableListOf(8) // reported
                 }
                 return acc.contents().size
+            }
+        """
+        shouldReportOverrides(code)
+    }
+
+    @Test
+    fun `allowPrivate checks object overrides when construction or receiver use can publish the object`() {
+        val code = """
+            interface Holder {
+                fun contents(): List<Int>
+                fun publish() { published = this }
+            }
+            var published: Holder? = null
+            abstract class PublishingHolder : Holder {
+                init { published = this }
+            }
+            val Holder.publishReceiver: Unit get() { published = this }
+
+            fun inherited() {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(1) // reported
+                }
+                acc.publish()
+            }
+            fun constructed() {
+                val acc = object : PublishingHolder() {
+                    override fun contents(): MutableList<Int> = mutableListOf(2) // reported
+                }
+                acc.contents().size // local work
+            }
+            fun implicitlyExtended() {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(3) // reported
+                    fun publishThroughGetter() = publishReceiver
+                }
+                acc.publishThroughGetter()
             }
         """
         shouldReportOverrides(code)

@@ -237,7 +237,7 @@ internal class NoActivityContextInCallbackFlowTest(private val env: KotlinEnviro
     }
 
     @Test
-    fun `checks suspend calls and flow operators that run in the flow`() {
+    fun `checks known coroutine callbacks and collected flow chains`() {
         val code = """
             import android.app.Activity
             import kotlinx.coroutines.Dispatchers
@@ -263,6 +263,34 @@ internal class NoActivityContextInCallbackFlowTest(private val env: KotlinEnviro
             }
         """
         sites(code) shouldBe (1..5).map { "activity.registerReceiver($it, ${it + 1})" }
+    }
+
+    @Test
+    fun `deferred flow callbacks and lambda values stay outside callbackFlow`() {
+        val code = """
+            import android.app.Activity
+            import kotlinx.coroutines.channels.SendChannel
+            import kotlinx.coroutines.channels.awaitClose
+            import kotlinx.coroutines.flow.Flow
+            import kotlinx.coroutines.flow.callbackFlow
+            import kotlinx.coroutines.flow.collect
+            import kotlinx.coroutines.flow.flow
+            import kotlinx.coroutines.flow.flowOf
+            import kotlinx.coroutines.flow.map
+            import kotlinx.coroutines.flow.onEach as each
+            import kotlinx.coroutines.flow.take
+
+            fun observe(activity: Activity, ready: Flow<Int>, channel: SendChannel<() -> Unit>) = callbackFlow<Unit> {
+                val pending = ready.each { activity.registerReceiver(1, 2) }.take(1)
+                val cold = flow { emit(activity.registerReceiver(2, 3)) }
+                channel.send { activity.registerReceiver(3, 4) }
+                flowOf({ activity.registerReceiver(4, 5) }).collect()
+                (ready.each { activity.registerReceiver(5, 6) }).map { it + 1 }.take(1).collect()
+                flow { emit(activity.registerReceiver(6, 7)) }.collect()
+                awaitClose { activity.registerReceiver(7, 8) }
+            }
+        """
+        sites(code) shouldBe (5..7).map { "activity.registerReceiver($it, ${it + 1})" }
     }
 
     private fun sites(code: String) =
