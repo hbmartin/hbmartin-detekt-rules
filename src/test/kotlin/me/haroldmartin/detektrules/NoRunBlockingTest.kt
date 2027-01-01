@@ -102,7 +102,9 @@ internal class NoRunBlockingTest {
             NoRunBlocking(Config.empty).lint(compileForTest(file))
         }
 
-        // A checkout below `src/main` or `src/<name>/kotlin` does not turn the project's tests into production code.
+        val nestedModule = directory.resolve("home/u/src/work/kotlin/app")
+        Files.createDirectories(nestedModule)
+        Files.createFile(nestedModule.resolve("build.gradle.kts"))
         listOf("ci/src/main/checkout/app", "home/u/src/work/kotlin/app").forEach { checkout ->
             findings("$checkout/src/test/kotlin/FooTest.kt", "com.example") shouldHaveSize 0
             findings("$checkout/src/main/kotlin/Foo.kt", "com.example") shouldHaveSize 1
@@ -113,6 +115,21 @@ internal class NoRunBlockingTest {
         findings("lib/src/test/kotlin/foo/ClockTest.kt", "test.kotlin.foo") shouldHaveSize 0
         findings("tools/src/main/Helper.kt", "main") shouldHaveSize 1
         findings("lib/src/main/kotlin/Foo.kt", "main.kotlin") shouldHaveSize 1
+    }
+
+    @Test
+    fun `test shaped packages do not exempt calls in custom production roots`(@TempDir directory: Path) {
+        fun findings(path: String, packageName: String) = directory.resolve(path).let { file ->
+            Files.createDirectories(file.parent)
+            Files.writeString(file, "package $packageName\nimport kotlinx.coroutines.runBlocking\nfun work() = runBlocking {}")
+            NoRunBlocking(Config.empty).lint(compileForTest(file))
+        }
+
+        findings("app/sources/com/example/src/test/Worker.kt", "com.example.src.test") shouldHaveSize 1
+        findings("app/sources/com/example/src/test/kotlin/Worker.kt", "com.example.src.test.kotlin") shouldHaveSize 1
+        findings("app/src/staging/kotlin/com/example/src/test/kotlin/Worker.kt", "migrated") shouldHaveSize 1
+        findings("app/src/main/kotlin/com/example/src/test/kotlin/Worker.kt", "test.kotlin") shouldHaveSize 1
+        findings("app/src/test/kotlin/com/example/src/test/WorkerTest.kt", "com.example.src.test") shouldHaveSize 0
     }
 
     @Test

@@ -86,11 +86,12 @@ internal class MutableStateScopes(
 
     // An override can be reached through its supertype even when the implementing class cannot be named.
     private fun KtClassOrObject.grantsMemberPrivacy(element: PsiElement): Boolean {
+        if (!isUnnameableClass()) return false
         val member = element.parentsWithSelf.takeWhile { it != this }
             .filterIsInstance<KtCallableDeclaration>()
             .firstOrNull { it.isOverrideIn(this) }
         val isNewResult = member != null && member.holdsResult(element) && hasExposedOverrideResult(member)
-        return isUnnameableClass() && !isNewResult
+        return !isNewResult
     }
 
     private fun KtCallableDeclaration.isOverrideIn(owner: KtClassOrObject): Boolean {
