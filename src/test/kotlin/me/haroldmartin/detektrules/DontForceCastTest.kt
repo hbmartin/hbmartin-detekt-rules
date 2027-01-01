@@ -368,7 +368,7 @@ internal class DontForceCastTest {
     }
 }
 
-private fun unsafeMessage(cast: String) = "`$cast` can throw ClassCastException. Use as? and handle null with ?: or an explicit check."
+private fun unsafeMessage(cast: String) = "`$cast` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check."
 
 private fun erasedMessage(cast: String, typeParameter: String) =
     "`$cast` is an unchecked cast: $typeParameter is erased at runtime, so as? can't check it either. " +
