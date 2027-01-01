@@ -40,7 +40,7 @@ class NoRunBlocking(config: Config) :
     ) {
     override fun visit(root: KtFile) {
         val aliases = root.runBlockingAliases()
-        val isTestSource = root.isTestSource()
+        val isTestSource = root.isRunBlockingTestSource()
         val isRunnerRequired = isTestSource && config.valueOrNull<List<String>>(Config.EXCLUDES_KEY) == null
         val imports = root.importDirectives.mapNotNull { directive ->
             val name = directive.importedFqName?.run { shortName().asString() }
@@ -83,31 +83,6 @@ private fun KtAnnotationEntry.isAndroidRunner(aliases: Map<String, String?>): Bo
 }
 
 private val ANDROID_RUNNERS = setOf("AndroidJUnit4", "RobolectricTestRunner")
-
-// Match source sets, not a production package named test. Include Kotlin multiplatform and
-// Android variant tests (testDebug and androidTestDebug).
-private val TEST_SOURCE_SET = Regex("""test|\w+Test|(?:androidTest|test)[A-Z]\w*""")
-
-// An exact Kotlin package suffix is outside the source root even if it contains another src/<set>/kotlin.
-private fun KtFile.isTestSource(): Boolean {
-    val path = (virtualFile?.path ?: name).replace(oldChar = '\\', newChar = '/').split('/').dropLast(1)
-    val packagePath = packageFqName.pathSegments().map { it.asString() }
-    val hasPackageSuffix = packagePath.isNotEmpty() && path.takeLast(packagePath.size) == packagePath
-    val directories = if (hasPackageSuffix) path.dropLast(packagePath.size) else path
-    val sources = directories.indices.filter { index ->
-        val sourceSet = directories.getOrNull(index + 1)
-        val isKnown = sourceSet?.let { TEST_SOURCE_SET.matches(it) || PRODUCTION_SOURCE_SET.matches(it) } == true
-        val isConventional = directories.getOrNull(index + 2) in LANGUAGE_DIRECTORIES
-        directories[index] == "src" && sourceSet != null && (isKnown || isConventional)
-    }.map { TEST_SOURCE_SET.matches(directories[it + 1]) }
-
-    // Without a matching package, a second root may be part of either the checkout or the package.
-    // Only exempt a file when the recognizable roots agree it is a test.
-    return if (hasPackageSuffix) sources.lastOrNull() == true else sources.isNotEmpty() && sources.all { it }
-}
-
-private val PRODUCTION_SOURCE_SET = Regex("""main|\w+Main|debug|release""")
-private val LANGUAGE_DIRECTORIES = setOf("kotlin", "java")
 
 private const val TEST_MESSAGE =
     "runBlocking can deadlock a test that needs the blocked thread. Prefer runTest for coroutine tests."

@@ -9,7 +9,6 @@ import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
-import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtPrimaryConstructor
@@ -80,19 +79,35 @@ internal class MutableStateScopes(
         val isDeclaredPrivate = element.parentsWithSelf.any {
             if (it is KtBackingField) true else it is KtNamedDeclaration && it != constructor && it.isPrivate()
         }
-        return isDeclaredPrivate || element.parents.filterIsInstance<KtClassOrObject>().any {
-            it.grantsMemberPrivacy(element)
-        }
+        // The innermost class that declares the element decides. An enclosing one only sees its own member around it.
+        val owner = element.parents.filterIsInstance<KtClassOrObject>().firstOrNull { it.declaresAsMember(element) }
+        return isDeclaredPrivate || owner?.grantsMemberPrivacy(element) == true
     }
 
     // An override can be reached through its supertype even when the implementing class cannot be named.
     private fun KtClassOrObject.grantsMemberPrivacy(element: PsiElement): Boolean {
-        if (!isUnnameableClass() || !declaresAsMember(element)) return false
+        if (!isUnnameableClass()) return false
         val member = element.parentsWithSelf.takeWhile { it != this }
             .filterIsInstance<KtCallableDeclaration>()
-            .firstOrNull { it.parent == body && it.hasModifier(KtTokens.OVERRIDE_KEYWORD) }
-        val isValueParameter = (member as? KtNamedFunction)?.valueParameterList?.isAncestor(element, strict = false)
-        return member == null || isValueParameter == true || !hasExposedOverrideResult(member)
+            .firstOrNull { it.isOverrideIn(this) }
+        val isNewResult = member != null && member.holdsResult(element) && hasExposedOverrideResult(member)
+        return !isNewResult
+    }
+
+    private fun KtCallableDeclaration.isOverrideIn(owner: KtClassOrObject): Boolean {
+        val constructor = owner.primaryConstructor
+        val isConstructorProperty = this is KtParameter && hasValOrVar() && constructor != null &&
+            ownerFunction == constructor
+        return hasModifier(KtTokens.OVERRIDE_KEYWORD) && (parent == owner.body || isConstructorProperty)
+    }
+
+    // An override takes its receiver and parameters over from the supertype. Only its result can differ. The default
+    // value of a constructor property belongs to the constructor.
+    private fun KtCallableDeclaration.holdsResult(element: PsiElement): Boolean = if (this is KtParameter) {
+        element == this || typeReference?.isAncestor(element, strict = false) == true
+    } else {
+        listOf(receiverTypeReference, valueParameterList, typeParameterList, typeConstraintList, modifierList)
+            .none { it?.isAncestor(element, strict = false) == true }
     }
 
     private fun PsiElement.isUnnameableClass(): Boolean =

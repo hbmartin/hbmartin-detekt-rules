@@ -186,6 +186,54 @@ internal class WhenBranchSingleLineOrBracesTest {
     }
 
     @Test
+    fun `a second pass leaves alone what the first corrected on both sides of a protected branch`() {
+        val code = """
+            fun a(x: Int) = when (x) {
+                1 ->
+                    "one"
+                else -> "other"
+            }
+            @Suppress("WhenBranchSingleLineOrBraces")
+            fun p(x: Int) = when (x) { else ->1 }
+            fun b(x: Int) = when (x) {
+                1 ->
+                    "one"
+                else -> "other"
+            }
+        """.trimIndent()
+        val rule = WhenBranchSingleLineOrBraces(TestConfig("autoCorrect" to true))
+        val file = compileContentForTest(code)
+        rule.lint(file) shouldHaveSize 0
+        val fixed = code.replace("1 ->\n        \"one\"", "1 -> {\n        \"one\"\n    }")
+        file.modifiedText shouldBe fixed
+        rule.lint(file) shouldHaveSize 0
+        file.modifiedText shouldBe fixed
+    }
+
+    @Test
+    fun `KDoc edits around and inside a protected branch do not stop the correction`() {
+        val code = """
+            /** First  doc. */
+            fun a(x: Int) = when (x) { else ->0 }
+            @Suppress("WhenBranchSingleLineOrBraces")
+            fun p(x: Int) = when (x) {
+                else ->{
+                    /** Local  doc. */
+                    fun local() = 1
+                    local()
+                }
+            }
+            /** Second  doc. */
+            fun b(x: Int) = when (x) { else ->2 }
+        """.trimIndent()
+        val file = compileContentForTest(code)
+        val pending = code.replace("  doc", " doc")
+        file.modifiedText = pending
+        WhenBranchSingleLineOrBraces(TestConfig("autoCorrect" to true)).lint(file) shouldHaveSize 0
+        file.modifiedText shouldBe pending.replace("else ->0", "else -> 0").replace("else ->2", "else -> 2")
+    }
+
+    @Test
     fun `a body that starts on the arrow's line gets the spacing message even when it spans lines`() {
         val code = """
             fun f(x: Int) = when (x) {

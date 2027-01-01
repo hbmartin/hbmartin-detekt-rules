@@ -1,6 +1,7 @@
 package me.haroldmartin.detektrules
 
 import com.intellij.psi.PsiComment
+import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiWhiteSpace
 import com.intellij.psi.util.PsiTreeUtil
 import dev.detekt.api.AutoCorrectable
@@ -110,15 +111,19 @@ class WhenBranchSingleLineOrBraces(config: Config) :
                     else -> false
                 }
             }
-            // Formatting can scatter whitespace edits throughout the file. Match those by order when the
-            // non-trivia tokens and the protection boundaries are the same in both snapshots.
+            // Other edits can land on both sides of a protected branch, as this rule's own braces do when a second
+            // instance runs. Match by order when the protection boundaries are the same in both snapshots and the
+            // protected branches have kept their non-trivia tokens.
             val hasSamePositions = entries.size == current.entries.size && protectedIndices == current.protectedIndices
             return when {
                 areOutsideEdits -> true
-                hasSamePositions -> file.tokens() == current.file.tokens()
+                hasSamePositions -> keepsProtectedTokens(current)
                 else -> false
             }
         }
+
+        private fun keepsProtectedTokens(current: Branches): Boolean =
+            protectedEntries.zip(current.protectedEntries).all { (before, after) -> before.tokens() == after.tokens() }
     }
 
     private fun reportViolations(entries: List<KtWhenEntry>, source: String) {
@@ -176,11 +181,10 @@ private const val IGNORE_FUNCTION_KEY = "ignoreFunction"
 // Parentheses are allowed in a quoted function name. Only the unquoted delimiter starts the parameter list.
 private val FUNCTION_NAME = Regex("""^(?:`[^`]+`|[^`(])+""")
 
-private fun KtFile.tokens(): List<String> =
-    generateSequence(PsiTreeUtil.getDeepestFirst(this)) { PsiTreeUtil.nextLeaf(it) }
-        .filterNot { it is PsiWhiteSpace || it is PsiComment }
-        .map { it.text }
-        .toList()
+// KDoc is a comment element with leaves of its own.
+private fun KtWhenEntry.tokens(): List<String> = collectDescendantsOfType<PsiElement> { it.firstChild == null }
+    .filterNot { it is PsiWhiteSpace || PsiTreeUtil.getParentOfType(it, PsiComment::class.java, false) != null }
+    .map { it.text }
 
 // A line break between the arrow and a body without braces. A body that starts on the arrow's line can span
 // several lines.

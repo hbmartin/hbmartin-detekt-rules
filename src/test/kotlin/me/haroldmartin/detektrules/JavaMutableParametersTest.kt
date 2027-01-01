@@ -51,6 +51,12 @@ internal class JavaMutableParametersTest(private val env: KotlinEnvironmentConta
                     }
                     public static class JavaStringListBox extends Box<ArrayList<String>> {}
                     public static class JavaKotlinBox extends me.haroldmartin.detektrules.KotlinBox<String> {}
+                    public interface Lists {
+                        List<String> items();
+                    }
+                    public interface ArrayLists {
+                        ArrayList<String> items();
+                    }
                 }
             """.trimIndent(),
             extraClasspath = listOf(kotlinClasses),
@@ -151,6 +157,26 @@ internal class JavaMutableParametersTest(private val env: KotlinEnvironmentConta
         """
         lint(AvoidMutableCollections(Config.empty), code).map { it.entity.ktElement.text } shouldBe
             listOf("mutableListOf(\"kotlin\")")
+    }
+
+    @Test
+    fun `allowPrivate checks an override that makes a Java List result mutable`() {
+        val code = """
+            import fixture.JavaSink
+            import java.util.ArrayList
+
+            fun lists(): JavaSink.Lists = object : JavaSink.Lists {
+                override fun items(): MutableList<String> = mutableListOf("a")
+            }
+            fun arrayLists(): JavaSink.ArrayLists = object : JavaSink.ArrayLists {
+                override fun items(): ArrayList<String> = ArrayList()
+            }
+        """
+        listOf(false, true).forEach { allowLocal ->
+            val config = TestConfig("allowPrivate" to true, "allowLocal" to allowLocal)
+            lint(AvoidMutableCollections(config), code).map { it.entity.ktElement.text } shouldBe
+                listOf("MutableList<String>")
+        }
     }
 
     private fun lint(rule: Rule, code: String): List<Finding> {

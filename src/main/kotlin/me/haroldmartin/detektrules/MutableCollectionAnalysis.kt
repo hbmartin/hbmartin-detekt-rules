@@ -74,11 +74,10 @@ import java.util.IdentityHashMap
 internal class MutableCollectionAnalysis(
     private val session: KaSession,
     private val scopes: MutableStateScopes,
-    allowedTypes: AllowedCollectionTypes,
+    private val types: CollectionTypes,
     private val suppressions: RuleSuppressions,
 ) {
     private val flow = CollectionValueFlow(session)
-    private val types = CollectionTypes(session, allowedTypes)
     private val sites = CollectionSignatureSites(
         flow = flow,
         types = types,

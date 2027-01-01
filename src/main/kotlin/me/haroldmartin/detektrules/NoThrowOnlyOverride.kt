@@ -126,20 +126,12 @@ private fun KaSession.returnsFromBody(expression: KtExpression, body: KtDeclarat
 
 // Whether the member promises never to return, by its own written type or through a member it overrides (including a
 // generic supertype instantiated with `Nothing`, such as `Box<Nothing>`).
-@OptIn(KaExperimentalApi::class)
 private fun KaSession.neverReturnsByContract(member: KtCallableDeclaration): Boolean {
     val isDeclaredNothing = member.typeReference?.run { type.isNothingType && !type.isMarkedNullable } == true
     val symbol = member.symbol as? KaCallableSymbol
     val owner = symbol?.containingDeclaration as? KaClassSymbol
     return isDeclaredNothing || symbol?.allOverriddenSymbols.orEmpty().any { overridden ->
-        val superOwner = overridden.containingDeclaration as? KaClassSymbol
-        val returnType = if (owner != null && superOwner != null) {
-            createInheritanceTypeSubstitutor(subClass = owner, superClass = superOwner)
-                ?.substitute(overridden.returnType)
-                ?: overridden.returnType
-        } else {
-            overridden.returnType
-        }
+        val returnType = inheritedReturnType(owner, overridden)
         returnType.isNothingType && !returnType.isMarkedNullable
     }
 }

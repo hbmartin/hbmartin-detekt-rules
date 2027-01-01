@@ -95,6 +95,44 @@ internal class NoRunBlockingTest {
     }
 
     @Test
+    fun `the source set nearest the file decides when the package is not mirrored`(@TempDir directory: Path) {
+        fun findings(path: String, packageName: String) = directory.resolve(path).let { file ->
+            Files.createDirectories(file.parent)
+            Files.writeString(file, "package $packageName\nimport kotlinx.coroutines.runBlocking\nfun waitForResult() = runBlocking {}")
+            NoRunBlocking(Config.empty).lint(compileForTest(file))
+        }
+
+        val nestedModule = directory.resolve("home/u/src/work/kotlin/app")
+        Files.createDirectories(nestedModule)
+        Files.createFile(nestedModule.resolve("build.gradle.kts"))
+        listOf("ci/src/main/checkout/app", "home/u/src/work/kotlin/app").forEach { checkout ->
+            findings("$checkout/src/test/kotlin/FooTest.kt", "com.example") shouldHaveSize 0
+            findings("$checkout/src/main/kotlin/Foo.kt", "com.example") shouldHaveSize 1
+        }
+        // A package named after its source set is not a directory below the source root.
+        findings("tools/src/test/Helper.kt", "test") shouldHaveSize 0
+        findings("lib/src/test/kotlin/FooTest.kt", "test.kotlin") shouldHaveSize 0
+        findings("lib/src/test/kotlin/foo/ClockTest.kt", "test.kotlin.foo") shouldHaveSize 0
+        findings("tools/src/main/Helper.kt", "main") shouldHaveSize 1
+        findings("lib/src/main/kotlin/Foo.kt", "main.kotlin") shouldHaveSize 1
+    }
+
+    @Test
+    fun `test shaped packages do not exempt calls in custom production roots`(@TempDir directory: Path) {
+        fun findings(path: String, packageName: String) = directory.resolve(path).let { file ->
+            Files.createDirectories(file.parent)
+            Files.writeString(file, "package $packageName\nimport kotlinx.coroutines.runBlocking\nfun work() = runBlocking {}")
+            NoRunBlocking(Config.empty).lint(compileForTest(file))
+        }
+
+        findings("app/sources/com/example/src/test/Worker.kt", "com.example.src.test") shouldHaveSize 1
+        findings("app/sources/com/example/src/test/kotlin/Worker.kt", "com.example.src.test.kotlin") shouldHaveSize 1
+        findings("app/src/staging/kotlin/com/example/src/test/kotlin/Worker.kt", "migrated") shouldHaveSize 1
+        findings("app/src/main/kotlin/com/example/src/test/kotlin/Worker.kt", "test.kotlin") shouldHaveSize 1
+        findings("app/src/test/kotlin/com/example/src/test/WorkerTest.kt", "com.example.src.test") shouldHaveSize 0
+    }
+
+    @Test
     fun `reports runBlocking call`() {
         val code = """
         import kotlinx.coroutines.runBlocking
