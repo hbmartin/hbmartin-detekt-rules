@@ -88,24 +88,36 @@ private val ANDROID_RUNNERS = setOf("AndroidJUnit4", "RobolectricTestRunner")
 // Android variant tests (testDebug and androidTestDebug).
 private val TEST_SOURCE_SET = Regex("""test|\w+Test|(?:androidTest|test)[A-Z]\w*""")
 
-// An exact Kotlin package suffix is outside the source root even if it contains another src/<set>/kotlin.
+// An exact Kotlin package suffix is outside the source root even if it contains another src/<set>/kotlin. A package
+// named after its source set, as `package test` in `src/test`, is not a directory below that root.
 private fun KtFile.isTestSource(): Boolean {
     val path = (virtualFile?.path ?: name).replace(oldChar = '\\', newChar = '/').split('/').dropLast(1)
     val packagePath = packageFqName.pathSegments().map { it.asString() }
     val hasPackageSuffix = packagePath.isNotEmpty() && path.takeLast(packagePath.size) == packagePath
-    val directories = if (hasPackageSuffix) path.dropLast(packagePath.size) else path
-    val sources = directories.indices.filter { index ->
-        val sourceSet = directories.getOrNull(index + 1)
-        val isKnown = sourceSet?.let { TEST_SOURCE_SET.matches(it) || PRODUCTION_SOURCE_SET.matches(it) } == true
-        val isConventional = directories.getOrNull(index + 2) in LANGUAGE_DIRECTORIES
-        directories[index] == "src" && sourceSet != null && (isKnown || isConventional)
-    }.map { TEST_SOURCE_SET.matches(directories[it + 1]) }
+    val outsidePackage = path.dropLast(packagePath.size)
+        .takeIf { hasPackageSuffix && it.lastOrNull() != SOURCE_DIRECTORY }
+    val mirrored = outsidePackage?.let(::sourceRoots).orEmpty()
+    val roots = mirrored.ifEmpty { sourceRoots(path) }
 
-    // Without a matching package, a second root may be part of either the checkout or the package.
-    // Only exempt a file when the recognizable roots agree it is a test.
-    return if (hasPackageSuffix) sources.lastOrNull() == true else sources.isNotEmpty() && sources.all { it }
+    // Without a matching package, an earlier root is usually where the project is checked out, so the nearest one
+    // decides. A conventional production root such as `src/main/kotlin` could also hold the rest as its package.
+    val isUnambiguous = mirrored.isNotEmpty() || roots.all { (isTest, isConventional) -> isTest || !isConventional }
+    return roots.lastOrNull()?.first == true && isUnambiguous
 }
 
+// Every `src/<source set>` in the path: whether the set is a test set, and whether the root is conventional, with
+// both a known source set and a language directory.
+private fun sourceRoots(directories: List<String>): List<Pair<Boolean, Boolean>> =
+    directories.withIndex().mapNotNull { (index, directory) ->
+        val sourceSet = directories.getOrNull(index + 1)
+        val isTest = sourceSet?.let(TEST_SOURCE_SET::matches) == true
+        val isKnown = isTest || sourceSet?.let(PRODUCTION_SOURCE_SET::matches) == true
+        val hasLanguage = directories.getOrNull(index + 2) in LANGUAGE_DIRECTORIES
+        (isTest to (isKnown && hasLanguage))
+            .takeIf { directory == SOURCE_DIRECTORY && sourceSet != null && (isKnown || hasLanguage) }
+    }
+
+private const val SOURCE_DIRECTORY = "src"
 private val PRODUCTION_SOURCE_SET = Regex("""main|\w+Main|debug|release""")
 private val LANGUAGE_DIRECTORIES = setOf("kotlin", "java")
 

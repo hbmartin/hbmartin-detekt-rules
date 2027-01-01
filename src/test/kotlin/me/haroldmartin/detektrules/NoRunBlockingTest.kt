@@ -95,6 +95,27 @@ internal class NoRunBlockingTest {
     }
 
     @Test
+    fun `the source set nearest the file decides when the package is not mirrored`(@TempDir directory: Path) {
+        fun findings(path: String, packageName: String) = directory.resolve(path).let { file ->
+            Files.createDirectories(file.parent)
+            Files.writeString(file, "package $packageName\nimport kotlinx.coroutines.runBlocking\nfun waitForResult() = runBlocking {}")
+            NoRunBlocking(Config.empty).lint(compileForTest(file))
+        }
+
+        // A checkout below `src/main` or `src/<name>/kotlin` does not turn the project's tests into production code.
+        listOf("ci/src/main/checkout/app", "home/u/src/work/kotlin/app").forEach { checkout ->
+            findings("$checkout/src/test/kotlin/FooTest.kt", "com.example") shouldHaveSize 0
+            findings("$checkout/src/main/kotlin/Foo.kt", "com.example") shouldHaveSize 1
+        }
+        // A package named after its source set is not a directory below the source root.
+        findings("tools/src/test/Helper.kt", "test") shouldHaveSize 0
+        findings("lib/src/test/kotlin/FooTest.kt", "test.kotlin") shouldHaveSize 0
+        findings("lib/src/test/kotlin/foo/ClockTest.kt", "test.kotlin.foo") shouldHaveSize 0
+        findings("tools/src/main/Helper.kt", "main") shouldHaveSize 1
+        findings("lib/src/main/kotlin/Foo.kt", "main.kotlin") shouldHaveSize 1
+    }
+
+    @Test
     fun `reports runBlocking call`() {
         val code = """
         import kotlinx.coroutines.runBlocking
