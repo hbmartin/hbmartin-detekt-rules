@@ -91,6 +91,41 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
+    fun `allowPrivate still checks overrides exposed through a supertype`() {
+        val code = """
+            interface Holder {
+                fun contents(): List<Int>
+                val records: List<Int>
+            }
+
+            val exposed: Holder = object : Holder {
+                override fun contents(): MutableList<Int> = mutableListOf(1)
+                override val records = mutableListOf(2)
+                private fun scratch(): MutableList<Int> = mutableListOf(3)
+            }
+
+            fun create(): Holder {
+                class Local : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(4)
+                    override val records = listOf(5)
+                    fun localOnly() = mutableListOf(6)
+                }
+                return Local()
+            }
+
+            private val hidden: Holder = object : Holder {
+                override fun contents(): MutableList<Int> = mutableListOf(7)
+                override val records = mutableListOf(8)
+            }
+        """
+        listOf(false, true).forEach { allowLocal ->
+            val config = TestConfig("allowPrivate" to true, "allowLocal" to allowLocal)
+            val findings = AvoidMutableCollections(config).lintWithContext(env, code).map { it.entity.ktElement.text }
+            findings shouldBe listOf("MutableList<Int>", "mutableListOf(2)", "MutableList<Int>")
+        }
+    }
+
+    @Test
     fun `does not report on immutable declarations`() {
         val code = """
         val immutableSet = setOf<String>()

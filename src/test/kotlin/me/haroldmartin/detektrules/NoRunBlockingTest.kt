@@ -78,6 +78,23 @@ internal class NoRunBlockingTest {
     }
 
     @Test
+    fun `uses the declared package to distinguish nested paths and checks ambiguous paths`(@TempDir directory: Path) {
+        fun findings(path: String, packageName: String? = null) = directory.resolve(path).let { file ->
+            Files.createDirectories(file.parent)
+            val header = packageName?.let { "package $it\n" }.orEmpty()
+            Files.writeString(file, header + "import kotlinx.coroutines.runBlocking\nfun waitForResult() = runBlocking {}")
+            NoRunBlocking(Config.empty).lint(compileForTest(file))
+        }
+
+        findings("app/src/test/kotlin/example/src/main/kotlin/ClockTest.kt", "example.src.main.kotlin") shouldHaveSize 0
+        findings("app/src/main/kotlin/example/src/test/kotlin/Clock.kt", "example.src.test.kotlin") shouldHaveSize 1
+        findings("ci/src/main/kotlin/checkout/tools/src/test/custom/demo/Helper.kt", "demo") shouldHaveSize 0
+        findings("ci/src/test/kotlin/checkout/tools/src/main/custom/demo/Worker.kt", "demo") shouldHaveSize 1
+        findings("app/src/test/kotlin/example/src/main/kotlin/AmbiguousTest.kt") shouldHaveSize 1
+        findings("app/src/main/kotlin/example/src/test/kotlin/Ambiguous.kt", "unrelated") shouldHaveSize 1
+    }
+
+    @Test
     fun `reports runBlocking call`() {
         val code = """
         import kotlinx.coroutines.runBlocking

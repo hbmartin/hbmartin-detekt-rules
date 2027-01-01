@@ -400,6 +400,69 @@ class PluginFunctionalTest {
         assertEquals(fixed, Files.readString(projectDir.resolve(source)));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void autocorrectPreservesDetektExclusionsAcrossInstances(boolean fullAnalysis) throws IOException {
+        preparePlugin();
+        write("callback-fixture.yml", """
+            HbmartinRuleSet:
+              WhenBranchSingleLineOrBraces:
+                active: true
+                ignoreAnnotated: ['demo.Screen.Skip', 'demo.Marker']
+                ignoreFunction: ['`render preview`']
+              WhenBranchSingleLineOrBraces/strict:
+                active: true
+                aliases: ['StrictBranch']
+                ignoreAnnotated: ['demo.Screen.Skip', 'demo.Marker']
+                ignoreFunction: ['`render preview`']
+            """);
+        String source = "src/main/kotlin/Fixture.kt";
+        String fileSuppression = "src/main/kotlin/FileSuppression.kt";
+        String original = """
+            package demo
+            import other.Skip
+
+            annotation class Marker
+            typealias Ui = Marker
+
+            class Screen {
+                annotation class Skip
+                @Skip fun shadowed(x: Int) = when (x) { else ->1 }
+            }
+
+            @Ui fun aliased(x: Int) = when (x) { else ->2 }
+            @Suppress("StrictBranch")
+            fun suppressed(x: Int) = when (x) { else ->3 }
+            fun `render preview`(x: Int) = when (x) { else ->4 }
+            fun fixed(x: Int) = when (x) { else ->5 }
+            """;
+        String suppressedFile = """
+            @file:Suppress("WhenBranchSingleLineOrBraces/strict")
+            package demo
+
+            fun fileSuppressed(x: Int) = when (x) { else ->6 }
+            """;
+        write(source, original);
+        write(fileSuppression, suppressedFile);
+        write("src/main/kotlin/Other.kt", "package other\nannotation class Skip\n");
+
+        String task = fullAnalysis ? "detektMain" : "detekt";
+        String reportName = fullAnalysis ? "main" : "detekt";
+        String fixed = original.replace("else ->5", "else -> 5");
+        for (int run = 0; run < 2; run++) {
+            runGradle(task, "--auto-correct", "--rerun-tasks");
+            assertEquals(fixed, Files.readString(projectDir.resolve(source)));
+            assertEquals(suppressedFile, Files.readString(projectDir.resolve(fileSuppression)));
+            String report = Files.readString(projectDir.resolve("build/reports/detekt/" + reportName + ".xml"));
+            assertEquals(fullAnalysis ? 2 : 4, findingCount(report, "WhenBranchSingleLineOrBraces"), report);
+            assertEquals(fullAnalysis ? 0 : 2, findingCount(report, "WhenBranchSingleLineOrBraces/strict"), report);
+            assertTrue(reportsAfter(report, original, "fun suppressed(x: Int) = when (x) { ",
+                "WhenBranchSingleLineOrBraces"), report);
+            assertTrue(reportsAfter(report, suppressedFile, "fun fileSuppressed(x: Int) = when (x) { ",
+                "WhenBranchSingleLineOrBraces"), report);
+        }
+    }
+
     private boolean reportsParameter(String report, String fixture, String parameter) {
         return reportsParameter(report, fixture, parameter, "AvoidMutableCollections");
     }

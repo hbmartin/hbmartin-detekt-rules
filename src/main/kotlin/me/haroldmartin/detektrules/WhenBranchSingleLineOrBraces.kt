@@ -1,6 +1,8 @@
 package me.haroldmartin.detektrules
 
+import com.intellij.psi.PsiComment
 import com.intellij.psi.PsiWhiteSpace
+import com.intellij.psi.util.PsiTreeUtil
 import dev.detekt.api.AutoCorrectable
 import dev.detekt.api.Config
 import dev.detekt.api.Entity
@@ -8,13 +10,14 @@ import dev.detekt.api.Finding
 import dev.detekt.api.Rule
 import dev.detekt.api.modifiedText
 import dev.detekt.api.valueOrDefault
+import org.jetbrains.kotlin.psi.KtAnnotated
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtPsiFactory
 import org.jetbrains.kotlin.psi.KtWhenEntry
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
-import org.jetbrains.kotlin.psi.psiUtil.parents
+import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 
 /**
  * Requires a `when` branch body to start on the arrow's line after a single space or use braces.
@@ -41,34 +44,43 @@ class WhenBranchSingleLineOrBraces(config: Config) :
     Rule(config, "When branches should either be on the same line or use braces."),
     AutoCorrectable {
     private val suppressions = RuleSuppressions(config, ruleName.value)
-    private val ignoredAnnotations =
-        AnnotationPatterns(config.valueOrDefault(Config.IGNORE_ANNOTATED_KEY, emptyList()))
+    private val hasAnnotationExclusions = config.valueOrDefault(Config.IGNORE_ANNOTATED_KEY, emptyList<String>())
+        .isNotEmpty()
     private val ignoredFunctions = config.valueOrDefault(IGNORE_FUNCTION_KEY, emptyList<String>())
-        .map { it.substringBefore('(').substringAfterLast('.').trim() }
+        .mapNotNull { signature ->
+            FUNCTION_NAME.find(signature)?.run {
+                value.trim().substringAfterLast('.').replace(oldValue = "`", newValue = "")
+            }
+        }
         .toSet()
 
     override fun visit(root: KtFile) {
-        val source = root.text
-        root.collectDescendantsOfType<KtWhenEntry>()
-            .filter { it.corrections(source).isNotEmpty() && (!autoCorrect || mayBeExcluded(it)) }
-            .forEach { report(Finding(Entity.from(it), it.problem())) }
-        if (autoCorrect) correct(root)
-    }
+        if (!autoCorrect) {
+            reportViolations(root.collectDescendantsOfType<KtWhenEntry>(), root.text)
+            return
+        }
 
-    // Another rule, or another instance of this one, may already have changed the file. Work on the text as it
-    // stands now so that the corrections add up.
-    private fun correct(root: KtFile) {
+        val original = Branches(root)
         val pending = root.modifiedText
         val current = if (pending == null || pending == root.text) {
-            root
+            original
         } else {
-            KtPsiFactory(root.project).createPhysicalFile(fileName = root.name, text = pending)
+            Branches(KtPsiFactory(root.project).createPhysicalFile(fileName = root.name, text = pending))
         }
-        val source = current.text
-        val edits = current.collectDescendantsOfType<KtWhenEntry>()
-            .filterNot(::mayBeExcluded)
+        val hasUnmatchedExclusions = if (current === original) {
+            false
+        } else {
+            !original.canMatchProtectedBranches(current) || !current.canMatchProtectedBranches(original)
+        }
+        if (hasUnmatchedExclusions) {
+            reportViolations(original.entries, root.text)
+            return
+        }
+
+        reportViolations(original.protectedEntries, root.text)
+        val source = current.file.text
+        val edits = current.entries.filterIndexed { index, _ -> index !in current.protectedIndices }
             .flatMap { it.corrections(source) }
-        // Apply edits backwards so nested branches stay aligned.
         if (edits.isNotEmpty()) {
             root.modifiedText = StringBuilder(source).apply {
                 edits.sortedByDescending { it.start }.forEach { replace(it.start, it.end, it.text) }
@@ -76,12 +88,53 @@ class WhenBranchSingleLineOrBraces(config: Config) :
         }
     }
 
-    // Detekt filters findings after the rule has run, which is too late for an edit. Leave every branch alone that
-    // a suppression of any instance of this rule, ignoreAnnotated or ignoreFunction might cover. It is reported
-    // instead, and detekt then decides for the instance that is running.
-    private fun mayBeExcluded(entry: KtWhenEntry): Boolean = suppressions.appliesTo(entry) ||
-        ignoredAnnotations.covers(entry) ||
-        entry.parents.filterIsInstance<KtNamedFunction>().any { it.name in ignoredFunctions }
+    private inner class Branches(val file: KtFile) {
+        val entries = file.collectDescendantsOfType<KtWhenEntry>()
+        val protectedIndices = entries.indices.filter { mayBeExcluded(entries[it]) }.toSet()
+        val protectedEntries = protectedIndices.map(entries::get)
+
+        fun canMatchProtectedBranches(current: Branches): Boolean {
+            if (protectedIndices.isEmpty()) return true
+            val before = file.text
+            val after = current.file.text
+            val prefix = before.commonPrefixWith(after).length
+            val remaining = before.length.coerceAtMost(after.length) - prefix
+            val suffix = before.commonSuffixWith(after).length.coerceAtMost(remaining)
+            val currentRanges = current.protectedEntries.map { it.textRange }.toSet()
+            val areOutsideEdits = protectedEntries.all { entry ->
+                val range = entry.textRange
+                val shift = after.length - before.length
+                when {
+                    range.endOffset <= prefix -> range in currentRanges
+                    range.startOffset >= before.length - suffix -> range.shiftRight(shift) in currentRanges
+                    else -> false
+                }
+            }
+            // Formatting can scatter whitespace edits throughout the file. Match those by order when the
+            // non-trivia tokens and the protection boundaries are the same in both snapshots.
+            val hasSamePositions = entries.size == current.entries.size && protectedIndices == current.protectedIndices
+            return when {
+                areOutsideEdits -> true
+                hasSamePositions -> file.tokens() == current.file.tokens()
+                else -> false
+            }
+        }
+    }
+
+    private fun reportViolations(entries: List<KtWhenEntry>, source: String) {
+        entries.filter { it.corrections(source).isNotEmpty() }
+            .forEach { report(Finding(Entity.from(it), it.problem())) }
+    }
+
+    // Detekt filters findings after the rule runs. A written annotation can resolve differently in full analysis,
+    // so keep annotated branches when ignoreAnnotated is configured and let Detekt decide what to report.
+    private fun mayBeExcluded(entry: KtWhenEntry): Boolean {
+        val hasPossibleAnnotationMatch = hasAnnotationExclusions && entry.parentsWithSelf
+            .filterIsInstance<KtAnnotated>()
+            .any { it.annotationEntries.isNotEmpty() }
+        return hasPossibleAnnotationMatch || suppressions.protectsFromAutocorrect(entry) ||
+            entry.parentsWithSelf.filterIsInstance<KtNamedFunction>().any { it.name in ignoredFunctions }
+    }
 
     private data class BranchEdit(val start: Int, val end: Int, val text: String)
 
@@ -119,6 +172,15 @@ class WhenBranchSingleLineOrBraces(config: Config) :
 }
 
 private const val IGNORE_FUNCTION_KEY = "ignoreFunction"
+
+// Parentheses are allowed in a quoted function name. Only the unquoted delimiter starts the parameter list.
+private val FUNCTION_NAME = Regex("""^(?:`[^`]+`|[^`(])+""")
+
+private fun KtFile.tokens(): List<String> =
+    generateSequence(PsiTreeUtil.getDeepestFirst(this)) { PsiTreeUtil.nextLeaf(it) }
+        .filterNot { it is PsiWhiteSpace || it is PsiComment }
+        .map { it.text }
+        .toList()
 
 // A line break between the arrow and a body without braces. A body that starts on the arrow's line can span
 // several lines.

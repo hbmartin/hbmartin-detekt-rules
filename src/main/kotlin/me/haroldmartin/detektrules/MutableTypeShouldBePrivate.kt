@@ -148,8 +148,8 @@ class MutableTypeShouldBePrivate(config: Config) :
 
     private fun KaSession.exposesMutableType(callable: KaCallableSymbol, typeReference: KtTypeReference?): Boolean {
         val declaredType = callable.returnType.upperBoundIfFlexible()
-        return isExposed(callable) && isMutable(declaredType) && !isAllowed(declaredType, typeReference) &&
-            !hasAllowedExpect(callable)
+        return isExposedFromDeclaringType(callable) && isMutable(declaredType) &&
+            !isAllowed(declaredType, typeReference) && !hasAllowedExpect(callable)
     }
 
     // An actual getter can spell the allowed expect type as its backing class. Only an unambiguous signature
@@ -219,7 +219,7 @@ private val HIDDEN_VISIBILITIES = setOf(
 
 // Visible outside its file or class only when it and every declaration containing it are, like K1's effective
 // visibility. A script is not a container that hides what it declares.
-private fun KaSession.isExposed(symbol: KaDeclarationSymbol): Boolean =
+internal fun KaSession.isExposedFromDeclaringType(symbol: KaDeclarationSymbol): Boolean =
     generateSequence(symbol) { it.containingDeclaration }
         .takeWhile { it !is KaScriptSymbol }
         .none { it.visibility in HIDDEN_VISIBILITIES }

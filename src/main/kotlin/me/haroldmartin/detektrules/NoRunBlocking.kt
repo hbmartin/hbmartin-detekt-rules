@@ -40,7 +40,7 @@ class NoRunBlocking(config: Config) :
     ) {
     override fun visit(root: KtFile) {
         val aliases = root.runBlockingAliases()
-        val isTestSource = root.sourceSet()?.let(TEST_SOURCE_SET::matches) == true
+        val isTestSource = root.isTestSource()
         val isRunnerRequired = isTestSource && config.valueOrNull<List<String>>(Config.EXCLUDES_KEY) == null
         val imports = root.importDirectives.mapNotNull { directive ->
             val name = directive.importedFqName?.run { shortName().asString() }
@@ -88,17 +88,25 @@ private val ANDROID_RUNNERS = setOf("AndroidJUnit4", "RobolectricTestRunner")
 // Android variant tests (testDebug and androidTestDebug).
 private val TEST_SOURCE_SET = Regex("""test|\w+Test|(?:androidTest|test)[A-Z]\w*""")
 
-// The source set is the directory between `src` and `kotlin` or `java`. Where several fit, the last one counts: an
-// earlier one belongs to wherever the project is checked out, such as a build agent's `/ci/src/test/checkout`. A
-// `src` without a language directory below it may be a package, so it decides only when no other does.
-private fun KtFile.sourceSet(): String? {
-    val directories = (virtualFile?.path ?: name).replace(oldChar = '\\', newChar = '/').split('/').dropLast(1)
-    // Every `src` that has a directory below it.
-    val sources = (0 until directories.lastIndex).filter { directories.getOrNull(it) == "src" }
-    val root = sources.lastOrNull { directories.getOrNull(it + 2) in LANGUAGE_DIRECTORIES } ?: sources.lastOrNull()
-    return root?.let { directories.getOrNull(it + 1) }
+// An exact Kotlin package suffix is outside the source root even if it contains another src/<set>/kotlin.
+private fun KtFile.isTestSource(): Boolean {
+    val path = (virtualFile?.path ?: name).replace(oldChar = '\\', newChar = '/').split('/').dropLast(1)
+    val packagePath = packageFqName.pathSegments().map { it.asString() }
+    val hasPackageSuffix = packagePath.isNotEmpty() && path.takeLast(packagePath.size) == packagePath
+    val directories = if (hasPackageSuffix) path.dropLast(packagePath.size) else path
+    val sources = directories.indices.filter { index ->
+        val sourceSet = directories.getOrNull(index + 1)
+        val isKnown = sourceSet?.let { TEST_SOURCE_SET.matches(it) || PRODUCTION_SOURCE_SET.matches(it) } == true
+        val isConventional = directories.getOrNull(index + 2) in LANGUAGE_DIRECTORIES
+        directories[index] == "src" && sourceSet != null && (isKnown || isConventional)
+    }.map { TEST_SOURCE_SET.matches(directories[it + 1]) }
+
+    // Without a matching package, a second root may be part of either the checkout or the package.
+    // Only exempt a file when the recognizable roots agree it is a test.
+    return if (hasPackageSuffix) sources.lastOrNull() == true else sources.isNotEmpty() && sources.all { it }
 }
 
+private val PRODUCTION_SOURCE_SET = Regex("""main|\w+Main|debug|release""")
 private val LANGUAGE_DIRECTORIES = setOf("kotlin", "java")
 
 private const val TEST_MESSAGE =

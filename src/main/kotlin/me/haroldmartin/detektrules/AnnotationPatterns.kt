@@ -1,6 +1,5 @@
 package me.haroldmartin.detektrules
 
-import com.intellij.psi.PsiElement
 import org.jetbrains.kotlin.psi.KtAnnotated
 import org.jetbrains.kotlin.psi.KtAnnotationEntry
 import org.jetbrains.kotlin.psi.KtClassOrObject
@@ -8,17 +7,10 @@ import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtUserType
 import org.jetbrains.kotlin.psi.psiUtil.parents
-import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 
-// Matches annotations the way detekt's `ignoreAnnotated` does without type resolution: each pattern is a glob over
-// the short, nested or fully qualified name, and imports decide which qualified names a written name can stand for.
-// A rule needs this when it has to decide before detekt filters its findings.
+// Match a written annotation without type resolution. Each pattern is a glob over short, nested and qualified names.
 internal class AnnotationPatterns(patterns: List<String>) {
     private val patterns = patterns.map { it.toQualifiedNameRegex() }
-
-    // Detekt looks at the reported element and at every annotated element around it, the file included.
-    fun covers(element: PsiElement): Boolean =
-        patterns.isNotEmpty() && element.parentsWithSelf.filterIsInstance<KtAnnotated>().any(::matches)
 
     fun matches(annotated: KtAnnotated): Boolean = annotated.annotationEntries.any { entry ->
         entry.possibleNames().any { name -> patterns.any { it.matches(name) } }

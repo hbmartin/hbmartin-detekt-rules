@@ -12,7 +12,7 @@ internal class AnnotationPatternsTest {
         return compileContentForTest(code.trimIndent())
             .collectDescendantsOfType<KtNamedFunction>()
             .sortedBy { it.textOffset }
-            .filter { matcher.covers(it) }
+            .filter(matcher::matches)
             .mapNotNull { it.name }
     }
 
@@ -103,18 +103,5 @@ internal class AnnotationPatternsTest {
         """
         covered(code, "demo.Screen.Skip") shouldBe listOf("inside", "deeper", "qualified")
         covered(code, "demo.Skip") shouldBe listOf("inside", "deeper", "outside")
-    }
-
-    @Test
-    fun `an annotation covers everything it encloses, the file included`() {
-        val code = """
-            class Plain { fun outside() = Unit }
-            @Generated class Screen {
-                fun member() { fun local() = Unit }
-            }
-        """
-        covered(code, "Generated") shouldBe listOf("member", "local")
-        covered("@file:Generated\n\nfun top() = Unit\nclass Box { fun member() = Unit }", "Generated") shouldBe
-            listOf("top", "member")
     }
 }

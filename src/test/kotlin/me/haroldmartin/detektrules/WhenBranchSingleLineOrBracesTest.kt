@@ -73,6 +73,8 @@ internal class WhenBranchSingleLineOrBracesTest {
     @Test
     fun `autocorrect leaves branches alone that ignoreAnnotated or ignoreFunction may cover`() {
         val code = """
+            package com.example
+
             annotation class UiPreview
             @UiPreview fun preview(x: Int) = when (x) { else ->1 }
             fun skipped(x: Int) = when (x) { else ->2 }
@@ -90,9 +92,24 @@ internal class WhenBranchSingleLineOrBracesTest {
             ),
         )
         val file = compileContentForTest(code)
-        // Detekt drops these three findings. The test harness applies neither option.
+        // The unit harness keeps findings that the real Detekt invocation can filter.
         rule.lint(file).map { it.entity.ktElement.text } shouldBe listOf("else ->1", "else ->2", "else ->4")
         file.modifiedText shouldBe code.replace("else ->3", "else -> 3")
+    }
+
+    @Test
+    fun `an uncertain file annotation protects branches throughout the file`() {
+        val file = compileContentForTest(
+            """
+            @file:Ui
+            fun top(x: Int) = when (x) { else ->1 }
+            class Box { fun member(x: Int) = when (x) { else ->2 } }
+            """.trimIndent(),
+        )
+        val config = TestConfig("autoCorrect" to true, "ignoreAnnotated" to listOf("demo.Marker"))
+        WhenBranchSingleLineOrBraces(config).lint(file).map { it.entity.ktElement.text } shouldBe
+            listOf("else ->1", "else ->2")
+        file.modifiedText shouldBe null
     }
 
     @Test
@@ -139,6 +156,33 @@ internal class WhenBranchSingleLineOrBracesTest {
         // A second instance finds nothing left to correct or to report.
         WhenBranchSingleLineOrBraces(TestConfig("autoCorrect" to true)).lint(file) shouldHaveSize 0
         file.modifiedText shouldBe fixed
+    }
+
+    @Test
+    fun `pending edits preserve protected branches or fall back to reporting when they cannot be matched`() {
+        val code = """
+            @Suppress("WhenBranchSingleLineOrBraces")
+            fun protected(x: Int) = when (x) { else ->1 }
+            fun fixed(x: Int) = when (x) { else ->2 }
+        """.trimIndent()
+        val rule = WhenBranchSingleLineOrBraces(TestConfig("autoCorrect" to true))
+        val formatted = compileContentForTest(code)
+        val pending = code.replace("x: Int", "x : Int")
+        formatted.modifiedText = pending
+        rule.lint(formatted) shouldHaveSize 0
+        formatted.modifiedText shouldBe pending.replace("else ->2", "else -> 2")
+
+        val renamed = compileContentForTest(code)
+        val renamedPending = code.replace("fun fixed(", "fun renamed(")
+        renamed.modifiedText = renamedPending
+        rule.lint(renamed) shouldHaveSize 0
+        renamed.modifiedText shouldBe renamedPending.replace("else ->2", "else -> 2")
+
+        val changed = compileContentForTest(code)
+        val changedPending = code.substringAfter('\n')
+        changed.modifiedText = changedPending
+        rule.lint(changed).map { it.entity.ktElement.text } shouldBe listOf("else ->2")
+        changed.modifiedText shouldBe changedPending
     }
 
     @Test

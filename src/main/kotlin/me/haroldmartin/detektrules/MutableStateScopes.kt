@@ -1,12 +1,15 @@
 package me.haroldmartin.detektrules
 
 import com.intellij.psi.PsiElement
+import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtAnonymousInitializer
 import org.jetbrains.kotlin.psi.KtBackingField
+import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
+import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtPrimaryConstructor
@@ -18,7 +21,11 @@ import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 
 // A local binding stays local even in a private function. A declaration's signature is checked
 // separately from its body, so allowing local work never hides a mutable return type.
-internal class MutableStateScopes(private val isPrivateAllowed: Boolean, val isLocalAllowed: Boolean) {
+internal class MutableStateScopes(
+    private val isPrivateAllowed: Boolean,
+    val isLocalAllowed: Boolean,
+    private val hasExposedOverrideResult: (KtCallableDeclaration) -> Boolean = { false },
+) {
     fun allows(element: PsiElement): Boolean = when {
         !isLocalAllowed && !isPrivateAllowed -> false
 
@@ -28,7 +35,9 @@ internal class MutableStateScopes(private val isPrivateAllowed: Boolean, val isL
 
         // Neither local nor private. What an object literal or a local class passes to its supertype is still a
         // temporary of the code that creates the object, so it counts as local work.
-        else -> isLocalAllowed && element.parents.any { it.isUnnameableClass() }
+        else -> isLocalAllowed && element.parents.filterIsInstance<KtClassOrObject>()
+            .firstOrNull { it.isUnnameableClass() }
+            ?.declaresAsMember(element) == false
     }
 
     // A member is judged as a member of its class, wherever that class is declared. So the search for local work
@@ -71,8 +80,19 @@ internal class MutableStateScopes(private val isPrivateAllowed: Boolean, val isL
         val isDeclaredPrivate = element.parentsWithSelf.any {
             if (it is KtBackingField) true else it is KtNamedDeclaration && it != constructor && it.isPrivate()
         }
-        // Nothing outside a local class or an object literal can name what it declares.
-        return isDeclaredPrivate || element.parents.any { it.isUnnameableClass() && it.declaresAsMember(element) }
+        return isDeclaredPrivate || element.parents.filterIsInstance<KtClassOrObject>().any {
+            it.grantsMemberPrivacy(element)
+        }
+    }
+
+    // An override can be reached through its supertype even when the implementing class cannot be named.
+    private fun KtClassOrObject.grantsMemberPrivacy(element: PsiElement): Boolean {
+        if (!isUnnameableClass() || !declaresAsMember(element)) return false
+        val member = element.parentsWithSelf.takeWhile { it != this }
+            .filterIsInstance<KtCallableDeclaration>()
+            .firstOrNull { it.parent == body && it.hasModifier(KtTokens.OVERRIDE_KEYWORD) }
+        val isValueParameter = (member as? KtNamedFunction)?.valueParameterList?.isAncestor(element, strict = false)
+        return member == null || isValueParameter == true || !hasExposedOverrideResult(member)
     }
 
     private fun PsiElement.isUnnameableClass(): Boolean =

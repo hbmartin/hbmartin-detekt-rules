@@ -165,6 +165,77 @@ internal class NoActivityContextInCallbackFlowTest(private val env: KotlinEnviro
         )
     }
 
+    @Test
+    fun `traces implicit scope subjects and quoted registration names`() {
+        val code = """
+            import android.app.Activity
+            import android.content.Context
+            import androidx.compose.ui.platform.LocalContext
+            import androidx.core.content.ContextCompat.registerReceiver as registerCompat
+            import kotlinx.coroutines.flow.callbackFlow
+
+            private fun Context.changes() = callbackFlow<Unit> {
+                apply { registerReceiver(1, 2) }
+            }
+
+            fun observe(activity: Activity) {
+                val ui = LocalContext.current
+                val app = ui.applicationContext
+                with(ui) { apply { changes() } }
+                with(app) { apply { changes() } }
+                callbackFlow<Unit> {
+                    with(ui) {
+                        apply { registerReceiver(2, 3) }
+                        apply { this.registerReceiver(3, 4) }
+                        let { it.registerReceiver(4, 5) }
+                    }
+                    with(app) { apply { registerReceiver(5, 6) } }
+                    `registerCompat`(activity, 6, 7, 8)
+                    `registerCompat`(app, 7, 8, 9)
+                }
+            }
+        """
+        sites(code) shouldBe listOf(
+            "changes()",
+            "registerReceiver(2, 3)",
+            "this.registerReceiver(3, 4)",
+            "it.registerReceiver(4, 5)",
+            "`registerCompat`(activity, 6, 7, 8)",
+        )
+    }
+
+    @Test
+    fun `checks eager object construction and callbacks that run in the flow`() {
+        val code = """
+            import android.app.Activity
+            import kotlinx.coroutines.flow.callbackFlow
+            import kotlinx.coroutines.launch
+
+            open class Holder(result: Unit)
+            fun observe(activity: Activity) = callbackFlow<Unit> {
+                val base = object : Holder(activity.registerReceiver(1, 2)) {}
+                val owned = object {
+                    val result = activity.registerReceiver(2, 3)
+                    init { activity.registerReceiver(3, 4) }
+                    fun deferred() = activity.registerReceiver(4, 5)
+                    val delayed get() = activity.registerReceiver(5, 6)
+                }
+                val stored = { activity.registerReceiver(6, 7) }
+                class Local { init { activity.registerReceiver(7, 8) } }
+                run(fun() { activity.registerReceiver(8, 9) })
+                launch { activity.registerReceiver(9, 10) }
+                val sticky = object : Holder(activity.registerReceiver((null), 11)) {}
+            }
+        """
+        sites(code) shouldBe listOf(
+            "activity.registerReceiver(1, 2)",
+            "activity.registerReceiver(2, 3)",
+            "activity.registerReceiver(3, 4)",
+            "activity.registerReceiver(8, 9)",
+            "activity.registerReceiver(9, 10)",
+        )
+    }
+
     private fun sites(code: String) =
         NoActivityContextInCallbackFlow(Config.empty).lintWithContext(env, code, *ANDROID_STUBS)
             .map { it.entity.ktElement.text }

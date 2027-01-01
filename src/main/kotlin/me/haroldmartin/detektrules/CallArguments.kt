@@ -7,6 +7,7 @@ import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.psi.KtCallElement
+import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtLambdaExpression
@@ -27,18 +28,25 @@ internal fun KaFunctionCall<*>.argumentsByParameter(): List<Pair<String, KtExpre
 internal fun KaFunctionCall<*>.argumentFor(parameter: String): KtExpression? =
     valueArgumentMapping.entries.firstOrNull { (_, bound) -> bound.symbol.name.asString() == parameter }?.key
 
-// The value that a Kotlin scope function runs this lambda on: `context` in `with(context) { }`,
-// `context.apply { }` and `context.let { }`.
-internal fun KaSession.scopeSubject(function: PsiElement?): KtExpression? {
+internal data class ScopeSubject(val expression: KtExpression? = null, val implicitOwner: PsiElement? = null)
+
+// Follow nested scope calls on an implicit receiver until there is a written value or an ordinary receiver owner.
+internal fun KaSession.scopeSubject(function: PsiElement?, depth: Int = MAX_SCOPE_DEPTH): ScopeSubject? {
     val lambda = (function as? KtFunctionLiteral)?.parent as? KtLambdaExpression
-    val call = lambda?.argumentCall()?.first
-    val resolved = call?.let { resolvedFunctionCall(it) }
+    val call = lambda?.takeIf { depth > 0 }?.argumentCall()?.first ?: return null
+    val resolved = resolvedFunctionCall(call)
     return when (resolved?.run { symbol.fqNameString }) {
-        "kotlin.with" -> resolved.argumentFor("receiver")?.takeIf { it != lambda }
-        in SCOPE_EXTENSIONS -> call?.getQualifiedExpressionForSelector()?.receiverExpression
+        "kotlin.with" -> resolved.argumentFor("receiver")?.let { ScopeSubject(expression = it) }
+        in SCOPE_EXTENSIONS -> scopeExtensionSubject(call, depth)
         else -> null
     }
 }
+
+private fun KaSession.scopeExtensionSubject(call: KtCallExpression, depth: Int): ScopeSubject? =
+    call.getQualifiedExpressionForSelector()?.let { ScopeSubject(expression = it.receiverExpression) }
+        ?: implicitReceiverOf(call)?.psi?.let { owner ->
+            scopeSubject(owner, depth - 1) ?: ScopeSubject(implicitOwner = owner)
+        }
 
 // Inside such a lambda, `this` or the lambda's parameter is the value that the scope function was called on.
 internal fun KaSession.scopeValue(expression: KtExpression): KtExpression? {
@@ -47,7 +55,8 @@ internal fun KaSession.scopeValue(expression: KtExpression): KtExpression? {
         is KtNameReferenceExpression -> (resolvedVariable(expression) as? KaValueParameterSymbol)?.containingDeclaration
         else -> null
     }
-    return scopeSubject(owner?.psi)
+    return scopeSubject(owner?.psi)?.expression
 }
 
+private const val MAX_SCOPE_DEPTH = 8
 private val SCOPE_EXTENSIONS = setOf("kotlin.run", "kotlin.apply", "kotlin.let", "kotlin.also")
