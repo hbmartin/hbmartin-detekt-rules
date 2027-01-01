@@ -8,23 +8,26 @@ import dev.detekt.api.Rule
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
-import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
-import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 import org.jetbrains.kotlin.psi.psiUtil.isPrivate
+import org.jetbrains.kotlin.psi.psiUtil.parents
 
 /**
  * An Android receiver registered in a `callbackFlow` may outlive its activity. Reports an Activity
  * or Compose's `LocalContext.current` at a registration or a call to a private Context extension in
- * the same file. Unknown contexts are left alone. Requires type resolution.
+ * the same file. A registration is `Context.registerReceiver` or `ContextCompat.registerReceiver`,
+ * directly in the flow or in a lambda nested in it such as `run { }`. Unknown contexts are left
+ * alone. Requires type resolution.
  *
  * <noncompliant>
  * val context = LocalContext.current
@@ -64,32 +67,54 @@ private fun KaSession.riskyRegistrations(file: KtFile): List<KtCallExpression> {
         it.calleeExpression?.text == "registerReceiver" && isFlowRegistration(it)
     }
     val extensions = registrations.mapNotNull { contextExtension(it) }.toSet()
-    val direct = registrations.filter { hasActivityReceiver(it) }
+    val direct = registrations.filter { hasActivityContext(it) }
     if (extensions.isEmpty()) return direct
     val names = extensions.mapNotNull { it.name }.toSet()
     val callers = file.collectDescendantsOfType<KtCallExpression> {
-        it.calleeExpression?.text in names && resolvedFunction(it)?.psi in extensions && hasActivityReceiver(it)
+        it.calleeExpression?.text in names && resolvedFunction(it)?.psi in extensions && hasActivityContext(it)
     }
     return (direct + callers).distinct().sortedBy { it.textOffset }
 }
 
 private fun KaSession.isFlowRegistration(call: KtCallExpression): Boolean {
-    val function = call.getStrictParentOfType<KtFunction>()
-    val lambda = function?.parent as? KtLambdaExpression
-    val builder = lambda?.argumentCall()?.first ?: return false
     val registration = resolvedFunctionCall(call)
-    val receiver = registration?.argumentFor("receiver") ?: call.valueArguments.firstOrNull()?.getArgumentExpression()
-    return registration != null && receiver?.text != "null" &&
+    // Android's class files may not keep parameter names. The receiver follows the context.
+    val position = if (isCompatRegistration(call)) 1 else 0
+    val receiver = registration?.argumentFor("receiver")
+        ?: call.valueArguments.getOrNull(position)?.getArgumentExpression()
+    val isNull = receiver?.let { KtPsiUtil.isNullConstant(KtPsiUtil.safeDeparenthesize(it)) } == true
+    return registration != null && !isNull &&
         matchesOrOverrides(registration.symbol, REGISTER_RECEIVER) &&
-        resolvedFunction(builder)?.fqNameString == "kotlinx.coroutines.flow.callbackFlow"
+        isInCallbackFlow(call)
+}
+
+// A registration in a nested lambda such as `run { }` is still part of the flow. A named function or a class in
+// between runs whenever something calls it.
+private fun KaSession.isInCallbackFlow(call: KtCallExpression): Boolean = call.parents
+    .takeWhile { it !is KtNamedFunction && it !is KtClassOrObject }
+    .filterIsInstance<KtLambdaExpression>()
+    .any { lambda ->
+        val builder = lambda.argumentCall()?.first
+        builder != null && resolvedFunction(builder)?.fqNameString == "kotlinx.coroutines.flow.callbackFlow"
+    }
+
+private fun KaSession.isCompatRegistration(call: KtCallExpression): Boolean =
+    resolvedFunction(call)?.fqNameString == COMPAT_REGISTER_RECEIVER
+
+// The expression that supplies the context: the first argument of `ContextCompat.registerReceiver`, otherwise the
+// receiver that is written out. Null when the receiver is implicit.
+private fun KaSession.contextExpression(call: KtCallExpression): KtExpression? = if (isCompatRegistration(call)) {
+    resolvedFunctionCall(call)?.argumentFor("context") ?: call.valueArguments.firstOrNull()?.getArgumentExpression()
+} else {
+    call.getQualifiedExpressionForSelector()?.receiverExpression
 }
 
 private fun KaSession.contextExtension(call: KtCallExpression): KtNamedFunction? {
-    val receiver = call.getQualifiedExpressionForSelector()?.receiverExpression
-    val owner = if (receiver == null) {
+    val context = contextExpression(call)
+    val owner = if (context == null) {
         implicitReceiverOf(call)
     } else {
-        contextSources(receiver).filterIsInstance<KtThisExpression>().firstOrNull()?.let { thisReceiverOwner(it) }
+        contextSources(context).filterIsInstance<KtThisExpression>().firstOrNull()?.let { thisReceiverOwner(it) }
     }
     val function = owner?.psi as? KtNamedFunction
     return function?.takeIf {
@@ -97,12 +122,12 @@ private fun KaSession.contextExtension(call: KtCallExpression): KtNamedFunction?
     }
 }
 
-private fun KaSession.hasActivityReceiver(call: KtCallExpression): Boolean {
-    val receiver = call.getQualifiedExpressionForSelector()?.receiverExpression
+private fun KaSession.hasActivityContext(call: KtCallExpression): Boolean {
+    val context = contextExpression(call)
     val resolved = resolvedFunctionCall(call)
     val type = (resolved?.extensionReceiver ?: resolved?.dispatchReceiver)?.type
     return type?.let { isOrExtendsAnyOf(it, ACTIVITIES) } == true ||
-        receiver?.let { contextSources(it).any { source -> isActivitySource(source) } } == true
+        context?.let { contextSources(it).any { source -> isActivitySource(source) } } == true
 }
 
 // Trace stable aliases both at the caller and inside the extension. Stop at calls and custom getters.
@@ -124,5 +149,6 @@ private fun KaSession.isLocalContext(expression: KtExpression): Boolean {
 }
 
 private const val MAX_CONTEXT_DEPTH = 8
+private const val COMPAT_REGISTER_RECEIVER = "androidx.core.content.ContextCompat.registerReceiver"
 private val ACTIVITIES = setOf("android.app.Activity")
-private val REGISTER_RECEIVER = setOf("android.content.Context.registerReceiver")
+private val REGISTER_RECEIVER = setOf("android.content.Context.registerReceiver", COMPAT_REGISTER_RECEIVER)

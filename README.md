@@ -272,7 +272,7 @@ Finds publicly exposed mutable types e.g. `MutableStateFlow<>`: public, protecte
 
 A `callbackFlow` can outlive the activity that created it. When registering a broadcast receiver, use the same application context for `registerReceiver` and `unregisterReceiver` in `awaitClose`.
 
-With type resolution, this rule checks for an `Activity` or Compose's `LocalContext.current`, including stable `val` references. It also checks callers of a private `Context` extension in the same file that registers the receiver. For example, `LocalContext.current.clockChanges()` is reported while `LocalContext.current.applicationContext.clockChanges()` is allowed. Unknown contexts are left alone.
+With type resolution, this rule checks for an `Activity` or Compose's `LocalContext.current`, including stable `val` references. A registration is `Context.registerReceiver` or `ContextCompat.registerReceiver(context, ...)`, written directly in the flow or in a lambda nested in it such as `run { }` or `with(activity) { }`. A registration with a `null` receiver only reads a sticky broadcast and is not reported, and neither is one in a named function declared inside the flow. The rule also checks callers of a private `Context` extension in the same file that registers the receiver. For example, `LocalContext.current.clockChanges()` is reported while `LocalContext.current.applicationContext.clockChanges()` is allowed. Unknown contexts are left alone.
 
 ### NoCallableReferenceToJavaClass
 
