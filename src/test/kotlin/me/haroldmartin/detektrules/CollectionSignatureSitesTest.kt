@@ -21,7 +21,7 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
     private fun sites(source: String, allowLocal: Boolean, vararg other: String): List<String> {
         val code = source.trimIndent()
         val lines = code.lines()
-        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+        val rule = AvoidMutableCollections(TestConfig("allowPrivate" to allowLocal, "allowLocal" to allowLocal))
         return rule.lintWithContext(env, code, *other)
             .sortedWith(compareBy({ it.entity.location.source.line }, { it.entity.location.source.column }))
             .map { finding ->
@@ -158,7 +158,7 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
             fun use(k: K<Int, *>) = k
             fun positive(items: MutableSet<Int>) = items.size
         """.trimIndent()
-        val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true))
+        val rule = AvoidMutableCollections(TestConfig("allowPrivate" to true, "allowLocal" to true))
         rule.lintWithContext(env, code, allowCompilationErrors = true)
             .map { it.entity.ktElement.text } shouldBe listOf("MutableSet<Int>")
     }
@@ -328,7 +328,7 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
                 fun(): Two<MutableList<Int>, MutableSet<Long>> = error("unused")
             }
         """.trimIndent()
-        val findings = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true)).lintWithContext(env, code)
+        val findings = AvoidMutableCollections(TestConfig("allowPrivate" to true, "allowLocal" to true)).lintWithContext(env, code)
         findings.map { it.entity.location.source.line to it.message } shouldBe listOf(
             5 to "exposed exposes mutable collections at property type (MutableList<Int>)",
             12 to "Mutable collection type MutableList<Int> used in MutableList<Int>",
@@ -337,7 +337,7 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
     }
 
     private fun exposures(code: String, allowLocal: Boolean): List<String> =
-        AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+        AvoidMutableCollections(TestConfig("allowPrivate" to allowLocal, "allowLocal" to allowLocal))
             .lintWithContext(env, code.trimIndent())
             .map { it.message.substringBefore(" (") }
             .filter { " exposes " in it }
@@ -626,7 +626,7 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
             "wide exposes mutable collections at parameter 65, parameter 66",
         )
         val allFindings = { allowLocal: Boolean ->
-            AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+            AvoidMutableCollections(TestConfig("allowPrivate" to allowLocal, "allowLocal" to allowLocal))
                 .lintWithContext(env, code.trimIndent())
                 .map { it.message.replace(Regex(" \\(.*?\\)(?=,|$)"), "") }
                 .filter { " exposes " in it }
@@ -685,7 +685,7 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
             val first: K<Int, *>? = null
         """.trimIndent()
         fun reported(code: String, allowLocal: Boolean): List<String> =
-            AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+            AvoidMutableCollections(TestConfig("allowPrivate" to allowLocal, "allowLocal" to allowLocal))
                 .lintWithContext(env, code, allowCompilationErrors = true)
                 .map { it.entity.ktElement.text }
         reported(firstThenSecond, false) shouldBe listOf("K<Int, *>?", "Hidden?")
@@ -700,7 +700,7 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         code: String,
         allowLocal: Boolean = false,
         allowCompilationErrors: Boolean = false,
-    ): List<String> = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+    ): List<String> = AvoidMutableCollections(TestConfig("allowPrivate" to allowLocal, "allowLocal" to allowLocal))
         .lintWithContext(env, code.trimIndent(), allowCompilationErrors = allowCompilationErrors)
         .mapNotNull { finding ->
             val element = finding.entity.ktElement
@@ -766,7 +766,7 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         )
         exposedSummary(code(BELOW_CAP)) shouldBe expected
         exposedSummary(code(PAST_CAP)) shouldBe expected
-        val pastFindings = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to false))
+        val pastFindings = AvoidMutableCollections(TestConfig("allowPrivate" to false, "allowLocal" to false))
             .lintWithContext(env, code(PAST_CAP).trimIndent())
             .map { it.entity.ktElement.text }
         listOf(
@@ -1005,7 +1005,7 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
             val clean: List<Pair<List<Int>, Int>>? = null
         """.trimIndent()
         fun reported(allowLocal: Boolean): List<String> =
-            AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+            AvoidMutableCollections(TestConfig("allowPrivate" to allowLocal, "allowLocal" to allowLocal))
                 .lintWithContext(env, code)
                 .map { it.entity.ktElement.text }
         reported(false) shouldBe listOf("Outer?", "Inner")
@@ -1105,7 +1105,7 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
             |val leak = listOf<D7<$SUPPRESS MutableList<Int>>>()
         """.trimMargin()
         fun reported(allowLocal: Boolean): List<String> =
-            AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+            AvoidMutableCollections(TestConfig("allowPrivate" to allowLocal, "allowLocal" to allowLocal))
                 .lintWithContext(env, code)
                 .map { if (EXPOSES in it.message) it.message.substringBefore(EXPOSES) else it.entity.ktElement.text }
         val expected = listOf("MutableList<Int>", "WithBig<String>", "mutableListOf(1)", "leak")
@@ -1441,7 +1441,7 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
             |val wrapPlainLeak = listOf<WrapPlainStar<$SUPPRESS M, *>>()
         """.trimMargin()
         fun reported(allowLocal: Boolean): List<String> =
-            AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+            AvoidMutableCollections(TestConfig("allowPrivate" to allowLocal, "allowLocal" to allowLocal))
                 .lintWithContext(env, code)
                 .map { if (EXPOSES in it.message) it.message.substringBefore(EXPOSES) else it.entity.ktElement.text }
         val expected = listOf(
@@ -1484,7 +1484,7 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
             |}
             |val delegatedCap by MutBigDelegate()
         """.trimMargin()
-        val localFindings = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true))
+        val localFindings = AvoidMutableCollections(TestConfig("allowPrivate" to true, "allowLocal" to true))
             .lintWithContext(env, code)
         localFindings.any {
             it.message.withoutRenderedTypes() == "hugeCleanStarFree exposes mutable collections at argument 1"
@@ -1497,7 +1497,7 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
 
     // The findings on types written inside a declaration, named after that declaration.
     private fun writtenFindings(code: String, allowLocal: Boolean): List<String> =
-        AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+        AvoidMutableCollections(TestConfig("allowPrivate" to allowLocal, "allowLocal" to allowLocal))
             .lintWithContext(env, code.trimIndent())
             .filterNot { EXPOSES in it.message }
             .map { finding ->
@@ -2082,7 +2082,7 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
         val settings = LanguageVersionSettingsImpl.DEFAULT
         listOf(true, false).forEach { allowLocal ->
             listOf(code("", ""), code(warm, ""), code("", warm)).forEach { snippet ->
-                val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+                val rule = AvoidMutableCollections(TestConfig("allowPrivate" to allowLocal, "allowLocal" to allowLocal))
                 val findings = KotlinAnalysisApiEngine().use { engine ->
                     val file = engine.compile(
                         snippet,
@@ -2965,7 +2965,7 @@ internal class CollectionSignatureSitesTest(private val env: KotlinEnvironmentCo
             fun exposedNest(): () -> Nest<Nothing, *, Nothing> = error("unused")
         """
         listOf(true, false).forEach { allowLocal ->
-            val findings = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+            val findings = AvoidMutableCollections(TestConfig("allowPrivate" to allowLocal, "allowLocal" to allowLocal))
                 .lintWithContext(env, code.trimIndent())
                 .map { it.entity.ktElement.text }
             findings shouldBe listOf(

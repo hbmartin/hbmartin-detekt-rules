@@ -1,12 +1,12 @@
-org/jetbrains/compose/devtools/shutdown.kt:67:1 NoCallbacksInFunctions: invokeOnShutdown should not have callbacks: () -> Unit
+org/jetbrains/compose/devtools/shutdown.kt:67:1 NoCallbacksInFunctions: invokeOnShutdown should not have callbacks: () -> Unit. Callbacks can obscure when work finishes. Use a suspend function for an asynchronous result or a named interface for events.
 org/jetbrains/compose/devtools/shutdown.kt:95:19 AvoidMutableCollections: Mutable collection type LinkedBlockingQueue<ShutdownAction> used in LinkedBlockingQueue<ShutdownAction>()
-org/jetbrains/compose/devtools/shutdown.kt:104:9 AvoidVarsExceptWithDelegate: Variable totalFailures is a `var`iable, please make it a val.
-org/jetbrains/compose/devtools/shutdown.kt:105:9 AvoidVarsExceptWithDelegate: Variable totalSuccess is a `var`iable, please make it a val.
+org/jetbrains/compose/devtools/shutdown.kt:104:9 AvoidVarsExceptWithDelegate: Variable totalFailures can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
+org/jetbrains/compose/devtools/shutdown.kt:105:9 AvoidVarsExceptWithDelegate: Variable totalSuccess can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 org/jetbrains/compose/devtools/states/ConsoleLogUIState.kt:26:20 AvoidMutableCollections: Mutable collection type ArrayDeque<String> used in ArrayDeque<String>()
 org/jetbrains/compose/devtools/states/NotificationsUIState.kt:95:30 AvoidMutableCollections: Mutable collection type MutableMap<WindowId, Pair<UIErrorDescription, UINotification>> used in mutableMapOf<WindowId, Pair<UIErrorDescription, UINotification>>()
-org/jetbrains/compose/devtools/states/NotificationsUIState.kt:127:9 AvoidVarsExceptWithDelegate: Variable currentNotification is a `var`iable, please make it a val.
+org/jetbrains/compose/devtools/states/NotificationsUIState.kt:127:9 AvoidVarsExceptWithDelegate: Variable currentNotification can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 org/jetbrains/compose/devtools/states/WindowsUIState.kt:33:30 AvoidMutableCollections: Mutable collection type HashMap<WindowId, WindowState> used in hashMapOf<WindowId, WindowState>()
-org/jetbrains/compose/devtools/states/reloadStateActor.kt:36:5 AvoidVarsExceptWithDelegate: Variable inFailedState is a `var`iable, please make it a val.
+org/jetbrains/compose/devtools/states/reloadStateActor.kt:36:5 AvoidVarsExceptWithDelegate: Variable inFailedState can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 org/jetbrains/compose/devtools/states/reloadStateActor.kt:37:21 AvoidMutableCollections: Mutable collection type MutableList<String> used in mutableListOf<String>()
 org/jetbrains/compose/devtools/theme/DtImages.kt:73:5 NoDeferredResultInPublicApi: composeIcons should not expose a Deferred, prefer exposing the awaited value.
 org/jetbrains/compose/devtools/theme/DtImages.kt:73:56 NoUnownedCoroutineScope: Nothing keeps the scope from `MainScope()`, so the coroutine that `async` starts in it can never be cancelled. Launch from a scope that has an owner, or keep this one and cancel it
@@ -21,7 +21,7 @@ org/jetbrains/compose/devtools/theme/DtImages.kt:103:5 NoDeferredResultInPublicA
 org/jetbrains/compose/devtools/theme/DtImages.kt:104:9 NoUnownedCoroutineScope: Nothing keeps the scope from `MainScope()`, so the coroutine that `async` starts in it can never be cancelled. Launch from a scope that has an owner, or keep this one and cancel it
 org/jetbrains/compose/devtools/theme/DtImages.kt:114:5 NoDeferredResultInPublicApi: imageAsSvgPainter should return the awaited value from a suspend function instead of a Deferred.
 org/jetbrains/compose/devtools/theme/DtImages.kt:115:9 NoUnownedCoroutineScope: Nothing keeps the scope from `MainScope()`, so the coroutine that `async` starts in it can never be cancelled. Launch from a scope that has an owner, or keep this one and cancel it
-org/jetbrains/compose/devtools/widgets/DtStatusColor.kt:189:5 AvoidVarsExceptWithDelegate: Variable previous is a `var`iable, please make it a val.
+org/jetbrains/compose/devtools/widgets/DtStatusColor.kt:189:5 AvoidVarsExceptWithDelegate: Variable previous can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 org/jetbrains/compose/devtools/widgets/DtStatusColor.kt:193:56 DontForceCast: `previous as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 org/jetbrains/compose/hot_reload/hot_reload_devtools/generated/resources/ActualResourceCollectors.kt:15:13 AvoidMutableCollections: Mutable collection type MutableMap<String, DrawableResource> used in mutableMapOf<String, DrawableResource>()
 org/jetbrains/compose/hot_reload/hot_reload_devtools/generated/resources/ActualResourceCollectors.kt:20:13 AvoidMutableCollections: Mutable collection type MutableMap<String, StringResource> used in mutableMapOf<String, StringResource>()

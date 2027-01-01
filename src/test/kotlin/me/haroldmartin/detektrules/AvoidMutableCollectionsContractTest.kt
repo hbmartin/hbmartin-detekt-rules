@@ -10,7 +10,7 @@ import org.junit.jupiter.api.Test
 
 @KotlinCoreEnvironmentTest
 internal class AvoidMutableCollectionsContractTest(private val env: KotlinEnvironmentContainer) {
-    private val allowLocal = TestConfig("allowPrivateAndLocal" to true)
+    private val allowLocal = TestConfig("allowPrivate" to true, "allowLocal" to true)
 
     @Test
     fun `reports the list and pair that expose callback inputs on the function names`() {

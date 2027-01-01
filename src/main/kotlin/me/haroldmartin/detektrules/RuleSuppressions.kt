@@ -13,7 +13,7 @@ import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 
-internal class MutableCollectionSuppressions(config: Config, ruleName: String) {
+internal class RuleSuppressions(config: Config, ruleName: String) {
     // Detekt keeps the current instance's ID internally. When several instances are active, their configured
     // IDs can prevent a suppressed source from covering an outer expression.
     // Config.empty is its own parent when the rule runs standalone.

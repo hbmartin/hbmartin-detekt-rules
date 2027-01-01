@@ -1,6 +1,7 @@
 package me.haroldmartin.detektrules
 
 import dev.detekt.api.Config
+import dev.detekt.api.Finding
 import dev.detekt.test.TestConfig
 import dev.detekt.test.lint
 import dev.detekt.test.utils.compileContentForTest
@@ -11,6 +12,18 @@ import org.junit.jupiter.api.assertTimeoutPreemptively
 import java.time.Duration
 
 internal class NoCallbacksInFunctionsTest {
+    @Test
+    fun `allows composables without a packaged config unless the annotation list is overridden`() {
+        val code = """
+            annotation class Composable
+            @Composable fun Screen(click: () -> Unit) = Unit
+            fun actions(click: () -> Unit) = click
+        """
+        NoCallbacksInFunctions(Config.empty).lint(code).map { it.callbackSignature() } shouldBe
+            listOf("actions should not have callbacks: () -> Unit")
+        NoCallbacksInFunctions(TestConfig("ignoreAnnotated" to emptyList<String>())).lint(code) shouldHaveSize 2
+    }
+
     @Test
     fun `does not report functions with no callbacks`() {
         val code = """
@@ -146,7 +159,7 @@ inline fun myinline(function: () -> Unit) {
         fun aliasedCallback(done: Done) = done()
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "takesSuspend should not have callbacks: (suspend () -> Int) -> Unit",
             "returnsSuspend should not have callbacks: () -> suspend () -> Int",
             "mixed should not have callbacks: () -> Unit",
@@ -207,7 +220,7 @@ inline fun myinline(function: () -> Unit) {
         fun notACallback(name: String?) = name
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "nullable should not have callbacks: ((Int) -> Unit)?",
             "withDefault should not have callbacks: (() -> Unit)?",
         )
@@ -221,7 +234,7 @@ inline fun myinline(function: () -> Unit) {
         fun nullableReceiver(block: (String.() -> Unit)?) = block?.invoke("")
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf("nested should not have callbacks: (String.() -> Unit) -> Unit")
+        findings.map { it.callbackSignature() } shouldBe listOf("nested should not have callbacks: (String.() -> Unit) -> Unit")
     }
 
     @Test
@@ -245,7 +258,7 @@ inline fun myinline(function: () -> Unit) {
         }
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "aliased should not have callbacks: Done",
             "chained should not have callbacks: MaybeDone",
             "generic should not have callbacks: Handler<Int>",
@@ -271,7 +284,7 @@ inline fun myinline(function: () -> Unit) {
         }
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf("aliased should not have callbacks: Handler")
+        findings.map { it.callbackSignature() } shouldBe listOf("aliased should not have callbacks: Handler")
     }
 
     @Test
@@ -302,7 +315,7 @@ inline fun myinline(function: () -> Unit) {
         fun qualifiedNamedCompanion(done: NamedTasks.Helpers.Done) = done()
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "insideOwner should not have callbacks: Done",
             "qualifiedNested should not have callbacks: Ui.Screen.Tapped",
             "qualifiedCompanion should not have callbacks: Tasks.Companion.Done",
@@ -350,7 +363,7 @@ inline fun myinline(function: () -> Unit) {
         }
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "inNested should not have callbacks: Handler",
             "inCompanion should not have callbacks: Handler",
             "beforeLocal should not have callbacks: Handler",
@@ -374,7 +387,7 @@ inline fun myinline(function: () -> Unit) {
         val name: String = Generic<String>().typeParameter("name")
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf("nestedAlias should not have callbacks: Handler")
+        findings.map { it.callbackSignature() } shouldBe listOf("nestedAlias should not have callbacks: Handler")
     }
 
     @Test
@@ -409,7 +422,7 @@ inline fun myinline(function: () -> Unit) {
         fun <Screen> pastTypeParameter(callback: Screen.Tapped) = callback()
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "pastNestedClass should not have callbacks: Screen.Tapped",
             "pastNestedClassToCompanion should not have callbacks: Screen.Tapped",
             "pastTypeParameter should not have callbacks: Screen.Tapped",
@@ -449,7 +462,7 @@ inline fun myinline(function: () -> Unit) {
         }
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "insideOwner should not have callbacks: Screen.Tapped",
             "pastPrivateClass should not have callbacks: Screen.Clicked",
             "aroundCompanion should not have callbacks: Tasks.Companion.Done",
@@ -505,7 +518,7 @@ inline fun myinline(function: () -> Unit) {
         }
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "insideOwner should not have callbacks: Screen.Tapped",
             "insideOwnerNested should not have callbacks: Screen.Tapped",
             "insideOwnerCompanion should not have callbacks: Screen.Tapped",
@@ -539,7 +552,7 @@ inline fun myinline(function: () -> Unit) {
         }
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "fromFile should not have callbacks: Done",
             "fromCompanion should not have callbacks: Done",
         )
@@ -627,7 +640,7 @@ inline fun myinline(function: () -> Unit) {
         }
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "inheritedAlias should not have callbacks: Done",
             "notInheritedFromInterface should not have callbacks: Tapped",
             "notInheritedFromPrivate should not have callbacks: Tapped",
@@ -658,7 +671,7 @@ inline fun myinline(function: () -> Unit) {
         }
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf("notImported should not have callbacks: Done")
+        findings.map { it.callbackSignature() } shouldBe listOf("notImported should not have callbacks: Done")
     }
 
     @Test
@@ -695,7 +708,7 @@ inline fun myinline(function: () -> Unit) {
         fun nestedClass(tapped: Tapped) = tapped.id
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "importedProtected should not have callbacks: SubDone",
             "redundantImport should not have callbacks: Done",
             "importAlias should not have callbacks: Callback",
@@ -749,7 +762,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Expect declarations compile only in a multiplatform project.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "inheritedAlias should not have callbacks: Done",
             "notInheritedFromInterface should not have callbacks: Handler",
             "notInherited should not have callbacks: Tapped",
@@ -790,7 +803,7 @@ inline fun myinline(function: () -> Unit) {
         }
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "beforeSuperclass should not have callbacks: Done",
             "withoutSuperclass should not have callbacks: Done",
             "withBothConstructors should not have callbacks: Done",
@@ -822,7 +835,7 @@ inline fun myinline(function: () -> Unit) {
         }
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "nested should not have callbacks: Tapped",
             "host should not have callbacks: Tapped",
         )
@@ -852,7 +865,7 @@ inline fun myinline(function: () -> Unit) {
         fun outsideAnyClass(row: Row) = row()
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("outsideAnyClass should not have callbacks: Row")
+        findings.map { it.callbackSignature() } shouldBe listOf("outsideAnyClass should not have callbacks: Row")
     }
 
     @Test
@@ -918,7 +931,7 @@ inline fun myinline(function: () -> Unit) {
         }
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "notInheritedFromSuperCompanion should not have callbacks: Tapped",
             "companionAliasWins should not have callbacks: Tapped",
             "notInheritedFromSuperInterface should not have callbacks: Tapped",
@@ -995,7 +1008,7 @@ inline fun myinline(function: () -> Unit) {
         val useEnumValues = listOf(Done, Dual)
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "privateImportInsideOwner should not have callbacks: OwnerDone",
             "enumEntryImport should not have callbacks: Done",
             "memberPropImport should not have callbacks: PropHandler",
@@ -1027,7 +1040,7 @@ inline fun myinline(function: () -> Unit) {
         val useImports = listOf(Done, Parent(Unit))
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf("enumEntryImport should not have callbacks: Done")
+        findings.map { it.callbackSignature() } shouldBe listOf("enumEntryImport should not have callbacks: Done")
     }
 
     @Test
@@ -1054,7 +1067,7 @@ inline fun myinline(function: () -> Unit) {
         val useImports = listOf(Value, detektrules)
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf("memberPropertyImport should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("memberPropertyImport should not have callbacks: Value")
     }
 
     @Test
@@ -1112,7 +1125,7 @@ inline fun myinline(function: () -> Unit) {
         val useImports = listOf(Max, ReversedMax, TransitiveMax, Value, detektrules)
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "capitalizedMemberImport should not have callbacks: Max",
             "reversedSupertypeOrder should not have callbacks: ReversedMax",
             "transitiveMixedSupertypes should not have callbacks: TransitiveMax",
@@ -1152,7 +1165,7 @@ inline fun myinline(function: () -> Unit) {
         val useImports = listOf(Value, checkSupertype)
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf("memberPropertyImport should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("memberPropertyImport should not have callbacks: Value")
     }
 
     @Test
@@ -1189,7 +1202,7 @@ inline fun myinline(function: () -> Unit) {
         val useImports = listOf(MidMember, checkSupertype, Other)
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "inheritedFromMid should not have callbacks: MidMember",
         )
     }
@@ -1241,7 +1254,7 @@ inline fun myinline(function: () -> Unit) {
         val useImports = listOf(Inherited, PrimaryProp, Label, CompanionInherited, NamedCompanionInherited)
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "superclassMemberImport should not have callbacks: Inherited",
             "primaryPropMemberImport should not have callbacks: PrimaryProp",
             "interfaceMemberImport should not have callbacks: Label",
@@ -1292,7 +1305,7 @@ inline fun myinline(function: () -> Unit) {
         val useImports = listOf(AliasedInherited, Cause, Inherited, Message, Value)
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "superclassInAnotherFile should not have callbacks: Message",
             "transitiveSuperclassInAnotherFile should not have callbacks: Cause",
             "interfaceInAnotherFile should not have callbacks: Value",
@@ -1333,7 +1346,7 @@ inline fun myinline(function: () -> Unit) {
         val useImports = listOf(Hash(), Render(), Same(null), CompanionRender())
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "hashImport should not have callbacks: Hash",
             "renderImport should not have callbacks: Render",
             "sameImport should not have callbacks: Same",
@@ -1436,7 +1449,7 @@ inline fun myinline(function: () -> Unit) {
         )
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "inheritedInsideObject should not have callbacks: Done",
             "memberImport should not have callbacks: PrimaryProp",
             "capitalizedMemberImport should not have callbacks: Max",
@@ -1485,7 +1498,7 @@ inline fun myinline(function: () -> Unit) {
         val useImports = listOf(Callback, Leaf, Middle, Root)
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "overlappingInterfaces should not have callbacks: Callback",
         )
     }
@@ -1533,7 +1546,7 @@ inline fun myinline(function: () -> Unit) {
         fun normal(value: Value) = value()
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("normal should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("normal should not have callbacks: Value")
     }
 
     @Test
@@ -1641,7 +1654,7 @@ inline fun myinline(function: () -> Unit) {
         fun deepOutsideAnyClass(deep: Deep) = deep()
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "samePackageQualifiedUnrelatedSuperclass should not have callbacks: Row",
             "privateInOutOfSightSubclass should not have callbacks: Secret",
             "protectedInFinalClass should not have callbacks: Locked",
@@ -1695,7 +1708,7 @@ inline fun myinline(function: () -> Unit) {
         fun normal(value: Value) = value()
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "circularDeclaredMember should not have callbacks: Declared",
             "normal should not have callbacks: Value",
         )
@@ -1733,7 +1746,7 @@ inline fun myinline(function: () -> Unit) {
         val findings = assertTimeoutPreemptively(Duration.ofSeconds(30)) {
             NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
         }
-        findings.map { it.message } shouldBe listOf("normal should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("normal should not have callbacks: Value")
     }
 
     @Test
@@ -1759,7 +1772,7 @@ inline fun myinline(function: () -> Unit) {
         val findings = assertTimeoutPreemptively(Duration.ofSeconds(30)) {
             NoCallbacksInFunctions(Config.empty).lint(code)
         }
-        findings.map { it.message } shouldBe listOf("chained should not have callbacks: Trigger")
+        findings.map { it.callbackSignature() } shouldBe listOf("chained should not have callbacks: Trigger")
     }
 
     @Test
@@ -1779,7 +1792,7 @@ inline fun myinline(function: () -> Unit) {
         val findings = assertTimeoutPreemptively(Duration.ofSeconds(30)) {
             NoCallbacksInFunctions(Config.empty).lint(code)
         }
-        findings.map { it.message } shouldBe listOf("nested should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("nested should not have callbacks: Value")
     }
 
     @Test
@@ -1815,7 +1828,7 @@ inline fun myinline(function: () -> Unit) {
         val useImports = listOf(Root, RootProp, Top)
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "sharedAncestor should not have callbacks: RootProp",
             "outsideSubclass should not have callbacks: Row",
         )
@@ -1848,7 +1861,7 @@ inline fun myinline(function: () -> Unit) {
         val useImports = listOf(Base, Prop)
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "insideSubclass should not have callbacks: Prop",
             "outsideSubclass should not have callbacks: Prop",
         )
@@ -1907,7 +1920,7 @@ inline fun myinline(function: () -> Unit) {
         fun outsideUnseenSubclass(message: Message) = message()
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "insideSubclass should not have callbacks: Value",
             "insideUnseenSubclass should not have callbacks: Message",
             "outsideSubclass should not have callbacks: Value",
@@ -1955,7 +1968,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that Base names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("behindHiddenType should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("behindHiddenType should not have callbacks: Value")
     }
 
     @Test
@@ -1995,7 +2008,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the interface that Unrelated names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("needsCallback should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("needsCallback should not have callbacks: Value")
     }
 
     @Test
@@ -2046,7 +2059,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that Base names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("behindHiddenType should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("behindHiddenType should not have callbacks: Value")
     }
 
     @Test
@@ -2096,7 +2109,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the type that Root names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("behindBridgedSuperclass should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("behindBridgedSuperclass should not have callbacks: Value")
     }
 
     @Test
@@ -2142,7 +2155,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that Base names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("behindDiscardedInterface should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("behindDiscardedInterface should not have callbacks: Value")
     }
 
     @Test
@@ -2193,7 +2206,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that Base names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("behindPassingCheck should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("behindPassingCheck should not have callbacks: Value")
     }
 
     @Test
@@ -2251,7 +2264,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the classes that Base and OuterBase name are in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("behindTwoHiddenTypes should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("behindTwoHiddenTypes should not have callbacks: Value")
     }
 
     @Test
@@ -2289,7 +2302,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that Base names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("behindLowercaseClass should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("behindLowercaseClass should not have callbacks: Value")
     }
 
     @Test
@@ -2332,7 +2345,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the types that Base and Extra name are in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("behindGuessedMember should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("behindGuessedMember should not have callbacks: Value")
     }
 
     @Test
@@ -2375,7 +2388,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that GrandBase names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("behindChainedSuperclass should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("behindChainedSuperclass should not have callbacks: Value")
     }
 
     @Test
@@ -2427,7 +2440,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that Wrong names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("behindChainedFailedSuperclass should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("behindChainedFailedSuperclass should not have callbacks: Value")
     }
 
     @Test
@@ -2477,7 +2490,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that BaseA names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("behindMutuallyHidingSuperclasses should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("behindMutuallyHidingSuperclasses should not have callbacks: Value")
     }
 
     @Test
@@ -2548,7 +2561,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the classes that BaseA and OtherBaseA name are in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("behindTwoWrongSuperclasses should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("behindTwoWrongSuperclasses should not have callbacks: Value")
     }
 
     @Test
@@ -2621,7 +2634,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the classes that BaseA and OtherBaseA name are in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+        findings.map { it.callbackSignature() } shouldBe listOf("outsideSubclass should not have callbacks: Row")
     }
 
     @Test
@@ -2686,7 +2699,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that BaseA names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("behindConfirmedSuperclass should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("behindConfirmedSuperclass should not have callbacks: Value")
     }
 
     @Test
@@ -2729,7 +2742,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that Wrong names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("behindConfirmedCapitalized should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("behindConfirmedCapitalized should not have callbacks: Value")
     }
 
     @Test
@@ -2785,7 +2798,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that BaseA names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("behindFailedLowercase should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("behindFailedLowercase should not have callbacks: Value")
     }
 
     @Test
@@ -2850,7 +2863,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the classes that WrongB and WrongP name are in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("behindPassingHiderAndFailedRoot should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("behindPassingHiderAndFailedRoot should not have callbacks: Value")
     }
 
     @Test
@@ -2914,7 +2927,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the classes that WrongB and WrongL name are in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("behindLowercaseHiderAndFailedRoot should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("behindLowercaseHiderAndFailedRoot should not have callbacks: Value")
     }
 
     @Test
@@ -2988,7 +3001,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the classes that BaseA and BaseB name are in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("inExternalSubclass should not have callbacks: Row")
+        findings.map { it.callbackSignature() } shouldBe listOf("inExternalSubclass should not have callbacks: Row")
     }
 
     @Test
@@ -3053,7 +3066,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that BaseA names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("behindConfirmedCapitalizedRepairer should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("behindConfirmedCapitalizedRepairer should not have callbacks: Value")
     }
 
     @Test
@@ -3095,7 +3108,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that Base names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("behindSharedHiding should not have callbacks: Value")
+        findings.map { it.callbackSignature() } shouldBe listOf("behindSharedHiding should not have callbacks: Value")
     }
 
     @Test
@@ -3130,7 +3143,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that Loading names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("callback should not have callbacks: Handler")
+        findings.map { it.callbackSignature() } shouldBe listOf("callback should not have callbacks: Handler")
     }
 
     @Test
@@ -3176,7 +3189,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that Base names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+        findings.map { it.callbackSignature() } shouldBe listOf("outsideSubclass should not have callbacks: Row")
     }
 
     @Test
@@ -3221,7 +3234,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the types that Base and Extra name are in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "behindSelfConfirmedGuessedMember should not have callbacks: Value",
         )
     }
@@ -3277,7 +3290,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the classes that Base and Helper name are in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+        findings.map { it.callbackSignature() } shouldBe listOf("outsideSubclass should not have callbacks: Row")
     }
 
     @Test
@@ -3323,7 +3336,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that Base names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+        findings.map { it.callbackSignature() } shouldBe listOf("outsideSubclass should not have callbacks: Row")
     }
 
     @Test
@@ -3373,7 +3386,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the interface Extra is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+        findings.map { it.callbackSignature() } shouldBe listOf("outsideSubclass should not have callbacks: Row")
     }
 
     @Test
@@ -3417,7 +3430,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the interface Extra is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+        findings.map { it.callbackSignature() } shouldBe listOf("outsideSubclass should not have callbacks: Row")
     }
 
     @Test
@@ -3463,7 +3476,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that FakeParent names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+        findings.map { it.callbackSignature() } shouldBe listOf("outsideSubclass should not have callbacks: Row")
     }
 
     @Test
@@ -3512,7 +3525,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that Base names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+        findings.map { it.callbackSignature() } shouldBe listOf("outsideSubclass should not have callbacks: Row")
     }
 
     @Test
@@ -3566,7 +3579,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the classes that Base and Helper name are in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+        findings.map { it.callbackSignature() } shouldBe listOf("outsideSubclass should not have callbacks: Row")
     }
 
     @Test
@@ -3631,7 +3644,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that Root names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+        findings.map { it.callbackSignature() } shouldBe listOf("outsideSubclass should not have callbacks: Row")
     }
 
     @Test
@@ -3676,7 +3689,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that Root names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+        findings.map { it.callbackSignature() } shouldBe listOf("outsideSubclass should not have callbacks: Row")
     }
 
     @Test
@@ -3724,7 +3737,7 @@ inline fun myinline(function: () -> Unit) {
         """
         // Not compiled, since the class that Base names is in another file.
         val findings = NoCallbacksInFunctions(Config.empty).lint(compileContentForTest(code))
-        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+        findings.map { it.callbackSignature() } shouldBe listOf("outsideSubclass should not have callbacks: Row")
     }
 
     @Test
@@ -3750,7 +3763,7 @@ inline fun myinline(function: () -> Unit) {
         val useImport = Base
         """
         val findings = NoCallbacksInFunctions(Config.empty).lint(code)
-        findings.map { it.message } shouldBe listOf("outsideSubclass should not have callbacks: Row")
+        findings.map { it.callbackSignature() } shouldBe listOf("outsideSubclass should not have callbacks: Row")
     }
 
     @Test
@@ -3793,7 +3806,7 @@ inline fun myinline(function: () -> Unit) {
         """
         val script = compileContentForTest(code, "dummy.kts")
         val findings = NoCallbacksInFunctions(Config.empty).lint(script)
-        findings.map { it.message } shouldBe listOf(
+        findings.map { it.callbackSignature() } shouldBe listOf(
             "aliased should not have callbacks: Handler",
             "declaredLater should not have callbacks: Ui.Tapped",
             "importedFromScript should not have callbacks: Tap",
@@ -3811,13 +3824,20 @@ inline fun myinline(function: () -> Unit) {
         fun nullableReceiver(block: (String.() -> Unit)?) = block?.invoke("")
         fun aliasedReceiver(block: Block) = "".block()
         """
-        NoCallbacksInFunctions(Config.empty).lint(code).map { it.message } shouldBe listOf(
+        NoCallbacksInFunctions(Config.empty).lint(code).map { it.callbackSignature() } shouldBe listOf(
             "returnsReceiver should not have callbacks: () -> (String.() -> Unit)",
         )
-        NoCallbacksInFunctions(TestConfig("allowReceivers" to false)).lint(code).map { it.message } shouldBe listOf(
+        NoCallbacksInFunctions(TestConfig("allowReceivers" to false)).lint(code).map { it.callbackSignature() } shouldBe listOf(
             "returnsReceiver should not have callbacks: () -> (String.() -> Unit)",
             "nullableReceiver should not have callbacks: (String.() -> Unit)?",
             "aliasedReceiver should not have callbacks: Block",
         )
     }
+}
+
+private fun Finding.callbackSignature(): String {
+    val advice = ". Callbacks can obscure when work finishes. " +
+        "Use a suspend function for an asynchronous result or a named interface for events."
+    message.endsWith(advice) shouldBe true
+    return message.removeSuffix(advice)
 }

@@ -179,7 +179,7 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
     }
 
     @Test
-    fun `AvoidMutableCollections respects read-only iterators with allowPrivateAndLocal`() {
+    fun `AvoidMutableCollections respects read-only iterators with both allowances`() {
         val code = """
             private val privateSegmentsIter = JavaIteration.Segments().iterator()
             val publicFromPrivateSegments = privateSegmentsIter.also { it.hasNext() }.hasNext()
@@ -190,7 +190,7 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
             fun exposedSegments() = JavaIteration.Segments()
             fun exposedBag() = JavaIteration.Bag()
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         lint(AvoidMutableCollections(config), code).map { it.entity.ktElement.text } shouldBe listOf(
             "MutableIterable<Int>",
             "MutableIterator<Int>",
@@ -265,7 +265,7 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
                 val storedCheck = stored.also { println("stored") }.hasNext()
             }
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         lint(AvoidMutableCollections(config), code).map { it.entity.ktElement.text } shouldBe listOf(
             "MutableIterable<Int>",
             "MutableIterator<Int>",
@@ -298,7 +298,7 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
                 val overridableCheck = overridable.also { println("overridable") }.hasNext()
             }
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         lint(AvoidMutableCollections(config), code).map { it.entity.ktElement.text } shouldBe listOf(
             "MutableIterable<Int>",
             "MutableIterator<Int>",
@@ -441,7 +441,7 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
             (headerLines + 22) to "declarations.steady",
             (headerLines + 23) to "declarations.steady",
         )
-        val allowPrivate = TestConfig("allowPrivateAndLocal" to true)
+        val allowPrivate = TestConfig("allowPrivate" to true, "allowLocal" to true)
         lint(AvoidMutableCollections(allowPrivate), code, declarations)
             .map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe replaceable + listOf(
             (headerLines + 21) to "also { println(\"aliasVar\") }",
@@ -498,7 +498,7 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
             "also { println(\"typed field\") }",
             "also { println(\"typed\") }",
         )
-        val allowPrivate = TestConfig("allowPrivateAndLocal" to true)
+        val allowPrivate = TestConfig("allowPrivate" to true, "allowLocal" to true)
         lint(AvoidMutableCollections(allowPrivate), code, declarations).map { it.entity.ktElement.text } shouldBe shared + listOf(
             "also { println(\"typed\") }",
         )
@@ -680,7 +680,7 @@ internal class JavaIterationTypesTest(private val env: KotlinEnvironmentContaine
             "MutableIterator<JavaIteration.Segments>",
             "mutableListOf(JavaIteration.Segments())",
         )
-        val allowPrivate = TestConfig("allowPrivateAndLocal" to true)
+        val allowPrivate = TestConfig("allowPrivate" to true, "allowLocal" to true)
         lint(AvoidMutableCollections(allowPrivate), code).map { it.entity.ktElement.text } shouldBe
             header + "also { println(\"mutable\") }"
     }

@@ -22,9 +22,9 @@ import org.jetbrains.kotlin.psi.KtTypeReference
  * read-only collections and functional transformations. Run this rule with type resolution, for
  * example with `detektMain`.
  *
- * By default the rule checks all scopes. Set `allowPrivateAndLocal` to allow mutable collections in
- * private declarations and local scopes (function, lambda, accessor, and `init` bodies) while still
- * checking exposed signatures. Both modes exempt the lambda bodies of resolved standard-library
+ * By default the rule checks every scope. Set `allowPrivate` to allow effectively private declarations
+ * and `allowLocal` to allow work inside functions, lambdas, accessors and `init` blocks. Both options
+ * leave exposed signatures checked. All configurations exempt the lambda bodies of resolved standard-library
  * builders (`buildList`, `buildSet`, and `buildMap`) and kotlinx.collections.immutable's `mutate`,
  * while checking other arguments and the enclosing API normally. Java platform types qualify only
  * when both bounds are definitely mutable. Java classes that are only `Iterable` or `Iterator`, such
@@ -43,7 +43,7 @@ import org.jetbrains.kotlin.psi.KtTypeReference
  * `intent.putStringArrayListExtra(key, ArrayList(names))`, is not reported, since nothing read-only
  * fits there; a variable that holds the collection first still is.
  *
- * Both modes inspect written and inferred signatures, including constructor properties, receivers,
+ * All configurations inspect written and inferred signatures, including constructor properties, receivers,
  * context and value parameters, nested type arguments, callback inputs and results, aliases,
  * bounded stars, and delegated properties. Written types, initializers, standard `by lazy`
  * expressions, and directly returned callbacks take precedence; remaining uncovered positions are
@@ -86,11 +86,12 @@ class AvoidMutableCollections(config: Config) :
     ),
     RequiresAnalysisApi {
     @Suppress("BooleanPropertyNaming")
-    @Configuration(
-        "allow mutable collections in private declarations and local scopes (function, lambda, accessor, " +
-            "and init bodies), while still checking exposed written and inferred declaration signatures",
-    )
-    private val allowPrivateAndLocal: Boolean by config(false)
+    @Configuration("allow mutable collections in effectively private declarations")
+    private val allowPrivate: Boolean by config(false)
+
+    @Suppress("BooleanPropertyNaming")
+    @Configuration("allow mutable collections in function, lambda, accessor and init bodies")
+    private val allowLocal: Boolean by config(false)
 
     @Configuration(
         "regexes of types that are not reported, matched against the simple or fully qualified name of the " +
@@ -98,7 +99,7 @@ class AvoidMutableCollections(config: Config) :
     )
     private val allowedTypes: List<Regex> by config(DEFAULT_ALLOWED_TYPES) { it.map(String::toRegex) }
 
-    private val suppressions = MutableCollectionSuppressions(config, ruleName.value)
+    private val suppressions = RuleSuppressions(config, ruleName.value)
 
     // Tests can compare work across inputs without retaining any PSI, types or symbols.
     @Suppress("AvoidVarsExceptWithDelegate")
@@ -112,7 +113,7 @@ class AvoidMutableCollections(config: Config) :
         analyzeWithSession(root) {
             val analysis = MutableCollectionAnalysis(
                 session = this,
-                isPrivateAndLocalAllowed = allowPrivateAndLocal,
+                scopes = MutableStateScopes(isPrivateAllowed = allowPrivate, isLocalAllowed = allowLocal),
                 allowedTypes = AllowedCollectionTypes(allowedTypes),
                 suppressions = suppressions,
             )

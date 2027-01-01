@@ -6,6 +6,7 @@ import dev.detekt.api.Entity
 import dev.detekt.api.Finding
 import dev.detekt.api.Rule
 import dev.detekt.api.config
+import dev.detekt.api.valueOrNull
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtFunctionType
 import org.jetbrains.kotlin.psi.KtModifierListOwner
@@ -20,8 +21,8 @@ import org.jetbrains.kotlin.psi.psiUtil.isExtensionDeclaration
 import org.jetbrains.kotlin.psi.psiUtil.parents
 
 /**
- * Reports function-type (callback) parameters in functions. Callbacks mix concurrency paradigms
- * and are likely to lead to bugs or stalled threads, prefer suspend functions instead.
+ * Reports callback parameters. A callback can obscure when a result arrives or who handles an event.
+ * Prefer a suspend function for an asynchronous result or a named interface for event handlers.
  *
  * Code that already follows that advice is not reported: a `suspend` function, whatever it takes,
  * and a parameter with a `suspend` function type such as `block: suspend () -> T`. Neither is an
@@ -29,7 +30,7 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
  * which has to take what its `expect` declaration takes; that declaration is reported where it is
  * written. Receiver lambdas, extension functions, and inline functions are permitted by default and
  * can be reported with the `allowReceivers`, `allowExtensions`, and `allowInline` options, and
- * `ignoreAnnotated: ['Composable']` permits callbacks in composables.
+ * callbacks in `@Composable` functions are allowed unless `ignoreAnnotated` overrides that default.
  *
  * Nullable callbacks and typealiases declared in the same file (including nested, inherited,
  * companion-object, and explicitly imported or aliased typealiases) count too. Package-qualified
@@ -51,7 +52,7 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
 class NoCallbacksInFunctions(config: Config) :
     Rule(
         config,
-        "Use coroutines instead of callbacks.",
+        "Prefer suspend functions for asynchronous results or named interfaces for events.",
     ) {
     @Suppress("BooleanPropertyNaming")
     @Configuration("allow function-type parameters with a receiver, e.g. `block: Builder.() -> Unit`")
@@ -77,7 +78,8 @@ class NoCallbacksInFunctions(config: Config) :
                     Finding(
                         entity = Entity.from(function),
                         message = "${function.name ?: "Function"} should not have callbacks: " +
-                            callbacks.joinToString(),
+                            callbacks.joinToString() + ". Callbacks can obscure when work finishes. " +
+                            "Use a suspend function for an asynchronous result or a named interface for events.",
                     ),
                 )
             }
@@ -88,7 +90,9 @@ class NoCallbacksInFunctions(config: Config) :
     private fun KtNamedFunction.isExempt(): Boolean {
         val isAllowedExtension = allowExtensions && isExtensionDeclaration()
         val isAllowedInline = allowInline && hasModifier(KtTokens.INLINE_KEYWORD)
-        return isAllowedExtension || isAllowedInline || EXEMPT_MODIFIERS.any(::hasModifier)
+        val isDefaultComposable = config.valueOrNull<List<String>>(Config.IGNORE_ANNOTATED_KEY) == null &&
+            annotationEntries.any { it.shortName?.asString() == "Composable" }
+        return isAllowedExtension || isAllowedInline || isDefaultComposable || EXEMPT_MODIFIERS.any(::hasModifier)
     }
 
     private fun KtParameter.isCallback(): Boolean = typeReference?.typeElement.functionType()

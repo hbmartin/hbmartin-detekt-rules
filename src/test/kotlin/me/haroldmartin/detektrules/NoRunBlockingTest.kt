@@ -2,11 +2,43 @@ package me.haroldmartin.detektrules
 
 import dev.detekt.api.Config
 import dev.detekt.test.lint
+import dev.detekt.test.utils.compileForTest
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
 
 internal class NoRunBlockingTest {
+    @Test
+    fun `test policy follows source paths and runner aliases`(@TempDir directory: Path) {
+        val source = """
+            import org.junit.runner.RunWith as Runner
+            import org.robolectric.RobolectricTestRunner as Robo
+            import kotlinx.coroutines.runBlocking as block
+
+            fun plain() = block { 1 }
+            @Runner(Robo::class)
+            class Clock { fun setup() = block { 2 } }
+            @Runner(Other::class)
+            class Other { fun setup() = block { 3 } }
+        """.trimIndent()
+        fun checkSource(folder: String) = directory.resolve("src/$folder/kotlin/test/ClockTest.kt").let { path ->
+            Files.createDirectories(path.parent)
+            Files.writeString(path, source)
+            NoRunBlocking(Config.empty).lint(compileForTest(path))
+        }
+        listOf("androidTest", "testDebug", "commonTest", "androidUnitTest").forEach { folder ->
+            val finding = checkSource(folder).single()
+            finding.entity.ktElement.text shouldBe "block { 2 }"
+            finding.message.contains("runTest") shouldBe true
+        }
+        val production = checkSource("main")
+        production shouldHaveSize 3
+        production.first().message.contains("structured concurrency") shouldBe true
+    }
+
     @Test
     fun `reports runBlocking call`() {
         val code = """

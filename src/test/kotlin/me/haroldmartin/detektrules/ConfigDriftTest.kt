@@ -76,7 +76,9 @@ internal class ConfigDriftTest {
 
     @Test
     fun `README configuration block matches the shipped config`() {
-        val readmeBlock = checkNotNull(README_CONFIG_BLOCK.find(readNormalized("README.md"))).groupValues[1]
+        val reference = readNormalized("README.md").substringAfter("### Full configuration reference", "")
+            .substringBefore("\n## ")
+        val readmeBlock = checkNotNull(README_CONFIG_BLOCK.find(reference)).groupValues[1]
         val withoutComments = readmeBlock.lines().filterNot { it.trimStart().startsWith("#") }.joinToString("\n")
         withoutComments.trimEnd() shouldBe configText.trimEnd()
     }

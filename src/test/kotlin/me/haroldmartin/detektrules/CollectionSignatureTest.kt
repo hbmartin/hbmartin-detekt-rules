@@ -13,7 +13,7 @@ import org.junit.jupiter.api.Test
 
 @KotlinCoreEnvironmentTest
 internal class CollectionSignatureTest(private val env: KotlinEnvironmentContainer) {
-    private val allowLocal = TestConfig("allowPrivateAndLocal" to true)
+    private val allowLocal = TestConfig("allowPrivate" to true, "allowLocal" to true)
 
     private fun owners(code: String, config: Config = allowLocal) =
         AvoidMutableCollections(config).lintWithContext(env, code).map { finding ->

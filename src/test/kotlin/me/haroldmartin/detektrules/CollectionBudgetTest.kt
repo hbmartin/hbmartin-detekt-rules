@@ -21,7 +21,7 @@ import java.time.Duration
 
 @KotlinCoreEnvironmentTest
 internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer) {
-    private val config = TestConfig("allowPrivateAndLocal" to true)
+    private val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
 
     private fun checkWork(code: String, seconds: Long, names: List<String>): MutableCollectionAnalysis.Work {
         val rule = AvoidMutableCollections(config)
@@ -551,7 +551,7 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
                 make<List<L11<M, *>>>() as $SUPPRESS List<L11<MutableList<Int>, *>>
         """.trimIndent()
         listOf(true, false).forEach { allowLocal ->
-            val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+            val rule = AvoidMutableCollections(TestConfig("allowPrivate" to allowLocal, "allowLocal" to allowLocal))
             val findings = KotlinAnalysisApiEngine().use { engine ->
                 val settings = LanguageVersionSettingsImpl.DEFAULT
                 val file = engine.compile(
@@ -607,7 +607,7 @@ internal class CollectionBudgetTest(private val env: KotlinEnvironmentContainer)
             val cutoffBypass = listOf<KCutoffBypass<MutableList<Int>, *>>()
         """.trimIndent()
         listOf(true, false).forEach { allowLocal ->
-            val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+            val rule = AvoidMutableCollections(TestConfig("allowPrivate" to allowLocal, "allowLocal" to allowLocal))
             val findings = KotlinAnalysisApiEngine().use { engine ->
                 val settings = LanguageVersionSettingsImpl.DEFAULT
                 val file = engine.compile(

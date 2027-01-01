@@ -6,7 +6,7 @@ The [behavioral spec](avoid-mutable-collections.md) defines the target. This inv
 - **Defer** a bounded precision improvement. Keep the example for later evaluation. Until then, the rule may report another use. Revisit only with a concrete consumer example, an unambiguous source relationship and a work bound.
 - **Drop** the historical assertion from the compatibility target. The ordinary type and origin rules still apply to the snippet.
 
-The dividing line is observable in the signature. With `allowPrivateAndLocal = true`, two functions returning `Registry<(MutableList<Int>) -> Unit>` both expose a mutable callback input, even if one never registers a callback. A function returning only the registry's size exposes no such input. A check that predicts which parameter was stored tests a different behavior.
+The dividing line is observable in the signature. With `allowPrivate = true` and `allowLocal = true`, two functions returning `Registry<(MutableList<Int>) -> Unit>` both expose a mutable callback input, even if one never registers a callback. A function returning only the registry's size exposes no such input. A check that predicts which parameter was stored tests a different behavior.
 
 ## Decisions by suite
 

@@ -67,7 +67,7 @@ internal class CollectionBackingFieldTest(private val env: KotlinEnvironmentCont
             11 to "MutableList<Int>",
             14 to "also { it.add(3) }",
         )
-        sites(code, TestConfig("allowPrivateAndLocal" to true)) shouldBe listOf(
+        sites(code, TestConfig("allowPrivate" to true, "allowLocal" to true)) shouldBe listOf(
             11 to "MutableList<Int>",
             12 to "also { it.add(1) }",
             13 to "also { it.add(2) }",

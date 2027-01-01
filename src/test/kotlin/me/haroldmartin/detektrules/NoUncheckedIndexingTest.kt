@@ -1009,7 +1009,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
                 fun local() = (list as MutableCollection<*>).clear()
                 val made = object { fun clear() = (list as MutableCollection<*>).clear() }
                 if (list.size > 1) println(list[1])
-                println(listOf(later, ::local, made::clear)[2]) // reported
+                println(listOf(later, ::local, made::clear)[2])
             }
             fun caught(list: List<Int>) {
                 try { (list as MutableCollection<*>).clear() } catch (e: ClassCastException) { println(e) }
@@ -1256,7 +1256,30 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
         """
         val findings = NoUncheckedIndexing(Config.empty).lintWithContext(env, code)
         findings.map { it.entity.ktElement.text } shouldBe
-            listOf("listOf(1, 2)[1]", "parts[1]", "xs.ifEmpty { emptyList() }[0]")
+            listOf("parts[1]", "xs.ifEmpty { emptyList() }[0]")
+    }
+
+    @Test
+    fun `counts guaranteed list elements through standard size preserving operations`() {
+        val code = """
+            fun probe(xs: Array<Int>, keep: (Int) -> Boolean) {
+                val numbers = listOf(1, *xs, 2)
+                val (a, b) = numbers.sorted()
+                println(numbers.sortedBy { -it }.reversed().map { it.toString() }[1])
+                println(numbers.component2())
+                println(numbers.component3())
+                println(numbers[2])
+                println(numbers[-1])
+                println(listOf(elements = xs)[0])
+                val (head, next) = numbers.filter(keep)
+                println(listOf(1, 2).mapNotNull { it.takeIf(keep) }[1])
+                println(listOf(1, 2).reversed()[0])
+            }
+        """
+        NoUncheckedIndexing(Config.empty).lintWithContext(env, code).map { it.entity.ktElement.text } shouldBe listOf(
+            "component3()", "numbers[2]", "numbers[-1]", "listOf(elements = xs)[0]",
+            "val (head, next) = numbers.filter(keep)", "listOf(1, 2).mapNotNull { it.takeIf(keep) }[1]",
+        )
     }
 
     @Test

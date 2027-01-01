@@ -187,7 +187,7 @@ internal class CollectionOriginTest(private val env: KotlinEnvironmentContainer)
             9 to "also { it.clear() }",
             16 to "reduce { acc, _ -> acc }",
         )
-        val allowLocal = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true)).lintWithContext(env, code)
+        val allowLocal = AvoidMutableCollections(TestConfig("allowPrivate" to true, "allowLocal" to true)).lintWithContext(env, code)
         allowLocal.map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe listOf(
             1 to "MutableList<Int>",
             16 to "reduce { acc, _ -> acc }",

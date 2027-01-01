@@ -1,7 +1,6 @@
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
@@ -21,6 +20,8 @@ import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 
+internal const val MAX_DEFINITION_DEPTH = 8
+
 // Whether the expression has at least one element whenever it is evaluated: a call that never returns an empty result,
 // a literal with elements, the entries of an enum that has some, or a read-only `val` that holds one of those.
 internal fun KaSession.isKnownNonEmpty(expression: KtExpression?, depth: Int = 0): Boolean {
@@ -39,9 +40,7 @@ private fun KaSession.yieldsElements(written: KtExpression, depth: Int): Boolean
 // value is mutable by its type, by a check that dominates the read, or by being the mutable receiver of `ifEmpty`.
 private fun KaSession.holdsElements(written: KtExpression, depth: Int): Boolean {
     val definition = definitionOf(written)
-    val isFixed = written.expressionType?.let { hasFixedSize(effectiveTypeOf(written, it)) } == true
-    val isKept = isFixed && !isCheckedAsMutable(access = written, receiver = written) &&
-        !sharesMutableReceiver(definition)
+    val isKept = keepsSize(written) && !sharesMutableReceiver(definition)
     return definition != written && isKept && isKnownNonEmpty(definition, depth + 1)
 }
 
@@ -81,20 +80,9 @@ private fun KaSession.isNonEmptyCall(call: KtCallExpression, depth: Int): Boolea
     val name = function?.fqNameString
     return when {
         name in NON_EMPTY_RESULT_FQ_NAMES -> true
-        name in LITERAL_FQ_NAMES -> hasElementArgument(call)
+        name in LITERAL_FQ_NAMES -> guaranteedElements(call) > 0
         name in IF_EMPTY_FQ_NAMES -> hasNonEmptyDefault(call, depth)
         else -> function != null && isEnumValues(function) && hasEntries(call.expressionType.elementType)
-    }
-}
-
-// A spread argument can be empty, and so can an array that is passed whole to the vararg parameter by its name, as in
-// `listOf(elements = emptyArray())`.
-private fun KaSession.hasElementArgument(call: KtCallExpression): Boolean {
-    val mapping = call.resolveToCall()?.successfulFunctionCallOrNull()?.valueArgumentMapping.orEmpty()
-    return call.valueArguments.any { argument ->
-        val parameter = argument.getArgumentExpression()?.let { mapping[it] }
-        val isWholeArray = argument.isNamed() && parameter?.run { symbol.isVararg } == true
-        !argument.isSpread && !isWholeArray
     }
 }
 
@@ -142,8 +130,6 @@ private fun KaSession.hasEntries(type: KaType?): Boolean {
 
 private val KaType?.elementType: KaType?
     get() = (this?.unwrap() as? KaClassType)?.typeArguments?.singleOrNull()?.type
-
-private const val MAX_DEFINITION_DEPTH = 8
 
 private const val VALUES = "values"
 
