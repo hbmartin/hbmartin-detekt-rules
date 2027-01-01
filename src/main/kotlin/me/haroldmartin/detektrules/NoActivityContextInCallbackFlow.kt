@@ -8,6 +8,8 @@ import dev.detekt.api.RequiresAnalysisApi
 import dev.detekt.api.Rule
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtExpression
@@ -30,9 +32,10 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
  * An Android receiver registered in a `callbackFlow` may outlive its activity. Reports an Activity
  * or Compose's `LocalContext.current` at a registration or a call to a private Context extension in
  * the same file. A registration is `Context.registerReceiver` or `ContextCompat.registerReceiver`,
- * directly in the flow or in code it runs, including object construction and scope functions such as
- * `run { }`. Explicit and implicit scope receivers are traced to their context. Unknown contexts
- * are left alone. Requires type resolution.
+ * directly in the flow or in code it runs, including object construction, scope functions such as
+ * `run { }`, and callbacks of suspend functions, Flow operators and coroutine builders, such as
+ * `collect { }` and `launch { }`. Explicit and implicit scope receivers are traced to their context.
+ * Unknown contexts are left alone. Requires type resolution.
  *
  * <noncompliant>
  * val context = LocalContext.current
@@ -110,12 +113,19 @@ private fun KaSession.isInCallbackFlow(call: KtCallExpression): Boolean {
         }
     }
     for (function in functions) {
-        val enclosingCall = function.argumentCall()?.run { resolvedFunction(first)?.fqNameString }
-        if (enclosingCall == "kotlinx.coroutines.flow.callbackFlow") return true
-        if (enclosingCall !in COROUTINE_CALLBACKS && !isCalledInPlace(function)) break
+        val enclosingCall = function.argumentCall()?.run { resolvedFunction(first) }
+        if (enclosingCall?.fqNameString == "kotlinx.coroutines.flow.callbackFlow") return true
+        if (enclosingCall?.hasCallbacksInFlow != true && !isCalledInPlace(function)) break
     }
     return false
 }
+
+// A suspend function runs its callbacks before it returns, and a Flow operator when the flow is collected. A
+// coroutine builder runs its block in the scope it is called on.
+private val KaFunctionSymbol.hasCallbacksInFlow: Boolean
+    get() = (this as? KaNamedFunctionSymbol)?.isSuspend == true ||
+        isInPackage(FLOW_PACKAGES) ||
+        fqNameString in COROUTINE_BUILDERS
 
 // Object literals run their initializers when created. A named class, method or accessor is a separate body.
 private fun PsiElement.isDeferredDeclaration(): Boolean = when (this) {
@@ -185,11 +195,5 @@ private const val COMPAT_REGISTER_RECEIVER = "androidx.core.content.ContextCompa
 private val ACTIVITIES = setOf("android.app.Activity")
 private val REGISTER_RECEIVER = setOf("android.content.Context.registerReceiver", COMPAT_REGISTER_RECEIVER)
 
-private val COROUTINE_CALLBACKS = setOf(
-    "kotlinx.coroutines.async",
-    "kotlinx.coroutines.coroutineScope",
-    "kotlinx.coroutines.launch",
-    "kotlinx.coroutines.supervisorScope",
-    "kotlinx.coroutines.withContext",
-    "kotlinx.coroutines.channels.awaitClose",
-)
+private val FLOW_PACKAGES = setOf("kotlinx.coroutines.flow")
+private val COROUTINE_BUILDERS = setOf("kotlinx.coroutines.async", "kotlinx.coroutines.launch")

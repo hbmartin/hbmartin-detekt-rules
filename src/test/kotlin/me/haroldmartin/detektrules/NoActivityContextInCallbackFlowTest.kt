@@ -236,6 +236,35 @@ internal class NoActivityContextInCallbackFlowTest(private val env: KotlinEnviro
         )
     }
 
+    @Test
+    fun `checks suspend calls and flow operators that run in the flow`() {
+        val code = """
+            import android.app.Activity
+            import kotlinx.coroutines.Dispatchers
+            import kotlinx.coroutines.flow.Flow
+            import kotlinx.coroutines.flow.callbackFlow
+            import kotlinx.coroutines.flow.collectLatest
+            import kotlinx.coroutines.flow.first
+            import kotlinx.coroutines.flow.launchIn
+            import kotlinx.coroutines.flow.onEach
+            import kotlinx.coroutines.withContext
+
+            fun observe(activity: Activity, ready: Flow<Boolean>) = callbackFlow<Unit> {
+                ready.collect { activity.registerReceiver(1, 2) }
+                ready.collectLatest { activity.registerReceiver(2, 3) }
+                ready.first {
+                    activity.registerReceiver(3, 4)
+                    it
+                }
+                ready.onEach { activity.registerReceiver(4, 5) }.launchIn(this)
+                withContext(Dispatchers.Default) { activity.registerReceiver(5, 6) }
+                val stored = { activity.registerReceiver(6, 7) }
+                val lazily = sequenceOf(1).map { activity.registerReceiver(7, 8) }
+            }
+        """
+        sites(code) shouldBe (1..5).map { "activity.registerReceiver($it, ${it + 1})" }
+    }
+
     private fun sites(code: String) =
         NoActivityContextInCallbackFlow(Config.empty).lintWithContext(env, code, *ANDROID_STUBS)
             .map { it.entity.ktElement.text }
