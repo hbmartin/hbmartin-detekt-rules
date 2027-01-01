@@ -28,7 +28,6 @@ import org.jetbrains.kotlin.analysis.api.types.KaType
 import org.jetbrains.kotlin.analysis.api.types.KaTypePointer
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtAnnotationEntry
-import org.jetbrains.kotlin.psi.KtAnonymousInitializer
 import org.jetbrains.kotlin.psi.KtBackingField
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtCallExpression
@@ -36,7 +35,6 @@ import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtContextParameterList
 import org.jetbrains.kotlin.psi.KtContextReceiver
-import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtDelegatedSuperTypeEntry
 import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
@@ -49,11 +47,9 @@ import org.jetbrains.kotlin.psi.KtFunctionType
 import org.jetbrains.kotlin.psi.KtIntersectionType
 import org.jetbrains.kotlin.psi.KtIsExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
-import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtNullableType
 import org.jetbrains.kotlin.psi.KtParameter
-import org.jetbrains.kotlin.psi.KtPrimaryConstructor
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPropertyAccessor
 import org.jetbrains.kotlin.psi.KtPropertyDelegate
@@ -69,7 +65,6 @@ import org.jetbrains.kotlin.psi.KtValueArgument
 import org.jetbrains.kotlin.psi.KtWhenConditionIsPattern
 import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
-import org.jetbrains.kotlin.psi.psiUtil.isPrivate
 import org.jetbrains.kotlin.psi.psiUtil.parents
 import org.jetbrains.kotlin.types.Variance
 import java.util.IdentityHashMap
@@ -78,9 +73,9 @@ import java.util.IdentityHashMap
 // surrounding expression. Only the final graph pass decides which eligible calls are duplicates.
 internal class MutableCollectionAnalysis(
     private val session: KaSession,
-    private val isPrivateAndLocalAllowed: Boolean,
+    private val scopes: MutableStateScopes,
     allowedTypes: AllowedCollectionTypes,
-    private val suppressions: MutableCollectionSuppressions,
+    private val suppressions: RuleSuppressions,
 ) {
     private val flow = CollectionValueFlow(session)
     private val types = CollectionTypes(session, allowedTypes)
@@ -223,8 +218,7 @@ internal class MutableCollectionAnalysis(
 
     fun reportableInferredType(value: KtExpression): String? = inferredMutableType(value)?.let(::render)
 
-    private fun checksSignature(declaration: KtCallableDeclaration): Boolean =
-        !isPrivateAndLocalAllowed || isExposed(declaration)
+    private fun checksSignature(declaration: KtCallableDeclaration): Boolean = !scopes.allows(declaration)
 
     private fun resultValue(declaration: KtCallableDeclaration): KtExpression? = when (declaration) {
         is KtProperty -> valueExpression(declaration)
@@ -267,8 +261,7 @@ internal class MutableCollectionAnalysis(
     }
 
     fun reportableType(reference: KtTypeReference): String? {
-        val isLocalAllowed = isPrivateAndLocalAllowed && !reference.isInFunctionValueHeader &&
-            isInPrivateOrLocalScope(reference)
+        val isLocalAllowed = !reference.isInFunctionValueHeader && scopes.allows(reference)
         val type = if (reference.parent is KtIntersectionType || isLocalAllowed) null else writtenType(reference)
         val classifier = type as? KaClassType
         val argCount = reference.writtenUserArgCount()
@@ -276,7 +269,7 @@ internal class MutableCollectionAnalysis(
             types.implicitMutablePaths(classifier, argCount, limit = 1).isNotEmpty()
         val isMutable = type != null && (types.isMutableCollection(type) || hasImplicit)
         return type?.takeIf { isMutable }
-            ?.takeUnless { isPrivateAndLocalAllowed && isTypeUseAllowed(reference) }
+            ?.takeUnless { isTypeUseAllowed(reference) }
             ?.takeUnless { isInsideCollectionBuilder(reference) }
             ?.let(::render)
     }
@@ -292,7 +285,7 @@ internal class MutableCollectionAnalysis(
 
     private fun typeOf(reference: KtTypeReference): KaType? = writtenType(reference)
         ?.takeIf(types::isMutableCollection)
-        ?.takeUnless { isPrivateAndLocalAllowed && isTypeUseAllowed(reference) }
+        ?.takeUnless { isTypeUseAllowed(reference) }
 
     // FIR resolves the outer vararg annotation to an array. Only a real parameter has an element type symbol.
     private fun writtenType(reference: KtTypeReference): KaType? = with(session) {
@@ -317,9 +310,9 @@ internal class MutableCollectionAnalysis(
     }
 
     // Resolve the annotation in the original lexical context, where imports and enclosing type parameters apply.
-    // Its type arguments are metadata and have no exposed position in allowPrivateAndLocal mode.
+    // Its type arguments are metadata and have no exposed position when local work is allowed.
     private fun annotationType(reference: KtTypeReference): KaType? = when {
-        isPrivateAndLocalAllowed -> {
+        scopes.isLocalAllowed || scopes.allows(reference) -> {
             null
         }
 
@@ -344,14 +337,14 @@ internal class MutableCollectionAnalysis(
         with(session) { entry.returnType }.takeIf { types.isMutableCollection(it) }
 
     private fun reportableComponent(entry: KtDestructuringDeclarationEntry): KaType? {
-        val isAllowedScope = isPrivateAndLocalAllowed && isInPrivateOrLocalScope(entry)
+        val isAllowedScope = scopes.allows(entry)
         if (!entry.isImplicitEntry || isAllowedScope) return null
         return componentType(entry)?.takeUnless { isInsideCollectionBuilder(entry) }
     }
 
     private fun inferredMutableType(value: KtExpression): KaType? {
         val declaration = inferredDeclaration(value) ?: return null
-        val isAllowedScope = isPrivateAndLocalAllowed && !isExposed(declaration) && isInPrivateOrLocalScope(value)
+        val isAllowedScope = scopes.allows(declaration)
         return declaration.takeUnless { isAllowedScope }
             ?.let(::returnTypeOf)
             ?.takeIf(types::isMutableCollection)
@@ -369,14 +362,14 @@ internal class MutableCollectionAnalysis(
             isDirectReadOnlySourceIterator(expression, types)
 
     private fun isCollectionUseAllowed(element: KtElement): Boolean {
-        val isAllowedScope = isPrivateAndLocalAllowed && isInPrivateOrLocalScope(element)
+        val isAllowedScope = scopes.allows(element)
         return isAllowedScope || isInsideCollectionBuilder(element)
     }
 
     private fun callType(expression: KtCallExpression): KaType? = with(session) { expression.expressionType }
 
     private fun reportableCollectionType(expression: KtCallExpression): KaType? {
-        val type = expression.takeUnless { isPrivateAndLocalAllowed && isInPrivateOrLocalScope(it) }
+        val type = expression.takeUnless { scopes.allows(it) }
             ?.let(::callType)
             ?.takeIf(types::isMutableCollection)
             ?.takeUnless { isInsideCollectionBuilder(expression) || isRequiredByJava(expression) }
@@ -703,7 +696,9 @@ internal class MutableCollectionAnalysis(
     // A local function value exposes only the parts of its signature that stay mutable in the public result. A type
     // outside every slot, such as a destructured lambda parameter's entry, is a local binding.
     private fun isTypeUseAllowed(reference: KtTypeReference): Boolean {
-        val function = reference.enclosingFunctionValueHeader() ?: return isInPrivateOrLocalScope(reference)
+        val function = reference.enclosingFunctionValueHeader()
+        val isAllowed = if (function != null && scopes.isLocalAllowed) true else scopes.allows(reference)
+        if (function == null || !isAllowed) return isAllowed
         val slots = exposedFunctionType(function.valueExpression)?.let { signatureSlots(function, it) }
         val slot = slots?.firstOrNull { (root, _) -> root.isAncestor(reference, strict = false) }
         return slot == null || !exposesTypeReference(slot.first, slot.second, reference)
@@ -788,29 +783,6 @@ internal class MutableCollectionAnalysis(
     }
 }
 
-private fun isInPrivateOrLocalScope(element: PsiElement): Boolean {
-    val isInScopeBody = element.parents.any { parent -> isLocalScopeContainer(parent, element) }
-    if (isInScopeBody) return true
-    val exposedConstructorProperty = element.parents.filterIsInstance<KtParameter>()
-        .firstOrNull {
-            it.hasValOrVar() && !it.isPrivate() && it.typeReference?.isAncestor(element, strict = false) == true
-        }
-        ?.ownerFunction as? KtPrimaryConstructor
-    return element.parents.filterIsInstance<KtNamedDeclaration>()
-        .any { it.isPrivate() && it != exposedConstructorProperty }
-}
-
-private fun isLocalScopeContainer(parent: PsiElement, element: PsiElement): Boolean = when (parent) {
-    is KtBackingField -> true
-    is KtClassOrObject -> parent.isLocal
-    is KtDeclaration -> parent.scopeBody()?.isAncestor(element, strict = false) == true
-    else -> false
-}
-
-// A named declaration outside every private declaration, local scope, and local class exposes its inferred type.
-private fun isExposed(declaration: KtNamedDeclaration): Boolean =
-    declaration.name != null && !declaration.isPrivate() && !isInPrivateOrLocalScope(declaration)
-
 // Destructured lambda and loop parameters only read elements, like plain lambda and loop parameters.
 private val KtDestructuringDeclarationEntry.isImplicitEntry: Boolean
     get() = typeReference == null && nameIdentifier?.text != "_" && !isInParameter
@@ -848,12 +820,6 @@ private fun KtPropertyAccessor.isInferredExpressionGetter(): Boolean =
 private fun PsiElement.resultTypeReference(): KtTypeReference? = when (this) {
     is KtNamedFunction -> typeReference
     is KtPropertyAccessor -> takeIf { it.isGetter }?.run { typeReference ?: property.typeReference }
-    else -> null
-}
-
-private fun KtDeclaration.scopeBody(): PsiElement? = when (this) {
-    is KtDeclarationWithBody -> bodyExpression
-    is KtAnonymousInitializer -> body
     else -> null
 }
 

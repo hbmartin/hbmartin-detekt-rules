@@ -18,6 +18,28 @@ import java.time.Duration
 @KotlinCoreEnvironmentTest
 internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentContainer) {
     @Test
+    fun `private members and local work are independent and public signatures stay checked`() {
+        val code = """
+            private class Cache {
+                val entries = mutableListOf(1)
+                fun update() {
+                    val scratch = mutableListOf(2)
+                }
+            }
+            private fun lookup() = mutableListOf(3)
+            fun exposed() = mutableListOf(4)
+            class Result private constructor(val items: MutableList<Int>)
+        """
+        fun reported(allowPrivate: Boolean, allowLocal: Boolean) = AvoidMutableCollections(
+            TestConfig("allowPrivate" to allowPrivate, "allowLocal" to allowLocal)
+        ).lintWithContext(env, code).map { it.entity.ktElement.text }
+        val exposed = listOf("mutableListOf(4)", "MutableList<Int>")
+        reported(true, false) shouldBe listOf("mutableListOf(2)") + exposed
+        reported(false, true) shouldBe listOf("mutableListOf(1)", "mutableListOf(3)") + exposed
+        reported(true, true) shouldBe exposed
+    }
+
+    @Test
     fun `does not report on immutable declarations`() {
         val code = """
         val immutableSet = setOf<String>()
@@ -78,7 +100,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         }
         fun exposed(vararg values: MutableMap<Int, String>) = values.size
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map { it.entity.ktElement.text } shouldBe listOf("MutableMap<Int, String>")
     }
@@ -241,7 +263,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             }
         }
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings shouldHaveSize 0
     }
@@ -253,7 +275,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             val mutableSet: MutableSet<String> = mutableSetOf()
         }
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
@@ -263,7 +285,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         val code = """
         val mutableSet = mutableSetOf<String>()
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
@@ -757,7 +779,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             val trailingExpressionSize = trailingExpression.subList(1, 1).size
         """.trimIndent()
 
-        val findings = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true)).lintWithContext(env, code)
+        val findings = AvoidMutableCollections(TestConfig("allowPrivate" to true, "allowLocal" to true)).lintWithContext(env, code)
         findings.map { it.entity.ktElement.text } shouldBe listOf("mutableListOf(1)", "subList(0, 1)", "subList(1, 1)")
     }
 
@@ -1002,7 +1024,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             alias.add(1)
         }
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings shouldHaveSize 1
     }
@@ -1044,7 +1066,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         findings.map { it.entity.ktElement.text }.toSet() shouldBe setOf("MutableList<Int>", "alias")
         findings shouldHaveSize 2
 
-        val allowLocal = TestConfig("allowPrivateAndLocal" to true)
+        val allowLocal = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val allowedFindings = AvoidMutableCollections(allowLocal).lintWithContext(env, code)
         allowedFindings.map { it.entity.ktElement.text } shouldBe listOf("MutableList<Int>")
     }
@@ -1153,7 +1175,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             fun inner() = mutableListOf(5)
         }
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map { it.entity.ktElement.text }.toSet() shouldBe setOf("mutableListOf(1)", "mutableListOf(2)")
         findings shouldHaveSize 2
@@ -1179,7 +1201,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             }
         }
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map { it.entity.ktElement.text } shouldBe listOf("mutableListOf(4)")
     }
@@ -1458,7 +1480,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             "lazy { mutableListOf(5) }",
         )
 
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val permissive = AvoidMutableCollections(config).lintWithContext(env, code)
         permissive.map { it.entity.ktElement.text } shouldBe listOf(
             "lazy { mutableListOf(1) }",
@@ -1481,7 +1503,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         val expected = listOf("kotlin.lazy { mutableListOf(1) }", "lazy { mutableListOf(2) }", "MutableList<Int>")
         strict.map { it.entity.ktElement.text } shouldBe expected + "mutableListOf(4)"
 
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val permissive = AvoidMutableCollections(config).lintWithContext(env, code)
         permissive.map { it.entity.ktElement.text } shouldBe expected
     }
@@ -1538,7 +1560,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         val escaped = listOf(1).let { val local = mutableListOf(2); local }.size
         val castEscaped = listOf(3).let { it as MutableList<Int> }.size
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map { it.entity.ktElement.text } shouldBe listOf(
             "let { val local = mutableListOf(2); local }",
@@ -1557,7 +1579,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         val strict = AvoidMutableCollections(Config.empty).lintWithContext(env, code)
         strict.map { it.entity.ktElement.text } shouldBe listOf("mutableListOf(1)", "mutableListOf(2)")
 
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val permissive = AvoidMutableCollections(config).lintWithContext(env, code)
         permissive.map { it.entity.ktElement.text } shouldBe listOf("also { it.clear() }", "mutableListOf(2)")
     }
@@ -1620,7 +1642,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             fun inner() = { list: MutableList<Int> -> list.size }
         }
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         val enclosingFunctions = findings.map { finding ->
             finding.entity.ktElement.parents.filterIsInstance<KtNamedFunction>().firstNotNullOfOrNull { it.name }
@@ -1638,7 +1660,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             val exposed get() = if (flag) { { items: MutableMap<Int, Int> -> items.size } } else null
         }
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map { it.entity.ktElement.text } shouldBe listOf("MutableSet<Int>", "MutableMap<Int, Int>")
     }
@@ -1656,7 +1678,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         fun keepsTypeArgument() = { items: List<MutableSet<Long>> -> items.size }
         fun keepsReceiver() = fun MutableList<Long>.(): Int = size
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map { it.entity.ktElement.text } shouldBe listOf(
             "MutableSet<Int>",
@@ -1679,7 +1701,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         private fun hidden() = { { items: MutableSet<Int> -> items.size } }
         fun local() { val hidden = { { items: MutableSet<Int> -> items.size } }; hidden() }
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map { it.entity.ktElement.text } shouldBe listOf(
             "MutableSet<Int>",
@@ -1714,7 +1736,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         }
         fun destructured() = { (first: MutableCollection<Char>, _): Pair<MutableList<Char>, Int> -> first.size }
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map { it.entity.ktElement.text } shouldBe listOf(
             "MutableList<Int>",
@@ -1759,7 +1781,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             "MutableList<Long>",
             "MutableSet<Short>",
         )
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         AvoidMutableCollections(config).lintWithContext(env, code).map { it.entity.ktElement.text } shouldBe exposed
         AvoidMutableCollections(Config.empty).lintWithContext(env, code).map { it.entity.ktElement.text } shouldBe
             exposed + "MutableSet<Long>"
@@ -1782,7 +1804,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             6 to "MutableSet<Long>",
             7 to "MutableMap<Int, Int>",
         )
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         AvoidMutableCollections(config).lintWithContext(env, code).map {
             it.entity.location.source.line to it.entity.ktElement.text
         } shouldBe exposed
@@ -1803,7 +1825,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         AvoidMutableCollections(Config.empty).lintWithContext(env, code).map {
             it.entity.location.source.line to it.entity.ktElement.text
         } shouldBe listOf(3 to "Items<T>", 4 to "MutableSet<Long>", 5 to "@Mark<List<Int>> MutableSet<Int>")
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         AvoidMutableCollections(config).lintWithContext(env, code).map { it.entity.ktElement.text } shouldBe
             listOf("@Mark<List<Int>> MutableSet<Int>")
     }
@@ -1828,7 +1850,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             { map: MutableMap<Char, Char> -> size + map.size }
         }
         """.trimIndent()
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map {
             it.entity.location.source.line to ((it.entity.ktElement as? KtNamedFunction)?.name ?: it.entity.ktElement.text)
@@ -1859,7 +1881,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             fun(): (List<MutableSet<Long>>) -> Unit = TODO()
         }
         """.trimIndent()
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         AvoidMutableCollections(config).lintWithContext(env, code).map {
             it.entity.location.source.line to it.entity.ktElement.text
         } shouldBe listOf(
@@ -1894,7 +1916,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             fun(): List<MutableList<Short>> = TODO()
         }
         """.trimIndent()
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         AvoidMutableCollections(config).lintWithContext(env, code).map {
             val site = if (it.entity.ktElement is KtNamedFunction) it.message else it.entity.ktElement.text
             it.entity.location.source.line to site
@@ -1940,7 +1962,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             { items: Nested<MutableSet<Long>> -> items.hashCode() }
         }
         """.trimIndent()
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         AvoidMutableCollections(config).lintWithContext(env, code).map {
             it.entity.location.source.line to it.entity.ktElement.text
         } shouldBe listOf(
@@ -1970,7 +1992,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             { items: In<Reordered<MutableList<Long>, Long>> -> items.hashCode() }
         } else reorderedHandler
         """.trimIndent()
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         AvoidMutableCollections(config).lintWithContext(env, code).map {
             it.entity.location.source.line to it.entity.ktElement.text
         } shouldBe listOf(9 to "MutableSet<Int>", 12 to "MutableList<Long>")
@@ -1987,7 +2009,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             { items: Outer<MutableSet<Int>>.Inner<MutableList<Long>> -> items.value().second.size }
         }
         """.trimIndent()
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         AvoidMutableCollections(config).lintWithContext(env, code).map {
             it.entity.location.source.line to it.entity.ktElement.text
         } shouldBe listOf(
@@ -2025,7 +2047,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             { items: Substituted<MutableSet<Int>, *> -> items.value().size }
         }
         """.trimIndent()
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         AvoidMutableCollections(config).lintWithContext(env, code).map {
             it.entity.location.source.line to it.entity.ktElement.text
         } shouldBe listOf(
@@ -2048,7 +2070,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         }
         fun varargs() = fun(vararg items: MutableSet<Long>): Int = items.size
         """.trimIndent()
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map { it.entity.ktElement.text } shouldBe
             listOf("MutableList<Int>", "MutableList<Int>", "MutableSet<Long>")
@@ -2070,7 +2092,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             { name, items: MutableList<Char> -> name.length + items.size }
         }
         """.trimIndent()
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map {
             it.entity.location.source.line to ((it.entity.ktElement as? KtNamedFunction)?.name ?: it.entity.ktElement.text)
@@ -2123,7 +2145,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             "MutableSet<Long>",
             "MutableList<Long>",
         )
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         AvoidMutableCollections(config).lintWithContext(env, code).map { it.entity.ktElement.text } shouldBe exposed
     }
 
@@ -2134,7 +2156,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         fun broken() = fun(): Items<MutableList<Int>, MutableSet<Int>> = TODO()
         fun valid() = fun(): Items<MutableList<Long>> = TODO()
         """.trimIndent()
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         AvoidMutableCollections(config).lintWithContext(env, code, allowCompilationErrors = true).map {
             it.entity.location.source.line to it.entity.ktElement.text
         } shouldBe listOf(3 to "MutableList<Long>")
@@ -2148,7 +2170,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         val lazyHandler by lazy { { items: MutableList<Int> -> items.size } }
         private val privateLazy by lazy { { items: MutableList<Int> -> items.size } }
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         val owners = findings.map { finding ->
             finding.entity.ktElement.parents.firstNotNullOfOrNull { parent ->
@@ -2178,7 +2200,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             val counted get() = mutableListOf(6).size
         }
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map { it.entity.ktElement.text } shouldBe listOf("mutableListOf(5)")
     }
@@ -2231,7 +2253,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         fun bounded() = ({ x: B<B<B<A<MutableList<Int>>>>> -> x.hashCode() }) as ((Loop<*>) -> Int)
         fun exposed() = { items: MutableSet<Int> -> items.size }
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map { it.entity.ktElement.text } shouldBe listOf("MutableSet<Int>")
     }
@@ -2249,7 +2271,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             "MutableList<Long>",
             "MutableSet<Short>",
         )
-        val permissive = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true))
+        val permissive = AvoidMutableCollections(TestConfig("allowPrivate" to true, "allowLocal" to true))
             .lintWithContext(env, code)
         permissive.map { it.entity.ktElement.text } shouldBe listOf(
             "MutableList<Int>",
@@ -2318,7 +2340,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         val leakedIfEmpty = visible.ifEmpty { mutableListOf(4) }.size
         val throwingBranch = (if (true) visible else error("boom")).also { it.clear() }.size
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map { it.entity.ktElement.text } shouldBe listOf(
             "mutableListOf(2)",
@@ -2329,7 +2351,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
-    fun `follows scope-forwarded values to where they are written in allowPrivateAndLocal mode`() {
+    fun `follows scope-forwarded values to where they are written in both allowances mode`() {
         // The lambda bodies are local scopes, so coverage must come from the receiver outside them.
         val code = """
         private val hidden = mutableListOf(1)
@@ -2343,7 +2365,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         val hiddenWith = with(hidden) { this }.size
         val hiddenFold = listOf(1).fold(hidden) { acc, _ -> acc }.size
         """.trimIndent()
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe listOf(
             2 to "mutableListOf(2)",
@@ -2370,7 +2392,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         val hiddenRun = hidden.run(fun(items: MutableList<Int>) = items).size
         val hiddenWith = with(hidden, fun(items: MutableList<Int>) = items).size
         """.trimIndent()
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe listOf(
             2 to "mutableListOf(2)",
@@ -2395,7 +2417,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             val viaRun = run { subList(0, 1) }.size
         }
         """.trimIndent()
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe listOf(
             2 to "let { if (it is MutableList<*>) it else null }",
@@ -2418,7 +2440,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         val nonEmptyFold = visible.let { covered -> listOf(1).fold(hidden) { _, _ -> covered } }.size
         val coveredReduce = visible.let { covered -> listOf(visible).reduce { _, _ -> covered } }.size
         """.trimIndent()
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe listOf(
             2 to "mutableListOf(2)",
@@ -2445,7 +2467,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         val nonEmptyArrayFold = visible.let { covered -> intArrayOf(1).fold(hidden) { _, _ -> covered } }.size
         val coveredSetReduce = visible.let { covered -> setOf(visible).reduce { _, _ -> hidden } }.size
         """.trimIndent()
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe listOf(
             4 to "mutableListOf(2)",
@@ -2527,7 +2549,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             consumer(makePlatform())
         }
         """.trimIndent()
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map { it.entity.location.source.line to it.entity.ktElement.text } shouldBe listOf(
             6 to "MutableSet<Long>",
@@ -2548,7 +2570,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         fun flexReadOnly() = java.util.Collections.singletonList(1)
         fun flexNestedReadOnly() = java.util.Collections.singletonList(java.util.Collections.singletonList(1))
         """.trimIndent()
-        val allowLocal = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true)).lintWithContext(env, code)
+        val allowLocal = AvoidMutableCollections(TestConfig("allowPrivate" to true, "allowLocal" to true)).lintWithContext(env, code)
         allowLocal.map {
             it.entity.location.source.line to ((it.entity.ktElement as? KtNamedFunction)?.name ?: it.entity.ktElement.text)
         } shouldBe listOf(
@@ -2579,7 +2601,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         fun widenedLambda(flag: Boolean) = if (flag) { { mutableListOf(4) } } else { { listOf(4) } }
         private val hiddenLambda = { mutableListOf(5) }
         """
-        val config = TestConfig("allowPrivateAndLocal" to true)
+        val config = TestConfig("allowPrivate" to true, "allowLocal" to true)
         val findings = AvoidMutableCollections(config).lintWithContext(env, code)
         findings.map { it.entity.ktElement.text } shouldBe listOf(
             "MutableList<Int>",
@@ -2625,7 +2647,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
         val anonExposed = """
         val exposedAnon = run(fun() = { items: MutableList<Int> -> items.size })
         """
-        val permissive = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to true))
+        val permissive = AvoidMutableCollections(TestConfig("allowPrivate" to true, "allowLocal" to true))
             .lintWithContext(env, anonExposed)
         permissive.map { it.entity.ktElement.text } shouldBe listOf("MutableList<Int>")
     }

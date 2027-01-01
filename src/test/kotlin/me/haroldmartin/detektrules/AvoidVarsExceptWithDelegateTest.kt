@@ -22,9 +22,9 @@ internal class AvoidVarsExceptWithDelegateTest {
         """
         val findings = AvoidVarsExceptWithDelegate(Config.empty).lint(code)
         findings shouldHaveSize 2
-        findings[0].message shouldBe "Property shouldError is a `var`iable, please make it a val."
-        findings[1].message shouldBe "Property delegatedUnknown is a delegated `var`iable but the " +
-            "delegate is not allowed. Change to val or configure allowed delegates regex list"
+        findings[0].message shouldBe "Property shouldError can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed."
+        findings[1].message shouldBe "Property delegatedUnknown uses an unapproved mutable delegate. " +
+            "Use val or choose a delegate listed in allowedDelegates."
     }
 
     @Test
@@ -51,8 +51,8 @@ internal class AvoidVarsExceptWithDelegateTest {
         """
         val findings = AvoidVarsExceptWithDelegate(Config.empty).lint(code)
         findings shouldHaveSize 1
-        findings[0].message shouldBe "Property delegated is a delegated `var`iable but the delegate is " +
-            "not allowed. Change to val or configure allowed delegates regex list"
+        findings[0].message shouldBe "Property delegated uses an unapproved mutable delegate. " +
+            "Use val or choose a delegate listed in allowedDelegates."
     }
 
     @Test
@@ -68,6 +68,23 @@ internal class AvoidVarsExceptWithDelegateTest {
     }
 
     @Test
+    fun `private members and local temporaries have independent switches`() {
+        val code = """
+            private class Cache {
+                var hits = 0
+                private fun refresh() { var count = 0 }
+            }
+            class Visible { var readOnlyOutside = 1
+                private set
+            }
+        """
+        AvoidVarsExceptWithDelegate(TestConfig("allowPrivate" to true)).reportedNames(code) shouldBe
+            listOf("count", "readOnlyOutside")
+        AvoidVarsExceptWithDelegate(TestConfig("allowLocal" to true)).reportedNames(code) shouldBe
+            listOf("hits", "readOnlyOutside")
+    }
+
+    @Test
     fun `reports private and local vars by default`() {
         val rule = AvoidVarsExceptWithDelegate(Config.empty)
         rule.reportedNames(PRIVATE_AND_LOCAL_VARS) shouldBe EXPOSED_NAMES + ALLOWED_NAMES
@@ -75,7 +92,7 @@ internal class AvoidVarsExceptWithDelegateTest {
 
     @Test
     fun `does not report private and local vars if allowed`() {
-        val rule = AvoidVarsExceptWithDelegate(TestConfig("allowPrivateAndLocal" to true))
+        val rule = AvoidVarsExceptWithDelegate(TestConfig("allowPrivate" to true, "allowLocal" to true))
         rule.reportedNames(PRIVATE_AND_LOCAL_VARS) shouldBe EXPOSED_NAMES
     }
 
@@ -91,7 +108,7 @@ internal class AvoidVarsExceptWithDelegateTest {
             localDelegated = "updated"
         }
         """
-        val rule = AvoidVarsExceptWithDelegate(TestConfig("allowPrivateAndLocal" to true))
+        val rule = AvoidVarsExceptWithDelegate(TestConfig("allowPrivate" to true, "allowLocal" to true))
         rule.reportedNames(code) shouldBe listOf("exposedDelegated")
     }
 
@@ -169,8 +186,8 @@ internal class AvoidVarsExceptWithDelegateTest {
         }
         """
         AvoidVarsExceptWithDelegate(Config.empty).lint(code).map { it.message } shouldBe listOf(
-            "Property topLevel is a `var`iable, please make it a val.",
-            "Variable local is a `var`iable, please make it a val.",
+            "Property topLevel can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.",
+            "Variable local can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.",
         )
     }
 }

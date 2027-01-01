@@ -23,7 +23,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 /**
  * Runs {@code detektMain} in a throwaway consumer project that applies the built rules jar exactly as users do,
  * with {@code detektPlugins(files(...))}. The default-config test runs without a custom configuration.
- * The custom-config tests supply a YAML configuration enabling {@code allowPrivateAndLocal} (the historical 1.x
+ * The custom-config tests supply a YAML configuration enabling both scope options (the historical 1.x
  * hash-set callback fixture is retired; see {@code docs/avoid-mutable-collections-tests.md}).
  * These tests catch what unit tests can't: a
  * broken META-INF/services registration or packaging, a shipped config/config.yml that doesn't activate the rules
@@ -122,13 +122,14 @@ class PluginFunctionalTest {
     }
 
     @Test
-    void detektMainAppliesAvoidMutableCollectionsAllowPrivateAndLocalConfig() throws IOException {
+    void detektMainAppliesAvoidMutableCollectionsScopeOptions() throws IOException {
         preparePlugin();
         write("callback-fixture.yml", """
             HbmartinRuleSet:
               AvoidMutableCollections:
                 active: true
-                allowPrivateAndLocal: true
+                allowPrivate: true
+                allowLocal: true
                 aliases: [MutableSource]
             """);
         String fixture = """
@@ -276,6 +277,129 @@ class PluginFunctionalTest {
         assertEquals(3L, findingCount(report, "AvoidMutableCollections"), report);
     }
 
+    @Test
+    void testSourceExclusionsReplaceTheRunnerPolicy() throws IOException {
+        preparePlugin();
+        write("callback-fixture.yml", """
+            HbmartinRuleSet:
+              NoRunBlocking/all:
+                active: true
+                excludes: []
+              NoRunBlocking/production:
+                active: true
+                excludes: ['**/test/**']
+              NoRunBlocking/manual:
+                active: true
+                excludes: ['**/generated/**']
+            """);
+        String fixture = """
+            annotation class RunWith(val runner: kotlin.reflect.KClass<*>)
+            class AndroidJUnit4
+            class RobolectricTestRunner
+            fun runBlocking() = Unit
+            fun standalone() = runBlocking()
+            class Ordinary { fun setup() = runBlocking() }
+            @RunWith(AndroidJUnit4::class)
+            class Device { fun android() = runBlocking() }
+            @RunWith(RobolectricTestRunner::class)
+            class Simulated { fun helper() = runBlocking() }
+            """;
+        write("src/test/kotlin/Fixture.kt", fixture);
+        runGradle("detektTest", "--stacktrace");
+        String report = Files.readString(projectDir.resolve("build/reports/detekt/test.xml"));
+        assertEquals(2, findingCount(report, "NoRunBlocking"), report);
+        assertTrue(reportsAfter(report, fixture, "fun android() = ", "NoRunBlocking"), report);
+        assertTrue(reportsAfter(report, fixture, "fun helper() = ", "NoRunBlocking"), report);
+        assertEquals(4, findingCount(report, "NoRunBlocking/all"), report);
+        assertEquals(4, findingCount(report, "NoRunBlocking/manual"), report);
+        assertEquals(0, findingCount(report, "NoRunBlocking/production"), report);
+    }
+
+    @Test
+    void standaloneConfigurationHonorsCallbackDefaultsAndExplicitOverrides() throws IOException {
+        preparePlugin();
+        Path buildFile = projectDir.resolve("build.gradle.kts");
+        write("build.gradle.kts", Files.readString(buildFile).replace(
+            "buildUponDefaultConfig = true", "buildUponDefaultConfig = false"));
+        write("callback-fixture.yml", """
+            HbmartinRuleSet:
+              active: true
+              NoCallbacksInFunctions:
+                active: true
+              NoCallbacksInFunctions/all:
+                active: true
+                ignoreAnnotated: []
+            """);
+        write("src/main/kotlin/Fixture.kt", """
+            annotation class Composable
+            @Composable fun Screen(onClick: () -> Unit) = onClick()
+            fun listActions(onClick: () -> Unit) = Screen(onClick)
+            """);
+        String report = runDetekt();
+        assertEquals(1, findingCount(report, "NoCallbacksInFunctions"), report);
+        assertEquals(2, findingCount(report, "NoCallbacksInFunctions/all"), report);
+    }
+
+    @Test
+    void mergedDefaultsDistinguishDisabledRulesAndInstances() throws IOException {
+        preparePlugin();
+        write("callback-fixture.yml", """
+            style:
+              OneTopLevelClassOrObjectPerFile:
+                active: false
+            HbmartinRuleSet:
+              NoRunBlocking/inactive:
+                active: false
+            """);
+        write("src/main/kotlin/Fixture.kt", """
+            @file:Suppress("OneTopLevelClassOrObjectPerFile", "DEPRECATION", "NoRunBlocking")
+            @Suppress("NoRunBlocking/inactive", "Unknown")
+            class Example
+            """);
+        String report = runDetekt();
+        assertEquals(2, findingCount(report, "NoInactiveRuleSuppression"), report);
+        assertTrue(report.contains("OneTopLevelClassOrObjectPerFile"), report);
+        assertTrue(report.contains("NoRunBlocking/inactive"), report);
+    }
+
+    @Test
+    void autocorrectIsOptInAndProducesCompilableStableBranches() throws IOException {
+        preparePlugin();
+        String source = "src/main/kotlin/Fixture.kt";
+        String original = """
+            fun label(x: Int) = when (x) {
+                1 -> // nested
+                    when (x) {
+                        1 ->"one"
+                        else -> "other"
+                    }
+                else ->    "unknown"
+            }
+            @Suppress("WhenBranchSingleLineOrBraces")
+            fun suppressed(x: Int) = when (x) { else ->1 }
+            """;
+        write(source, original);
+        assertEquals(3, findingCount(runDetekt(), "WhenBranchSingleLineOrBraces"));
+        assertEquals(original, Files.readString(projectDir.resolve(source)));
+        String fixed = """
+            fun label(x: Int) = when (x) {
+                1 -> { // nested
+                    when (x) {
+                        1 -> "one"
+                        else -> "other"
+                    }
+                }
+                else -> "unknown"
+            }
+            @Suppress("WhenBranchSingleLineOrBraces")
+            fun suppressed(x: Int) = when (x) { else ->1 }
+            """;
+        runGradle("detektMain", "--auto-correct", "--stacktrace");
+        assertEquals(fixed, Files.readString(projectDir.resolve(source)));
+        runGradle("detektMain", "--auto-correct", "compileKotlin", "--stacktrace");
+        assertEquals(fixed, Files.readString(projectDir.resolve(source)));
+    }
+
     private boolean reportsParameter(String report, String fixture, String parameter) {
         return reportsParameter(report, fixture, parameter, "AvoidMutableCollections");
     }
@@ -314,11 +438,15 @@ class PluginFunctionalTest {
         writeConsumerProject(pluginJar);
     }
 
-    private String runDetekt() throws IOException {
+    private void runGradle(String... arguments) {
         GradleRunner.create()
             .withProjectDir(projectDir.toFile())
-            .withArguments("detektMain", "--stacktrace")
+            .withArguments(arguments)
             .build();
+    }
+
+    private String runDetekt() throws IOException {
+        runGradle("detektMain", "--stacktrace");
         return Files.readString(projectDir.resolve("build/reports/detekt/main.xml"));
     }
 
@@ -360,7 +488,7 @@ class PluginFunctionalTest {
         // TestKit reuses the daemon while Detekt loads the plugin separately for each fixture.
         write("gradle.properties", """
             org.gradle.configuration-cache=false
-            org.gradle.jvmargs=-Xmx512m -XX:MaxMetaspaceSize=768m
+            org.gradle.jvmargs=-Xmx512m -XX:MaxMetaspaceSize=1280m
             """);
     }
 

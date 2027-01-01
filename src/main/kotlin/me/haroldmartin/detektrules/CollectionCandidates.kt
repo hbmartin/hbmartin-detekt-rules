@@ -23,7 +23,7 @@ import org.jetbrains.kotlin.psi.psiUtil.parents
 // Only in-scope sites enter the file's candidate list. A suppressed binding still accounts
 // for reads. A hidden producer cannot establish coverage. Detekt filters the final findings
 // for the current rule instance, which can differ from the set of active IDs we have here.
-internal class CollectionCandidates(private val suppressions: MutableCollectionSuppressions) {
+internal class CollectionCandidates(private val suppressions: RuleSuppressions) {
     enum class Visibility { VISIBLE, ACCEPTED, HIDDEN }
 
     private data class Site(val finding: Finding, val call: KtCallExpression?, val visibility: Visibility)

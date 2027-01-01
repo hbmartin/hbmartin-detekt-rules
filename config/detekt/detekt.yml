@@ -915,7 +915,8 @@ HbmartinRuleSet:
     active: true
   AvoidMutableCollections:
     active: true
-    allowPrivateAndLocal: false
+    allowPrivate: false
+    allowLocal: false
     allowedTypes:
       - 'SnapshotStateList'
       - 'SnapshotStateMap'
@@ -938,7 +939,8 @@ HbmartinRuleSet:
       - 'toBooleanStrict'
   AvoidVarsExceptWithDelegate:
     active: true
-    allowPrivateAndLocal: false
+    allowPrivate: false
+    allowLocal: false
     allowedDelegates:
       - 'remember\w*'
       - 'mutableState\w*'
@@ -949,6 +951,8 @@ HbmartinRuleSet:
     active: true
     excludes: ['**/test/**', '**/androidTest/**', '**/commonTest/**', '**/jvmTest/**', '**/androidUnitTest/**', '**/androidInstrumentedTest/**', '**/androidHostTest/**', '**/jsTest/**', '**/webTest/**', '**/iosTest/**']
     allowedTypes: []
+  NoActivityContextInCallbackFlow:
+    active: true
   NoCallableReferenceToJavaClass:
     active: true
   NoCallbacksInFunctions:
@@ -965,6 +969,8 @@ HbmartinRuleSet:
     active: true
   NoImplicitOffsetForLocalDateTime:
     active: true
+  NoInactiveRuleSuppression:
+    active: true
   NoLateinitVar:
     active: true
     allowedAnnotations: []
@@ -977,6 +983,8 @@ HbmartinRuleSet:
   NoThrowOnlyOverride:
     active: true
   NoUncheckedIndexing:
+    active: true
+  NoUnobservedMutableStateFlow:
     active: true
   NoUnownedCoroutineScope:
     active: true

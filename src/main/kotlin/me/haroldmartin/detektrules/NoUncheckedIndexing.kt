@@ -33,7 +33,8 @@ import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
  * with a default getter initialized with a constant string. Index `0` is also exempt on a receiver
  * that cannot be empty: the result of `split()` or `lines()`, a literal with elements such as
  * `listOf(a, b)`, the `entries` of an enum that has some, `ifEmpty { }` with such a default, or a
- * read-only `val` initialized with one of these.
+ * read-only `val` initialized with one of these. Explicit elements of a `listOf` also establish
+ * a minimum size through `sorted`, `sortedBy`, `reversed` and `map`.
  *
  * Destructuring a `List` or an array reads constant indices too: `val (a, b) = parts` calls
  * `component1()` and `component2()`, which read indices `0` and `1`. It is reported once, for the
@@ -121,7 +122,7 @@ class NoUncheckedIndexing(config: Config) :
             !isWritten(expression) &&
             isStdlibIndexedGet(expression) &&
             !hasInBoundsConstantString(expression, index) &&
-            !(index == 0 && isKnownNonEmpty(expression.arrayExpression)) &&
+            !hasKnownIndex(expression.arrayExpression, index) &&
             !isChecked(expression, index)
         return index.takeIf { isUnchecked }
     }
@@ -166,11 +167,9 @@ private fun KaSession.uncheckedComponentCall(call: KtCallExpression): Int? {
         ?.takeUnless { isComponentChecked(access = call, source = source, index = it) }
 }
 
-private fun KaSession.isComponentChecked(access: KtElement, source: KtExpression?, index: Int): Boolean {
-    val isNonEmpty = index == 0 && isKnownNonEmpty(source)
-    return isNonEmpty || isProvenInBounds(access = access, receiver = source, index = index) ||
+private fun KaSession.isComponentChecked(access: KtElement, source: KtExpression?, index: Int): Boolean =
+    hasKnownIndex(source, index) || isProvenInBounds(access = access, receiver = source, index = index) ||
         isKnownRegexGroup(source, index)
-}
 
 // `component1()` to `component5()` of a list or an array each read a fixed index. A data class, a `Pair`, and a
 // `Map.Entry` have their own, which read a property.

@@ -1,22 +1,22 @@
-commonMain/org/koin/core/Koin.kt:58:5 AvoidVarsExceptWithDelegate: Property logger is a `var`iable, please make it a val.
-commonMain/org/koin/core/KoinApplication.kt:40:5 AvoidVarsExceptWithDelegate: Property allowOverride is a `var`iable, please make it a val.
+commonMain/org/koin/core/Koin.kt:58:5 AvoidVarsExceptWithDelegate: Property logger can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
+commonMain/org/koin/core/KoinApplication.kt:40:5 AvoidVarsExceptWithDelegate: Property allowOverride can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/org/koin/core/definition/BeanDefinition.kt:33:24 NoVarsInConstructor: Disallowed `var` parameter var allowOverride : Boolean? = null in constructor for BeanDefinition, please make it a val.
 commonMain/org/koin/core/definition/BeanDefinition.kt:33:24 NoVarsInConstructor: Disallowed `var` parameter var qualifier: Qualifier? = null in constructor for BeanDefinition, please make it a val.
 commonMain/org/koin/core/definition/BeanDefinition.kt:59:34 AvoidMutableCollections: Mutable collection type MutableList<KClass<*>> used in MutableList<KClass<*>>
-commonMain/org/koin/core/definition/BeanDefinition.kt:61:5 AvoidVarsExceptWithDelegate: Property secondaryTypes is a `var`iable, please make it a val.
-commonMain/org/koin/core/definition/BeanDefinition.kt:76:5 AvoidVarsExceptWithDelegate: Property callbacks is a `var`iable, please make it a val.
-commonMain/org/koin/core/definition/BeanDefinition.kt:78:5 AvoidVarsExceptWithDelegate: Property _createdAtStart is a `var`iable, please make it a val.
-commonMain/org/koin/core/definition/BeanDefinition.kt:108:15 DontForceCast: `other as BeanDefinition<*>` uses an unsafe cast, safely cast with as? instead.
-commonMain/org/koin/core/definition/BeanDefinition.kt:126:9 AvoidVarsExceptWithDelegate: Variable result is a `var`iable, please make it a val.
+commonMain/org/koin/core/definition/BeanDefinition.kt:61:5 AvoidVarsExceptWithDelegate: Property secondaryTypes can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
+commonMain/org/koin/core/definition/BeanDefinition.kt:76:5 AvoidVarsExceptWithDelegate: Property callbacks can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
+commonMain/org/koin/core/definition/BeanDefinition.kt:78:5 AvoidVarsExceptWithDelegate: Property _createdAtStart can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
+commonMain/org/koin/core/definition/BeanDefinition.kt:108:15 DontForceCast: `other as BeanDefinition<*>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/org/koin/core/definition/BeanDefinition.kt:126:9 AvoidVarsExceptWithDelegate: Variable result can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/org/koin/core/extension/ExtensionManager.kt:31:5 MutableTypeShouldBePrivate: extensions should be private since it is a mutable type.
 commonMain/org/koin/core/extension/ExtensionManager.kt:32:31 AvoidMutableCollections: Mutable collection type HashMap<String, KoinExtension> used in hashMapOf<String, KoinExtension>()
-commonMain/org/koin/core/instance/ResolutionContext.kt:39:5 AvoidVarsExceptWithDelegate: Property scopeArchetype is a `var`iable, please make it a val.
-commonMain/org/koin/core/instance/ScopedInstanceFactory.kt:31:5 AvoidVarsExceptWithDelegate: Property values is a `var`iable, please make it a val.
+commonMain/org/koin/core/instance/ResolutionContext.kt:39:5 AvoidVarsExceptWithDelegate: Property scopeArchetype can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
+commonMain/org/koin/core/instance/ScopedInstanceFactory.kt:31:5 AvoidVarsExceptWithDelegate: Property values can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/org/koin/core/instance/ScopedInstanceFactory.kt:31:26 AvoidMutableCollections: Mutable collection type MutableMap<ScopeID, T> used in KoinPlatformTools.safeHashMap<ScopeID, T>()
 commonMain/org/koin/core/instance/ScopedInstanceFactory.kt:118:40 DontForceCast: `instance as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
-commonMain/org/koin/core/instance/SingleInstanceFactory.kt:30:5 AvoidVarsExceptWithDelegate: Property value is a `var`iable, please make it a val.
+commonMain/org/koin/core/instance/SingleInstanceFactory.kt:30:5 AvoidVarsExceptWithDelegate: Property value can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/org/koin/core/logger/Logger.kt:23:22 NoVarsInConstructor: Disallowed `var` parameter var level: Level = Level.INFO in constructor for Logger, please make it a val.
-commonMain/org/koin/core/module/Module.kt:47:5 AvoidVarsExceptWithDelegate: Property eagerInstances is a `var`iable, please make it a val.
+commonMain/org/koin/core/module/Module.kt:47:5 AvoidVarsExceptWithDelegate: Property eagerInstances can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/org/koin/core/module/Module.kt:47:5 MutableTypeShouldBePrivate: eagerInstances should be private since it is a mutable type.
 commonMain/org/koin/core/module/Module.kt:47:26 AvoidMutableCollections: Mutable collection type LinkedHashSet<SingleInstanceFactory<*>> used in LinkedHashSet<SingleInstanceFactory<*>>()
 commonMain/org/koin/core/module/Module.kt:50:5 MutableTypeShouldBePrivate: mappings should be private since it is a mutable type.
@@ -30,13 +30,13 @@ commonMain/org/koin/core/module/Module.kt:257:17 AvoidMutableCollections: Mutabl
 commonMain/org/koin/core/parameter/ParametersHolder.kt:33:5 MutableTypeShouldBePrivate: _values should be private since it is a mutable type.
 commonMain/org/koin/core/parameter/ParametersHolder.kt:34:27 AvoidMutableCollections: Mutable collection type MutableList<Any?> used in MutableList<Any?>
 commonMain/org/koin/core/parameter/ParametersHolder.kt:43:24 DontForceCast: `_values[i] as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
-commonMain/org/koin/core/parameter/ParametersHolder.kt:56:5 AvoidVarsExceptWithDelegate: Property index is a `var`iable, please make it a val.
+commonMain/org/koin/core/parameter/ParametersHolder.kt:56:5 AvoidVarsExceptWithDelegate: Property index can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/org/koin/core/parameter/ParametersHolder.kt:62:47 DontForceCast: `_values[i] as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
-commonMain/org/koin/core/parameter/ParametersHolder.kt:65:24 DontForceCast: `t as Any` uses an unsafe cast, safely cast with as? instead.
+commonMain/org/koin/core/parameter/ParametersHolder.kt:65:24 DontForceCast: `t as Any` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
 commonMain/org/koin/core/parameter/ParametersHolder.kt:163:73 AvoidMutableCollections: Mutable collection type MutableList<Any?> used in toMutableList()
 commonMain/org/koin/core/parameter/ParametersHolder.kt:173:77 AvoidMutableCollections: Mutable collection type MutableList<Any?> used in toMutableList()
 commonMain/org/koin/core/parameter/ParametersHolder.kt:183:75 AvoidMutableCollections: Mutable collection type MutableList<Any?> used in toMutableList()
-commonMain/org/koin/core/qualifier/TypeQualifier.kt:32:15 DontForceCast: `other as TypeQualifier` uses an unsafe cast, safely cast with as? instead.
+commonMain/org/koin/core/qualifier/TypeQualifier.kt:32:15 DontForceCast: `other as TypeQualifier` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
 commonMain/org/koin/core/registry/InstanceRegistry.kt:46:30 AvoidMutableCollections: Mutable collection type MutableMap<IndexKey, InstanceFactory<*>> used in safeHashMap<IndexKey, InstanceFactory<*>>()
 commonMain/org/koin/core/registry/InstanceRegistry.kt:50:34 AvoidMutableCollections: Mutable collection type MutableMap<Int, SingleInstanceFactory<*>> used in safeHashMap<Int, SingleInstanceFactory<*>>()
 commonMain/org/koin/core/registry/InstanceRegistry.kt:66:25 AvoidMutableCollections: Mutable collection type ArrayList<SingleInstanceFactory<*>> used in arrayListOf(*eagerInstances.values.toTypedArray())
@@ -61,13 +61,13 @@ commonMain/org/koin/core/resolution/InstanceResolver.kt:31:5 MutableTypeShouldBe
 commonMain/org/koin/core/resolution/InstanceResolver.kt:31:29 AvoidMutableCollections: Mutable collection type ArrayList<ResolutionExtension> used in ArrayList<ResolutionExtension>
 commonMain/org/koin/core/scope/Scope.kt:56:5 MutableTypeShouldBePrivate: linkedScopes should be private since it is a mutable type.
 commonMain/org/koin/core/scope/Scope.kt:56:33 AvoidMutableCollections: Mutable collection type ArrayList<Scope> used in ArrayList<Scope>()
-commonMain/org/koin/core/scope/Scope.kt:60:5 AvoidVarsExceptWithDelegate: Property sourceValue is a `var`iable, please make it a val.
+commonMain/org/koin/core/scope/Scope.kt:60:5 AvoidVarsExceptWithDelegate: Property sourceValue can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/org/koin/core/scope/Scope.kt:68:30 AvoidMutableCollections: Mutable collection type LinkedHashSet<ScopeCallback> used in LinkedHashSet<ScopeCallback>()
-commonMain/org/koin/core/scope/Scope.kt:70:5 AvoidVarsExceptWithDelegate: Property _parameterStack is a `var`iable, please make it a val.
+commonMain/org/koin/core/scope/Scope.kt:70:5 AvoidVarsExceptWithDelegate: Property _parameterStack can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/org/koin/core/scope/Scope.kt:72:47 AvoidMutableCollections: Mutable collection type ArrayDeque<ParametersHolder> used in ArrayDeque<ParametersHolder>
 commonMain/org/koin/core/scope/Scope.kt:75:46 AvoidMutableCollections: Mutable collection type ArrayDeque<ParametersHolder> used in ArrayDeque<ParametersHolder>
 commonMain/org/koin/core/scope/Scope.kt:77:44 AvoidMutableCollections: Mutable collection type ArrayDeque<ParametersHolder> used in ArrayDeque<ParametersHolder>
-commonMain/org/koin/core/scope/Scope.kt:80:5 AvoidVarsExceptWithDelegate: Property _closed is a `var`iable, please make it a val.
+commonMain/org/koin/core/scope/Scope.kt:80:5 AvoidVarsExceptWithDelegate: Property _closed can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/org/koin/core/scope/Scope.kt:298:21 AvoidMutableCollections: Mutable collection type ArrayDeque<ParametersHolder> used in onParameterOnStack(parameters)
 commonMain/org/koin/core/scope/Scope.kt:309:5 MutableTypeShouldBePrivate: onParameterOnStack returns a mutable type. Return a read-only type or make it private.
 commonMain/org/koin/core/scope/Scope.kt:309:68 AvoidMutableCollections: Mutable collection type ArrayDeque<ParametersHolder> used in ArrayDeque<ParametersHolder>
@@ -79,13 +79,13 @@ commonMain/org/koin/core/scope/Scope.kt:444:26 AvoidMutableCollections: Mutable 
 commonMain/org/koin/ext/KClassExt.kt:34:25 AvoidMutableCollections: Mutable collection type MutableMap<KClass<*>, String> used in MutableMap<KClass<*>, String>
 commonMain/org/koin/ext/StringExt.kt:22:14 AvoidFirstOrLastOnList: Use .firstOrNull() instead of .first() in `this.first()`
 commonMain/org/koin/ext/StringExt.kt:22:43 AvoidFirstOrLastOnList: Use .lastOrNull() instead of .last() in `this.last()`
-commonMain/org/koin/mp/KoinPlatformTools.kt:32:5 NoCallbacksInFunctions: synchronized should not have callbacks: () -> R
+commonMain/org/koin/mp/KoinPlatformTools.kt:32:5 NoCallbacksInFunctions: synchronized should not have callbacks: () -> R. Callbacks can obscure when work finishes. Use a suspend function for an asynchronous result or a named interface for events.
 commonMain/org/koin/mp/KoinPlatformTools.kt:33:5 MutableTypeShouldBePrivate: safeHashMap returns a mutable type. Return a read-only type or make it private.
 commonMain/org/koin/mp/KoinPlatformTools.kt:33:31 AvoidMutableCollections: Mutable collection type MutableMap<K, V> used in MutableMap<K, V>
 commonMain/org/koin/mp/KoinPlatformTools.kt:34:5 MutableTypeShouldBePrivate: safeSet returns a mutable type. Return a read-only type or make it private.
 commonMain/org/koin/mp/KoinPlatformTools.kt:34:24 AvoidMutableCollections: Mutable collection type MutableSet<K> used in MutableSet<K>
-jvmMain/org/koin/core/context/GlobalContext.kt:33:5 AvoidVarsExceptWithDelegate: Property _koin is a `var`iable, please make it a val.
-jvmMain/org/koin/core/context/GlobalContext.kt:34:5 AvoidVarsExceptWithDelegate: Property _koinApplication is a `var`iable, please make it a val.
+jvmMain/org/koin/core/context/GlobalContext.kt:33:5 AvoidVarsExceptWithDelegate: Property _koin can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
+jvmMain/org/koin/core/context/GlobalContext.kt:34:5 AvoidVarsExceptWithDelegate: Property _koinApplication can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/org/koin/core/registry/PropertyRegistryExt.kt:13:49 AvoidMutableCollections: Mutable collection type Properties used in Properties
 jvmMain/org/koin/core/registry/PropertyRegistryExt.kt:40:26 AvoidMutableCollections: Mutable collection type Properties used in readDataFromFile(content)
 jvmMain/org/koin/core/registry/PropertyRegistryExt.kt:47:48 AvoidMutableCollections: Mutable collection type Properties used in Properties

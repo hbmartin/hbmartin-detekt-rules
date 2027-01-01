@@ -25,13 +25,13 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
             fun <T> make(): T = error("unused")
         """.trimIndent()
         listOf(true, false).forEach { allowLocal ->
-            val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+            val rule = AvoidMutableCollections(TestConfig("allowPrivate" to allowLocal, "allowLocal" to allowLocal))
             val findings = rule.lintWithContext(
                 env,
                 "$declarations\n${code.trimIndent()}",
                 allowCompilationErrors = allowCompilationErrors,
             )
-            withClue("allowPrivateAndLocal=$allowLocal") {
+            withClue("both allowances=$allowLocal") {
                 findings.map { it.message }.filter { EXPOSES in it }.map { it.withoutRenderedTypes() } shouldBe
                     expected.toList()
             }
@@ -1034,13 +1034,13 @@ internal class CollectionArgumentCoverageTest(private val env: KotlinEnvironment
         """.trimIndent() + "\n${code.trimIndent()}"
         val settings = LanguageVersionSettingsImpl.DEFAULT
         listOf(true, false).forEach { allowLocal ->
-            val rule = AvoidMutableCollections(TestConfig("allowPrivateAndLocal" to allowLocal))
+            val rule = AvoidMutableCollections(TestConfig("allowPrivate" to allowLocal, "allowLocal" to allowLocal))
             val findings = KotlinAnalysisApiEngine().use { engine ->
                 val classpath = env.jvmClasspathRoots + listOf(jar)
                 val file = engine.compile(source, emptyList(), env.javaSourceRoots, classpath, false, settings)
                 rule.visitFile(file, settings)
             }
-            withClue("allowPrivateAndLocal=$allowLocal") {
+            withClue("both allowances=$allowLocal") {
                 findings.map { it.message }.filter { EXPOSES in it }.map { it.withoutRenderedTypes() } shouldBe
                     expected.toList()
             }

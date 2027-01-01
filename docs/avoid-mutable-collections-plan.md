@@ -45,7 +45,7 @@ Extract collection classification and matching of written positions against expa
 
 ### 4. Find nested types in inferred function results
 
-Start with exposed functions under `allowPrivateAndLocal = true`. Inspect concrete type arguments of inferred container results, including function inputs and outputs. Report once on the name with the offending positions. Leave direct callback and root collection sites intact. Update the README and rule KDoc for this increment.
+Start with exposed functions under `allowPrivate = true` and `allowLocal = true`. Inspect concrete type arguments of inferred container results, including function inputs and outputs. Report once on the name with the offending positions. Leave direct callback and root collection sites intact. Update the README and rule KDoc for this increment.
 
 **Accept when** the inventory's list and pair report exactly `handlers` and `pair`. Private, local, size-only and erased results stay quiet. Multiple mutable positions share one finding. Default-mode sites stay unchanged in this increment.
 

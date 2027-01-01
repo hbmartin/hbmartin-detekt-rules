@@ -1,6 +1,5 @@
 package me.haroldmartin.detektrules
 
-import com.intellij.psi.PsiElement
 import dev.detekt.api.Config
 import dev.detekt.api.Configuration
 import dev.detekt.api.Entity
@@ -8,23 +7,16 @@ import dev.detekt.api.Finding
 import dev.detekt.api.Rule
 import dev.detekt.api.config
 import org.jetbrains.kotlin.lexer.KtTokens
-import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
-import org.jetbrains.kotlin.psi.KtNamedDeclaration
-import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.psiUtil.findDescendantOfType
-import org.jetbrains.kotlin.psi.psiUtil.isPrivate
-import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 
 /**
- * Reports `var` properties and local variables since mutable state is likely to lead to bugs, prefer
- * a `val` or a reactive type such as a `Flow`. An exception is made for `var`s implemented with a
- * delegate matching one of the `allowedDelegates` regexes, which is particularly common with
- * Compose. By default the rule checks every scope, including the body of a function. Set
- * `allowPrivateAndLocal` to allow `var`s in private declarations and local scopes, and set the same
- * option on `AvoidMutableCollections` to allow a plain local loop that fills a list. `override var`
- * and `actual var` are not reported, since the rule has no type resolution and cannot distinguish
+ * Reports mutable properties and locals. Prefer immutable values or approved delegates. Choose
+ * observable state only when changes need observers. Both `allowPrivate` and `allowLocal` default
+ * to false. The former allows effectively private properties, the latter allows temporary variables
+ * even inside private functions. The rule skips `override var` and `actual var` because, without
+ * type resolution, it cannot distinguish
  * implementing an inherited or `expect` `var` (reported where it is written) from overriding or
  * actualizing a `val` with a `var`. `lateinit var`s are left to `NoLateinitVar`.
  *
@@ -40,7 +32,7 @@ import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 class AvoidVarsExceptWithDelegate(config: Config) :
     Rule(
         config,
-        "Variables shouldn't be used except with delegates",
+        "Prefer immutable values or approved delegates to mutable state.",
     ) {
     @Configuration("regexes of delegate names that permit a var, e.g. Compose's remember and mutableStateOf")
     private val allowedDelegates: List<Regex> by config(DEFAULT_ALLOWED_DELEGATES) {
@@ -48,10 +40,16 @@ class AvoidVarsExceptWithDelegate(config: Config) :
     }
 
     @Suppress("BooleanPropertyNaming")
-    @Configuration(
-        "allow vars in private declarations and local scopes (function, lambda, accessor, and init bodies)",
-    )
-    private val allowPrivateAndLocal: Boolean by config(false)
+    @Configuration("allow vars in effectively private declarations")
+    private val allowPrivate: Boolean by config(false)
+
+    @Suppress("BooleanPropertyNaming")
+    @Configuration("allow vars in function, lambda, accessor and init bodies")
+    private val allowLocal: Boolean by config(false)
+
+    private val scopes by lazy {
+        MutableStateScopes(isPrivateAllowed = allowPrivate, isLocalAllowed = allowLocal)
+    }
 
     override fun visitProperty(property: KtProperty) {
         super.visitProperty(property)
@@ -59,7 +57,7 @@ class AvoidVarsExceptWithDelegate(config: Config) :
     }
 
     private fun KtProperty.isReportableVar(): Boolean =
-        isVar && UNREPORTED_MODIFIERS.none(::hasModifier) && !(allowPrivateAndLocal && isPrivateOrLocal())
+        isVar && UNREPORTED_MODIFIERS.none(::hasModifier) && !scopes.allows(this)
 
     private fun reportVar(property: KtProperty) {
         val kind = if (property.isLocal) "Variable" else "Property"
@@ -72,8 +70,8 @@ class AvoidVarsExceptWithDelegate(config: Config) :
                 report(
                     Finding(
                         entity = Entity.from(property),
-                        message = "$kind ${property.name.orEmpty()} is a delegated `var`iable but the delegate is " +
-                            "not allowed. Change to val or configure allowed delegates regex list",
+                        message = "$kind ${property.name.orEmpty()} uses an unapproved mutable delegate. " +
+                            "Use val or choose a delegate listed in allowedDelegates.",
                     ),
                 )
             }
@@ -81,7 +79,8 @@ class AvoidVarsExceptWithDelegate(config: Config) :
             report(
                 Finding(
                     entity = Entity.from(property),
-                    message = "$kind ${property.name.orEmpty()} is a `var`iable, please make it a val.",
+                    message = "$kind ${property.name.orEmpty()} can change unexpectedly. " +
+                        "Prefer val or an approved delegate. Use reactive state only when changes are observed.",
                 ),
             )
         }
@@ -95,13 +94,3 @@ private val DEFAULT_ALLOWED_DELEGATES = listOf("remember\\w*", "mutableState\\w*
 // since the rule cannot distinguish implementing a `var` from overriding or actualizing a `val` with a `var`.
 private val UNREPORTED_MODIFIERS =
     listOf(KtTokens.LATEINIT_KEYWORD, KtTokens.OVERRIDE_KEYWORD, KtTokens.ACTUAL_KEYWORD)
-
-// Private or local itself, or declared in something that is, e.g. a member of a private class.
-private fun KtProperty.isPrivateOrLocal(): Boolean = isLocal || parentsWithSelf.any { it.isHidden() }
-
-// Nothing outside an object literal can name the members that it declares itself.
-private fun PsiElement.isHidden(): Boolean = when {
-    (this as? KtNamedDeclaration)?.isPrivate() == true -> true
-    this is KtObjectDeclaration && isObjectLiteral() -> true
-    else -> (this as? KtClassOrObject)?.isLocal == true
-}
