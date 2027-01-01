@@ -88,18 +88,27 @@ private val ANDROID_RUNNERS = setOf("AndroidJUnit4", "RobolectricTestRunner")
 // Android variant tests (testDebug and androidTestDebug).
 private val TEST_SOURCE_SET = Regex("""test|\w+Test|(?:androidTest|test)[A-Z]\w*""")
 
-// The source set is the directory between `src` and `kotlin` or `java`. Where several fit, the last one counts: an
-// earlier one belongs to wherever the project is checked out, such as a build agent's `/ci/src/test/checkout`. A
-// `src` without a language directory below it may be a package, so it decides only when no other does.
+// The source set is the directory between `src` and `kotlin` or `java`. Where several fit, the file's package tells
+// them apart: the directories below a source root are the package, or its end where a common prefix is left out, so
+// the first root that is true of counts. Where it is true of none, the last one counts: an earlier one belongs to
+// wherever the project is checked out, such as a build agent's `/ci/src/test/checkout`. A `src` without a language
+// directory below it may be a package, so it decides only when no other does.
 private fun KtFile.sourceSet(): String? {
     val directories = (virtualFile?.path ?: name).replace(oldChar = '\\', newChar = '/').split('/').dropLast(1)
     // Every `src` that has a directory below it.
     val sources = (0 until directories.lastIndex).filter { directories.getOrNull(it) == "src" }
-    val root = sources.lastOrNull { directories.getOrNull(it + 2) in LANGUAGE_DIRECTORIES } ?: sources.lastOrNull()
-    return root?.let { directories.getOrNull(it + 1) }
+    val roots = sources.filter { directories.getOrNull(it + 2) in LANGUAGE_DIRECTORIES }
+    val packageNames = packageFqName.pathSegments().map { it.asString() }
+    val packageRoot = roots.firstOrNull { root ->
+        directories.drop(root + PACKAGE_OFFSET).let { packageNames.takeLast(it.size) == it }
+    }
+    return (packageRoot ?: roots.lastOrNull() ?: sources.lastOrNull())?.let { directories.getOrNull(it + 1) }
 }
 
 private val LANGUAGE_DIRECTORIES = setOf("kotlin", "java")
+
+// From a `src` directory to the first package directory: the source set and the language directory lie between.
+private const val PACKAGE_OFFSET = 3
 
 private const val TEST_MESSAGE =
     "runBlocking can deadlock a test that needs the blocked thread. Prefer runTest for coroutine tests."

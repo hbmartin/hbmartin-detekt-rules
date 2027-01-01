@@ -78,6 +78,25 @@ internal class NoRunBlockingTest {
     }
 
     @Test
+    fun `the file's package tells package directories from a source root`(@TempDir directory: Path) {
+        fun findings(path: String, packageName: String) = directory.resolve(path).let { file ->
+            Files.createDirectories(file.parent)
+            Files.writeString(
+                file,
+                "package $packageName\n\nimport kotlinx.coroutines.runBlocking\n\nfun plain() = runBlocking { 1 }\n",
+            )
+            NoRunBlocking(Config.empty).lint(compileForTest(file))
+        }
+        // The directories below the first root spell the package, so they are not a second root.
+        findings("app/src/test/kotlin/example/src/tools/java/ClockTest.kt", "example.src.tools.java") shouldHaveSize 0
+        findings("app/src/main/kotlin/example/src/test/kotlin/Clock.kt", "example.src.test.kotlin") shouldHaveSize 1
+        // Below a checkout the package starts at the last root, also where it leaves out its common prefix.
+        findings("ci/src/test/kotlin/checkout/app/src/main/kotlin/example/Clock.kt", "example") shouldHaveSize 1
+        findings("ci/src/test/kotlin/checkout/app/src/main/kotlin/Clock.kt", "com.example") shouldHaveSize 1
+        findings("ci/src/main/kotlin/checkout/app/src/test/kotlin/example/ClockTest.kt", "example") shouldHaveSize 0
+    }
+
+    @Test
     fun `reports runBlocking call`() {
         val code = """
         import kotlinx.coroutines.runBlocking
