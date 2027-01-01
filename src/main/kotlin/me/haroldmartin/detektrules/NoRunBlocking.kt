@@ -88,15 +88,18 @@ private val ANDROID_RUNNERS = setOf("AndroidJUnit4", "RobolectricTestRunner")
 // Android variant tests (testDebug and androidTestDebug).
 private val TEST_SOURCE_SET = Regex("""test|\w+Test|(?:androidTest|test)[A-Z]\w*""")
 
-// The directory after the last `src` names the source set. An earlier one belongs to wherever the project is
-// checked out, such as a build agent's `/ci/src/test/checkout`.
-private fun KtFile.sourceSet(): String? = (virtualFile?.path ?: name)
-    .replace(oldChar = '\\', newChar = '/')
-    .split('/')
-    .dropLast(1)
-    .zipWithNext()
-    .lastOrNull { (directory, _) -> directory == "src" }
-    ?.second
+// The source set is the directory between `src` and `kotlin` or `java`. Where several fit, the last one counts: an
+// earlier one belongs to wherever the project is checked out, such as a build agent's `/ci/src/test/checkout`. A
+// `src` without a language directory below it may be a package, so it decides only when no other does.
+private fun KtFile.sourceSet(): String? {
+    val directories = (virtualFile?.path ?: name).replace(oldChar = '\\', newChar = '/').split('/').dropLast(1)
+    // Every `src` that has a directory below it.
+    val sources = (0 until directories.lastIndex).filter { directories.getOrNull(it) == "src" }
+    val root = sources.lastOrNull { directories.getOrNull(it + 2) in LANGUAGE_DIRECTORIES } ?: sources.lastOrNull()
+    return root?.let { directories.getOrNull(it + 1) }
+}
+
+private val LANGUAGE_DIRECTORIES = setOf("kotlin", "java")
 
 private const val TEST_MESSAGE =
     "runBlocking can deadlock a test that needs the blocked thread. Prefer runTest for coroutine tests."

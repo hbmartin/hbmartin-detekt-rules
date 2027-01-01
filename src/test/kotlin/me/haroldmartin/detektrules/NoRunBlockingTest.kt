@@ -58,6 +58,26 @@ internal class NoRunBlockingTest {
     }
 
     @Test
+    fun `a package named src does not replace the source set`(@TempDir directory: Path) {
+        val source = """
+            import kotlinx.coroutines.runBlocking
+
+            fun plain() = runBlocking { 1 }
+        """.trimIndent()
+        fun findings(path: String) = directory.resolve(path).let { file ->
+            Files.createDirectories(file.parent)
+            Files.writeString(file, source)
+            NoRunBlocking(Config.empty).lint(compileForTest(file))
+        }
+        findings("app/src/test/kotlin/example/src/helpers/ClockTest.kt") shouldHaveSize 0
+        findings("app/src/androidTest/java/example/src/test/ClockTest.kt") shouldHaveSize 0
+        findings("app/src/main/kotlin/example/src/test/Clock.kt") shouldHaveSize 1
+        // Without a language directory the last `src` still decides.
+        findings("tools/src/test/Helper.kt") shouldHaveSize 0
+        findings("tools/src/main/Helper.kt") shouldHaveSize 1
+    }
+
+    @Test
     fun `reports runBlocking call`() {
         val code = """
         import kotlinx.coroutines.runBlocking
