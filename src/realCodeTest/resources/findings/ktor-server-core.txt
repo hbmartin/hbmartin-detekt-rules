@@ -7,9 +7,9 @@ commonMain/io/ktor/server/application/Application.kt:54:5 AvoidVarsExceptWithDel
 commonMain/io/ktor/server/application/Application.kt:124:26 NoVarsInConstructor: Disallowed `var` parameter public var rootPath: String in constructor for Application, please make it a val.
 commonMain/io/ktor/server/application/ApplicationConfigExtensions.kt:14:101 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `propertyOrNull("ktor.deployment.port")?.getString()?.toInt()`
 commonMain/io/ktor/server/application/ApplicationModules.kt:35:82 AvoidToIntOrThrowingConversions: Use .toLongOrNull() instead of .toLong() in `config.propertyOrNull("ktor.application.startupTimeoutMillis")?.getString()?.toLong()`
-commonMain/io/ktor/server/application/ApplicationPlugin.kt:181:32 DontForceCast: `key as AttributeKey<Any>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/io/ktor/server/application/ApplicationPlugin.kt:239:27 DontForceCast: `plugin as Plugin<P, B, F>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/io/ktor/server/application/ApplicationPlugin.kt:255:28 DontForceCast: `it as AttributeKey<Any>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/application/ApplicationPlugin.kt:181:32 DontForceCast: `key as AttributeKey<Any>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/application/ApplicationPlugin.kt:239:27 DontForceCast: `plugin as Plugin<P, B, F>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/application/ApplicationPlugin.kt:255:28 DontForceCast: `it as AttributeKey<Any>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/io/ktor/server/application/CreatePluginUtils.kt:11:1 NoCallbacksInFunctions: createApplicationPlugin should not have callbacks: (config: ApplicationConfig) -> PluginConfigT. Callbacks can obscure when work finishes. Use a suspend function for an asynchronous result or a named interface for events.
 commonMain/io/ktor/server/application/CreatePluginUtils.kt:44:1 NoCallbacksInFunctions: createApplicationPlugin should not have callbacks: () -> PluginConfigT. Callbacks can obscure when work finishes. Use a suspend function for an asynchronous result or a named interface for events.
 commonMain/io/ktor/server/application/CreatePluginUtils.kt:90:1 NoCallbacksInFunctions: createRouteScopedPlugin should not have callbacks: () -> PluginConfigT. Callbacks can obscure when work finishes. Use a suspend function for an asynchronous result or a named interface for events.
@@ -33,17 +33,17 @@ commonMain/io/ktor/server/application/PluginBuilder.kt:261:5 NoCallbacksInFuncti
 commonMain/io/ktor/server/application/PluginBuilder.kt:262:24 AvoidMutableCollections: Mutable collection type MutableList<Interception<T>> used in MutableList<Interception<T>>
 commonMain/io/ktor/server/application/RouteScopedPlugin.kt:37:5 AvoidVarsExceptWithDelegate: Variable current can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/io/ktor/server/application/RouteScopedPlugin.kt:46:19 NoNotNullOperator: Disallowed use of !! operator in expression current.parent!!
-commonMain/io/ktor/server/application/hooks/CommonHooks.kt:114:50 DontForceCast: `subject as OutgoingContent` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/application/hooks/CommonHooks.kt:114:50 DontForceCast: `subject as OutgoingContent` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/io/ktor/server/application/hooks/CommonHooks.kt:170:46 DontForceCast: `body as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
-commonMain/io/ktor/server/config/ApplicationConfig.kt:184:26 DontForceCast: `getAs(typeInfo<E>()) as E` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/io/ktor/server/config/ApplicationConfig.kt:193:43 DontForceCast: `getString() as E` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/io/ktor/server/config/ApplicationConfig.kt:194:47 DontForceCast: `getList() as E` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/io/ktor/server/config/ApplicationConfig.kt:195:51 DontForceCast: `getMap() as E` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/io/ktor/server/config/ApplicationConfig.kt:196:33 DontForceCast: `getAs(typeInfo) as E` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/config/ApplicationConfig.kt:184:26 DontForceCast: `getAs(typeInfo<E>()) as E` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/config/ApplicationConfig.kt:193:43 DontForceCast: `getString() as E` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/config/ApplicationConfig.kt:194:47 DontForceCast: `getList() as E` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/config/ApplicationConfig.kt:195:51 DontForceCast: `getMap() as E` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/config/ApplicationConfig.kt:196:33 DontForceCast: `getAs(typeInfo) as E` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/io/ktor/server/config/ConfigLoaders.kt:46:39 AvoidFirstOrLastOnList: Use .singleOrNull() instead of .single() in `configPaths.single()`
 commonMain/io/ktor/server/config/ConfigLoaders.kt:47:49 AvoidFirstOrLastOnList: Use .reduceOrNull(...) instead of .reduce(...) in `configPaths.map(::load).reduce(ApplicationConfig::mergeWith)`
-commonMain/io/ktor/server/config/MapApplicationConfig.kt:27:57 DontForceCast: `value as Map<String, Any?>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/io/ktor/server/config/MapApplicationConfig.kt:42:59 DontForceCast: `element as Map<String, Any?>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/config/MapApplicationConfig.kt:27:57 DontForceCast: `value as Map<String, Any?>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/config/MapApplicationConfig.kt:42:59 DontForceCast: `element as Map<String, Any?>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/io/ktor/server/config/MapApplicationConfig.kt:51:5 MutableTypeShouldBePrivate: map should be private since it is a mutable type.
 commonMain/io/ktor/server/config/MapApplicationConfig.kt:54:24 AvoidMutableCollections: Mutable collection type MutableMap<String, String> used in MutableMap<String, String>
 commonMain/io/ktor/server/config/MapApplicationConfig.kt:61:31 AvoidMutableCollections: Mutable collection type MutableMap<String, String> used in MutableMap<String, String>
@@ -71,8 +71,8 @@ commonMain/io/ktor/server/config/MapConfigDecoder.kt:84:5 AvoidVarsExceptWithDel
 commonMain/io/ktor/server/config/MapConfigDecoder.kt:104:5 AvoidVarsExceptWithDelegate: Property index can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/io/ktor/server/config/MapConfigDecoder.kt:140:33 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `(this["$path.size"] ?: "0").toInt()`
 commonMain/io/ktor/server/config/MergedApplicationConfig.kt:22:22 AvoidFirstOrLastOnList: Use .lastOrNull() instead of .last() in `last()`
-commonMain/io/ktor/server/config/MergedApplicationConfig.kt:95:29 DontForceCast: `value1 as Map<String, Any?>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/io/ktor/server/config/MergedApplicationConfig.kt:95:64 DontForceCast: `value2 as Map<String, Any?>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/config/MergedApplicationConfig.kt:95:29 DontForceCast: `value1 as Map<String, Any?>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/config/MergedApplicationConfig.kt:95:64 DontForceCast: `value2 as Map<String, Any?>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/io/ktor/server/config/MergedApplicationConfig.kt:132:28 AvoidMutableCollections: Mutable collection type MutableMap<String, String> used in mergedMap.flatten().toMap().toMutableMap()
 commonMain/io/ktor/server/engine/ApplicationEngine.kt:35:9 AvoidVarsExceptWithDelegate: Property connectionGroupSize can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/io/ktor/server/engine/ApplicationEngine.kt:42:9 AvoidVarsExceptWithDelegate: Property workerGroupSize can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
@@ -87,7 +87,7 @@ commonMain/io/ktor/server/engine/ApplicationEnvironmentBuilder.kt:27:5 AvoidVars
 commonMain/io/ktor/server/engine/ApplicationEnvironmentBuilder.kt:71:22 AvoidFirstOrLastOnList: Use .reduceOrNull(...) instead of .reduce(...) in `configs.reduce(ApplicationConfig::mergeWith)`
 commonMain/io/ktor/server/engine/BaseApplicationEngine.kt:92:5 AvoidVarsExceptWithDelegate: Property isFirstLoading can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/io/ktor/server/engine/BaseApplicationEngine.kt:93:5 AvoidVarsExceptWithDelegate: Property initializedStartAt can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-commonMain/io/ktor/server/engine/BaseApplicationRequest.kt:38:18 DontForceCast: `headers as DelegateHeaders` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/engine/BaseApplicationRequest.kt:38:18 DontForceCast: `headers as DelegateHeaders` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/io/ktor/server/engine/BaseApplicationRequest.kt:49:27 AvoidMutableCollections: Mutable collection type MutableSet<String> used in mutableSetOf<String>()
 commonMain/io/ktor/server/engine/BaseApplicationResponse.kt:40:5 AvoidVarsExceptWithDelegate: Property status can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/io/ktor/server/engine/BaseApplicationResponse.kt:59:5 AvoidVarsExceptWithDelegate: Property responded can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
@@ -110,7 +110,7 @@ commonMain/io/ktor/server/engine/EngineContextCancellationHelper.kt:39:5 AvoidGl
 commonMain/io/ktor/server/engine/EngineContextCancellationHelper.kt:40:9 AvoidVarsExceptWithDelegate: Variable cancelled can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/io/ktor/server/engine/internal/ExceptionPageContent.kt:33:9 AvoidVarsExceptWithDelegate: Variable currentCause can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/io/ktor/server/http/HttpRequestLifecycle.kt:20:5 AvoidVarsExceptWithDelegate: Property cancelCallOnClose can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-commonMain/io/ktor/server/logging/Logging.kt:45:61 DontForceCast: `it as AttributeKey<Any>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/logging/Logging.kt:45:61 DontForceCast: `it as AttributeKey<Any>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/io/ktor/server/plugins/OriginConnectionPoint.kt:70:5 AvoidVarsExceptWithDelegate: Property assigned can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/io/ktor/server/plugins/OriginConnectionPoint.kt:134:1 MutableTypeShouldBePrivate: mutableOriginConnectionPoint should be private since it is a mutable type.
 commonMain/io/ktor/server/request/ApplicationReceiveFunctions.kt:147:73 NoNotNullOperator: Disallowed use of !! operator in expression receiveNullable(typeInfo)!!
@@ -124,7 +124,7 @@ commonMain/io/ktor/server/response/ResponsePushBuilder.kt:25:5 MutableTypeShould
 commonMain/io/ktor/server/response/ResponsePushBuilder.kt:25:26 AvoidMutableCollections: Mutable collection type MutableList<Version> used in MutableList<Version>
 commonMain/io/ktor/server/response/ResponseType.kt:13:1 AvoidVarsExceptWithDelegate: Property responseType can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/io/ktor/server/routing/IgnoreTrailingSlash.kt:12:1 AvoidVarsExceptWithDelegate: Property ignoreTrailingSlash can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-commonMain/io/ktor/server/routing/RegexRouting.kt:320:36 DontForceCast: `result.groups as MatchNamedGroupCollection` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/routing/RegexRouting.kt:320:36 DontForceCast: `result.groups as MatchNamedGroupCollection` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/io/ktor/server/routing/RoutePathFormat.kt:55:13 WhenBranchSingleLineOrBraces: When branch `is PathSegmentOptionalParameterRouteSelector -> with(selector) { "${prefix ?: ""}{$name}${suffix ?: ""}" }` should either be on the same line or use braces.
 commonMain/io/ktor/server/routing/RoutePathFormat.kt:59:13 WhenBranchSingleLineOrBraces: When branch `is PathSegmentRegexRouteSelector -> with(selector) { if (regex.pattern.trim('/').contains('/')) "{**}" else "{*}" }` should either be on the same line or use braces.
 commonMain/io/ktor/server/routing/RouteSelector.kt:473:9 WhenBranchSingleLineOrBraces: When branch `segmentIndex < context.segmentsSize && context.segments[segmentIndex] == value -> RouteSelectorEvaluation.ConstantPath` should either be on the same line or use braces.
@@ -134,18 +134,18 @@ commonMain/io/ktor/server/routing/RoutingNode.kt:45:28 AvoidMutableCollections: 
 commonMain/io/ktor/server/routing/RoutingNode.kt:47:5 AvoidVarsExceptWithDelegate: Property cachedPipeline can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/io/ktor/server/routing/RoutingNode.kt:49:5 MutableTypeShouldBePrivate: handlers should be private since it is a mutable type.
 commonMain/io/ktor/server/routing/RoutingNode.kt:49:29 AvoidMutableCollections: Mutable collection type MutableList<RoutingHandler> used in mutableListOf<RoutingHandler>()
-commonMain/io/ktor/server/routing/RoutingNode.kt:85:71 DontForceCast: `this as ApplicationCallPipeline` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/io/ktor/server/routing/RoutingNode.kt:90:18 DontForceCast: `this as ApplicationCallPipeline` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/routing/RoutingNode.kt:85:71 DontForceCast: `this as ApplicationCallPipeline` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/routing/RoutingNode.kt:90:18 DontForceCast: `this as ApplicationCallPipeline` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/io/ktor/server/routing/RoutingNode.kt:105:9 AvoidVarsExceptWithDelegate: Variable current can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/io/ktor/server/routing/RoutingNode.kt:107:30 AvoidMutableCollections: Mutable collection type MutableList<ApplicationCallPipeline> used in mutableListOf<ApplicationCallPipeline>()
 commonMain/io/ktor/server/routing/RoutingNode.kt:120:24 AvoidMutableCollections: Mutable collection type MutableList<RoutingHandler> used in handlers
-commonMain/io/ktor/server/routing/RoutingNode.kt:123:33 DontForceCast: `call as RoutingPipelineCall` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/routing/RoutingNode.kt:123:33 DontForceCast: `call as RoutingPipelineCall` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/io/ktor/server/routing/RoutingNode.kt:380:5 NoCallbacksInFunctions: trace should not have callbacks: (RoutingResolveTrace) -> Unit. Callbacks can obscure when work finishes. Use a suspend function for an asynchronous result or a named interface for events.
 commonMain/io/ktor/server/routing/RoutingNode.kt:396:21 AvoidMutableCollections: Mutable collection type MutableList<RoutingNode> used in mutableListOf<RoutingNode>()
 commonMain/io/ktor/server/routing/RoutingNode.kt:401:49 AvoidMutableCollections: Mutable collection type MutableList<RoutingNode> used in MutableList<RoutingNode>
-commonMain/io/ktor/server/routing/RoutingNode.kt:442:11 DontForceCast: `this as RoutingNode` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/io/ktor/server/routing/RoutingNode.kt:447:11 DontForceCast: `this as RoutingNode` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/io/ktor/server/routing/RoutingNode.kt:452:11 DontForceCast: `this as RoutingNode` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/routing/RoutingNode.kt:442:11 DontForceCast: `this as RoutingNode` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/routing/RoutingNode.kt:447:11 DontForceCast: `this as RoutingNode` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/routing/RoutingNode.kt:452:11 DontForceCast: `this as RoutingNode` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/io/ktor/server/routing/RoutingPathTree.kt:100:44 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `path[0]`
 commonMain/io/ktor/server/routing/RoutingPathTree.kt:109:9 AvoidVarsExceptWithDelegate: Variable parameters can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/io/ktor/server/routing/RoutingPathTree.kt:110:9 AvoidVarsExceptWithDelegate: Variable current can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
@@ -174,8 +174,8 @@ commonMain/io/ktor/server/routing/RoutingPathTree.kt:333:80 AvoidMutableCollecti
 commonMain/io/ktor/server/routing/RoutingPathTree.kt:334:26 AvoidMutableCollections: Mutable collection type MutableMap<String, RoutingPathTree.Node> used in mutableMapOf<String, Node>()
 commonMain/io/ktor/server/routing/RoutingPathTree.kt:341:82 AvoidMutableCollections: Mutable collection type MutableMap<HttpMethod, RoutingResolveResult.Success>? used in MutableMap<HttpMethod, Success>?
 commonMain/io/ktor/server/routing/RoutingPathTree.kt:342:26 AvoidMutableCollections: Mutable collection type MutableMap<HttpMethod, RoutingResolveResult.Success> used in mutableMapOf<HttpMethod, Success>()
-commonMain/io/ktor/server/routing/RoutingPathTree.kt:352:75 DontForceCast: `node.selector as PathSegmentParameterRouteSelector` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/io/ktor/server/routing/RoutingPathTree.kt:354:78 DontForceCast: `node.selector as PathSegmentTailcardRouteSelector` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/routing/RoutingPathTree.kt:352:75 DontForceCast: `node.selector as PathSegmentParameterRouteSelector` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/io/ktor/server/routing/RoutingPathTree.kt:354:78 DontForceCast: `node.selector as PathSegmentTailcardRouteSelector` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/io/ktor/server/routing/RoutingPathTree.kt:362:26 AvoidMutableCollections: Mutable collection type MutableList<RoutingNode> used in mutableListOf<RoutingNode>()
 commonMain/io/ktor/server/routing/RoutingResolveContext.kt:52:5 AvoidVarsExceptWithDelegate: Property resolveResultOrNull can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/io/ktor/server/routing/RoutingResolveContext.kt:56:38 AvoidMutableCollections: Mutable collection type ArrayList<RoutingResolveResult.Success>? used in ArrayList<RoutingResolveResult.Success>?
@@ -229,7 +229,7 @@ jvmMain/io/ktor/server/config/HoconApplicationConfig.kt:103:48 AvoidMutableColle
 jvmMain/io/ktor/server/config/HoconDecoder.kt:20:5 AvoidVarsExceptWithDelegate: Property elementIndex can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/io/ktor/server/config/HoconDecoder.kt:21:5 AvoidVarsExceptWithDelegate: Property currentPath can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/io/ktor/server/config/HoconDecoder.kt:58:39 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `config.getString(currentPath)[0]`
-jvmMain/io/ktor/server/config/HoconDecoder.kt:66:38 DontForceCast: `descriptor.kind as StructureKind` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/io/ktor/server/config/HoconDecoder.kt:66:38 DontForceCast: `descriptor.kind as StructureKind` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/io/ktor/server/config/HoconDecoder.kt:67:13 WhenBranchSingleLineOrBraces: When branch `StructureKind.LIST -> HoconListDecoder( config.getList(currentPath), serializersModule = serializersModule )` should either be on the same line or use braces.
 jvmMain/io/ktor/server/config/HoconDecoder.kt:69:28 AvoidMutableCollections: Mutable collection type ConfigList! used in getList(currentPath)
 jvmMain/io/ktor/server/config/HoconDecoder.kt:73:13 WhenBranchSingleLineOrBraces: When branch `StructureKind.MAP -> HoconMapDecoder( config.getObject(currentPath).toConfig(), serializersModule = serializersModule )` should either be on the same line or use braces.
@@ -237,7 +237,7 @@ jvmMain/io/ktor/server/config/HoconDecoder.kt:75:28 AvoidMutableCollections: Mut
 jvmMain/io/ktor/server/config/HoconDecoder.kt:79:13 WhenBranchSingleLineOrBraces: When branch `StructureKind.CLASS, StructureKind.OBJECT -> HoconDecoder(config, currentPath, serializersModule)` should either be on the same line or use braces.
 jvmMain/io/ktor/server/config/HoconDecoder.kt:88:23 AvoidMutableCollections: Mutable collection type ConfigList used in ConfigList
 jvmMain/io/ktor/server/config/HoconDecoder.kt:91:5 AvoidVarsExceptWithDelegate: Property elementIndex can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-jvmMain/io/ktor/server/config/HoconDecoder.kt:125:38 DontForceCast: `descriptor.kind as StructureKind` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/io/ktor/server/config/HoconDecoder.kt:125:38 DontForceCast: `descriptor.kind as StructureKind` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/io/ktor/server/config/HoconDecoder.kt:126:13 WhenBranchSingleLineOrBraces: When branch `StructureKind.LIST -> HoconListDecoder( currentElement as? ConfigList ?: throw SerializationException("Expected a ConfigList but got $currentElement"), serializersModule = serializersModule )` should either be on the same line or use braces.
 jvmMain/io/ktor/server/config/HoconDecoder.kt:128:40 AvoidMutableCollections: Mutable collection type ConfigList used in ConfigList
 jvmMain/io/ktor/server/config/HoconDecoder.kt:133:13 WhenBranchSingleLineOrBraces: When branch `StructureKind.MAP -> HoconMapDecoder( (currentElement as? ConfigObject)?.toConfig() ?: throw SerializationException("Expected a ConfigObject but got $currentElement"), serializersModule = serializersModule )` should either be on the same line or use braces.
@@ -246,7 +246,7 @@ jvmMain/io/ktor/server/config/HoconDecoder.kt:140:13 WhenBranchSingleLineOrBrace
 jvmMain/io/ktor/server/config/HoconDecoder.kt:143:41 AvoidMutableCollections: Mutable collection type ConfigObject used in ConfigObject
 jvmMain/io/ktor/server/config/HoconDecoder.kt:157:31 AvoidMutableCollections: Mutable collection type ConfigObject! used in root()
 jvmMain/io/ktor/server/engine/ApplicationEnvironmentJvm.kt:20:5 AvoidVarsExceptWithDelegate: Property classLoader can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-jvmMain/io/ktor/server/engine/ClassLoaders.kt:52:54 DontForceCast: `getURLsMethod.invoke(ucpInstance) as Array<URL>?` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/io/ktor/server/engine/ClassLoaders.kt:52:54 DontForceCast: `getURLsMethod.invoke(ucpInstance) as Array<URL>?` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/io/ktor/server/engine/ClassLoaders.kt:71:10 AvoidMutableCollections: Mutable collection type HashSet<String> used in flatMapTo(HashSet<String>()) { packageName -> val segments = packageName.split('/') (1..segments.size).map { segments.subList(0, it).joinToString("/") } + packageName }
 jvmMain/io/ktor/server/engine/ClassLoaders.kt:71:20 AvoidMutableCollections: Mutable collection type HashSet<String> used in HashSet<String>()
 jvmMain/io/ktor/server/engine/EmbeddedServerJvm.kt:56:5 AvoidVarsExceptWithDelegate: Property recreateInstance can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
@@ -276,7 +276,7 @@ jvmMain/io/ktor/server/engine/ShutDownUrl.kt:110:9 AvoidVarsExceptWithDelegate: 
 jvmMain/io/ktor/server/engine/ShutDownUrl.kt:117:9 AvoidVarsExceptWithDelegate: Property exit can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/io/ktor/server/engine/internal/AutoReloadUtils.kt:14:50 AvoidMutableCollections: Mutable collection type MutableList<String>! used in MutableList<String>
 jvmMain/io/ktor/server/engine/internal/AutoReloadUtils.kt:35:55 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `it.parameters[0]`
-jvmMain/io/ktor/server/engine/internal/CallableUtils.kt:59:54 DontForceCast: `constructor.newInstance() as Function1<Application, Unit>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/io/ktor/server/engine/internal/CallableUtils.kt:59:54 DontForceCast: `constructor.newInstance() as Function1<Application, Unit>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/io/ktor/server/http/HttpDateJvm.kt:26:48 NoNotNullOperator: Disallowed use of !! operator in expression DateTimeFormatter .ofPattern("EEE, dd MMM yyyy HH:mm:ss z") .withLocale(Locale.US) .withZone(GreenwichMeanTime)!!
 jvmMain/io/ktor/server/http/content/ETagProvider.kt:52:34 AvoidMutableCollections: Mutable collection type ConcurrentHashMap<String, EntityTagVersion> used in lazy { ConcurrentHashMap<String, EntityTagVersion>() }
 jvmMain/io/ktor/server/http/content/ETagProvider.kt:124:5 AvoidVarsExceptWithDelegate: Variable n can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
@@ -323,7 +323,7 @@ jvmMain/io/ktor/server/http/content/StaticContent.kt:652:5 AvoidVarsExceptWithDe
 jvmMain/io/ktor/server/http/content/StaticContent.kt:780:17 NoRunBlocking: runBlocking blocks the calling thread and can deadlock. Use a suspend function and structured concurrency.
 jvmMain/io/ktor/server/http/content/StaticContent.kt:800:1 NoCallbacksInFunctions: watchForUpdates should not have callbacks: (Path) -> Boolean, () -> Unit. Callbacks can obscure when work finishes. Use a suspend function for an asynchronous result or a named interface for events.
 jvmMain/io/ktor/server/http/content/StaticContent.kt:806:10 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
-jvmMain/io/ktor/server/http/content/StaticContent.kt:821:19 DontForceCast: `event as WatchEvent<Path>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/io/ktor/server/http/content/StaticContent.kt:821:19 DontForceCast: `event as WatchEvent<Path>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/io/ktor/server/http/content/StaticContent.kt:856:34 AvoidFirstOrLastOnList: Use .firstOrNull() instead of .first() in `this.first()`
 jvmMain/io/ktor/server/http/content/StaticContent.kt:897:1 AvoidVarsExceptWithDelegate: Property staticRootFolder can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/io/ktor/server/http/content/StaticContent.kt:1036:1 AvoidVarsExceptWithDelegate: Property staticBasePackage can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
