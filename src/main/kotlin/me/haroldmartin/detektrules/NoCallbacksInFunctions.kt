@@ -91,7 +91,7 @@ class NoCallbacksInFunctions(config: Config) :
         val isAllowedExtension = allowExtensions && isExtensionDeclaration()
         val isAllowedInline = allowInline && hasModifier(KtTokens.INLINE_KEYWORD)
         val isDefaultComposable = config.valueOrNull<List<String>>(Config.IGNORE_ANNOTATED_KEY) == null &&
-            annotationEntries.any { it.shortName?.asString() == "Composable" }
+            DEFAULT_IGNORED_ANNOTATIONS.matches(this)
         return isAllowedExtension || isAllowedInline || isDefaultComposable || EXEMPT_MODIFIERS.any(::hasModifier)
     }
 
@@ -100,6 +100,10 @@ class NoCallbacksInFunctions(config: Config) :
 }
 
 private val EXEMPT_MODIFIERS = listOf(KtTokens.SUSPEND_KEYWORD, KtTokens.OVERRIDE_KEYWORD, KtTokens.ACTUAL_KEYWORD)
+
+// The shipped configuration ignores composables. Match them the same way when the option is not set at all, so
+// that an import alias of `Composable` is exempt in both cases.
+private val DEFAULT_IGNORED_ANNOTATIONS = AnnotationPatterns(listOf("Composable"))
 
 // `suspend` stands before the function type that it belongs to: on the type reference, or inside the parentheses of a
 // nullable type.

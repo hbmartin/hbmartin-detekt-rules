@@ -71,6 +71,92 @@ internal class WhenBranchSingleLineOrBracesTest {
     }
 
     @Test
+    fun `autocorrect leaves branches alone that ignoreAnnotated or ignoreFunction may cover`() {
+        val code = """
+            annotation class UiPreview
+            @UiPreview fun preview(x: Int) = when (x) { else ->1 }
+            fun skipped(x: Int) = when (x) { else ->2 }
+            fun fixed(x: Int) = when (x) { else ->3 }
+        """.trimIndent()
+        val rule = WhenBranchSingleLineOrBraces(
+            TestConfig(
+                "autoCorrect" to true,
+                "ignoreAnnotated" to listOf("*Preview"),
+                "ignoreFunction" to listOf("com.example.skipped(kotlin.Int)"),
+            ),
+        )
+        val file = compileContentForTest(code)
+        // Detekt drops these two findings. The test harness applies neither option.
+        rule.lint(file).map { it.entity.ktElement.text } shouldBe listOf("else ->1", "else ->2")
+        file.modifiedText shouldBe code.replace("else ->3", "else -> 3")
+    }
+
+    @Test
+    fun `a suppression of one instance neither hides nor corrects the branch for another`() {
+        val code = """@Suppress("WhenBranchSingleLineOrBraces/strict") fun f(x: Int) = when (x) { else ->1 }"""
+        fun instance(id: String, autoCorrect: Boolean) = WhenBranchSingleLineOrBraces(
+            TestConfig(
+                HBMARTIN_RULE_SET_ID to mapOf(
+                    "WhenBranchSingleLineOrBraces" to mapOf("active" to true, "autoCorrect" to autoCorrect),
+                    "WhenBranchSingleLineOrBraces/strict" to mapOf("active" to true, "autoCorrect" to autoCorrect),
+                ),
+            ).subConfig(HBMARTIN_RULE_SET_ID).subConfig(id),
+        )
+        listOf(false, true).forEach { autoCorrect ->
+            val file = compileContentForTest(code)
+            // Detekt filters the finding of the instance that the annotation names.
+            instance("WhenBranchSingleLineOrBraces", autoCorrect).lint(file) shouldHaveSize 1
+            instance("WhenBranchSingleLineOrBraces/strict", autoCorrect).lint(file) shouldHaveSize 1
+            file.modifiedText shouldBe null
+        }
+    }
+
+    @Test
+    fun `autocorrect builds on text that another rule has already changed`() {
+        val code = """
+            fun f(x: Int) = when (x) {
+                1 ->
+                    "one"
+                else ->"other"
+            }
+        """.trimIndent()
+        val fixed = """
+            fun renamed(x: Int) = when (x) {
+                1 -> {
+                    "one"
+                }
+                else -> "other"
+            }
+        """.trimIndent()
+        val file = compileContentForTest(code)
+        file.modifiedText = code.replace("fun f", "fun renamed")
+        WhenBranchSingleLineOrBraces(TestConfig("autoCorrect" to true)).lint(file) shouldHaveSize 0
+        file.modifiedText shouldBe fixed
+        // A second instance finds nothing left to correct or to report.
+        WhenBranchSingleLineOrBraces(TestConfig("autoCorrect" to true)).lint(file) shouldHaveSize 0
+        file.modifiedText shouldBe fixed
+    }
+
+    @Test
+    fun `a body that starts on the arrow's line gets the spacing message even when it spans lines`() {
+        val code = """
+            fun f(x: Int) = when (x) {
+                1 ->  listOf(
+                    x,
+                )
+                else ->
+                    listOf(x)
+            }
+        """.trimIndent()
+        WhenBranchSingleLineOrBraces(TestConfig("autoCorrect" to false)).lint(code).map {
+            it.message.substringAfterLast("should ")
+        } shouldBe listOf(
+            "have a single space after arrow instead of 2.",
+            "either be on the same line or use braces.",
+        )
+    }
+
+    @Test
     fun `reports on branches with newline and no brace`() {
         val code = """
         val a = 1

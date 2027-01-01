@@ -415,6 +415,10 @@ Finds uses of `var` in a constructor. These are likely to lead to bugs, always u
 
 Checks for one space after `->` and a body starting on the same line or enclosed in braces. With autocorrect enabled, the rule fixes spacing and adds braces around any unbraced body that starts on a later line. The expression stays on its own line. Comments and existing braces are preserved.
 
+Autocorrect runs only when you ask detekt for it: pass `--auto-correct` to the Gradle task (`./gradlew detektMain --auto-correct`) or the CLI, or set `autoCorrect = true` in the `detekt { }` Gradle extension. To keep this rule reporting while other rules correct, set `autoCorrect: false` on it. The corrections build on what other rules have already changed in the same run.
+
+A branch is never rewritten where detekt could exclude it: under `@Suppress` for this rule, inside code that an `ignoreAnnotated` pattern covers, or inside a function named in `ignoreFunction`. Those branches are reported as usual and detekt filters the findings. When the rule runs as several named instances, a suppression of any one of them stops the rewrite for all, while each instance still reports unless it is the one suppressed.
+
 ## Local mutable state
 
 [AvoidVarsExceptWithDelegate](#avoidvarsexceptwithdelegate) and [AvoidMutableCollections](#avoidmutablecollections) each have two independent options. Both default to `false`.
