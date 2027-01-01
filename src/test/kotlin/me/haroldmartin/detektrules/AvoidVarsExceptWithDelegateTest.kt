@@ -85,6 +85,34 @@ internal class AvoidVarsExceptWithDelegateTest {
     }
 
     @Test
+    fun `members of unnameable classes are private and bindings in a private initializer are local`() {
+        val code = """
+            interface Listener { fun on() }
+            fun subscribe(): Listener {
+                class Counter { var total = 0 }
+                return object : Listener {
+                    var calls = 0
+                    override fun on() { var step = 1 }
+                }
+            }
+            private val cached by lazy {
+                var attempts = 0
+                attempts
+            }
+            private fun next() = run {
+                var index = 0
+                index
+            }
+        """
+        AvoidVarsExceptWithDelegate(TestConfig("allowPrivate" to true)).reportedNames(code) shouldBe
+            listOf("step", "attempts", "index")
+        AvoidVarsExceptWithDelegate(TestConfig("allowLocal" to true)).reportedNames(code) shouldBe
+            listOf("total", "calls")
+        AvoidVarsExceptWithDelegate(TestConfig("allowPrivate" to true, "allowLocal" to true))
+            .reportedNames(code) shouldBe emptyList()
+    }
+
+    @Test
     fun `reports private and local vars by default`() {
         val rule = AvoidVarsExceptWithDelegate(Config.empty)
         rule.reportedNames(PRIVATE_AND_LOCAL_VARS) shouldBe EXPOSED_NAMES + ALLOWED_NAMES
