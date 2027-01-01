@@ -342,7 +342,7 @@ Finds uses of `!!` to force unwrap. These are likely to lead to crashes, prefer 
 
 `runBlocking` can hang a test or freeze the UI when the coroutine needs the thread it blocks. Prefer `runTest` for coroutine tests and suspend functions with structured concurrency in production. This rule matches the name and unqualified calls through import aliases of `kotlinx.coroutines.runBlocking`.
 
-By default, ordinary test sources such as `src/test`, `src/commonTest` and `src/androidTest` are skipped, including setup methods and standalone helpers. Within those sources the rule still checks classes annotated with `@RunWith(AndroidJUnit4::class)` or `@RunWith(RobolectricTestRunner::class)`, including helper methods inside them.
+By default, ordinary test sources such as `src/test`, `src/commonTest` and `src/androidTest` are skipped, including setup methods and standalone helpers. The source set is the directory after the last `src` in the file's path, so a project checked out below a directory such as `/ci/src/test/` keeps its production code checked. Within those sources the rule still checks classes annotated with `@RunWith(AndroidJUnit4::class)` or `@RunWith(RobolectricTestRunner::class)`, including helper methods inside them.
 
 | `NoRunBlocking` option | Checked code |
 | --- | --- |
