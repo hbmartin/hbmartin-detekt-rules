@@ -5,7 +5,10 @@ import dev.detekt.api.Configuration
 import dev.detekt.api.RequiresAnalysisApi
 import dev.detekt.api.Rule
 import dev.detekt.api.config
+import org.jetbrains.kotlin.analysis.api.KaSession
+import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
@@ -111,9 +114,14 @@ class AvoidMutableCollections(config: Config) :
     override fun visit(root: KtFile) {
         lastWork = null
         analyzeWithSession(root) {
+            val scopes = MutableStateScopes(
+                isPrivateAllowed = allowPrivate,
+                isLocalAllowed = allowLocal,
+                hasExposedOverrideResult = { addsExposedOverrideResult(it) },
+            )
             val analysis = MutableCollectionAnalysis(
                 session = this,
-                scopes = MutableStateScopes(isPrivateAllowed = allowPrivate, isLocalAllowed = allowLocal),
+                scopes = scopes,
                 allowedTypes = AllowedCollectionTypes(allowedTypes),
                 suppressions = suppressions,
             )
@@ -163,6 +171,17 @@ class AvoidMutableCollections(config: Config) :
             analysis.candidates.record(KtPsiUtil.safeDeparenthesize(this), type)
         }
     }
+}
+
+// Identical inherited results are already checked where the supertype declares them. A narrower override
+// can still return a mutable collection to callers of a read-only signature.
+private fun KaSession.addsExposedOverrideResult(declaration: KtCallableDeclaration): Boolean {
+    val symbol = declaration.symbol as? KaCallableSymbol ?: return false
+    val inherited = symbol.allOverriddenSymbols
+        .map { it.fakeOverrideOriginal }
+        .filter { isExposedFromDeclaringType(it) }
+        .toList()
+    return inherited.isNotEmpty() && inherited.none { symbol.returnType.semanticallyEquals(it.returnType) }
 }
 
 // Compose's snapshot collections notify their readers of every change, which is what makes them state.
