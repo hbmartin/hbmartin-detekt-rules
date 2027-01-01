@@ -106,6 +106,34 @@ internal class AnnotationPatternsTest {
     }
 
     @Test
+    fun `a class with supertypes may inherit an annotation that only its last name shows`() {
+        val code = """
+            package demo
+
+            annotation class Skip
+            open class Base { annotation class Skip }
+            class Child : Base() {
+                @Skip fun inherited() = Unit
+                @Other fun other() = Unit
+                class Inner { @Skip fun throughOuter() = Unit }
+            }
+            class Plain { @Skip fun plain() = Unit }
+            @Skip fun top() = Unit
+        """
+        val functions = compileContentForTest(code.trimIndent()).collectDescendantsOfType<KtNamedFunction>()
+        fun held(vararg patterns: String) = AnnotationPatterns(patterns.toList()).let { matcher ->
+            functions.filter { matcher.mayCover(it) }.mapNotNull { it.name }
+        }
+        // The names in the file do not say that `Skip` in `Child` is `demo.Base.Skip`.
+        covered(code, "demo.Base.Skip") shouldBe emptyList()
+        held("demo.Base.Skip") shouldBe listOf("inherited", "throughOuter")
+        held("**.Base.S*") shouldBe listOf("inherited", "throughOuter")
+        held("demo.Skip") shouldBe listOf("inherited", "throughOuter", "plain", "top")
+        held("demo.Base.Other", "demo.Base") shouldBe listOf("other")
+        held() shouldBe emptyList()
+    }
+
+    @Test
     fun `an annotation covers everything it encloses, the file included`() {
         val code = """
             class Plain { fun outside() = Unit }

@@ -16,12 +16,28 @@ import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 internal class AnnotationPatterns(patterns: List<String>) {
     private val patterns = patterns.map { it.toQualifiedNameRegex() }
 
+    // What each pattern asks of the annotation's own name, whatever declares it.
+    private val lastNames = patterns.map { it.substringAfterLast('.').toQualifiedNameRegex() }
+
     // Detekt looks at the reported element and at every annotated element around it, the file included.
     fun covers(element: PsiElement): Boolean =
         patterns.isNotEmpty() && element.parentsWithSelf.filterIsInstance<KtAnnotated>().any(::matches)
 
     fun matches(annotated: KtAnnotated): Boolean = annotated.annotationEntries.any { entry ->
         entry.possibleNames().any { name -> patterns.any { it.matches(name) } }
+    }
+
+    // For a rule that must hold back wherever detekt could exclude. Also true where only type resolution could tell
+    // what an annotation is: inside a class with supertypes, a bare name can be an annotation that one of them
+    // declares, and nothing in the file gives its qualified name.
+    fun mayCover(element: PsiElement): Boolean = covers(element) ||
+        element.parentsWithSelf.filterIsInstance<KtAnnotated>().flatMap { it.annotationEntries }.any(::mayBeInherited)
+
+    private fun mayBeInherited(entry: KtAnnotationEntry): Boolean {
+        val name = entry.shortName?.asString()
+        val owners = entry.parents.filterIsInstance<KtClassOrObject>()
+        val hasSupertypes = owners.any { it.superTypeListEntries.isNotEmpty() }
+        return name != null && hasSupertypes && lastNames.any { it.matches(name) }
     }
 }
 

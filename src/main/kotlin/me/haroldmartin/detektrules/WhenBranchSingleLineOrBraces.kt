@@ -80,7 +80,7 @@ class WhenBranchSingleLineOrBraces(config: Config) :
     // a suppression of any instance of this rule, ignoreAnnotated or ignoreFunction might cover. It is reported
     // instead, and detekt then decides for the instance that is running.
     private fun mayBeExcluded(entry: KtWhenEntry): Boolean = suppressions.appliesTo(entry) ||
-        ignoredAnnotations.covers(entry) ||
+        ignoredAnnotations.mayCover(entry) ||
         entry.parents.filterIsInstance<KtNamedFunction>().any { it.name in ignoredFunctions }
 
     private data class BranchEdit(val start: Int, val end: Int, val text: String)
