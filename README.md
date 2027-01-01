@@ -182,6 +182,22 @@ HbmartinRuleSet:
     active: true
   NoInactiveRuleSuppression:
     active: true
+    # Rule names that an IDE inspection or Android Lint also reads from @Suppress (regexes).
+    ignoredNames:
+      - 'ClassName'
+      - 'FunctionName'
+      - 'MayBeConstant'
+      - 'MissingSuperCall'
+      - 'ObjectLiteralToLambda'
+      - 'PackageName'
+      - 'PropertyName'
+      - 'RedundantExplicitType'
+      - 'RedundantSuspendModifier'
+      - 'RedundantVisibilityModifier'
+      - 'UnusedImport'
+      - 'UnusedUnaryOperator'
+      - 'UnusedVariable'
+      - 'UselessCallOnNotNull'
   NoLateinitVar:
     active: true
     # Annotations that permit a lateinit var, e.g. ['Inject'].
@@ -315,7 +331,11 @@ Finds code that treats a local date-time as a point in time without saying which
 
 Reports literal suppressions when the effective configuration disables the named rule or its parent rule set. For example, remove `@file:Suppress("OneTopLevelClassOrObjectPerFile")` if that style rule is disabled. The check covers built-in and plugin rules and distinguishes named instances such as `NoRunBlocking/strict`.
 
+A rule is disabled when its entry does not say `active: true`, in your configuration or in the defaults detekt merges into it, or when its rule set is turned off.
+
 Unknown names, ambiguous matches and aliases such as `DEPRECATION` are left alone. A file exclusion, missing classpath or clean report does not establish that a rule is inactive.
+
+Some detekt rules share their name with an IntelliJ inspection or an Android Lint check, so `@Suppress("UnusedImport")` can still be doing its job for the IDE after the detekt rule is turned off. `ignoredNames` is a list of regexes for such names, and a suppression that matches one is not reported. The default covers `ClassName`, `FunctionName`, `MayBeConstant`, `MissingSuperCall`, `ObjectLiteralToLambda`, `PackageName`, `PropertyName`, `RedundantExplicitType`, `RedundantSuspendModifier`, `RedundantVisibilityModifier`, `UnusedImport`, `UnusedUnaryOperator`, `UnusedVariable` and `UselessCallOnNotNull`. Only detekt reads the prefixed form, so `@Suppress("detekt:UnusedImport")` is still reported. Set `ignoredNames: []` to report every disabled rule.
 
 ### NoLateinitVar
 
@@ -512,7 +532,7 @@ A name without parameters covers every overload. To forbid one overload, list it
 * **Breaking configuration change.** Remove `allowPrivateAndLocal` from each of `AvoidMutableCollections` and `AvoidVarsExceptWithDelegate`. Replace `true` with both `allowPrivate: true` and `allowLocal: true` on that rule. If the old value was `false`, omit both keys to keep the strict defaults.
 * [NoRunBlocking](#norunblocking) now skips ordinary test files by default and checks Android runner classes. Set `excludes: []` to check all analyzed tests. Review existing exclusions before upgrading.
 * [NoCallbacksInFunctions](#nocallbacksinfunctions) now exempts composables even in standalone configurations. An explicit `ignoreAnnotated` list still takes precedence.
-* Three new rules are active with inherited defaults. Review [receiver registrations](#noactivitycontextincallbackflow), [unobserved state flows](#nounobservedmutablestateflow) and [suppressions of disabled rules](#noinactiverulesuppression). The first two need type resolution.
+* Three new rules are active with inherited defaults. Review [receiver registrations](#noactivitycontextincallbackflow), [unobserved state flows](#nounobservedmutablestateflow) and [suppressions of disabled rules](#noinactiverulesuppression). The first two need type resolution. The third has an `ignoredNames` option for rule names that an IDE inspection or Android Lint shares with detekt.
 * [NoUncheckedIndexing](#nouncheckedindexing) recognizes more safe list accesses. [WhenBranchSingleLineOrBraces](#whenbranchsinglelineorbraces) can now rewrite branches during autocorrect.
 
 ## Upgrading from 1.x

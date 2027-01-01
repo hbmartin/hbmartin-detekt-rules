@@ -971,6 +971,21 @@ HbmartinRuleSet:
     active: true
   NoInactiveRuleSuppression:
     active: true
+    ignoredNames:
+      - 'ClassName'
+      - 'FunctionName'
+      - 'MayBeConstant'
+      - 'MissingSuperCall'
+      - 'ObjectLiteralToLambda'
+      - 'PackageName'
+      - 'PropertyName'
+      - 'RedundantExplicitType'
+      - 'RedundantSuspendModifier'
+      - 'RedundantVisibilityModifier'
+      - 'UnusedImport'
+      - 'UnusedUnaryOperator'
+      - 'UnusedVariable'
+      - 'UselessCallOnNotNull'
   NoLateinitVar:
     active: true
     allowedAnnotations: []
