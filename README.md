@@ -428,7 +428,7 @@ A branch is never rewritten where detekt could exclude it: under `@Suppress` for
 | `allowPrivate` | Effectively private declarations, including members of a private class, a local class or an object literal |
 | `allowLocal` | Local work in functions, lambdas, accessors and `init` blocks, including temporaries inside private functions |
 
-A member of a local class or an object literal counts as private whatever its modifier, since nothing outside can name it. Code in that member's function bodies is local work. The value of a private declaration is private too, as in `private val cache by lazy { mutableMapOf<String, Int>() }` or `private fun make() = mutableListOf<Int>()`. A `val`, `var` or destructuring declared inside that initializer or expression body is local work, as it is in a block body.
+A member of a local class or an object literal counts as private whatever its modifier, since nothing outside can name it. Code in that member's function bodies is local work. What the object passes to its supertype, as in `object : Base(mutableListOf())`, is not a member: it is private in a private declaration and local work elsewhere. The value of a private declaration is private too, as in `private val cache by lazy { mutableMapOf<String, Int>() }` or `private fun make() = mutableListOf<Int>()`. A `val`, `var` or destructuring declared inside that initializer or expression body is local work, as it is in a block body.
 
 Exposed APIs remain checked. A public property with a private setter is still public. [NoVarsInConstructor](#novarsinconstructor) is a separate rule.
 

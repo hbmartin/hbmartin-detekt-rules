@@ -21,8 +21,14 @@ import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 internal class MutableStateScopes(private val isPrivateAllowed: Boolean, val isLocalAllowed: Boolean) {
     fun allows(element: PsiElement): Boolean = when {
         !isLocalAllowed && !isPrivateAllowed -> false
+
         isLocalWork(element) -> isLocalAllowed
-        else -> isPrivateAllowed && isEffectivelyPrivate(element)
+
+        isEffectivelyPrivate(element) -> isPrivateAllowed
+
+        // Neither local nor private. What an object literal or a local class passes to its supertype is still a
+        // temporary of the code that creates the object, so it counts as local work.
+        else -> isLocalAllowed && element.parents.any { it.isUnnameableClass() }
     }
 
     // A member is judged as a member of its class, wherever that class is declared. So the search for local work
@@ -66,8 +72,9 @@ internal class MutableStateScopes(private val isPrivateAllowed: Boolean, val isL
             if (it is KtBackingField) true else it is KtNamedDeclaration && it != constructor && it.isPrivate()
         }
         // Nothing outside a local class or an object literal can name what it declares.
-        return isDeclaredPrivate || element.parents.filterIsInstance<KtClassOrObject>().any {
-            it.isLocal || (it as? KtObjectDeclaration)?.isObjectLiteral() == true
-        }
+        return isDeclaredPrivate || element.parents.any { it.isUnnameableClass() && it.declaresAsMember(element) }
     }
+
+    private fun PsiElement.isUnnameableClass(): Boolean =
+        this is KtClassOrObject && (isLocal || (this as? KtObjectDeclaration)?.isObjectLiteral() == true)
 }

@@ -70,6 +70,27 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
+    fun `an object literal's supertype arguments are local work unless its declaration is private`() {
+        val code = """
+            open class Base(items: List<Int>)
+            val exposed: Base = object : Base(mutableListOf(1)) {
+                val member = mutableListOf(2)
+            }
+            private val hidden: Base = object : Base(mutableListOf(3)) {}
+            fun create(): Base {
+                return object : Base(mutableListOf(4)) {}
+            }
+            fun defaulted(base: Base = object : Base(mutableListOf(5)) {}) = base
+        """
+        fun reported(allowPrivate: Boolean, allowLocal: Boolean) = AvoidMutableCollections(
+            TestConfig("allowPrivate" to allowPrivate, "allowLocal" to allowLocal)
+        ).lintWithContext(env, code).map { it.entity.ktElement.text }
+        reported(true, false) shouldBe listOf("mutableListOf(1)", "mutableListOf(4)", "mutableListOf(5)")
+        reported(false, true) shouldBe listOf("mutableListOf(2)", "mutableListOf(3)")
+        reported(true, true) shouldBe emptyList()
+    }
+
+    @Test
     fun `does not report on immutable declarations`() {
         val code = """
         val immutableSet = setOf<String>()
