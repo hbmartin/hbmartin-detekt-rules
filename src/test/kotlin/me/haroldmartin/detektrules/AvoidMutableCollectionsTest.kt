@@ -126,6 +126,180 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
+    fun `allowPrivate compares an override with the inherited result in its own type arguments`() {
+        val code = """
+            interface Source<T> {
+                fun next(): T
+                val value: T
+            }
+            interface Lists : Source<MutableList<Int>> // reported
+
+            fun same(): Any = object : Lists {
+                override fun next(): MutableList<Int> = mutableListOf(1)
+                override val value = mutableListOf(2)
+            }
+            fun readOnly(): Any = object : Source<List<Int>> {
+                override fun next(): List<Int> = mutableListOf(3)
+                override val value: List<Int> = mutableListOf(4)
+            }
+            fun narrowed(): Any = object : Source<List<Int>> {
+                override fun next(): MutableList<Int> = mutableListOf(5) // reported
+                override val value = mutableListOf(6) // reported
+            }
+            fun direct(): Any = object : Source<MutableList<Int>> { // local work
+                override fun next(): MutableList<Int> = mutableListOf(7)
+                override val value: MutableList<Int> = mutableListOf(8)
+            }
+        """
+        shouldReportOverrides(code)
+    }
+
+    @Test
+    fun `allowPrivate keeps everything but the new mutable result of an override private`() {
+        val code = """
+            interface Named {
+                fun label(): CharSequence
+                fun MutableList<Int>.widened(): Collection<Int> // reported
+            }
+            fun named(): Named = object : Named {
+                override fun label(): String = mutableListOf("a").joinToString()
+                override fun MutableList<Int>.widened(): MutableCollection<Int> = this // reported
+            }
+        """
+        shouldReportOverrides(code)
+    }
+
+    @Test
+    fun `allowPrivate lets the innermost class decide for a nested override`() {
+        val code = """
+            interface Holder { fun contents(): List<Int> }
+            interface Factory { fun create(): Holder }
+
+            val factory: Factory = object : Factory {
+                override fun create(): Holder = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(1) // reported
+                }
+            }
+            fun make(): Holder {
+                class Local {
+                    inner class Inner : Holder {
+                        override fun contents(): MutableList<Int> = mutableListOf(2) // reported
+                        fun scratch() = mutableListOf(3)
+                    }
+                    fun inner(): Holder = Inner()
+                }
+                return Local().inner()
+            }
+        """
+        shouldReportOverrides(code)
+    }
+
+    @Test
+    fun `allowPrivate checks an override declared as a constructor property`() {
+        val code = """
+            interface Records { val records: List<Int> }
+            fun make(): Records {
+                class Local(
+                    override val records: MutableList<Int> = mutableListOf(1), // reported
+                    val scratch: MutableList<Int> = mutableListOf(2),
+                ) : Records
+                return Local()
+            }
+        """
+        shouldReportOverrides(code)
+    }
+
+    @Test
+    fun `allowPrivate leaves an object literal alone that is only used through its own members`() {
+        val code = """
+            interface Holder { fun contents(): List<Int> }
+            fun register(holder: Holder) = holder.contents().size
+            fun Holder.count() = register(this)
+
+            fun local(): Int {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(1)
+                    fun total() = contents().size + this.contents().size
+                }
+                acc.contents().add(2) // local work
+                return acc.contents().size + acc.total() // local work
+            }
+            fun returned(): Holder {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(3) // reported
+                }
+                return acc
+            }
+            fun passed(): Int {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(4) // reported
+                }
+                return register(acc)
+            }
+            fun scoped(): Holder {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(5) // reported
+                }
+                return acc.also { it.contents() } // local work
+            }
+            fun leaked(): Int {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(6) // reported
+                    fun publish() = register(this)
+                }
+                return acc.publish()
+            }
+            fun extended(): Int {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(7) // reported
+                    fun publish() = count()
+                }
+                return acc.publish()
+            }
+            fun typed(): Int {
+                val acc: Holder = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(8) // reported
+                }
+                return acc.contents().size
+            }
+        """
+        shouldReportOverrides(code)
+    }
+
+    @Test
+    fun `allowPrivate does not take an unresolved override result for a new one`() {
+        val code = """
+            interface Screen {
+                val adapter: Missing
+                val items: List<Int>
+            }
+            val screen: Screen = object : Screen {
+                override val adapter: Missing = Missing(mutableListOf(1))
+                override val items = mutableListOf(2)
+            }
+        """
+        listOf(false, true).forEach { allowLocal ->
+            val config = TestConfig("allowPrivate" to true, "allowLocal" to allowLocal)
+            AvoidMutableCollections(config).lintWithContext(env, code, allowCompilationErrors = true)
+                .map { it.entity.ktElement.text } shouldBe listOf("mutableListOf(2)")
+        }
+    }
+
+    // With `allowPrivate`, expects one finding on every line marked `// reported`, and on every line marked
+    // `// local work` unless `allowLocal` is set too.
+    private fun shouldReportOverrides(code: String) {
+        val snippet = code.trimIndent()
+        listOf(false, true).forEach { allowLocal ->
+            val expected = snippet.lines().mapIndexedNotNull { index, line ->
+                (index + 1).takeIf { "// reported" in line || (!allowLocal && "// local work" in line) }
+            }
+            val config = TestConfig("allowPrivate" to true, "allowLocal" to allowLocal)
+            AvoidMutableCollections(config).lintWithContext(env, snippet)
+                .map { it.entity.location.source.line } shouldBe expected
+        }
+    }
+
+    @Test
     fun `does not report on immutable declarations`() {
         val code = """
         val immutableSet = setOf<String>()
