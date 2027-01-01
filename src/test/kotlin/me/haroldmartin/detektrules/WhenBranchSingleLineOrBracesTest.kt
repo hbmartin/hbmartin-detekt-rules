@@ -77,17 +77,21 @@ internal class WhenBranchSingleLineOrBracesTest {
             @UiPreview fun preview(x: Int) = when (x) { else ->1 }
             fun skipped(x: Int) = when (x) { else ->2 }
             fun fixed(x: Int) = when (x) { else ->3 }
+            class Screen {
+                annotation class Skip
+                @Skip fun nested(x: Int) = when (x) { else ->4 }
+            }
         """.trimIndent()
         val rule = WhenBranchSingleLineOrBraces(
             TestConfig(
                 "autoCorrect" to true,
-                "ignoreAnnotated" to listOf("*Preview"),
+                "ignoreAnnotated" to listOf("*Preview", "Screen.Skip"),
                 "ignoreFunction" to listOf("com.example.skipped(kotlin.Int)"),
             ),
         )
         val file = compileContentForTest(code)
-        // Detekt drops these two findings. The test harness applies neither option.
-        rule.lint(file).map { it.entity.ktElement.text } shouldBe listOf("else ->1", "else ->2")
+        // Detekt drops these three findings. The test harness applies neither option.
+        rule.lint(file).map { it.entity.ktElement.text } shouldBe listOf("else ->1", "else ->2", "else ->4")
         file.modifiedText shouldBe code.replace("else ->3", "else -> 3")
     }
 

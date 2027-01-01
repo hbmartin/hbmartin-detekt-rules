@@ -417,7 +417,7 @@ Checks for one space after `->` and a body starting on the same line or enclosed
 
 Autocorrect runs only when you ask detekt for it: pass `--auto-correct` to the Gradle task (`./gradlew detektMain --auto-correct`) or the CLI, or set `autoCorrect = true` in the `detekt { }` Gradle extension. To keep this rule reporting while other rules correct, set `autoCorrect: false` on it. The corrections build on what other rules have already changed in the same run.
 
-A branch is never rewritten where detekt could exclude it: under `@Suppress` for this rule, inside code that an `ignoreAnnotated` pattern covers, or inside a function named in `ignoreFunction`. Those branches are reported as usual and detekt filters the findings. When the rule runs as several named instances, a suppression of any one of them stops the rewrite for all, while each instance still reports unless it is the one suppressed.
+A branch is never rewritten where detekt could exclude it: under `@Suppress` for this rule, inside code that an `ignoreAnnotated` pattern covers, or inside a function named in `ignoreFunction`. The rule runs without type resolution, so it holds back wherever a name could match: for `ignoreFunction` that is every function with the listed name, whatever its owner or parameters. Those branches are reported as usual and detekt filters the findings it excludes. When the rule runs as several named instances, a suppression of any one of them stops the rewrite for all, while each instance still reports unless it is the one suppressed.
 
 ## Local mutable state
 

@@ -67,6 +67,45 @@ internal class AnnotationPatternsTest {
     }
 
     @Test
+    fun `reads names without backticks or type arguments and keeps a lower-case annotation name`() {
+        val code = """
+            package com.example
+
+            import com.example.markers.Marker as `Ui`
+            import q.marker
+
+            @`Preview` fun quoted() = Unit
+            @`Ui` fun quotedAlias() = Unit
+            @Tagged<String> fun typed() = Unit
+            @marker fun lower() = Unit
+            @q.other fun lowerQualified() = Unit
+        """
+        covered(code, "Preview") shouldBe listOf("quoted")
+        covered(code, "com.example.markers.Marker") shouldBe listOf("quotedAlias")
+        covered(code, "Tagged") shouldBe listOf("typed")
+        covered(code, "marker") shouldBe listOf("lower")
+        covered(code, "other") shouldBe listOf("lowerQualified")
+        covered(code, "*") shouldBe listOf("quoted", "quotedAlias", "typed", "lower", "lowerQualified")
+    }
+
+    @Test
+    fun `a class around the annotation may be the one that declares it`() {
+        val code = """
+            package demo
+
+            class Screen {
+                annotation class Skip
+                @Skip fun inside() = Unit
+                class Deeper { @Skip fun deeper() = Unit }
+            }
+            @Skip fun outside() = Unit
+            @Screen.Skip fun qualified() = Unit
+        """
+        covered(code, "demo.Screen.Skip") shouldBe listOf("inside", "deeper", "qualified")
+        covered(code, "demo.Skip") shouldBe listOf("inside", "deeper", "outside")
+    }
+
+    @Test
     fun `an annotation covers everything it encloses, the file included`() {
         val code = """
             class Plain { fun outside() = Unit }
