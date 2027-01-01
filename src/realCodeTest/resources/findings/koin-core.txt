@@ -6,7 +6,7 @@ commonMain/org/koin/core/definition/BeanDefinition.kt:59:34 AvoidMutableCollecti
 commonMain/org/koin/core/definition/BeanDefinition.kt:61:5 AvoidVarsExceptWithDelegate: Property secondaryTypes can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/org/koin/core/definition/BeanDefinition.kt:76:5 AvoidVarsExceptWithDelegate: Property callbacks can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/org/koin/core/definition/BeanDefinition.kt:78:5 AvoidVarsExceptWithDelegate: Property _createdAtStart can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-commonMain/org/koin/core/definition/BeanDefinition.kt:108:15 DontForceCast: `other as BeanDefinition<*>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/org/koin/core/definition/BeanDefinition.kt:108:15 DontForceCast: `other as BeanDefinition<*>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/org/koin/core/definition/BeanDefinition.kt:126:9 AvoidVarsExceptWithDelegate: Variable result can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/org/koin/core/extension/ExtensionManager.kt:31:5 MutableTypeShouldBePrivate: extensions should be private since it is a mutable type.
 commonMain/org/koin/core/extension/ExtensionManager.kt:32:31 AvoidMutableCollections: Mutable collection type HashMap<String, KoinExtension> used in hashMapOf<String, KoinExtension>()
@@ -32,11 +32,11 @@ commonMain/org/koin/core/parameter/ParametersHolder.kt:34:27 AvoidMutableCollect
 commonMain/org/koin/core/parameter/ParametersHolder.kt:43:24 DontForceCast: `_values[i] as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/org/koin/core/parameter/ParametersHolder.kt:56:5 AvoidVarsExceptWithDelegate: Property index can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/org/koin/core/parameter/ParametersHolder.kt:62:47 DontForceCast: `_values[i] as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
-commonMain/org/koin/core/parameter/ParametersHolder.kt:65:24 DontForceCast: `t as Any` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/org/koin/core/parameter/ParametersHolder.kt:65:24 DontForceCast: `t as Any` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/org/koin/core/parameter/ParametersHolder.kt:163:73 AvoidMutableCollections: Mutable collection type MutableList<Any?> used in toMutableList()
 commonMain/org/koin/core/parameter/ParametersHolder.kt:173:77 AvoidMutableCollections: Mutable collection type MutableList<Any?> used in toMutableList()
 commonMain/org/koin/core/parameter/ParametersHolder.kt:183:75 AvoidMutableCollections: Mutable collection type MutableList<Any?> used in toMutableList()
-commonMain/org/koin/core/qualifier/TypeQualifier.kt:32:15 DontForceCast: `other as TypeQualifier` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/org/koin/core/qualifier/TypeQualifier.kt:32:15 DontForceCast: `other as TypeQualifier` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/org/koin/core/registry/InstanceRegistry.kt:46:30 AvoidMutableCollections: Mutable collection type MutableMap<IndexKey, InstanceFactory<*>> used in safeHashMap<IndexKey, InstanceFactory<*>>()
 commonMain/org/koin/core/registry/InstanceRegistry.kt:50:34 AvoidMutableCollections: Mutable collection type MutableMap<Int, SingleInstanceFactory<*>> used in safeHashMap<Int, SingleInstanceFactory<*>>()
 commonMain/org/koin/core/registry/InstanceRegistry.kt:66:25 AvoidMutableCollections: Mutable collection type ArrayList<SingleInstanceFactory<*>> used in arrayListOf(*eagerInstances.values.toTypedArray())

@@ -84,6 +84,87 @@ internal class NoActivityContextInCallbackFlowTest(private val env: KotlinEnviro
         )
     }
 
+    @Test
+    fun `checks registrations in nested lambdas and through ContextCompat`() {
+        val code = """
+            import android.app.Activity
+            import android.content.Context
+            import androidx.core.content.ContextCompat
+            import kotlinx.coroutines.flow.callbackFlow
+
+            class Screen : Activity() {
+                fun work(injected: Context) = callbackFlow<Unit> {
+                    run { registerReceiver(1, 2) }
+                    with(this@Screen) { registerReceiver(2, 3) }
+                    this@Screen.apply { registerReceiver(3, 4) }
+                    this@Screen.let { it.registerReceiver(4, 5) }
+                    registerReceiver((null), 5)
+                    ContextCompat.registerReceiver(this@Screen, 6, 7, 8)
+                    ContextCompat.registerReceiver(this@Screen, (null), 7, 8)
+                    ContextCompat.registerReceiver(applicationContext, 8, 9, 10)
+                    ContextCompat.registerReceiver(injected, 9, 10, 11)
+                    injected.run { registerReceiver(10, 11) }
+                    fun later() = registerReceiver(11, 12)
+                }
+            }
+            private fun Context.nested() = callbackFlow<Unit> {
+                run { ContextCompat.registerReceiver(this@nested, 12, 13, 14) }
+            }
+            fun observe(activity: Activity, injected: Context) {
+                activity.nested()
+                injected.nested()
+            }
+        """
+        sites(code) shouldBe listOf(
+            "registerReceiver(1, 2)",
+            "registerReceiver(2, 3)",
+            "registerReceiver(3, 4)",
+            "it.registerReceiver(4, 5)",
+            "ContextCompat.registerReceiver(this@Screen, 6, 7, 8)",
+            "activity.nested()",
+        )
+    }
+
+    @Test
+    fun `follows a scope function to the context it runs on and an import alias to ContextCompat`() {
+        val code = """
+            import android.app.Activity
+            import android.content.Context
+            import androidx.compose.ui.platform.LocalContext
+            import androidx.core.content.ContextCompat.registerReceiver as registerCompat
+            import kotlinx.coroutines.flow.callbackFlow
+
+            private fun Context.changes(tag: Int) = callbackFlow<Unit> { registerReceiver(tag, 1) }
+            fun observe(activity: Activity, injected: Context) {
+                val ui = LocalContext.current
+                val app = ui.applicationContext
+                callbackFlow<Unit> {
+                    with(ui) { registerReceiver(2, 3) }
+                    ui.run { registerReceiver(3, 4) }
+                    ui.apply { this.registerReceiver(4, 5) }
+                    ui.let { it.registerReceiver(5, 6) }
+                    ui.also { context -> context.registerReceiver(6, 7) }
+                    with(app) { registerReceiver(7, 8) }
+                    app.let { it.registerReceiver(8, 9) }
+                    injected.run { registerReceiver(9, 10) }
+                    registerCompat(activity, 10, 11, 12)
+                    registerCompat(app, 11, 12, 13)
+                }
+                with(ui) { changes(12) }
+                with(app) { changes(13) }
+            }
+        """
+        sites(code) shouldBe listOf(
+            "registerReceiver(2, 3)",
+            "registerReceiver(3, 4)",
+            "this.registerReceiver(4, 5)",
+            "it.registerReceiver(5, 6)",
+            "context.registerReceiver(6, 7)",
+            "registerCompat(activity, 10, 11, 12)",
+            "changes(12)",
+        )
+    }
+
     private fun sites(code: String) =
         NoActivityContextInCallbackFlow(Config.empty).lintWithContext(env, code, *ANDROID_STUBS)
             .map { it.entity.ktElement.text }
@@ -101,6 +182,12 @@ private val ANDROID_STUBS = arrayOf(
     """
         package android.app
         open class Activity : android.content.Context()
+    """,
+    """
+        package androidx.core.content
+        object ContextCompat {
+            fun registerReceiver(context: android.content.Context, receiver: Int?, filter: Int, flags: Int) = Unit
+        }
     """,
     """
         package androidx.compose.ui.platform

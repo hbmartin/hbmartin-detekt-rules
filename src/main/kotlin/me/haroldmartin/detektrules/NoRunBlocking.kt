@@ -40,8 +40,7 @@ class NoRunBlocking(config: Config) :
     ) {
     override fun visit(root: KtFile) {
         val aliases = root.runBlockingAliases()
-        val path = (root.virtualFile?.path ?: root.name).replace(oldChar = '\\', newChar = '/')
-        val isTestSource = TEST_PATH.containsMatchIn(path)
+        val isTestSource = root.sourceSet()?.let(TEST_SOURCE_SET::matches) == true
         val isRunnerRequired = isTestSource && config.valueOrNull<List<String>>(Config.EXCLUDES_KEY) == null
         val imports = root.importDirectives.mapNotNull { directive ->
             val name = directive.importedFqName?.run { shortName().asString() }
@@ -87,7 +86,20 @@ private val ANDROID_RUNNERS = setOf("AndroidJUnit4", "RobolectricTestRunner")
 
 // Match source sets, not a production package named test. Include Kotlin multiplatform and
 // Android variant tests (testDebug and androidTestDebug).
-private val TEST_PATH = Regex("""(?:^|/)src/(?:test|[\w]+Test|(?:androidTest|test)[A-Z]\w*)/""")
+private val TEST_SOURCE_SET = Regex("""test|\w+Test|(?:androidTest|test)[A-Z]\w*""")
+
+// The source set is the directory between `src` and `kotlin` or `java`. Where several fit, the last one counts: an
+// earlier one belongs to wherever the project is checked out, such as a build agent's `/ci/src/test/checkout`. A
+// `src` without a language directory below it may be a package, so it decides only when no other does.
+private fun KtFile.sourceSet(): String? {
+    val directories = (virtualFile?.path ?: name).replace(oldChar = '\\', newChar = '/').split('/').dropLast(1)
+    // Every `src` that has a directory below it.
+    val sources = (0 until directories.lastIndex).filter { directories.getOrNull(it) == "src" }
+    val root = sources.lastOrNull { directories.getOrNull(it + 2) in LANGUAGE_DIRECTORIES } ?: sources.lastOrNull()
+    return root?.let { directories.getOrNull(it + 1) }
+}
+
+private val LANGUAGE_DIRECTORIES = setOf("kotlin", "java")
 
 private const val TEST_MESSAGE =
     "runBlocking can deadlock a test that needs the blocked thread. Prefer runTest for coroutine tests."

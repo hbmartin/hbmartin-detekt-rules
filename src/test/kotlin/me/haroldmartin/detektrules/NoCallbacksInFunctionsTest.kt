@@ -25,6 +25,23 @@ internal class NoCallbacksInFunctionsTest {
     }
 
     @Test
+    fun `the built-in composable exemption follows import aliases`() {
+        val code = """
+            package androidx.compose.runtime
+
+            import androidx.compose.runtime.Composable as Ui
+            import androidx.compose.runtime.Marker as Composable
+
+            annotation class Composable
+            annotation class Marker
+            @Ui fun Screen(click: () -> Unit) = Unit
+            @Composable fun marked(click: () -> Unit) = click
+        """
+        NoCallbacksInFunctions(Config.empty).lint(code).map { it.callbackSignature() } shouldBe
+            listOf("marked should not have callbacks: () -> Unit")
+    }
+
+    @Test
     fun `does not report functions with no callbacks`() {
         val code = """
         fun thisIsFine(s: String) {

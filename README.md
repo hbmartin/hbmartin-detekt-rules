@@ -182,6 +182,22 @@ HbmartinRuleSet:
     active: true
   NoInactiveRuleSuppression:
     active: true
+    # Rule names that an IDE inspection or Android Lint also reads from @Suppress (regexes).
+    ignoredNames:
+      - 'ClassName'
+      - 'FunctionName'
+      - 'MayBeConstant'
+      - 'MissingSuperCall'
+      - 'ObjectLiteralToLambda'
+      - 'PackageName'
+      - 'PropertyName'
+      - 'RedundantExplicitType'
+      - 'RedundantSuspendModifier'
+      - 'RedundantVisibilityModifier'
+      - 'UnusedImport'
+      - 'UnusedUnaryOperator'
+      - 'UnusedVariable'
+      - 'UselessCallOnNotNull'
   NoLateinitVar:
     active: true
     # Annotations that permit a lateinit var, e.g. ['Inject'].
@@ -272,7 +288,7 @@ Finds publicly exposed mutable types e.g. `MutableStateFlow<>`: public, protecte
 
 A `callbackFlow` can outlive the activity that created it. When registering a broadcast receiver, use the same application context for `registerReceiver` and `unregisterReceiver` in `awaitClose`.
 
-With type resolution, this rule checks for an `Activity` or Compose's `LocalContext.current`, including stable `val` references. It also checks callers of a private `Context` extension in the same file that registers the receiver. For example, `LocalContext.current.clockChanges()` is reported while `LocalContext.current.applicationContext.clockChanges()` is allowed. Unknown contexts are left alone.
+With type resolution, this rule checks for an `Activity` or Compose's `LocalContext.current`, including stable `val` references. A registration is `Context.registerReceiver` or `ContextCompat.registerReceiver(context, ...)`, written directly in the flow or in a lambda nested in it such as `run { }` or `with(activity) { }`. Inside Kotlin's `with`, `run`, `apply`, `let` and `also`, the context is the value the scope function was called on. A registration with a `null` receiver only reads a sticky broadcast and is not reported, and neither is one in a named function declared inside the flow. The rule also checks callers of a private `Context` extension in the same file that registers the receiver. For example, `LocalContext.current.clockChanges()` is reported while `LocalContext.current.applicationContext.clockChanges()` is allowed. Unknown contexts are left alone.
 
 ### NoCallableReferenceToJavaClass
 
@@ -315,7 +331,11 @@ Finds code that treats a local date-time as a point in time without saying which
 
 Reports literal suppressions when the effective configuration disables the named rule or its parent rule set. For example, remove `@file:Suppress("OneTopLevelClassOrObjectPerFile")` if that style rule is disabled. The check covers built-in and plugin rules and distinguishes named instances such as `NoRunBlocking/strict`.
 
+A rule is disabled when its entry does not say `active: true`, in your configuration or in the defaults detekt merges into it, or when its rule set is turned off.
+
 Unknown names, ambiguous matches and aliases such as `DEPRECATION` are left alone. A file exclusion, missing classpath or clean report does not establish that a rule is inactive.
+
+Some detekt rules share their name with an IntelliJ inspection or an Android Lint check, so `@Suppress("UnusedImport")` can still be doing its job for the IDE after the detekt rule is turned off. `ignoredNames` is a list of regexes for such names, and a suppression that matches one is not reported. The default covers `ClassName`, `FunctionName`, `MayBeConstant`, `MissingSuperCall`, `ObjectLiteralToLambda`, `PackageName`, `PropertyName`, `RedundantExplicitType`, `RedundantSuspendModifier`, `RedundantVisibilityModifier`, `UnusedImport`, `UnusedUnaryOperator`, `UnusedVariable` and `UselessCallOnNotNull`. Only detekt reads the prefixed form, so `@Suppress("detekt:UnusedImport")` is still reported. Set `ignoredNames: []` to report every disabled rule.
 
 ### NoLateinitVar
 
@@ -342,7 +362,7 @@ Finds uses of `!!` to force unwrap. These are likely to lead to crashes, prefer 
 
 `runBlocking` can hang a test or freeze the UI when the coroutine needs the thread it blocks. Prefer `runTest` for coroutine tests and suspend functions with structured concurrency in production. This rule matches the name and unqualified calls through import aliases of `kotlinx.coroutines.runBlocking`.
 
-By default, ordinary test sources such as `src/test`, `src/commonTest` and `src/androidTest` are skipped, including setup methods and standalone helpers. Within those sources the rule still checks classes annotated with `@RunWith(AndroidJUnit4::class)` or `@RunWith(RobolectricTestRunner::class)`, including helper methods inside them.
+By default, ordinary test sources such as `src/test`, `src/commonTest` and `src/androidTest` are skipped, including setup methods and standalone helpers. The source set is the directory between `src` and `kotlin` or `java` in the file's path. Where several fit, the last one counts, so a project checked out below a directory such as `/ci/src/test/` keeps its production code checked, and a package named `src` does not change the source set. In another layout the directory after the last `src` decides. Within those sources the rule still checks classes annotated with `@RunWith(AndroidJUnit4::class)` or `@RunWith(RobolectricTestRunner::class)`, including helper methods inside them.
 
 | `NoRunBlocking` option | Checked code |
 | --- | --- |
@@ -395,14 +415,20 @@ Finds uses of `var` in a constructor. These are likely to lead to bugs, always u
 
 Checks for one space after `->` and a body starting on the same line or enclosed in braces. With autocorrect enabled, the rule fixes spacing and adds braces around any unbraced body that starts on a later line. The expression stays on its own line. Comments and existing braces are preserved.
 
+Autocorrect runs only when you ask detekt for it: pass `--auto-correct` to the Gradle task (`./gradlew detektMain --auto-correct`) or the CLI, or set `autoCorrect = true` in the `detekt { }` Gradle extension. To keep this rule reporting while other rules correct, set `autoCorrect: false` on it. The corrections build on what other rules have already changed in the same run.
+
+A branch is never rewritten where detekt could exclude it: under `@Suppress` for this rule, inside code that an `ignoreAnnotated` pattern covers, or inside a function named in `ignoreFunction`. The rule runs without type resolution, so it holds back wherever a name could match: for `ignoreFunction` that is every function with the listed name, whatever its owner or parameters. Those branches are reported as usual and detekt filters the findings it excludes. When the rule runs as several named instances, a suppression of any one of them stops the rewrite for all, while each instance still reports unless it is the one suppressed.
+
 ## Local mutable state
 
 [AvoidVarsExceptWithDelegate](#avoidvarsexceptwithdelegate) and [AvoidMutableCollections](#avoidmutablecollections) each have two independent options. Both default to `false`.
 
 | Option | What `true` allows |
 | --- | --- |
-| `allowPrivate` | Effectively private declarations, including members of a private class |
+| `allowPrivate` | Effectively private declarations, including members of a private class, a local class or an object literal |
 | `allowLocal` | Local work in functions, lambdas, accessors and `init` blocks, including temporaries inside private functions |
+
+A member of a local class or an object literal counts as private whatever its modifier, since nothing outside can name it. Code in that member's function bodies is local work. What the object passes to its supertype, as in `object : Base(mutableListOf())`, is not a member: it is private in a private declaration and local work elsewhere. The value of a private declaration is private too, as in `private val cache by lazy { mutableMapOf<String, Int>() }` or `private fun make() = mutableListOf<Int>()`. A `val`, `var` or destructuring declared inside that initializer or expression body is local work, as it is in a block body.
 
 Exposed APIs remain checked. A public property with a private setter is still public. [NoVarsInConstructor](#novarsinconstructor) is a separate rule.
 
@@ -510,7 +536,7 @@ A name without parameters covers every overload. To forbid one overload, list it
 * **Breaking configuration change.** Remove `allowPrivateAndLocal` from each of `AvoidMutableCollections` and `AvoidVarsExceptWithDelegate`. Replace `true` with both `allowPrivate: true` and `allowLocal: true` on that rule. If the old value was `false`, omit both keys to keep the strict defaults.
 * [NoRunBlocking](#norunblocking) now skips ordinary test files by default and checks Android runner classes. Set `excludes: []` to check all analyzed tests. Review existing exclusions before upgrading.
 * [NoCallbacksInFunctions](#nocallbacksinfunctions) now exempts composables even in standalone configurations. An explicit `ignoreAnnotated` list still takes precedence.
-* Three new rules are active with inherited defaults. Review [receiver registrations](#noactivitycontextincallbackflow), [unobserved state flows](#nounobservedmutablestateflow) and [suppressions of disabled rules](#noinactiverulesuppression). The first two need type resolution.
+* Three new rules are active with inherited defaults. Review [receiver registrations](#noactivitycontextincallbackflow), [unobserved state flows](#nounobservedmutablestateflow) and [suppressions of disabled rules](#noinactiverulesuppression). The first two need type resolution. The third has an `ignoredNames` option for rule names that an IDE inspection or Android Lint shares with detekt.
 * [NoUncheckedIndexing](#nouncheckedindexing) recognizes more safe list accesses. [WhenBranchSingleLineOrBraces](#whenbranchsinglelineorbraces) can now rewrite branches during autocorrect.
 
 ## Upgrading from 1.x

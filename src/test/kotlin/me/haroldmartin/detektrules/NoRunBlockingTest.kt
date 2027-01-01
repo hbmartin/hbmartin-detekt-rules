@@ -29,7 +29,7 @@ internal class NoRunBlockingTest {
             Files.writeString(path, source)
             NoRunBlocking(Config.empty).lint(compileForTest(path))
         }
-        listOf("androidTest", "testDebug", "commonTest", "androidUnitTest").forEach { folder ->
+        listOf("test", "androidTest", "testDebug", "commonTest", "androidUnitTest").forEach { folder ->
             val finding = checkSource(folder).single()
             finding.entity.ktElement.text shouldBe "block { 2 }"
             finding.message.contains("runTest") shouldBe true
@@ -37,6 +37,44 @@ internal class NoRunBlockingTest {
         val production = checkSource("main")
         production shouldHaveSize 3
         production.first().message.contains("structured concurrency") shouldBe true
+    }
+
+    @Test
+    fun `a checkout below a test directory does not turn production code into tests`(@TempDir directory: Path) {
+        val source = """
+            import kotlinx.coroutines.runBlocking
+
+            fun plain() = runBlocking { 1 }
+        """.trimIndent()
+        fun findings(path: String) = directory.resolve(path).let { file ->
+            Files.createDirectories(file.parent)
+            Files.writeString(file, source)
+            NoRunBlocking(Config.empty).lint(compileForTest(file))
+        }
+        listOf("src/test/checkout/app", "src/LoadTest/app", "src/androidTestDebug/src").forEach { checkout ->
+            findings("$checkout/src/main/kotlin/Clock.kt") shouldHaveSize 1
+            findings("$checkout/src/test/kotlin/ClockTest.kt") shouldHaveSize 0
+        }
+    }
+
+    @Test
+    fun `a package named src does not replace the source set`(@TempDir directory: Path) {
+        val source = """
+            import kotlinx.coroutines.runBlocking
+
+            fun plain() = runBlocking { 1 }
+        """.trimIndent()
+        fun findings(path: String) = directory.resolve(path).let { file ->
+            Files.createDirectories(file.parent)
+            Files.writeString(file, source)
+            NoRunBlocking(Config.empty).lint(compileForTest(file))
+        }
+        findings("app/src/test/kotlin/example/src/helpers/ClockTest.kt") shouldHaveSize 0
+        findings("app/src/androidTest/java/example/src/test/ClockTest.kt") shouldHaveSize 0
+        findings("app/src/main/kotlin/example/src/test/Clock.kt") shouldHaveSize 1
+        // Without a language directory the last `src` still decides.
+        findings("tools/src/test/Helper.kt") shouldHaveSize 0
+        findings("tools/src/main/Helper.kt") shouldHaveSize 1
     }
 
     @Test

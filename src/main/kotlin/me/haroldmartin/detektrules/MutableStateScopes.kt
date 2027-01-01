@@ -5,10 +5,12 @@ import org.jetbrains.kotlin.psi.KtAnonymousInitializer
 import org.jetbrains.kotlin.psi.KtBackingField
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
+import org.jetbrains.kotlin.psi.KtDestructuringDeclaration
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtPrimaryConstructor
+import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.isPrivate
 import org.jetbrains.kotlin.psi.psiUtil.parents
@@ -19,18 +21,45 @@ import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
 internal class MutableStateScopes(private val isPrivateAllowed: Boolean, val isLocalAllowed: Boolean) {
     fun allows(element: PsiElement): Boolean = when {
         !isLocalAllowed && !isPrivateAllowed -> false
-        element.parents.any { it.containsLocalWork(element) } -> isLocalAllowed
-        else -> isPrivateAllowed && isEffectivelyPrivate(element)
+
+        isLocalWork(element) -> isLocalAllowed
+
+        isEffectivelyPrivate(element) -> isPrivateAllowed
+
+        // Neither local nor private. What an object literal or a local class passes to its supertype is still a
+        // temporary of the code that creates the object, so it counts as local work.
+        else -> isLocalAllowed && element.parents.any { it.isUnnameableClass() }
     }
 
-    private fun PsiElement.containsLocalWork(element: PsiElement): Boolean = when (this) {
-        is KtClassOrObject -> isLocal || (this as? KtObjectDeclaration)?.isObjectLiteral() == true
+    // A member is judged as a member of its class, wherever that class is declared. So the search for local work
+    // ends at the class whose body or primary constructor declares the element. The arguments of an object
+    // literal's supertype call are outside it and belong to the enclosing code.
+    private fun isLocalWork(element: PsiElement): Boolean = element.parents
+        .takeWhile { !it.declaresAsMember(element) }
+        .any { it.containsLocalWork(element) }
 
+    private fun PsiElement.declaresAsMember(element: PsiElement): Boolean = this is KtClassOrObject &&
+        listOf(body, primaryConstructor).any { it?.isAncestor(element, strict = false) == true }
+
+    private fun PsiElement.containsLocalWork(element: PsiElement): Boolean = when (this) {
         is KtDeclarationWithBody -> bodyExpression?.isAncestor(element, strict = false) == true &&
-            (hasBlockBody() || !isPrivateAllowed || !isEffectivelyPrivate(this))
+            (hasBlockBody() || !isPrivateAllowed || !isEffectivelyPrivate(this) || bindsLocally(element))
 
         is KtAnonymousInitializer -> body?.isAncestor(element, strict = false) == true
 
+        else -> false
+    }
+
+    // An expression body or a lambda yields the value of the private declaration it belongs to. A `val`, `var` or
+    // destructuring declared on the way is a local binding like one in a block body. Lambda and loop parameters
+    // are not.
+    private fun PsiElement.bindsLocally(element: PsiElement): Boolean = element.parentsWithSelf
+        .takeWhile { it != this }
+        .any { it.isLocalBinding() }
+
+    private fun PsiElement.isLocalBinding(): Boolean = when (this) {
+        is KtProperty -> isLocal
+        is KtDestructuringDeclaration -> parent !is KtParameter
         else -> false
     }
 
@@ -39,8 +68,13 @@ internal class MutableStateScopes(private val isPrivateAllowed: Boolean, val isL
         val constructor = element.parents.filterIsInstance<KtParameter>().firstOrNull {
             it.hasValOrVar() && !it.isPrivate() && it.typeReference?.isAncestor(element, strict = false) == true
         }?.ownerFunction as? KtPrimaryConstructor
-        return element.parentsWithSelf.any {
+        val isDeclaredPrivate = element.parentsWithSelf.any {
             if (it is KtBackingField) true else it is KtNamedDeclaration && it != constructor && it.isPrivate()
         }
+        // Nothing outside a local class or an object literal can name what it declares.
+        return isDeclaredPrivate || element.parents.any { it.isUnnameableClass() && it.declaresAsMember(element) }
     }
+
+    private fun PsiElement.isUnnameableClass(): Boolean =
+        this is KtClassOrObject && (isLocal || (this as? KtObjectDeclaration)?.isObjectLiteral() == true)
 }

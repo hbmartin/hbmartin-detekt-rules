@@ -4,17 +4,17 @@ commonMain/Await.kt:99:9 AvoidVarsExceptWithDelegate: Property disposer can chan
 commonMain/Builders.common.kt:215:1 NoDeferredResultInPublicApi: async should return the awaited value from a suspend function instead of a Deferred.
 commonMain/Builders.common.kt:303:61 DontForceCast: `getCompletedInternal() as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/Builders.common.kt:304:55 DontForceCast: `awaitInternal() as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
-commonMain/Builders.common.kt:305:68 DontForceCast: `onAwaitInternal as SelectClause1<T>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/Builders.common.kt:305:68 DontForceCast: `onAwaitInternal as SelectClause1<T>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/Builders.common.kt:597:22 DontForceCast: `state as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/CancellableContinuation.kt:153:5 NoCallbacksInFunctions: tryResume should not have callbacks: ((cause: Throwable, value: R, context: CoroutineContext) -> Unit)?. Callbacks can obscure when work finishes. Use a suspend function for an asynchronous result or a named interface for events.
 commonMain/CancellableContinuation.kt:258:5 NoCallbacksInFunctions: resume should not have callbacks: ((cause: Throwable) -> Unit)?. Callbacks can obscure when work finishes. Use a suspend function for an asynchronous result or a named interface for events.
 commonMain/CancellableContinuation.kt:266:5 NoCallbacksInFunctions: resume should not have callbacks: ((cause: Throwable, value: R, context: CoroutineContext) -> Unit)?. Callbacks can obscure when work finishes. Use a suspend function for an asynchronous result or a named interface for events.
-commonMain/CancellableContinuationImpl.kt:138:80 DontForceCast: `delegate as DispatchedContinuation<*>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/CancellableContinuationImpl.kt:197:35 DontForceCast: `delegate as DispatchedContinuation<*>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/CancellableContinuationImpl.kt:138:80 DontForceCast: `delegate as DispatchedContinuation<*>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/CancellableContinuationImpl.kt:197:35 DontForceCast: `delegate as DispatchedContinuation<*>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/CancellableContinuationImpl.kt:247:5 NoCallbacksInFunctions: callOnCancellation should not have callbacks: (cause: Throwable, value: R, context: CoroutineContext) -> Unit. Callbacks can obscure when work finishes. Use a suspend function for an asynchronous result or a named interface for events.
-commonMain/CancellableContinuationImpl.kt:425:51 DontForceCast: `handler as Segment<*>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/CancellableContinuationImpl.kt:439:29 DontForceCast: `handler as CancelHandler` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/CancellableContinuationImpl.kt:455:29 DontForceCast: `handler as CancelHandler` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/CancellableContinuationImpl.kt:425:51 DontForceCast: `handler as Segment<*>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/CancellableContinuationImpl.kt:439:29 DontForceCast: `handler as CancelHandler` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/CancellableContinuationImpl.kt:455:29 DontForceCast: `handler as CancelHandler` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/CancellableContinuationImpl.kt:473:5 NoCallbacksInFunctions: resumedState should not have callbacks: ((cause: Throwable, value: R, context: CoroutineContext) -> Unit)?. Callbacks can obscure when work finishes. Use a suspend function for an asynchronous result or a named interface for events.
 commonMain/CancellableContinuationImpl.kt:486:9 WhenBranchSingleLineOrBraces: When branch `onCancellation != null || state is CancelHandler || idempotent != null -> // mark as CompletedContinuation if special cases are present: // Cancellation handlers that shall be called after resume or idempotent resume CompletedContinuation(proposedUpdate, state as? CancelHandler, onCancellation, idempotent)` should either be on the same line or use braces.
 commonMain/CancellableContinuationImpl.kt:493:5 NoCallbacksInFunctions: resumeImpl should not have callbacks: ((cause: Throwable, value: R, context: CoroutineContext) -> Unit)?. Callbacks can obscure when work finishes. Use a suspend function for an asynchronous result or a named interface for events.
@@ -24,9 +24,9 @@ commonMain/CancellableContinuationImpl.kt:608:27 DontForceCast: `state as T` is 
 commonMain/CompletableDeferred.kt:72:1 NoDeferredResultInPublicApi: asDeferred should return the awaited value from a suspend function instead of a Deferred.
 commonMain/CompletableDeferred.kt:113:61 DontForceCast: `getCompletedInternal() as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/CompletableDeferred.kt:114:55 DontForceCast: `awaitInternal() as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
-commonMain/CompletableDeferred.kt:115:68 DontForceCast: `onAwaitInternal as SelectClause1<T>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/CompletableDeferred.kt:115:68 DontForceCast: `onAwaitInternal as SelectClause1<T>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/CompletionState.kt:18:30 DontForceCast: `state as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
-commonMain/CoroutineDispatcher.kt:289:39 DontForceCast: `continuation as DispatchedContinuation<*>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/CoroutineDispatcher.kt:289:39 DontForceCast: `continuation as DispatchedContinuation<*>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/Debug.common.kt:6:1 NoCallbacksInFunctions: assert should not have callbacks: () -> Boolean. Callbacks can obscure when work finishes. Use a suspend function for an asynchronous result or a named interface for events.
 commonMain/EventLoop.common.kt:20:5 AvoidVarsExceptWithDelegate: Property useCount can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/EventLoop.common.kt:25:5 AvoidVarsExceptWithDelegate: Property shared can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
@@ -36,30 +36,30 @@ commonMain/EventLoop.common.kt:58:25 AvoidMutableCollections: Mutable collection
 commonMain/EventLoop.common.kt:63:21 AvoidMutableCollections: Mutable collection type ArrayDeque<DispatchedTask<*>> used in unconfinedQueue ?: return false
 commonMain/EventLoop.common.kt:74:21 AvoidMutableCollections: Mutable collection type ArrayDeque<DispatchedTask<*>> used in unconfinedQueue ?: ArrayDeque<DispatchedTask<*>>().also { unconfinedQueue = it }
 commonMain/EventLoop.common.kt:178:5 AvoidVarsExceptWithDelegate: Property isCompleted can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-commonMain/EventLoop.common.kt:282:34 DontForceCast: `queue as Queue<Runnable>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/EventLoop.common.kt:293:48 DontForceCast: `queue as Runnable` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/EventLoop.common.kt:308:41 DontForceCast: `queue as Queue<Runnable>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/EventLoop.common.kt:309:71 DontForceCast: `result as Runnable?` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/EventLoop.common.kt:314:81 DontForceCast: `queue as Runnable` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/EventLoop.common.kt:353:48 DontForceCast: `queue as Runnable` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/EventLoop.common.kt:282:34 DontForceCast: `queue as Queue<Runnable>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/EventLoop.common.kt:293:48 DontForceCast: `queue as Runnable` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/EventLoop.common.kt:308:41 DontForceCast: `queue as Queue<Runnable>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/EventLoop.common.kt:309:71 DontForceCast: `result as Runnable?` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/EventLoop.common.kt:314:81 DontForceCast: `queue as Runnable` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/EventLoop.common.kt:353:48 DontForceCast: `queue as Runnable` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/EventLoop.common.kt:377:13 NoNotNullOperator: Disallowed use of !! operator in expression _delayed.value!!
 commonMain/EventLoop.common.kt:404:40 NoVarsInConstructor: Disallowed `var` parameter /** * This field can be only modified in [scheduleTask] before putting this DelayedTask * into heap to avoid overflow and corruption of heap data structure. */ @JvmField var nanoTime: Long in constructor for DelayedTask, please make it a val.
 commonMain/EventLoop.common.kt:411:9 AvoidVarsExceptWithDelegate: Property _heap can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/EventLoop.common.kt:517:36 NoVarsInConstructor: Disallowed `var` parameter @JvmField var timeNow: Long in constructor for DelayedTaskQueue, please make it a val.
-commonMain/Guidance.kt:188:25 DontForceCast: `context as CoroutineContext` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/Guidance.kt:255:25 DontForceCast: `context as CoroutineContext` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/Guidance.kt:188:25 DontForceCast: `context as CoroutineContext` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/Guidance.kt:255:25 DontForceCast: `context as CoroutineContext` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/Guidance.kt:257:1 NoDeferredResultInPublicApi: async should return the awaited value from a suspend function instead of a Deferred.
 commonMain/Guidance.kt:274:1 NoDeferredResultInPublicApi: async should return the awaited value from a suspend function instead of a Deferred.
-commonMain/Guidance.kt:439:32 DontForceCast: `context as CoroutineContext` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/Guidance.kt:439:32 DontForceCast: `context as CoroutineContext` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/Guidance.kt:441:1 NoDeferredResultInPublicApi: async should return the awaited value from a suspend function instead of a Deferred.
-commonMain/Guidance.kt:505:32 DontForceCast: `context as CoroutineContext` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/Guidance.kt:505:32 DontForceCast: `context as CoroutineContext` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/JobSupport.kt:128:5 AvoidVarsExceptWithDelegate: Property parentHandle can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-commonMain/JobSupport.kt:223:38 DontForceCast: `finalState as CompletedExceptionally` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/JobSupport.kt:223:38 DontForceCast: `finalState as CompletedExceptionally` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/JobSupport.kt:361:9 AvoidVarsExceptWithDelegate: Variable exception can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-commonMain/JobSupport.kt:546:59 DontForceCast: `state as JobNode` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/JobSupport.kt:594:59 DontForceCast: `JobSupport::registerSelectForOnJoin as RegistrationFunction` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/JobSupport.kt:546:59 DontForceCast: `state as JobNode` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/JobSupport.kt:594:59 DontForceCast: `JobSupport::registerSelectForOnJoin as RegistrationFunction` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/JobSupport.kt:694:9 AvoidVarsExceptWithDelegate: Variable finalState can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-commonMain/JobSupport.kt:751:24 DontForceCast: `cause as ParentJob` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/JobSupport.kt:751:24 DontForceCast: `cause as ParentJob` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/JobSupport.kt:762:9 AvoidVarsExceptWithDelegate: Variable causeExceptionCache can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/JobSupport.kt:861:17 WhenBranchSingleLineOrBraces: When branch `finalState === COMPLETING_ALREADY -> throw IllegalStateException( "Job $this is already complete or completing, " + "but is being completed with $proposedUpdate", proposedUpdate.exceptionOrNull )` should either be on the same line or use braces.
 commonMain/JobSupport.kt:991:9 AvoidVarsExceptWithDelegate: Variable cur can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
@@ -68,15 +68,15 @@ commonMain/JobSupport.kt:1197:9 AvoidVarsExceptWithDelegate: Property rootCause 
 commonMain/JobSupport.kt:1202:9 AvoidVarsExceptWithDelegate: Property exceptionsHolder can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/JobSupport.kt:1214:24 AvoidMutableCollections: Mutable collection type ArrayList<Throwable> used in when(val eh = exceptionsHolder) { // volatile read null -> allocateList() is Throwable -> allocateList().also { it.add(eh) } is ArrayList<*> -> eh as ArrayList<Throwable> else -> error("State is $eh") // already sealed -- cannot happen }
 commonMain/JobSupport.kt:1217:20 AvoidMutableCollections: Mutable collection type ArrayList<*> used in ArrayList<*>
-commonMain/JobSupport.kt:1217:39 DontForceCast: `eh as ArrayList<Throwable>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/JobSupport.kt:1217:39 DontForceCast: `eh as ArrayList<Throwable>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/JobSupport.kt:1217:42 AvoidMutableCollections: Mutable collection type ArrayList<Throwable> used in ArrayList<Throwable>
 commonMain/JobSupport.kt:1239:40 AvoidMutableCollections: Mutable collection type ArrayList<Throwable> used in allocateList()
 commonMain/JobSupport.kt:1245:20 AvoidMutableCollections: Mutable collection type ArrayList<*> used in ArrayList<*>
-commonMain/JobSupport.kt:1245:40 DontForceCast: `eh as ArrayList<Throwable>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/JobSupport.kt:1245:40 DontForceCast: `eh as ArrayList<Throwable>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/JobSupport.kt:1245:43 AvoidMutableCollections: Mutable collection type ArrayList<Throwable> used in ArrayList<Throwable>
 commonMain/JobSupport.kt:1250:38 AvoidMutableCollections: Mutable collection type ArrayList<Throwable> used in ArrayList<Throwable>(4)
-commonMain/JobSupport.kt:1353:54 DontForceCast: `JobSupport::onAwaitInternalRegFunc as RegistrationFunction` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/JobSupport.kt:1354:68 DontForceCast: `JobSupport::onAwaitInternalProcessResFunc as ProcessResultFunction` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/JobSupport.kt:1353:54 DontForceCast: `JobSupport::onAwaitInternalRegFunc as RegistrationFunction` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/JobSupport.kt:1354:68 DontForceCast: `JobSupport::onAwaitInternalProcessResFunc as ProcessResultFunction` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/JobSupport.kt:1445:9 AvoidVarsExceptWithDelegate: Variable parentJob can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/JobSupport.kt:1461:5 NoLateinitVar: Property job is a lateinit var, prefer a constructor parameter, a nullable val, or lazy initialization.
 commonMain/JobSupport.kt:1509:9 AvoidVarsExceptWithDelegate: Variable first can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
@@ -92,17 +92,17 @@ commonMain/channels/BroadcastChannel.kt:104:5 AvoidVarsExceptWithDelegate: Prope
 commonMain/channels/BroadcastChannel.kt:107:5 AvoidVarsExceptWithDelegate: Property lastConflatedElement can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/channels/BroadcastChannel.kt:225:17 DontForceCast: `element as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/BroadcastChannel.kt:238:9 NoUnownedCoroutineScope: Nothing keeps the scope from `CoroutineScope(...)`, so the coroutine that `launch` starts in it can never be cancelled. Launch from a scope that has an owner, or keep this one and cancel it
-commonMain/channels/BroadcastChannel.kt:259:24 DontForceCast: `select as SelectImplementation<*>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/BroadcastChannel.kt:259:24 DontForceCast: `select as SelectImplementation<*>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/channels/BroadcastChannel.kt:274:40 AvoidMutableCollections: Mutable collection type HashMap<SelectInstance<*>, Any?> used in HashMap<SelectInstance<*>, Any?>()
 commonMain/channels/BroadcastChannel.kt:339:30 DontForceCast: `lastConflatedElement as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/BroadcastChannel.kt:349:35 DontForceCast: `lastConflatedElement as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
-commonMain/channels/BufferedChannel.kt:102:78 DontForceCast: `NULL_SEGMENT as ChannelSegment<E>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/channels/BufferedChannel.kt:236:24 DontForceCast: `cont as CancellableContinuationImpl<Boolean>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/BufferedChannel.kt:102:78 DontForceCast: `NULL_SEGMENT as ChannelSegment<E>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/BufferedChannel.kt:236:24 DontForceCast: `cont as CancellableContinuationImpl<Boolean>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/channels/BufferedChannel.kt:270:9 AvoidVarsExceptWithDelegate: Variable segment can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-commonMain/channels/BufferedChannel.kt:634:18 DontForceCast: `this as ReceiveCatching<E>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/channels/BufferedChannel.kt:638:18 DontForceCast: `this as BufferedChannel<E>.BufferedChannelIterator` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/channels/BufferedChannel.kt:642:18 DontForceCast: `this as CancellableContinuation<E>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/channels/BufferedChannel.kt:744:43 DontForceCast: `cont as CancellableContinuationImpl<ChannelResult<E>>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/BufferedChannel.kt:634:18 DontForceCast: `this as ReceiveCatching<E>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/BufferedChannel.kt:638:18 DontForceCast: `this as BufferedChannel<E>.BufferedChannelIterator` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/BufferedChannel.kt:642:18 DontForceCast: `this as CancellableContinuation<E>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/BufferedChannel.kt:744:43 DontForceCast: `cont as CancellableContinuationImpl<ChannelResult<E>>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/channels/BufferedChannel.kt:807:9 AvoidVarsExceptWithDelegate: Variable segment can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/channels/BufferedChannel.kt:818:40 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `(r % SEGMENT_SIZE).toInt()`
 commonMain/channels/BufferedChannel.kt:846:97 DontForceCast: `updCellResult as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
@@ -110,19 +110,19 @@ commonMain/channels/BufferedChannel.kt:883:9 AvoidVarsExceptWithDelegate: Variab
 commonMain/channels/BufferedChannel.kt:893:40 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `(r % SEGMENT_SIZE).toInt()`
 commonMain/channels/BufferedChannel.kt:934:54 DontForceCast: `updCellResult as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/BufferedChannel.kt:978:50 DontForceCast: `updCellResult as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
-commonMain/channels/BufferedChannel.kt:1147:18 DontForceCast: `this as CancellableContinuation<Unit>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/channels/BufferedChannel.kt:1151:18 DontForceCast: `this as SelectImplementation<*>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/BufferedChannel.kt:1147:18 DontForceCast: `this as CancellableContinuation<Unit>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/BufferedChannel.kt:1151:18 DontForceCast: `this as SelectImplementation<*>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/channels/BufferedChannel.kt:1173:9 AvoidVarsExceptWithDelegate: Variable segment can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/channels/BufferedChannel.kt:1210:40 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `(b % SEGMENT_SIZE).toInt()`
-commonMain/channels/BufferedChannel.kt:1455:65 DontForceCast: `BufferedChannel<*>::registerSelectForSend as RegistrationFunction` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/channels/BufferedChannel.kt:1456:74 DontForceCast: `BufferedChannel<*>::processResultSelectSend as ProcessResultFunction` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/BufferedChannel.kt:1455:65 DontForceCast: `BufferedChannel<*>::registerSelectForSend as RegistrationFunction` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/BufferedChannel.kt:1456:74 DontForceCast: `BufferedChannel<*>::processResultSelectSend as ProcessResultFunction` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/channels/BufferedChannel.kt:1462:31 DontForceCast: `element as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
-commonMain/channels/BufferedChannel.kt:1484:68 DontForceCast: `BufferedChannel<*>::registerSelectForReceive as RegistrationFunction` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/channels/BufferedChannel.kt:1485:77 DontForceCast: `BufferedChannel<*>::processResultSelectReceive as ProcessResultFunction` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/channels/BufferedChannel.kt:1493:68 DontForceCast: `BufferedChannel<*>::registerSelectForReceive as RegistrationFunction` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/channels/BufferedChannel.kt:1494:85 DontForceCast: `BufferedChannel<*>::processResultSelectReceiveCatching as ProcessResultFunction` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/channels/BufferedChannel.kt:1502:68 DontForceCast: `BufferedChannel<*>::registerSelectForReceive as RegistrationFunction` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/channels/BufferedChannel.kt:1503:83 DontForceCast: `BufferedChannel<*>::processResultSelectReceiveOrNull as ProcessResultFunction` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/BufferedChannel.kt:1484:68 DontForceCast: `BufferedChannel<*>::registerSelectForReceive as RegistrationFunction` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/BufferedChannel.kt:1485:77 DontForceCast: `BufferedChannel<*>::processResultSelectReceive as ProcessResultFunction` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/BufferedChannel.kt:1493:68 DontForceCast: `BufferedChannel<*>::registerSelectForReceive as RegistrationFunction` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/BufferedChannel.kt:1494:85 DontForceCast: `BufferedChannel<*>::processResultSelectReceiveCatching as ProcessResultFunction` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/BufferedChannel.kt:1502:68 DontForceCast: `BufferedChannel<*>::registerSelectForReceive as RegistrationFunction` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/BufferedChannel.kt:1503:83 DontForceCast: `BufferedChannel<*>::processResultSelectReceiveOrNull as ProcessResultFunction` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/channels/BufferedChannel.kt:1535:35 DontForceCast: `selectResult as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/BufferedChannel.kt:1541:101 DontForceCast: `element as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/BufferedChannel.kt:1573:9 AvoidVarsExceptWithDelegate: Property receiveResult can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
@@ -131,8 +131,8 @@ commonMain/channels/BufferedChannel.kt:1659:24 NoNotNullOperator: Disallowed use
 commonMain/channels/BufferedChannel.kt:1683:27 DontForceCast: `result as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/BufferedChannel.kt:1689:24 NoNotNullOperator: Disallowed use of !! operator in expression this.continuation!!
 commonMain/channels/BufferedChannel.kt:1705:24 NoNotNullOperator: Disallowed use of !! operator in expression this.continuation!!
-commonMain/channels/BufferedChannel.kt:1733:56 DontForceCast: `_closeCause.value as Throwable?` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/channels/BufferedChannel.kt:1832:22 DontForceCast: `closeHandler as (cause: Throwable?) -> Unit` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/BufferedChannel.kt:1733:56 DontForceCast: `_closeCause.value as Throwable?` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/BufferedChannel.kt:1832:22 DontForceCast: `closeHandler as (cause: Throwable?) -> Unit` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/channels/BufferedChannel.kt:1876:17 WhenBranchSingleLineOrBraces: When branch `CLOSE_STATUS_ACTIVE -> // the channel is neither closed nor cancelled constructSendersAndCloseStatus(cur.sendersCounter, CLOSE_STATUS_CLOSED)` should either be on the same line or use braces.
 commonMain/channels/BufferedChannel.kt:1878:17 WhenBranchSingleLineOrBraces: When branch `CLOSE_STATUS_CANCELLATION_STARTED -> // the channel is going to be cancelled constructSendersAndCloseStatus(cur.sendersCounter, CLOSE_STATUS_CANCELLED)` should either be on the same line or use braces.
 commonMain/channels/BufferedChannel.kt:1963:9 AvoidVarsExceptWithDelegate: Variable lastSegment can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
@@ -140,7 +140,7 @@ commonMain/channels/BufferedChannel.kt:1982:9 AvoidVarsExceptWithDelegate: Varia
 commonMain/channels/BufferedChannel.kt:2024:9 AvoidVarsExceptWithDelegate: Variable undeliveredElementException can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/channels/BufferedChannel.kt:2031:9 AvoidVarsExceptWithDelegate: Variable suspendedSenders can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/channels/BufferedChannel.kt:2032:9 AvoidVarsExceptWithDelegate: Variable segment can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-commonMain/channels/BufferedChannel.kt:2077:61 DontForceCast: `state as Waiter` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/BufferedChannel.kt:2077:61 DontForceCast: `state as Waiter` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/channels/BufferedChannel.kt:2125:9 AvoidVarsExceptWithDelegate: Variable suspendedReceivers can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/channels/BufferedChannel.kt:2126:9 AvoidVarsExceptWithDelegate: Variable segment can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/channels/BufferedChannel.kt:2259:13 AvoidVarsExceptWithDelegate: Variable segment can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
@@ -159,14 +159,14 @@ commonMain/channels/BufferedChannel.kt:2768:9 NoNotNullOperator: Disallowed use 
 commonMain/channels/BufferedChannel.kt:2780:25 NoNotNullOperator: Disallowed use of !! operator in expression _channel!!
 commonMain/channels/BufferedChannel.kt:2794:65 DontForceCast: `data[index * 2].value as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/Channel.kt:265:5 NoCallbacksInFunctions: invokeOnClose should not have callbacks: (cause: Throwable?) -> Unit. Callbacks can obscure when work finishes. Use a suspend function for an asynchronous result or a named interface for events.
-commonMain/channels/Channel.kt:785:65 DontForceCast: `this as BufferedChannel<E>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/Channel.kt:785:65 DontForceCast: `this as BufferedChannel<E>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/channels/Channel.kt:897:64 DontForceCast: `holder as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/Channel.kt:914:46 DontForceCast: `holder as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/Channel.kt:996:89 DontForceCast: `holder as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/Channel.kt:1011:56 DontForceCast: `holder as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/channels/Channel.kt:1417:1 NoCallbacksInFunctions: Channel should not have callbacks: ((E) -> Unit)?. Callbacks can obscure when work finishes. Use a suspend function for an asynchronous result or a named interface for events.
-commonMain/channels/Channels.common.kt:39:18 DontForceCast: `this as ReceiveChannel<E?>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/channels/Channels.common.kt:51:18 DontForceCast: `this as ReceiveChannel<E?>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/Channels.common.kt:39:18 DontForceCast: `this as ReceiveChannel<E?>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/Channels.common.kt:51:18 DontForceCast: `this as ReceiveChannel<E?>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/channels/Channels.common.kt:97:5 AvoidVarsExceptWithDelegate: Variable cause can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/channels/Channels.common.kt:261:27 AvoidMutableCollections: Mutable collection type MutableCollection<E> used in MutableCollection<E>
 commonMain/channels/Channels.common.kt:261:89 AvoidMutableCollections: Mutable collection type C used in C
@@ -186,7 +186,7 @@ commonMain/channels/Deprecated.kt:210:5 AvoidGlobalScope: Avoid GlobalScope, pre
 commonMain/channels/Deprecated.kt:227:5 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
 commonMain/channels/Deprecated.kt:239:5 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
 commonMain/channels/Deprecated.kt:240:9 AvoidVarsExceptWithDelegate: Variable index can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-commonMain/channels/Deprecated.kt:257:27 DontForceCast: `filter { it != null } as ReceiveChannel<E>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/Deprecated.kt:257:27 DontForceCast: `filter { it != null } as ReceiveChannel<E>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/channels/Deprecated.kt:261:34 AvoidMutableCollections: Mutable collection type MutableCollection<in E> used in MutableCollection<in E>
 commonMain/channels/Deprecated.kt:261:107 AvoidMutableCollections: Mutable collection type C used in C
 commonMain/channels/Deprecated.kt:261:111 AvoidMutableCollections: Mutable collection type C used in C
@@ -220,7 +220,7 @@ commonMain/channels/Deprecated.kt:440:5 AvoidVarsExceptWithDelegate: Variable co
 commonMain/channels/Deprecated.kt:451:9 AvoidVarsExceptWithDelegate: Variable max can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/channels/Deprecated.kt:465:9 AvoidVarsExceptWithDelegate: Variable min can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/channels/Deprecated.kt:496:5 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
-commonMain/channels/Deprecated.kt:661:21 DontForceCast: `context as CoroutineContext` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/channels/Deprecated.kt:661:21 DontForceCast: `context as CoroutineContext` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/flow/Channels.kt:30:5 AvoidVarsExceptWithDelegate: Variable cause can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/flow/SharedFlow.kt:261:1 MutableTypeShouldBePrivate: MutableSharedFlow returns a mutable type. Return a read-only type or make it private.
 commonMain/flow/SharedFlow.kt:295:5 AvoidVarsExceptWithDelegate: Property index can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
@@ -247,7 +247,7 @@ commonMain/flow/SharedFlow.kt:550:9 AvoidVarsExceptWithDelegate: Variable newBuf
 commonMain/flow/SharedFlow.kt:561:9 AvoidVarsExceptWithDelegate: Variable resumes can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/flow/SharedFlow.kt:565:13 AvoidVarsExceptWithDelegate: Variable resumeCount can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/flow/SharedFlow.kt:566:26 NoNotNullOperator: Disallowed use of !! operator in expression buffer!!
-commonMain/flow/SharedFlow.kt:570:29 DontForceCast: `emitter as Emitter` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/SharedFlow.kt:570:29 DontForceCast: `emitter as Emitter` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/flow/SharedFlow.kt:580:9 AvoidVarsExceptWithDelegate: Variable newReplayIndex can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/flow/SharedFlow.kt:582:73 NoNotNullOperator: Disallowed use of !! operator in expression buffer!!
 commonMain/flow/SharedFlow.kt:609:43 NoNotNullOperator: Disallowed use of !! operator in expression buffer!!
@@ -259,7 +259,7 @@ commonMain/flow/SharedFlow.kt:685:9 AvoidVarsExceptWithDelegate: Variable resume
 commonMain/flow/SharedFlow.kt:712:26 NoVarsInConstructor: Disallowed `var` parameter @JvmField var index: Long in constructor for Emitter, please make it a val.
 commonMain/flow/SharingStarted.kt:151:9 AvoidVarsExceptWithDelegate: Variable started can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/flow/StateFlow.kt:183:1 MutableTypeShouldBePrivate: MutableStateFlow returns a mutable type. Return a read-only type or make it private.
-commonMain/flow/StateFlow.kt:290:32 DontForceCast: `state as CancellableContinuationImpl<Unit>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/StateFlow.kt:290:32 DontForceCast: `state as CancellableContinuationImpl<Unit>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/flow/StateFlow.kt:298:34 NoNotNullOperator: Disallowed use of !! operator in expression _state.getAndSet(NONE)!!
 commonMain/flow/StateFlow.kt:317:5 AvoidVarsExceptWithDelegate: Property sequence can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/flow/StateFlow.kt:327:9 AvoidVarsExceptWithDelegate: Variable curSequence can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
@@ -272,25 +272,25 @@ commonMain/flow/internal/AbstractSharedFlow.kt:23:5 AvoidVarsExceptWithDelegate:
 commonMain/flow/internal/AbstractSharedFlow.kt:24:5 AvoidVarsExceptWithDelegate: Property _subscriptionCount can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/flow/internal/AbstractSharedFlow.kt:51:13 AvoidVarsExceptWithDelegate: Variable index can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/flow/internal/AbstractSharedFlow.kt:52:13 AvoidVarsExceptWithDelegate: Variable slot can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-commonMain/flow/internal/AbstractSharedFlow.kt:57:27 DontForceCast: `slot as AbstractSharedFlowSlot<Any>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/flow/internal/AbstractSharedFlow.kt:78:19 DontForceCast: `slot as AbstractSharedFlowSlot<Any>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/internal/AbstractSharedFlow.kt:57:27 DontForceCast: `slot as AbstractSharedFlowSlot<Any>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/internal/AbstractSharedFlow.kt:78:19 DontForceCast: `slot as AbstractSharedFlowSlot<Any>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/flow/internal/ChannelFlow.kt:126:21 AvoidMutableCollections: Mutable collection type ArrayList<String> used in ArrayList<String>(4)
 commonMain/flow/internal/Combine.kt:23:5 AvoidVarsExceptWithDelegate: Variable remainingAbsentValues can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/flow/internal/Combine.kt:46:5 AvoidVarsExceptWithDelegate: Variable currentEpoch can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/flow/internal/Combine.kt:51:9 AvoidVarsExceptWithDelegate: Variable element can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-commonMain/flow/internal/Combine.kt:73:40 DontForceCast: `latestValues as Array<T>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/flow/internal/Combine.kt:75:31 DontForceCast: `latestValues as Array<T?>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/flow/internal/Combine.kt:76:35 DontForceCast: `results as Array<T>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/flow/internal/Combine.kt:103:21 DontForceCast: `second as SendChannel<*>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/internal/Combine.kt:73:40 DontForceCast: `latestValues as Array<T>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/internal/Combine.kt:75:31 DontForceCast: `latestValues as Array<T?>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/internal/Combine.kt:76:35 DontForceCast: `results as Array<T>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/internal/Combine.kt:103:21 DontForceCast: `second as SendChannel<*>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/flow/internal/Merge.kt:22:13 AvoidVarsExceptWithDelegate: Variable previousFlow can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-commonMain/flow/internal/SafeCollector.common.kt:32:41 DontForceCast: `collectElement as Job?` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/flow/internal/SafeCollector.common.kt:33:42 DontForceCast: `element as Job` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/internal/SafeCollector.common.kt:32:41 DontForceCast: `collectElement as Job?` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/internal/SafeCollector.common.kt:33:42 DontForceCast: `element as Job` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/flow/operators/Context.kt:129:5 AvoidVarsExceptWithDelegate: Variable capacity can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/flow/operators/Context.kt:130:5 AvoidVarsExceptWithDelegate: Variable onBufferOverflow can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/flow/operators/Delay.kt:207:9 AvoidVarsExceptWithDelegate: Variable lastValue can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/flow/operators/Delay.kt:209:13 AvoidVarsExceptWithDelegate: Variable timeoutMillis can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/flow/operators/Delay.kt:275:9 AvoidVarsExceptWithDelegate: Variable lastValue can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-commonMain/flow/operators/Distinct.kt:31:92 DontForceCast: `areEquivalent as (Any?, Any?) -> Boolean` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/operators/Distinct.kt:31:92 DontForceCast: `areEquivalent as (Any?, Any?) -> Boolean` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/flow/operators/Distinct.kt:67:9 AvoidVarsExceptWithDelegate: Variable previousKey can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/flow/operators/Emitters.kt:176:5 AvoidVarsExceptWithDelegate: Variable isEmpty can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/flow/operators/Emitters.kt:200:26 NoThrowOnlyOverride: Override `emit` only throws
@@ -300,23 +300,23 @@ commonMain/flow/operators/Errors.kt:150:5 AvoidVarsExceptWithDelegate: Variable 
 commonMain/flow/operators/Limit.kt:20:9 AvoidVarsExceptWithDelegate: Variable skipped can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/flow/operators/Limit.kt:31:5 AvoidVarsExceptWithDelegate: Variable matched can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/flow/operators/Limit.kt:51:9 AvoidVarsExceptWithDelegate: Variable consumed can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-commonMain/flow/operators/Lint.kt:105:11 DontForceCast: `this as Flow<T>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/flow/operators/Lint.kt:120:11 DontForceCast: `this as Flow<T>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/flow/operators/Lint.kt:132:11 DontForceCast: `this as Flow<T>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/flow/operators/Lint.kt:143:11 DontForceCast: `this as Flow<T>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/operators/Lint.kt:105:11 DontForceCast: `this as Flow<T>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/operators/Lint.kt:120:11 DontForceCast: `this as Flow<T>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/operators/Lint.kt:132:11 DontForceCast: `this as Flow<T>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/operators/Lint.kt:143:11 DontForceCast: `this as Flow<T>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/flow/operators/Lint.kt:150:65 AvoidMutableCollections: Mutable collection type MutableList<T> used in MutableList<T>
-commonMain/flow/operators/Lint.kt:151:11 DontForceCast: `this as Flow<T>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/flow/operators/Lint.kt:164:11 DontForceCast: `this as Flow<T>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/operators/Lint.kt:151:11 DontForceCast: `this as Flow<T>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/operators/Lint.kt:164:11 DontForceCast: `this as Flow<T>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/flow/operators/Lint.kt:171:64 AvoidMutableCollections: Mutable collection type MutableSet<T> used in MutableSet<T>
-commonMain/flow/operators/Lint.kt:172:11 DontForceCast: `this as Flow<T>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/flow/operators/Lint.kt:185:11 DontForceCast: `this as Flow<T>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/flow/operators/Lint.kt:197:11 DontForceCast: `this as Flow<T>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/operators/Lint.kt:172:11 DontForceCast: `this as Flow<T>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/operators/Lint.kt:185:11 DontForceCast: `this as Flow<T>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/operators/Lint.kt:197:11 DontForceCast: `this as Flow<T>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/flow/operators/Share.kt:143:94 DontForceCast: `NO_VALUE as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/operators/Share.kt:166:21 WhenBranchSingleLineOrBraces: When branch `Channel.OPTIONAL_CHANNEL, Channel.BUFFERED, 0 -> // handle special capacities when { onBufferOverflow == BufferOverflow.SUSPEND -> // buffer was configured with suspension if (capacity == 0) 0 else defaultExtraCapacity // keep explicitly configured 0 or use default replay == 0 -> 1 // no suspension => need at least buffer of one else -> 0 // replay > 0 => no need for extra buffer beyond replay because we don't suspend }` should either be on the same line or use braces.
 commonMain/flow/operators/Share.kt:168:29 WhenBranchSingleLineOrBraces: When branch `onBufferOverflow == BufferOverflow.SUSPEND -> // buffer was configured with suspension if (capacity == 0) 0 else defaultExtraCapacity` should either be on the same line or use braces.
 commonMain/flow/operators/Share.kt:336:13 AvoidVarsExceptWithDelegate: Variable state can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-commonMain/flow/operators/Transform.kt:32:88 DontForceCast: `filter { it is R } as Flow<R>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/flow/operators/Transform.kt:37:108 DontForceCast: `filter { klass.isInstance(it) } as Flow<R>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/operators/Transform.kt:32:88 DontForceCast: `filter { it is R } as Flow<R>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/operators/Transform.kt:37:108 DontForceCast: `filter { klass.isInstance(it) } as Flow<R>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/flow/operators/Transform.kt:65:5 AvoidVarsExceptWithDelegate: Variable index can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/flow/operators/Transform.kt:102:5 AvoidVarsExceptWithDelegate: Variable accumulator can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/flow/operators/Transform.kt:122:5 AvoidVarsExceptWithDelegate: Variable accumulator can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
@@ -386,7 +386,7 @@ commonMain/flow/operators/Zip.kt:221:17 DontForceCast: `args[3] as T4` is an unc
 commonMain/flow/operators/Zip.kt:222:9 NoUncheckedIndexing: Use .getOrNull(4) instead of [4] in `args[4]`
 commonMain/flow/operators/Zip.kt:222:17 DontForceCast: `args[4] as T5` is an unchecked cast: T5 is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/flow/terminal/Collect.kt:57:9 AvoidVarsExceptWithDelegate: Property index can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-commonMain/flow/terminal/Collect.kt:129:11 DontForceCast: `this as Flow<T>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/flow/terminal/Collect.kt:129:11 DontForceCast: `this as Flow<T>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/flow/terminal/Collection.kt:10:52 AvoidMutableCollections: Mutable collection type MutableList<T> used in MutableList<T>
 commonMain/flow/terminal/Collection.kt:10:93 AvoidMutableCollections: Mutable collection type MutableList<T> used in toCollection(destination)
 commonMain/flow/terminal/Collection.kt:15:51 AvoidMutableCollections: Mutable collection type MutableSet<T> used in MutableSet<T>
@@ -462,20 +462,20 @@ commonMain/internal/ConcurrentLinkedList.kt:177:9 AvoidVarsExceptWithDelegate: V
 commonMain/internal/ConcurrentLinkedList.kt:177:19 NoNotNullOperator: Disallowed use of !! operator in expression next!!
 commonMain/internal/ConcurrentLinkedList.kt:259:95 DontForceCast: `value as S` is an unchecked cast: S is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/internal/DispatchedContinuation.kt:16:5 AvoidVarsExceptWithDelegate: Property _state can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-commonMain/internal/DispatchedContinuation.kt:111:38 DontForceCast: `state as CancellableContinuationImpl<T>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/internal/DispatchedContinuation.kt:111:38 DontForceCast: `state as CancellableContinuationImpl<T>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/internal/DispatchedTask.kt:46:46 NoVarsInConstructor: Disallowed `var` parameter @JvmField var resumeMode: Int in constructor for DispatchedTask, please make it a val.
 commonMain/internal/DispatchedTask.kt:65:15 DontForceCast: `state as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
-commonMain/internal/DispatchedTask.kt:80:37 DontForceCast: `delegate as DispatchedContinuation<T>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/internal/DispatchedTask.kt:162:35 DontForceCast: `delegate as DispatchedContinuation` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/internal/DispatchedTask.kt:80:37 DontForceCast: `delegate as DispatchedContinuation<T>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/internal/DispatchedTask.kt:162:35 DontForceCast: `delegate as DispatchedContinuation` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/internal/InlineList.kt:19:16 AvoidMutableCollections: Mutable collection type ArrayList<*> used in ArrayList<*>
-commonMain/internal/InlineList.kt:20:25 DontForceCast: `holder as ArrayList<E>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/internal/InlineList.kt:20:25 DontForceCast: `holder as ArrayList<E>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/internal/InlineList.kt:20:28 AvoidMutableCollections: Mutable collection type ArrayList<E> used in ArrayList<E>
 commonMain/internal/InlineList.kt:24:28 AvoidMutableCollections: Mutable collection type ArrayList<E> used in ArrayList<E>(4)
 commonMain/internal/InlineList.kt:25:33 DontForceCast: `holder as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/internal/InlineList.kt:35:17 AvoidMutableCollections: Mutable collection type ArrayList<*> used in ArrayList<*>
 commonMain/internal/InlineList.kt:35:47 DontForceCast: `holder as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 commonMain/internal/InlineList.kt:37:28 AvoidMutableCollections: Mutable collection type ArrayList<E> used in holder as ArrayList<E>
-commonMain/internal/InlineList.kt:37:35 DontForceCast: `holder as ArrayList<E>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/internal/InlineList.kt:37:35 DontForceCast: `holder as ArrayList<E>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/internal/InlineList.kt:37:38 AvoidMutableCollections: Mutable collection type ArrayList<E> used in ArrayList<E>
 commonMain/internal/LimitedDispatcher.kt:118:31 NoVarsInConstructor: Disallowed `var` parameter private var currentTask: Runnable in constructor for Worker, please make it a val.
 commonMain/internal/LimitedDispatcher.kt:121:17 AvoidVarsExceptWithDelegate: Variable fairnessCounter can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
@@ -509,13 +509,13 @@ commonMain/internal/ThreadSafeHeap.kt:133:29 NoNotNullOperator: Disallowed use o
 commonMain/internal/ThreadSafeHeap.kt:133:42 NoNotNullOperator: Disallowed use of !! operator in expression a[j]!!
 commonMain/internal/ThreadSafeHeap.kt:134:13 NoNotNullOperator: Disallowed use of !! operator in expression a[i]!!
 commonMain/internal/ThreadSafeHeap.kt:134:23 NoNotNullOperator: Disallowed use of !! operator in expression a[j]!!
-commonMain/internal/ThreadSafeHeap.kt:143:63 DontForceCast: `arrayOfNulls<ThreadSafeHeapNode>(4) as Array<T?>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/internal/ThreadSafeHeap.kt:143:63 DontForceCast: `arrayOfNulls<ThreadSafeHeapNode>(4) as Array<T?>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/internal/ThreadSafeHeap.kt:150:17 NoNotNullOperator: Disallowed use of !! operator in expression a!!
 commonMain/internal/ThreadSafeHeap.kt:151:18 NoNotNullOperator: Disallowed use of !! operator in expression a[j]!!
 commonMain/internal/ThreadSafeHeap.kt:152:18 NoNotNullOperator: Disallowed use of !! operator in expression a[i]!!
 commonMain/intrinsics/Undispatched.kt:29:39 DontForceCast: `value as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
-commonMain/selects/OnTimeout.kt:41:43 DontForceCast: `OnTimeout::register as RegistrationFunction` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/selects/OnTimeout.kt:55:16 DontForceCast: `select as SelectImplementation<*>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/selects/OnTimeout.kt:41:43 DontForceCast: `OnTimeout::register as RegistrationFunction` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/selects/OnTimeout.kt:55:16 DontForceCast: `select as SelectImplementation<*>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/selects/Select.kt:381:5 AvoidVarsExceptWithDelegate: Property clauses can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/selects/Select.kt:389:26 AvoidMutableCollections: Mutable collection type MutableList<SelectImplementation<R>.ClauseData>? used in MutableList<ClauseData>?
 commonMain/selects/Select.kt:391:5 AvoidVarsExceptWithDelegate: Property disposableHandleOrSegment can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
@@ -524,63 +524,63 @@ commonMain/selects/Select.kt:411:5 AvoidVarsExceptWithDelegate: Property interna
 commonMain/selects/Select.kt:505:30 NoNotNullOperator: Disallowed use of !! operator in expression clauses!!
 commonMain/selects/Select.kt:524:23 AvoidMutableCollections: Mutable collection type MutableList<SelectImplementation<R>.ClauseData> used in clauses!!
 commonMain/selects/Select.kt:524:23 NoNotNullOperator: Disallowed use of !! operator in expression clauses!!
-commonMain/selects/Select.kt:589:30 DontForceCast: `curState as List<Any>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/selects/Select.kt:589:30 DontForceCast: `curState as List<Any>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/selects/Select.kt:610:22 NoNotNullOperator: Disallowed use of !! operator in expression findClause(clauseObject)!!
-commonMain/selects/Select.kt:640:45 DontForceCast: `curState as CancellableContinuation<Unit>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/selects/Select.kt:640:45 DontForceCast: `curState as CancellableContinuation<Unit>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/selects/Select.kt:676:23 AvoidMutableCollections: Mutable collection type MutableList<SelectImplementation<R>.ClauseData> used in this.clauses ?: return null
-commonMain/selects/Select.kt:701:42 DontForceCast: `state.value as SelectImplementation<R>.ClauseData` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/selects/Select.kt:701:42 DontForceCast: `state.value as SelectImplementation<R>.ClauseData` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/selects/Select.kt:743:23 AvoidMutableCollections: Mutable collection type MutableList<SelectImplementation<R>.ClauseData> used in this.clauses ?: return
 commonMain/selects/Select.kt:769:23 AvoidMutableCollections: Mutable collection type MutableList<SelectImplementation<R>.ClauseData> used in this.clauses ?: return
 commonMain/selects/Select.kt:788:9 AvoidVarsExceptWithDelegate: Property disposableHandleOrSegment can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 commonMain/selects/Select.kt:790:9 AvoidVarsExceptWithDelegate: Property indexInSegment can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-commonMain/selects/Select.kt:839:23 DontForceCast: `block as suspend () -> R` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/selects/Select.kt:842:23 DontForceCast: `block as suspend (Any?) -> R` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/selects/Select.kt:839:23 DontForceCast: `block as suspend () -> R` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/selects/Select.kt:842:23 DontForceCast: `block as suspend (Any?) -> R` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/selects/SelectOld.kt:37:9 NoUnownedCoroutineScope: Nothing keeps the scope from `CoroutineScope(...)`, so the coroutine that `launch` starts in it can never be cancelled. Launch from a scope that has an owner, or keep this one and cancel it
 commonMain/selects/SelectOld.kt:65:9 NoUnownedCoroutineScope: Nothing keeps the scope from `CoroutineScope(...)`, so the coroutine that `launch` starts in it can never be cancelled. Launch from a scope that has an owner, or keep this one and cancel it
 commonMain/selects/SelectUnbiased.kt:38:36 AvoidMutableCollections: Mutable collection type MutableList<SelectImplementation<R>.ClauseData> used in MutableList<ClauseData>
-commonMain/sync/Mutex.kt:226:48 DontForceCast: `MutexImpl::onLockRegFunction as RegistrationFunction` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/sync/Mutex.kt:227:57 DontForceCast: `MutexImpl::onLockProcessResult as ProcessResultFunction` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/sync/Mutex.kt:235:65 DontForceCast: `select as SelectInstanceInternal<*>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/sync/Semaphore.kt:194:52 DontForceCast: `cont as Waiter` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-commonMain/sync/Semaphore.kt:218:50 DontForceCast: `s as Waiter` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/sync/Mutex.kt:226:48 DontForceCast: `MutexImpl::onLockRegFunction as RegistrationFunction` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/sync/Mutex.kt:227:57 DontForceCast: `MutexImpl::onLockProcessResult as ProcessResultFunction` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/sync/Mutex.kt:235:65 DontForceCast: `select as SelectInstanceInternal<*>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/sync/Semaphore.kt:194:52 DontForceCast: `cont as Waiter` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+commonMain/sync/Semaphore.kt:218:50 DontForceCast: `s as Waiter` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/sync/Semaphore.kt:286:41 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `(enqIdx % SEGMENT_SIZE).toInt()`
-commonMain/sync/Semaphore.kt:298:28 DontForceCast: `waiter as CancellableContinuation<Unit>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/sync/Semaphore.kt:298:28 DontForceCast: `waiter as CancellableContinuation<Unit>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 commonMain/sync/Semaphore.kt:322:41 AvoidToIntOrThrowingConversions: Use .toIntOrNull() instead of .toInt() in `(deqIdx % SEGMENT_SIZE).toInt()`
-commonMain/sync/Semaphore.kt:341:18 DontForceCast: `this as CancellableContinuation<Unit>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+commonMain/sync/Semaphore.kt:341:18 DontForceCast: `this as CancellableContinuation<Unit>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 concurrentMain/Builders.concurrent.kt:167:22 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
 concurrentMain/Builders.concurrent.kt:170:22 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
 concurrentMain/channels/Channels.kt:38:12 NoRunBlocking: runBlocking blocks the calling thread and can deadlock. Use a suspend function and structured concurrency.
 concurrentMain/channels/Channels.kt:57:5 NoRunBlocking: runBlocking blocks the calling thread and can deadlock. Use a suspend function and structured concurrency.
-concurrentMain/internal/LockFreeLinkedList.kt:45:48 DontForceCast: `it as Node` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+concurrentMain/internal/LockFreeLinkedList.kt:45:48 DontForceCast: `it as Node` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 concurrentMain/internal/LockFreeLinkedList.kt:85:17 WhenBranchSingleLineOrBraces: When branch `currentPrev is ListClosed -> currentPrev.forbiddenElementsBitmask and permissionsBitmask == 0 && currentPrev.addLast(node, permissionsBitmask)` should either be on the same line or use braces.
-concurrentMain/internal/LockFreeLinkedList.kt:153:33 DontForceCast: `next as Node` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+concurrentMain/internal/LockFreeLinkedList.kt:153:33 DontForceCast: `next as Node` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 concurrentMain/internal/LockFreeLinkedList.kt:214:9 AvoidVarsExceptWithDelegate: Variable prev can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 concurrentMain/internal/LockFreeLinkedList.kt:215:9 AvoidVarsExceptWithDelegate: Variable last can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-concurrentMain/internal/LockFreeLinkedList.kt:245:37 DontForceCast: `prevNext as Node` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+concurrentMain/internal/LockFreeLinkedList.kt:245:37 DontForceCast: `prevNext as Node` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 concurrentMain/internal/LockFreeLinkedList.kt:273:9 AvoidVarsExceptWithDelegate: Variable cur can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-concurrentMain/internal/LockFreeLinkedList.kt:273:30 DontForceCast: `next as Node` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+concurrentMain/internal/LockFreeLinkedList.kt:273:30 DontForceCast: `next as Node` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/AbstractTimeSource.kt:21:1 AvoidVarsExceptWithDelegate: Property timeSource can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/Builders.kt:22:8 NoRunBlocking: runBlocking blocks the calling thread and can deadlock. Use a suspend function and structured concurrency.
 jvmMain/Builders.kt:69:22 DontForceCast: `state as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/CoroutineContext.kt:70:5 AvoidVarsExceptWithDelegate: Variable leftoverContext can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-jvmMain/CoroutineContext.kt:84:39 DontForceCast: `element as CopyableThreadContextElement<Any?>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/CoroutineContext.kt:84:39 DontForceCast: `element as CopyableThreadContextElement<Any?>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/CoroutineContext.kt:212:5 AvoidVarsExceptWithDelegate: Property threadLocalIsSet can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/CoroutineContext.kt:315:9 AvoidVarsExceptWithDelegate: Variable lastIndex can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/DefaultExecutor.kt:41:5 AvoidVarsExceptWithDelegate: Property _thread can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/DefaultExecutor.kt:54:5 AvoidVarsExceptWithDelegate: Property debugStatus can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/DefaultExecutor.kt:101:13 AvoidVarsExceptWithDelegate: Variable shutdownNanos can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/DefaultExecutor.kt:105:17 AvoidVarsExceptWithDelegate: Variable parkNanos can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-jvmMain/DefaultExecutor.kt:153:44 DontForceCast: `this as Object` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-jvmMain/DefaultExecutor.kt:160:15 DontForceCast: `this as Object` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-jvmMain/DefaultExecutor.kt:173:19 DontForceCast: `this as Object` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-jvmMain/DefaultExecutor.kt:184:15 DontForceCast: `this as Object` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/DefaultExecutor.kt:153:44 DontForceCast: `this as Object` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+jvmMain/DefaultExecutor.kt:160:15 DontForceCast: `this as Object` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+jvmMain/DefaultExecutor.kt:173:19 DontForceCast: `this as Object` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+jvmMain/DefaultExecutor.kt:184:15 DontForceCast: `this as Object` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/Exceptions.kt:56:45 NoNotNullOperator: Disallowed use of !! operator in expression message!!
 jvmMain/Exceptions.kt:72:10 NoNotNullOperator: Disallowed use of !! operator in expression message!!
-jvmMain/GuidanceJvm.kt:23:33 DontForceCast: `context as CoroutineContext` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/GuidanceJvm.kt:23:33 DontForceCast: `context as CoroutineContext` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/Interruptible.kt:43:1 NoCallbacksInFunctions: runInterruptibleInExpectedContext should not have callbacks: () -> T. Callbacks can obscure when work finishes. Use a suspend function for an asynchronous result or a named interface for events.
 jvmMain/Interruptible.kt:95:5 AvoidVarsExceptWithDelegate: Property cancelHandle can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/channels/Actor.kt:151:5 AvoidVarsExceptWithDelegate: Property continuation can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-jvmMain/channels/Actor.kt:190:60 DontForceCast: `LazyActorCoroutine<*>::onSendRegFunction as RegistrationFunction` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/channels/Actor.kt:190:60 DontForceCast: `LazyActorCoroutine<*>::onSendRegFunction as RegistrationFunction` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/channels/TickerChannels.kt:66:12 AvoidGlobalScope: Avoid GlobalScope, prefer a lifecycle-aware CoroutineScope.
 jvmMain/channels/TickerChannels.kt:79:5 AvoidVarsExceptWithDelegate: Variable deadline can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/debug/CoroutineDebugging.kt:61:10 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `stackTrace[0]`
@@ -597,7 +597,7 @@ jvmMain/debug/internal/ConcurrentWeakMap.kt:55:24 AvoidMutableCollections: Mutab
 jvmMain/debug/internal/ConcurrentWeakMap.kt:58:27 AvoidMutableCollections: Mutable collection type MutableSet<MutableMap.MutableEntry<K, V>> used in MutableSet<MutableMap.MutableEntry<K, V>>
 jvmMain/debug/internal/ConcurrentWeakMap.kt:58:38 AvoidMutableCollections: Mutable collection type MutableMap.MutableEntry<K, V> used in MutableMap.MutableEntry<K, V>
 jvmMain/debug/internal/ConcurrentWeakMap.kt:59:39 AvoidMutableCollections: Mutable collection type ConcurrentWeakMap.Entry<K, V> used in Entry(k, v)
-jvmMain/debug/internal/ConcurrentWeakMap.kt:70:52 DontForceCast: `weakRefQueue.remove() as HashedWeakRef<*>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/debug/internal/ConcurrentWeakMap.kt:70:52 DontForceCast: `weakRefQueue.remove() as HashedWeakRef<*>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/debug/internal/ConcurrentWeakMap.kt:93:13 AvoidVarsExceptWithDelegate: Variable index can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/debug/internal/ConcurrentWeakMap.kt:99:72 DontForceCast: `(if (value is Marked) value.ref else value) as V?` is an unchecked cast: V is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/debug/internal/ConcurrentWeakMap.kt:120:13 AvoidVarsExceptWithDelegate: Variable index can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
@@ -635,25 +635,25 @@ jvmMain/debug/internal/DebugProbesImpl.kt:42:5 AvoidVarsExceptWithDelegate: Prop
 jvmMain/debug/internal/DebugProbesImpl.kt:43:5 AvoidVarsExceptWithDelegate: Property enableCreationStackTraces can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/debug/internal/DebugProbesImpl.kt:44:5 AvoidVarsExceptWithDelegate: Property ignoreCoroutinesWithEmptyContext can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/debug/internal/DebugProbesImpl.kt:55:20 NoUncheckedIndexing: Use .firstOrNull() or .getOrNull(0) instead of [0] in `clz.constructors[0]`
-jvmMain/debug/internal/DebugProbesImpl.kt:56:28 DontForceCast: `ctor.newInstance() as Function1<Boolean, Unit>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/debug/internal/DebugProbesImpl.kt:56:28 DontForceCast: `ctor.newInstance() as Function1<Boolean, Unit>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/debug/internal/DebugProbesImpl.kt:73:35 AvoidMutableCollections: Mutable collection type ConcurrentWeakMap<CoroutineStackFrame, DebugCoroutineInfoImpl> used in ConcurrentWeakMap<CoroutineStackFrame, DebugCoroutineInfoImpl>(weakRefQueue = true)
 jvmMain/debug/internal/DebugProbesImpl.kt:190:35 AvoidMutableCollections: Mutable collection type ArrayList<Thread?> used in ArrayList<Thread?>(size)
 jvmMain/debug/internal/DebugProbesImpl.kt:191:34 AvoidMutableCollections: Mutable collection type ArrayList<CoroutineStackFrame?> used in ArrayList<CoroutineStackFrame?>(size)
 jvmMain/debug/internal/DebugProbesImpl.kt:192:36 AvoidMutableCollections: Mutable collection type ArrayList<String> used in ArrayList<String>(size)
 jvmMain/debug/internal/DebugProbesImpl.kt:225:44 AvoidMutableCollections: Mutable collection type MutableList<String> used in mutableListOf<String>()
 jvmMain/debug/internal/DebugProbesImpl.kt:373:22 AvoidMutableCollections: Mutable collection type ArrayList<StackTraceElement> used in ArrayList<StackTraceElement>(expectedSize)
-jvmMain/debug/internal/DebugProbesImpl.kt:461:39 DontForceCast: `frame as Continuation<*>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/debug/internal/DebugProbesImpl.kt:461:39 DontForceCast: `frame as Continuation<*>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/debug/internal/DebugProbesImpl.kt:575:22 AvoidMutableCollections: Mutable collection type ArrayList<StackTraceElement> used in ArrayList<StackTraceElement>(size - traceStart + 1)
 jvmMain/debug/internal/DebugProbesImpl.kt:576:9 AvoidVarsExceptWithDelegate: Variable i can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/debug/internal/DebugProbesImpl.kt:581:17 AvoidVarsExceptWithDelegate: Variable j can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/debug/internal/DebugProbesImpl.kt:586:17 AvoidVarsExceptWithDelegate: Variable k can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-jvmMain/flow/internal/SafeCollector.kt:11:31 DontForceCast: `FlowCollector<Any?>::emit as Function3<FlowCollector<Any?>, Any?, Continuation<Unit>, Any?>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/flow/internal/SafeCollector.kt:11:31 DontForceCast: `FlowCollector<Any?>::emit as Function3<FlowCollector<Any?>, Any?, Continuation<Unit>, Any?>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/flow/internal/SafeCollector.kt:45:5 AvoidVarsExceptWithDelegate: Property lastEmissionContext can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/flow/internal/SafeCollector.kt:47:5 AvoidVarsExceptWithDelegate: Property completion_ can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-jvmMain/flow/internal/SafeCollector.kt:60:40 DontForceCast: `result as Result<Unit>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-jvmMain/flow/internal/SafeCollector.kt:113:40 DontForceCast: `collector as FlowCollector<Any?>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-jvmMain/flow/internal/SafeCollector.kt:113:76 DontForceCast: `this as Continuation<Unit>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-jvmMain/future/Future.kt:82:42 DontForceCast: `context as CoroutineContext` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/flow/internal/SafeCollector.kt:60:40 DontForceCast: `result as Result<Unit>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+jvmMain/flow/internal/SafeCollector.kt:113:40 DontForceCast: `collector as FlowCollector<Any?>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+jvmMain/flow/internal/SafeCollector.kt:113:76 DontForceCast: `this as Continuation<Unit>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+jvmMain/future/Future.kt:82:42 DontForceCast: `context as CoroutineContext` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/future/Future.kt:145:1 NoDeferredResultInPublicApi: asDeferred should return the awaited value from a suspend function instead of a Deferred.
 jvmMain/future/Future.kt:158:46 DontForceCast: `future.get() as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/future/Future.kt:202:33 DontForceCast: `future.get() as T` is an unchecked cast: T is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
@@ -663,17 +663,17 @@ jvmMain/internal/Concurrent.kt:22:64 AvoidMutableCollections: Mutable collection
 jvmMain/internal/Concurrent.kt:23:31 AvoidMutableCollections: Mutable collection type IdentityHashMap<(E & Any..E?), Boolean!> used in IdentityHashMap(expectedSize)
 jvmMain/internal/ExceptionsConstructor.kt:24:53 DontForceCast: `exception.createCopy() as E?` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/internal/ExceptionsConstructor.kt:26:65 DontForceCast: `ctorCache.get(exception.javaClass).invoke(exception) as E?` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
-jvmMain/internal/ExceptionsConstructor.kt:45:54 DontForceCast: `copyForStackTraceRecovery.invoke(e) as Throwable?` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/internal/ExceptionsConstructor.kt:45:54 DontForceCast: `copyForStackTraceRecovery.invoke(e) as Throwable?` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/internal/ExceptionsConstructor.kt:67:17 WhenBranchSingleLineOrBraces: When branch `p[0] == String::class.java && p[1] == Throwable::class.java -> safeCtor { e -> constructor.newInstance(e.message, e) as Throwable } to 3` should either be on the same line or use braces.
-jvmMain/internal/ExceptionsConstructor.kt:68:75 DontForceCast: `constructor.newInstance(e.message, e) as Throwable` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/internal/ExceptionsConstructor.kt:68:75 DontForceCast: `constructor.newInstance(e.message, e) as Throwable` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/internal/ExceptionsConstructor.kt:72:17 WhenBranchSingleLineOrBraces: When branch `String::class.java -> safeCtor { e -> (constructor.newInstance(e.message) as Throwable).also { it.initCause(e) } } to 2` should either be on the same line or use braces.
-jvmMain/internal/ExceptionsConstructor.kt:73:73 DontForceCast: `constructor.newInstance(e.message) as Throwable` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/internal/ExceptionsConstructor.kt:73:73 DontForceCast: `constructor.newInstance(e.message) as Throwable` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/internal/ExceptionsConstructor.kt:74:17 WhenBranchSingleLineOrBraces: When branch `Throwable::class.java -> safeCtor { e -> constructor.newInstance(e) as Throwable } to 1` should either be on the same line or use braces.
-jvmMain/internal/ExceptionsConstructor.kt:75:64 DontForceCast: `constructor.newInstance(e) as Throwable` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-jvmMain/internal/ExceptionsConstructor.kt:78:61 DontForceCast: `constructor.newInstance() as Throwable` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/internal/ExceptionsConstructor.kt:75:64 DontForceCast: `constructor.newInstance(e) as Throwable` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+jvmMain/internal/ExceptionsConstructor.kt:78:61 DontForceCast: `constructor.newInstance() as Throwable` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/internal/ExceptionsConstructor.kt:84:1 NoCallbacksInFunctions: safeCtor should not have callbacks: (Throwable) -> Throwable. Callbacks can obscure when work finishes. Use a suspend function for an asynchronous result or a named interface for events.
 jvmMain/internal/ExceptionsConstructor.kt:112:33 AvoidMutableCollections: Mutable collection type WeakHashMap<Class<out Throwable>, Ctor> used in WeakHashMap<Class<out Throwable>, Ctor>
-jvmMain/internal/ExceptionsConstructor.kt:128:43 DontForceCast: `type as Class<out Throwable>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/internal/ExceptionsConstructor.kt:128:43 DontForceCast: `type as Class<out Throwable>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/internal/FastServiceLoader.kt:61:26 AvoidMutableCollections: Mutable collection type ArrayList<MainDispatcherFactory> used in ArrayList<MainDispatcherFactory>(2)
 jvmMain/internal/FastServiceLoader.kt:139:9 AvoidVarsExceptWithDelegate: Variable cause can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/internal/FastServiceLoader.kt:157:21 AvoidMutableCollections: Mutable collection type MutableSet<String> used in mutableSetOf<String>()
@@ -692,14 +692,14 @@ jvmMain/internal/StackTraceRecovery.kt:177:66 AvoidMutableCollections: Mutable c
 jvmMain/internal/StackTraceRecovery.kt:178:17 AvoidMutableCollections: Mutable collection type ArrayDeque<StackTraceElement> used in ArrayDeque<StackTraceElement>()
 jvmMain/internal/StackTraceRecovery.kt:181:5 AvoidVarsExceptWithDelegate: Variable last can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/internal/ThreadContext.kt:14:5 AvoidVarsExceptWithDelegate: Property i can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-jvmMain/internal/ThreadContext.kt:18:33 DontForceCast: `element as ThreadContextElement<Any?>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/internal/ThreadContext.kt:18:33 DontForceCast: `element as ThreadContextElement<Any?>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/internal/ThreadContext.kt:23:13 NoNotNullOperator: Disallowed use of !! operator in expression elements[i]!!
 jvmMain/internal/ThreadContext.kt:55:77 NoNotNullOperator: Disallowed use of !! operator in expression context.fold(0, countAll)!!
-jvmMain/internal/ThreadContext.kt:73:42 DontForceCast: `countOrElement as ThreadContextElement<Any?>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
-jvmMain/internal/ThreadContext.kt:89:55 DontForceCast: `context.fold(null, findOne) as ThreadContextElement<Any?>` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/internal/ThreadContext.kt:73:42 DontForceCast: `countOrElement as ThreadContextElement<Any?>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
+jvmMain/internal/ThreadContext.kt:89:55 DontForceCast: `context.fold(null, findOne) as ThreadContextElement<Any?>` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/internal/ThreadContext.kt:124:35 DontForceCast: `this as E` is an unchecked cast: E is erased at runtime, so as? can't check it either. Use a reified type parameter or KClass.safeCast instead.
 jvmMain/scheduling/CoroutineScheduler.kt:238:9 AvoidVarsExceptWithDelegate: Variable next can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
-jvmMain/scheduling/CoroutineScheduler.kt:244:43 DontForceCast: `next as Worker` can throw ClassCastException. Use as? and handle null with ?: or an explicit check.
+jvmMain/scheduling/CoroutineScheduler.kt:244:43 DontForceCast: `next as Worker` is an unsafe cast that can fail at runtime. Use as? and handle null with ?: or an explicit check.
 jvmMain/scheduling/CoroutineScheduler.kt:351:26 NoNotNullOperator: Disallowed use of !! operator in expression workers[i]!!
 jvmMain/scheduling/CoroutineScheduler.kt:534:9 AvoidVarsExceptWithDelegate: Variable parkedWorkers can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
 jvmMain/scheduling/CoroutineScheduler.kt:535:9 AvoidVarsExceptWithDelegate: Variable blockingWorkers can change unexpectedly. Prefer val or an approved delegate. Use reactive state only when changes are observed.
