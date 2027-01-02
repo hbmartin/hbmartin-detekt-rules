@@ -103,7 +103,7 @@ private val KaType.typeParameter: KaTypeParameterSymbol?
 private fun KaSession.runsWithin(code: KtExpression, block: KtFunction): Boolean = code.parents
     .takeWhile { it != block }
     .filterIsInstance<KtDeclarationWithBody>()
-    .all { around -> (around.parent as? KtLambdaExpression)?.let { isCalledInPlace(it) } == true }
+    .all { around -> (around.parent as? KtLambdaExpression)?.let { isConfinedCallback(it) } == true }
 
 // The constructors in these packages copy what they are given. One of a class elsewhere can wrap it instead.
 private fun isCollectionConstructor(call: KaFunctionCall<*>): Boolean =

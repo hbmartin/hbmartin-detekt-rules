@@ -1264,6 +1264,9 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
             inline fun <T> later(crossinline block: () -> T): () -> T = { block() }
 
             var queued: () -> Int = { 0 }
+            fun save(block: () -> Int) { queued = block }
+            fun eagerAndSaved(block: () -> Int, before: Unit = save(block)): Int = block()
+
             inline fun queue(crossinline block: () -> Int): Int {
                 queued = { block() }
                 return 0
@@ -1280,6 +1283,7 @@ internal class NoMissingRememberKeysTest(private val env: KotlinEnvironmentConta
                 remember(id) { eager { query.length } } // reported
                 remember(id) { withValue { query.repeat(it) } } // reported
                 remember(id) { contracted { query.length } } // reported
+                remember(id) { eagerAndSaved(block = { query.length }) } // reported
                 remember(id) { forwards { query.length } }
                 remember(id) { queue { query.length } }
                 remember(id) { checkNotNull { query.length } }

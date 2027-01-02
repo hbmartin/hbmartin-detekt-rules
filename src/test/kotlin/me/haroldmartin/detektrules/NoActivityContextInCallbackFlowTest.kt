@@ -238,6 +238,23 @@ internal class NoActivityContextInCallbackFlowTest(private val env: KotlinEnviro
     }
 
     @Test
+    fun `checks a callback that runs in the flow even when a default saves it`() {
+        val code = """
+            import android.app.Activity
+            import kotlinx.coroutines.flow.callbackFlow
+
+            var saved: () -> Unit = {}
+            fun save(callback: () -> Unit) { saved = callback }
+            fun runNow(callback: () -> Unit, before: Unit = save(callback)) = callback()
+
+            fun observe(activity: Activity) = callbackFlow<Unit> {
+                runNow(callback = { activity.registerReceiver(1, 2) })
+            }
+        """
+        sites(code) shouldBe listOf("activity.registerReceiver(1, 2)")
+    }
+
+    @Test
     fun `checks known coroutine callbacks and collected flow chains`() {
         val code = """
             import android.app.Activity
