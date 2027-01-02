@@ -1728,6 +1728,81 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
     }
 
     @Test
+    fun `distinguishes eager local initializers from deferred calls in an omitted default`() {
+        val code = """
+            var reset: () -> Unit = {}
+            fun save(action: () -> Unit) { reset = action }
+
+            fun inWhen(callback: () -> Int, count: Int = when (val result = callback()) {
+                0 -> 1
+                else -> result
+            }) = callback()
+
+            fun inTry(callback: () -> Int, count: Int = try {
+                val result = callback()
+                result
+            } catch (_: IllegalStateException) {
+                0
+            }) = callback()
+
+            fun viaLambda(callback: () -> Unit, deferred: () -> Unit = {
+                val result = callback()
+                result
+            }) {
+                save(deferred)
+                callback()
+            }
+
+            fun interface Reset { fun run() }
+            fun viaObject(callback: () -> Unit, deferred: Reset = object : Reset {
+                override fun run() {
+                    val result = callback()
+                    return result
+                }
+            }) {
+                save(deferred::run)
+                callback()
+            }
+
+            fun eager() {
+                val subject: List<Int> = mutableListOf(1).apply {
+                    inWhen(callback = {
+                        add(2)
+                        size
+                    })
+                }.ifEmpty { listOf(0) }
+                val initialized: List<Int> = mutableListOf(1).apply {
+                    inTry(callback = {
+                        add(2)
+                        size
+                    })
+                }.ifEmpty { listOf(0) }
+                println(subject[0] + initialized[0])
+                println(subject.first() + initialized.first())
+            }
+
+            fun deferred() {
+                val lambda: List<Int> = mutableListOf(1, 2).apply {
+                    viaLambda(callback = { removeAt(0) })
+                }.ifEmpty { listOf(0) }
+                reset()
+                println(lambda[0])
+                println(lambda.first())
+
+                val member: List<Int> = mutableListOf(1, 2).apply {
+                    viaObject(callback = { removeAt(0) })
+                }.ifEmpty { listOf(0) }
+                reset()
+                println(member[0])
+                println(member.first())
+            }
+        """.trimIndent()
+        val first = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        (reported(code) to first.map { it.entity.ktElement.parent.text }) shouldBe
+            (listOf("lambda[0]", "member[0]") to listOf("lambda.first()", "member.first()"))
+    }
+
+    @Test
     fun `reports both kinds of unsafe access when an omitted default can run the callback later`() {
         val code = """
             var reset: () -> Unit = {}

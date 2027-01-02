@@ -16,7 +16,8 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
-import org.jetbrains.kotlin.psi.KtDeclaration
+import org.jetbrains.kotlin.psi.KtClassOrObject
+import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtEnumEntry
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
@@ -29,7 +30,7 @@ import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtSuperExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
-import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
+import org.jetbrains.kotlin.psi.psiUtil.parents
 
 // Check direct calls at the top level of the helper, including val result = block() followed by a return.
 // A second reference could save or forward the callback to code that runs later.
@@ -76,8 +77,8 @@ private fun KaSession.defaultsKeepCallbackConfined(
     }
 }
 
-// A call that a default makes itself is over before the body runs. Any other use of the name can keep the callback
-// for later, and so can a call from a lambda, a function or an object that the default creates.
+// Local initializers run with the default. A lambda, function or object can keep a call for later.
+// Other uses of the callback, such as passing it to another function, can also let it escape.
 private fun KaSession.defaultKeepsCallbackConfined(
     owner: KaNamedFunctionSymbol,
     defaultIndex: Int,
@@ -89,7 +90,10 @@ private fun KaSession.defaultKeepsCallbackConfined(
     val callback = owner.valueParameters.getOrNull(callbackIndex)
     return default != null && callback != null && default.collectDescendantsOfType<KtNameReferenceExpression> {
         it.getReferencedName() == callback.name.asString() && namedVariable(it) == callback
-    }.all { it.getStrictParentOfType<KtDeclaration>() == defaulted && isDirectCallOf(it, callback) }
+    }.all { use ->
+        use.parents.takeWhile { it != defaulted }.none { it is KtDeclarationWithBody || it is KtClassOrObject } &&
+            isDirectCallOf(use, callback)
+    }
 }
 
 // Default expressions accept direct calls to the same function or SAM operations as helper bodies.
