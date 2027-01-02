@@ -1497,6 +1497,56 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
     }
 
     @Test
+    fun `reports unsafe reads when an inherited SAM default can retain its receiver`() {
+        val code = """
+            var reset: () -> Unit = {}
+
+            interface Operation {
+                fun run(value: Unit = retain(this))
+            }
+
+            fun retain(operation: Operation) { reset = { operation.run(Unit) } }
+
+            fun interface Action : Operation {
+                override fun run(value: Unit)
+            }
+
+            fun callsInDefault(action: Action, before: Unit = action.run()) = action.run(Unit)
+            fun callsInBody(action: Action) = action.run()
+            fun suppliesBoth(action: Action, before: Unit = action.run(value = Unit)) = action.run(Unit)
+
+            fun fromDefault() {
+                val omitted: List<Int> = mutableListOf(1, 2, 3).apply {
+                    callsInDefault(action = { removeAt(0) })
+                }.ifEmpty { listOf(0) }
+                reset()
+                println(omitted[0])
+                println(omitted.first())
+            }
+
+            fun fromBody() {
+                val inBody: List<Int> = mutableListOf(1, 2).apply {
+                    callsInBody { removeAt(0) }
+                }.ifEmpty { listOf(0) }
+                reset()
+                println(inBody[0])
+                println(inBody.first())
+            }
+
+            fun withSuppliedArguments() {
+                val supplied: List<Int> = mutableListOf(1, 2, 3).apply {
+                    suppliesBoth(action = { removeAt(0) })
+                }.ifEmpty { listOf(0) }
+                println(supplied[0])
+                println(supplied.first())
+            }
+        """.trimIndent()
+        val first = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        (reported(code) to first.map { it.entity.ktElement.parent.text }) shouldBe
+            (listOf("omitted[0]", "inBody[0]") to listOf("omitted.first()", "inBody.first()"))
+    }
+
+    @Test
     fun `keeps collection warnings when a delegate or an enum entry can defer the operation`() {
         val code = """
             var reset: () -> Unit = {}
@@ -1675,6 +1725,81 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
         reported(code) shouldBe listOf("saved[0]")
         val first = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         first.map { it.entity.ktElement.parent.text } shouldBe listOf("saved.first()")
+    }
+
+    @Test
+    fun `distinguishes eager local initializers from deferred calls in an omitted default`() {
+        val code = """
+            var reset: () -> Unit = {}
+            fun save(action: () -> Unit) { reset = action }
+
+            fun inWhen(callback: () -> Int, count: Int = when (val result = callback()) {
+                0 -> 1
+                else -> result
+            }) = callback()
+
+            fun inTry(callback: () -> Int, count: Int = try {
+                val result = callback()
+                result
+            } catch (_: IllegalStateException) {
+                0
+            }) = callback()
+
+            fun viaLambda(callback: () -> Unit, deferred: () -> Unit = {
+                val result = callback()
+                result
+            }) {
+                save(deferred)
+                callback()
+            }
+
+            fun interface Reset { fun run() }
+            fun viaObject(callback: () -> Unit, deferred: Reset = object : Reset {
+                override fun run() {
+                    val result = callback()
+                    return result
+                }
+            }) {
+                save(deferred::run)
+                callback()
+            }
+
+            fun eager() {
+                val subject: List<Int> = mutableListOf(1).apply {
+                    inWhen(callback = {
+                        add(2)
+                        size
+                    })
+                }.ifEmpty { listOf(0) }
+                val initialized: List<Int> = mutableListOf(1).apply {
+                    inTry(callback = {
+                        add(2)
+                        size
+                    })
+                }.ifEmpty { listOf(0) }
+                println(subject[0] + initialized[0])
+                println(subject.first() + initialized.first())
+            }
+
+            fun deferred() {
+                val lambda: List<Int> = mutableListOf(1, 2).apply {
+                    viaLambda(callback = { removeAt(0) })
+                }.ifEmpty { listOf(0) }
+                reset()
+                println(lambda[0])
+                println(lambda.first())
+
+                val member: List<Int> = mutableListOf(1, 2).apply {
+                    viaObject(callback = { removeAt(0) })
+                }.ifEmpty { listOf(0) }
+                reset()
+                println(member[0])
+                println(member.first())
+            }
+        """.trimIndent()
+        val first = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        (reported(code) to first.map { it.entity.ktElement.parent.text }) shouldBe
+            (listOf("lambda[0]", "member[0]") to listOf("lambda.first()", "member.first()"))
     }
 
     @Test

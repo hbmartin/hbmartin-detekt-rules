@@ -16,7 +16,8 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
-import org.jetbrains.kotlin.psi.KtDeclaration
+import org.jetbrains.kotlin.psi.KtClassOrObject
+import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtEnumEntry
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
@@ -29,7 +30,7 @@ import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtSuperExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
-import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
+import org.jetbrains.kotlin.psi.psiUtil.parents
 
 // Check direct calls at the top level of the helper, including val result = block() followed by a return.
 // A second reference could save or forward the callback to code that runs later.
@@ -44,9 +45,10 @@ internal fun KaSession.directlyInvokesParameter(
     val body = source?.bodyExpression ?: return false
     val callbackIndex = callee.valueParameters.indexOf(parameter)
     val original = declared.valueParameters.getOrNull(callbackIndex)
+    val isConfinementRequired = requirement == CallbackRequirement.CONFINED
     return original != null && (requirement == CallbackRequirement.POSSIBLY_EAGER || hasFixedDispatch(call)) &&
-        invokesOnlyDirectly(body, original) &&
-        (requirement != CallbackRequirement.CONFINED || defaultsKeepCallbackConfined(call, declared, callbackIndex))
+        invokesOnlyDirectly(body, original, isConfinementRequired) &&
+        (!isConfinementRequired || defaultsKeepCallbackConfined(call, declared, callbackIndex))
 }
 
 // Defaults run before the body, and each can read only the parameters declared before it. An override can rename the
@@ -75,8 +77,8 @@ private fun KaSession.defaultsKeepCallbackConfined(
     }
 }
 
-// A call that a default makes itself is over before the body runs. Any other use of the name can keep the callback
-// for later, and so can a call from a lambda, a function or an object that the default creates.
+// Local initializers run with the default. A lambda, function or object can keep a call for later.
+// Other uses of the callback, such as passing it to another function, can also let it escape.
 private fun KaSession.defaultKeepsCallbackConfined(
     owner: KaNamedFunctionSymbol,
     defaultIndex: Int,
@@ -88,17 +90,22 @@ private fun KaSession.defaultKeepsCallbackConfined(
     val callback = owner.valueParameters.getOrNull(callbackIndex)
     return default != null && callback != null && default.collectDescendantsOfType<KtNameReferenceExpression> {
         it.getReferencedName() == callback.name.asString() && namedVariable(it) == callback
-    }.all { it.getStrictParentOfType<KtDeclaration>() == defaulted && isDirectCallOf(it, callback) }
+    }.all { use ->
+        use.parents.takeWhile { it != defaulted }.none { it is KtDeclarationWithBody || it is KtClassOrObject } &&
+            isDirectCallOf(use, callback)
+    }
 }
 
-// `callback()` or `callback.invoke()`, which `invokesOnlyDirectly` accepts in a body.
+// Default expressions accept direct calls to the same function or SAM operations as helper bodies.
 private fun KaSession.isDirectCallOf(use: KtNameReferenceExpression, callback: KaValueParameterSymbol): Boolean {
     val written = generateSequence<KtExpression>(use) { it.parent as? KtParenthesizedExpression }.lastOrNull() ?: use
     val direct = (written.parent as? KtCallExpression)?.takeIf { it.calleeExpression == written }
     val qualified = (written.parent as? KtQualifiedExpression)?.takeIf { it.receiverExpression == written }
-    val call = (direct ?: qualified?.selectorExpression as? KtCallExpression)?.let { resolvedFunctionCall(it) }
-    val receiver = (call?.dispatchReceiver as? KaExplicitReceiverValue)?.expression
-    return receiver != null && KtPsiUtil.safeDeparenthesize(receiver) == use && callsSuppliedOperation(call, callback)
+    val expression = direct ?: qualified?.selectorExpression as? KtCallExpression
+    val call = expression?.let { resolvedFunctionCall(it) } ?: return false
+    val receiver = (call.dispatchReceiver as? KaExplicitReceiverValue)?.expression
+    return receiver != null && KtPsiUtil.safeDeparenthesize(receiver) == use &&
+        callsSuppliedOperation(call, callback, isConfinementRequired = true)
 }
 
 // A collection must stay unshared even if a virtual call could dispatch to another implementation. An enum class is
@@ -155,7 +162,11 @@ private fun KaSession.runsInDelegate(call: KaFunctionCall<*>): Boolean {
     return callee.origin == KaSymbolOrigin.DELEGATED || isInherited
 }
 
-private fun KaSession.invokesOnlyDirectly(body: KtExpression, parameter: KaValueParameterSymbol): Boolean {
+private fun KaSession.invokesOnlyDirectly(
+    body: KtExpression,
+    parameter: KaValueParameterSymbol,
+    isConfinementRequired: Boolean,
+): Boolean {
     val statements = (body as? KtBlockExpression)?.statements ?: listOf(body)
     val names = body.collectDescendantsOfType<KtNameReferenceExpression> {
         it.getReferencedName() == parameter.name.asString() && namedVariable(it) == parameter
@@ -169,25 +180,32 @@ private fun KaSession.invokesOnlyDirectly(body: KtExpression, parameter: KaValue
         }
         val call = expression?.valueCall()?.let { resolvedFunctionCall(it) }
         val receiver = (call?.dispatchReceiver as? KaExplicitReceiverValue)?.expression
-        receiver != null && KtPsiUtil.safeDeparenthesize(receiver) == use && callsSuppliedOperation(call, parameter)
+        receiver != null && KtPsiUtil.safeDeparenthesize(receiver) == use &&
+            callsSuppliedOperation(call, parameter, isConfinementRequired)
     }
 }
 
-private fun KaSession.callsSuppliedOperation(call: KaFunctionCall<*>?, parameter: KaValueParameterSymbol): Boolean {
-    val called = call?.run { symbol.fakeOverrideOriginal as? KaNamedFunctionSymbol } ?: return false
-    val owner = called.containingDeclaration as? KaClassSymbol
-    val classId = owner?.classId
-    val packageName = classId?.run { packageFqName.asString() }
-    val name = classId?.run { shortClassName.asString() }.orEmpty()
-    val isFunctionInvoke = called.name.asString() == "invoke" && when (packageName) {
-        "kotlin" -> name.startsWith("Function")
-        "kotlin.coroutines" -> name.startsWith("SuspendFunction")
-        else -> false
-    }
+private fun KaSession.callsSuppliedOperation(
+    call: KaFunctionCall<*>,
+    parameter: KaValueParameterSymbol,
+    isConfinementRequired: Boolean,
+): Boolean {
+    val called = call.symbol.fakeOverrideOriginal as? KaNamedFunctionSymbol ?: return false
+    val classId = (called.containingDeclaration as? KaClassSymbol)?.classId
+    val isFunctionInvoke = called.name.asString() == "invoke" && classId?.run {
+        val name = shortClassName.asString()
+        when (packageFqName.asString()) {
+            "kotlin" -> name.startsWith("Function")
+            "kotlin.coroutines" -> name.startsWith("SuspendFunction")
+            else -> false
+        }
+    } == true
     val type = parameter.returnType.fullyExpandedType
     val isSamMethod = called.modality == KaSymbolModality.ABSTRACT && type.isFunctionalInterface &&
         abstractCallbackOf(type.expandedSymbol) == called
-    return !called.isExtension && (isFunctionInvoke || isSamMethod)
+    val isCallbackOperation = !called.isExtension && (isFunctionInvoke || isSamMethod)
+    // An inherited SAM default can save its receiver before the callback runs.
+    return isCallbackOperation && (!isConfinementRequired || !call.omitsDefaultArgument())
 }
 
 private fun KaSession.abstractCallbackOf(owner: KaClassSymbol?): KaNamedFunctionSymbol? = owner?.run {
