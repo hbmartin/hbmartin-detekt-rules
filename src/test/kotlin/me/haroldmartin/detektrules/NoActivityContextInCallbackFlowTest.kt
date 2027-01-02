@@ -366,6 +366,57 @@ internal class NoActivityContextInCallbackFlowTest(private val env: KotlinEnviro
     }
 
     @Test
+    fun `does not trust a deferring body when a delegate or an enum entry can run the callback`() {
+        val code = """
+            import android.app.Activity
+            import kotlinx.coroutines.flow.Flow
+            import kotlinx.coroutines.flow.callbackFlow
+            import kotlinx.coroutines.flow.emptyFlow
+            import kotlinx.coroutines.flow.flow
+
+            interface Deferrer<T> {
+                suspend fun defer(action: () -> T): Flow<T> = flow { emit(action()) }
+            }
+            class Plain : Deferrer<Unit>
+            class Eager<T> : Deferrer<T> {
+                override suspend fun defer(action: () -> T): Flow<T> {
+                    action()
+                    return emptyFlow()
+                }
+            }
+            open class Delegating<T>(deferrer: Deferrer<T>) : Deferrer<T> by deferrer
+            class Inheriting(deferrer: Deferrer<Unit>) : Delegating<Unit>(deferrer)
+            class Overriding(deferrer: Deferrer<Unit>) : Deferrer<Unit> by deferrer {
+                override suspend fun defer(action: () -> Unit): Flow<Unit> = flow { emit(action()) }
+            }
+            enum class Mode {
+                LAZY,
+                EAGER {
+                    override suspend fun defer(action: () -> Unit): Flow<Unit> {
+                        action()
+                        return emptyFlow()
+                    }
+                };
+
+                open suspend fun defer(action: () -> Unit): Flow<Unit> = flow { emit(action()) }
+                suspend fun always(action: () -> Unit): Flow<Unit> = flow { emit(action()) }
+            }
+
+            fun observe(activity: Activity, mode: Mode, inheriting: Inheriting) = callbackFlow<Unit> {
+                Plain().defer { activity.registerReceiver(1, 2) }
+                Delegating(Eager<Unit>()).defer { activity.registerReceiver(2, 3) }
+                Inheriting(Eager()).defer { activity.registerReceiver(3, 4) }
+                inheriting.defer { activity.registerReceiver(4, 5) }
+                mode.defer { activity.registerReceiver(5, 6) }
+                Mode.EAGER.defer { activity.registerReceiver(6, 7) }
+                mode.always { activity.registerReceiver(7, 8) }
+                Overriding(Eager()).defer { activity.registerReceiver(8, 9) }
+            }
+        """
+        sites(code) shouldBe (2..6).map { "activity.registerReceiver($it, ${it + 1})" }
+    }
+
+    @Test
     fun `checks the callbacks of every operator in a collected flow chain`() {
         val code = """
             import android.app.Activity

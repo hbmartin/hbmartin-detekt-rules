@@ -4,10 +4,12 @@ import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.resolution.KaExplicitReceiverValue
 import org.jetbrains.kotlin.analysis.api.resolution.KaFunctionCall
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
+import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtExpression
@@ -35,14 +37,29 @@ internal fun KaSession.directlyInvokesParameter(
         invokesOnlyDirectly(body, original)
 }
 
-// A collection must stay unshared even if a virtual call could dispatch to another implementation.
+// A collection must stay unshared even if a virtual call could dispatch to another implementation. An enum class is
+// final, but one of its entries can override a member that it leaves open.
 internal fun KaSession.hasFixedDispatch(call: KaFunctionCall<*>): Boolean {
     val receiver = call.dispatchReceiver
     val written = (receiver as? KaExplicitReceiverValue)?.expression
     val construction = written?.valueCall()?.let { resolvedFunctionCall(it) }?.symbol
-    return call.symbol.modality == KaSymbolModality.FINAL ||
-        receiver?.type?.expandedSymbol?.modality == KaSymbolModality.FINAL ||
-        written is KtSuperExpression || construction is KaConstructorSymbol
+    val owner = receiver?.run { type.expandedSymbol }
+    val isFinalOwner = owner?.modality == KaSymbolModality.FINAL && owner.classKind != KaClassKind.ENUM_CLASS
+    val isExactReceiver = isFinalOwner || written is KtSuperExpression || construction is KaConstructorSymbol
+    return (call.symbol.modality == KaSymbolModality.FINAL || isExactReceiver) && !runsInDelegate(call)
+}
+
+// A member that a class delegates runs in the delegate, whatever the declaration it stands for does. A subclass
+// inherits the delegation, and sees the member as a substituted copy when the delegating class has type arguments.
+private fun KaSession.runsInDelegate(call: KaFunctionCall<*>): Boolean {
+    val callee = call.symbol
+    val declared = callee.fakeOverrideOriginal as? KaNamedFunctionSymbol
+    val receiver = call.dispatchReceiver?.type
+    val owners = (sequenceOf(receiver) + receiver?.allSupertypes.orEmpty()).mapNotNull { it?.expandedSymbol }
+    val isInherited = declared != null && owners.any { owner ->
+        owner.delegatedMemberScope.callables(declared.name).any { it.fakeOverrideOriginal == declared }
+    }
+    return callee.origin == KaSymbolOrigin.DELEGATED || isInherited
 }
 
 private fun KaSession.invokesOnlyDirectly(body: KtExpression, parameter: KaValueParameterSymbol): Boolean {
