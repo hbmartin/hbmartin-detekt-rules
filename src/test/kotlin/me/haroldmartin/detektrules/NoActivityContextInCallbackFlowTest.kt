@@ -6,6 +6,7 @@ import dev.detekt.test.lintWithContext
 import dev.detekt.test.utils.KotlinEnvironmentContainer
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
 
 @KotlinCoreEnvironmentTest
 internal class NoActivityContextInCallbackFlowTest(private val env: KotlinEnvironmentContainer) {
@@ -468,6 +469,60 @@ internal class NoActivityContextInCallbackFlowTest(private val env: KotlinEnviro
             }
         """
         sites(code) shouldBe (1..2).map { "activity.registerReceiver($it, ${it + 1})" }
+    }
+
+    @Test
+    fun `follows a flow through a try and a callback through a branch`() {
+        val code = """
+            import android.app.Activity
+            import kotlinx.coroutines.flow.Flow
+            import kotlinx.coroutines.flow.callbackFlow
+            import kotlinx.coroutines.flow.collect
+            import kotlinx.coroutines.flow.onEach
+            import kotlinx.coroutines.runInterruptible
+
+            fun observe(activity: Activity, ready: Flow<Int>, isFast: Boolean) = callbackFlow<Unit> {
+                runInterruptible(block = if (isFast) { { activity.registerReceiver(1, 2) } } else { {} })
+                ready.onEach(if (isFast) { { activity.registerReceiver(2, 3) } } else { {} }).collect()
+                val guarded = try {
+                    ready.onEach { activity.registerReceiver(3, 4) }
+                } catch (e: IllegalStateException) {
+                    ready.onEach { activity.registerReceiver(4, 5) }
+                }
+                guarded.collect()
+                val pending = try {
+                    ready.onEach { activity.registerReceiver(5, 6) }
+                } catch (e: IllegalStateException) {
+                    ready.onEach { activity.registerReceiver(6, 7) }
+                } finally {
+                    ready.onEach { activity.registerReceiver(7, 8) }
+                }
+                ready.onEach(if (isFast) { { activity.registerReceiver(8, 9) } } else { {} })
+            }
+        """
+        sites(code) shouldBe (1..4).map { "activity.registerReceiver($it, ${it + 1})" }
+    }
+
+    @Test
+    @Timeout(60)
+    fun `follows each local flow once however often it is merged`() {
+        val merges = (1..28).joinToString("\n") { "val merged$it = merge(merged${it - 1}, merged${it - 1})" }
+        fun code(end: String) = """
+            import android.app.Activity
+            import kotlinx.coroutines.flow.Flow
+            import kotlinx.coroutines.flow.callbackFlow
+            import kotlinx.coroutines.flow.collect
+            import kotlinx.coroutines.flow.merge
+            import kotlinx.coroutines.flow.onEach
+
+            fun observe(activity: Activity, ready: Flow<Int>) = callbackFlow<Unit> {
+                val merged0 = ready.onEach { activity.registerReceiver(1, 2) }
+                ${merges.prependIndent("                ").trim()}
+                $end
+            }
+        """
+        sites(code("merged28.collect()")) shouldBe listOf("activity.registerReceiver(1, 2)")
+        sites(code("merged28")) shouldBe emptyList()
     }
 
     private fun sites(code: String) =
