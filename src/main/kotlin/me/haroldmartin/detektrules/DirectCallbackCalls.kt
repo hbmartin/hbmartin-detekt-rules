@@ -15,17 +15,21 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.psi.KtBlockExpression
+import org.jetbrains.kotlin.psi.KtCallExpression
+import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtEnumEntry
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtParameter
+import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
+import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtSuperExpression
-import org.jetbrains.kotlin.psi.psiUtil.anyDescendantOfType
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
+import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 
 // Check direct calls at the top level of the helper, including val result = block() followed by a return.
 // A second reference could save or forward the callback to code that runs later.
@@ -45,19 +49,23 @@ internal fun KaSession.directlyInvokesParameter(
         (requirement != CallbackRequirement.CONFINED || defaultsKeepCallbackConfined(call, declared, callbackIndex))
 }
 
-// Defaults run before the body. An override can rename the callback while inheriting a default from its base.
+// Defaults run before the body, and each can read only the parameters declared before it. An override can rename the
+// callback while inheriting a default from its base. A class can also take the body from one supertype and a default
+// from another, so the supertypes of the function that the call resolves to count as well.
 @OptIn(KaExperimentalApi::class)
 private fun KaSession.defaultsKeepCallbackConfined(
     call: KaFunctionCall<*>,
     declared: KaNamedFunctionSymbol,
     callbackIndex: Int,
 ): Boolean {
+    val callee = call.symbol
     val supplied = call.valueArgumentMapping.values.map { it.symbol }.toSet()
-    val omitted = call.symbol.valueParameters.withIndex().filter { (_, parameter) ->
-        parameter !in supplied && (!parameter.isVararg || parameter.hasDefaultValue)
+    val omitted = callee.valueParameters.withIndex().filter { (index, parameter) ->
+        index > callbackIndex && parameter !in supplied && (!parameter.isVararg || parameter.hasDefaultValue)
     }
     if (omitted.isEmpty()) return true
-    val declarations = (sequenceOf(declared) + declared.allOverriddenSymbols.map { it.fakeOverrideOriginal })
+    val declarations = (sequenceOf(declared) + declared.allOverriddenSymbols + callee.allOverriddenSymbols)
+        .map { it.fakeOverrideOriginal }
         .filterIsInstance<KaNamedFunctionSymbol>()
         .distinct()
         .toList()
@@ -67,17 +75,30 @@ private fun KaSession.defaultsKeepCallbackConfined(
     }
 }
 
+// A call that a default makes itself is over before the body runs. Any other use of the name can keep the callback
+// for later, and so can a call from a lambda, a function or an object that the default creates.
 private fun KaSession.defaultKeepsCallbackConfined(
     owner: KaNamedFunctionSymbol,
     defaultIndex: Int,
     callbackIndex: Int,
 ): Boolean {
     if (owner.origin != KaSymbolOrigin.SOURCE) return false
-    val default = (owner.valueParameters[defaultIndex].psi as? KtParameter)?.defaultValue
+    val defaulted = owner.valueParameters[defaultIndex].psi as? KtParameter
+    val default = defaulted?.defaultValue
     val callback = owner.valueParameters.getOrNull(callbackIndex)
-    return callback != null && default?.anyDescendantOfType<KtNameReferenceExpression> {
+    return default != null && callback != null && default.collectDescendantsOfType<KtNameReferenceExpression> {
         it.getReferencedName() == callback.name.asString() && namedVariable(it) == callback
-    } == false
+    }.all { it.getStrictParentOfType<KtDeclaration>() == defaulted && isDirectCallOf(it, callback) }
+}
+
+// `callback()` or `callback.invoke()`, which `invokesOnlyDirectly` accepts in a body.
+private fun KaSession.isDirectCallOf(use: KtNameReferenceExpression, callback: KaValueParameterSymbol): Boolean {
+    val written = generateSequence<KtExpression>(use) { it.parent as? KtParenthesizedExpression }.lastOrNull() ?: use
+    val direct = (written.parent as? KtCallExpression)?.takeIf { it.calleeExpression == written }
+    val qualified = (written.parent as? KtQualifiedExpression)?.takeIf { it.receiverExpression == written }
+    val call = (direct ?: qualified?.selectorExpression as? KtCallExpression)?.let { resolvedFunctionCall(it) }
+    val receiver = (call?.dispatchReceiver as? KaExplicitReceiverValue)?.expression
+    return receiver != null && KtPsiUtil.safeDeparenthesize(receiver) == use && callsSuppliedOperation(call, callback)
 }
 
 // A collection must stay unshared even if a virtual call could dispatch to another implementation. An enum class is
