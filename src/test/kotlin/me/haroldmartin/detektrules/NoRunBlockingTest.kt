@@ -135,15 +135,27 @@ internal class NoRunBlockingTest {
         findings("home/u/src/work/kotlin/lib/src/test/kotlin/FooTest.kt") shouldHaveSize 0
         findings("home/u/src/work/kotlin/src/main/kotlin/Foo.kt") shouldHaveSize 1
         // Other build systems mark a project as well.
-        listOf("BUILD.bazel", "BUILD", "MODULE.bazel", "WORKSPACE", "module.yaml").forEach { marker ->
+        listOf("MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", "module.yaml").forEach { marker ->
             val project = "ws/${marker.lowercase()}-project/src/tools/java/proj"
             mark("$project/$marker")
             findings("$project/src/test/kotlin/ZapTest.kt") shouldHaveSize 0
             findings("$project/src/main/kotlin/Zap.kt") shouldHaveSize 1
         }
-        // A directory is not a build file, and without one the earlier root keeps the rest as its packages.
-        Files.createDirectories(directory.resolve("ws/none/src/tools/java/proj/BUILD"))
+        // A directory named like a repository marker is not evidence of a nested checkout.
+        Files.createDirectories(directory.resolve("ws/none/src/tools/java/proj/WORKSPACE"))
         findings("ws/none/src/tools/java/proj/src/test/kotlin/ZapTest.kt") shouldHaveSize 1
+    }
+
+    @Test
+    fun `Bazel package files do not turn production packages into test sources`(@TempDir directory: Path) {
+        listOf("BUILD", "BUILD.bazel").forEach { marker ->
+            val pkg = directory.resolve("$marker-project/src/main/kotlin/com/example")
+            val source = pkg.resolve("src/test/kotlin/Worker.kt")
+            Files.createDirectories(source.parent)
+            Files.createFile(pkg.resolve(marker))
+            Files.writeString(source, "package migrated\nimport kotlinx.coroutines.runBlocking\nfun work() = runBlocking {}")
+            NoRunBlocking(Config.empty).lint(compileForTest(source)) shouldHaveSize 1
+        }
     }
 
     @Test

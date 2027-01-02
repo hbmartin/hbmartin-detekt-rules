@@ -351,6 +351,44 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
+    fun `allowPrivate checks which object a function property receives as context`() {
+        val code = """
+            interface Holder { fun contents(): List<Int> }
+            var published: Holder? = null
+            context(holder: Holder)
+            fun publishHolder() { published = holder }
+
+            fun publishesItself() {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(1) // reported
+                    val publish: context(Holder) () -> Unit = { publishHolder() }
+                    fun publishContext() = publish()
+                }
+                acc.publishContext()
+            }
+
+            fun publishesItselfThroughThis() {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(2) // reported
+                    val publish: context(Holder) () -> Unit = { publishHolder() }
+                    fun publishContext() = this.publish()
+                }
+                acc.publishContext()
+            }
+
+            fun publishesAnother(other: Holder) {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(3)
+                    val publish: context(Holder) () -> Unit = { publishHolder() }
+                    fun publishContext(other: Holder) = context(other) { this.publish() }
+                }
+                acc.publishContext(other)
+            }
+        """
+        shouldReportOverrides(code)
+    }
+
+    @Test
     fun `allowPrivate does not take an unresolved override result for a new one`() {
         val code = """
             interface Screen {

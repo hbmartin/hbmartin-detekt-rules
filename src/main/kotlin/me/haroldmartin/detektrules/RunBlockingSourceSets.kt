@@ -50,15 +50,14 @@ private fun hasProjectBoundary(path: List<String>, languageDirectory: Int, modul
     return module.isAbsolute && generateSequence(module) { it.parent }.take(count).any { it.isProject() }
 }
 
-// `.git` is a directory, or a file in a worktree or a submodule. A build file is a file, so that a package or an
-// output directory named `build` is not taken for Bazel's `BUILD` where file names ignore case.
+// `.git` can be a directory, a worktree file or a submodule file.
 private fun Path.isProject(): Boolean = resolve(".git").exists() || PROJECT_FILES.any { resolve(it).isRegularFile() }
 
 private val PRODUCTION_SOURCE_SET = Regex("""main|\w+Main|debug|release""")
 private val LANGUAGE_DIRECTORIES = setOf("kotlin", "java")
 
-// Gradle, Maven, Bazel and Amper.
+// Gradle, Maven, Bazel and Amper. Bazel's BUILD files mark packages inside a repository.
 private val PROJECT_FILES = setOf(
     "build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings.gradle", "pom.xml",
-    "BUILD.bazel", "BUILD", "MODULE.bazel", "WORKSPACE.bazel", "WORKSPACE", "module.yaml",
+    "MODULE.bazel", "REPO.bazel", "WORKSPACE.bazel", "WORKSPACE", "module.yaml",
 )

@@ -36,7 +36,7 @@ internal fun KaSession.directlyInvokesParameter(
 }
 
 // A collection must stay unshared even if a virtual call could dispatch to another implementation.
-private fun KaSession.hasFixedDispatch(call: KaFunctionCall<*>): Boolean {
+internal fun KaSession.hasFixedDispatch(call: KaFunctionCall<*>): Boolean {
     val receiver = call.dispatchReceiver
     val written = (receiver as? KaExplicitReceiverValue)?.expression
     val construction = written?.valueCall()?.let { resolvedFunctionCall(it) }?.symbol
