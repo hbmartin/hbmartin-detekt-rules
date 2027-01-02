@@ -1,6 +1,5 @@
 package me.haroldmartin.detektrules
 
-import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.resolution.KaExplicitReceiverValue
 import org.jetbrains.kotlin.analysis.api.resolution.KaFunctionCall
@@ -52,29 +51,13 @@ internal fun KaSession.directlyInvokesParameter(
 }
 
 // Defaults run before the body, and each can read only the parameters declared before it. An override can rename the
-// callback while inheriting a default from its base. A class can also take the body from one supertype and a default
-// from another, so the supertypes of the function that the call resolves to count as well.
-@OptIn(KaExperimentalApi::class)
+// callback while inheriting a default from its base.
 private fun KaSession.defaultsKeepCallbackConfined(
     call: KaFunctionCall<*>,
     declared: KaNamedFunctionSymbol,
     callbackIndex: Int,
-): Boolean {
-    val callee = call.symbol
-    val supplied = call.valueArgumentMapping.values.map { it.symbol }.toSet()
-    val omitted = callee.valueParameters.withIndex().filter { (index, parameter) ->
-        index > callbackIndex && parameter !in supplied && (!parameter.isVararg || parameter.hasDefaultValue)
-    }
-    if (omitted.isEmpty()) return true
-    val declarations = (sequenceOf(declared) + declared.allOverriddenSymbols + callee.allOverriddenSymbols)
-        .map { it.fakeOverrideOriginal }
-        .filterIsInstance<KaNamedFunctionSymbol>()
-        .distinct()
-        .toList()
-    return omitted.all { (index, _) ->
-        val owners = declarations.filter { it.valueParameters.getOrNull(index)?.hasDeclaredDefaultValue == true }
-        owners.isNotEmpty() && owners.all { defaultKeepsCallbackConfined(it, index, callbackIndex) }
-    }
+): Boolean = everyOmittedDefault(call, declared, from = callbackIndex + 1) { owner, index ->
+    defaultKeepsCallbackConfined(owner, index, callbackIndex)
 }
 
 // Local initializers run with the default. A lambda, function or object can keep a call for later.
@@ -204,8 +187,10 @@ private fun KaSession.callsSuppliedOperation(
     val isSamMethod = called.modality == KaSymbolModality.ABSTRACT && type.isFunctionalInterface &&
         abstractCallbackOf(type.expandedSymbol) == called
     val isCallbackOperation = !called.isExtension && (isFunctionInvoke || isSamMethod)
-    // An inherited SAM default can save its receiver before the callback runs.
-    return isCallbackOperation && (!isConfinementRequired || !call.omitsDefaultArgument())
+    return isCallbackOperation && (
+        !isConfinementRequired ||
+            everyOmittedDefault(call, called, from = 0) { owner, index -> defaultIgnoresReceiver(owner, index) }
+        )
 }
 
 private fun KaSession.abstractCallbackOf(owner: KaClassSymbol?): KaNamedFunctionSymbol? = owner?.run {
