@@ -750,6 +750,15 @@ internal fun KaSession.implicitReceiverOf(expression: KtExpression): KaSymbol? {
     return receiver?.run { unwrapReceiverOwner(symbol) }
 }
 
+// The declarations that own the implicit receivers a call or a property access passes for context parameters.
+internal fun KaSession.implicitContextOwnersOf(expression: KtExpression): List<KaSymbol> {
+    val info = expression.resolveToCall()
+    val call = info?.successfulFunctionCallOrNull() ?: info?.successfulVariableAccessCall()
+    return call?.contextArguments.orEmpty().mapNotNull { argument ->
+        (argument.unwrapSmartCast() as? KaImplicitReceiverValue)?.run { unwrapReceiverOwner(symbol) }
+    }
+}
+
 // The declaration that owns the receiver `this` refers to: an extension function, a lambda, or a class.
 internal fun KaSession.thisReceiverOwner(expression: KtThisExpression): KaSymbol? =
     expression.resolveSymbol()?.let(::unwrapReceiverOwner)

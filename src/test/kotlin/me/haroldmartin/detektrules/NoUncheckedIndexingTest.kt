@@ -1497,6 +1497,53 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
     }
 
     @Test
+    fun `keeps collection warnings when a delegate or an enum entry can defer the operation`() {
+        val code = """
+            var reset: () -> Unit = {}
+            interface Runner {
+                fun process(callback: () -> Unit) = callback()
+            }
+            class DirectRunner : Runner
+            class DeferredRunner : Runner {
+                override fun process(callback: () -> Unit) { reset = callback }
+            }
+            class Delegating(runner: Runner) : Runner by runner
+            enum class Mode {
+                DIRECT,
+                DEFERRED {
+                    override fun process(callback: () -> Unit) { reset = callback }
+                };
+
+                open fun process(callback: () -> Unit) = callback()
+                fun always(callback: () -> Unit) = callback()
+            }
+
+            fun fromDelegate() {
+                val rows: List<Int> = mutableListOf(1).apply { Delegating(DeferredRunner()).process { clear() } }
+                val stable: List<Int> = mutableListOf(1).apply { DirectRunner().process { clear() } }
+                val checked = rows.ifEmpty { listOf(0) }
+                val safe = stable.ifEmpty { listOf(0) }
+                reset()
+                println(checked[0] + safe[0])
+                println(checked.first() + safe.first())
+            }
+
+            fun fromEnum(mode: Mode) {
+                val rows: List<Int> = mutableListOf(1).apply { mode.process { clear() } }
+                val stable: List<Int> = mutableListOf(1).apply { mode.always { clear() } }
+                val checked = rows.ifEmpty { listOf(0) }
+                val safe = stable.ifEmpty { listOf(0) }
+                reset()
+                println(checked[0] + safe[0])
+                println(checked.first() + safe.first())
+            }
+        """.trimIndent()
+        reported(code) shouldBe listOf("checked[0]", "checked[0]")
+        val first = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        first.map { it.entity.ktElement.parent.text } shouldBe listOf("checked.first()", "checked.first()")
+    }
+
+    @Test
     fun `exempts regex groupValues destructuring and componentN when the constant pattern has that group`() {
         val code = """
         private val PAIR = Regex("(\\d+)-(\\d+)")

@@ -1,11 +1,11 @@
 package me.haroldmartin.detektrules
 
 import org.jetbrains.kotlin.analysis.api.KaSession
-import org.jetbrains.kotlin.analysis.api.resolution.KaImplicitReceiverValue
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.psi.KtArrayAccessExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtClassBody
@@ -13,6 +13,7 @@ import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtObjectLiteralExpression
+import org.jetbrains.kotlin.psi.KtOperationExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtSuperTypeCallEntry
@@ -70,25 +71,26 @@ internal class ExposedOverrideResults(private val types: CollectionTypes) {
         return usesOf(variable).all { readsOwnMember(it, owner) } && !handsItselfOn(owner)
     }
 
-    // An inherited member or extension can publish its receiver. Invoking a function held in a property
-    // can also pass the object as context, even when the invocation's own receiver is the function value.
+    // An inherited member or extension can publish its receiver.
     private fun KaSession.handsItselfOn(owner: KtObjectDeclaration): Boolean {
         val isPassedOn = owner.collectDescendantsOfType<KtThisExpression>().any {
             thisReceiverOwner(it)?.psi == owner && !readsOwnMember(it, owner)
         }
-        return isPassedOn || owner.collectDescendantsOfType<KtNameReferenceExpression>().any { name ->
-            val call = (name.parent as? KtCallExpression)?.takeIf { it.calleeExpression == name }
-            val access = call ?: name
-            val isReceiverExposed = implicitReceiverOf(access)?.psi == owner && !isOwnMember(access, owner)
-            val isContextPassed = call != null && namedVariable(name) != null && passesItselfAsContext(call, owner)
-            isReceiverExposed || isContextPassed
-        }
+        return isPassedOn || passesItselfAsContext(owner) ||
+            owner.collectDescendantsOfType<KtNameReferenceExpression>().any { name ->
+                val access = (name.parent as? KtCallExpression)?.takeIf { it.calleeExpression == name } ?: name
+                implicitReceiverOf(access)?.psi == owner && !isOwnMember(access, owner)
+            }
     }
 
-    private fun KaSession.passesItselfAsContext(call: KtCallExpression, owner: KtObjectDeclaration): Boolean =
-        resolvedFunctionCall(call)?.contextArguments.orEmpty().any {
-            (it as? KaImplicitReceiverValue)?.run { symbol.psi } == owner
-        }
+    // A context argument hands the object to the callee as a value, whatever the receiver of the call is: to a
+    // declared function, property or operator, to a function that a variable holds, and to the object's own member.
+    // The name of a held function is read before the function is invoked, and either step can take the context.
+    private fun KaSession.passesItselfAsContext(owner: KtObjectDeclaration): Boolean =
+        owner.collectDescendantsOfType<KtExpression> { candidate ->
+            candidate is KtCallExpression || candidate is KtNameReferenceExpression ||
+                candidate is KtOperationExpression || candidate is KtArrayAccessExpression
+        }.any { access -> implicitContextOwnersOf(access).any { it.psi == owner } }
 
     private fun KaSession.readsOwnMember(value: KtExpression, owner: KtObjectDeclaration): Boolean {
         val qualified = (value.parent as? KtQualifiedExpression)?.takeIf { it.receiverExpression == value }
