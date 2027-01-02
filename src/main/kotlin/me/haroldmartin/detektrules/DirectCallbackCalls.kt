@@ -8,6 +8,7 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaEnumEntrySymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
@@ -19,7 +20,6 @@ import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
-import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtSuperExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
@@ -47,19 +47,38 @@ internal fun KaSession.hasFixedDispatch(call: KaFunctionCall<*>): Boolean {
     val written = (receiver as? KaExplicitReceiverValue)?.expression
     val construction = written?.valueCall()?.let { resolvedFunctionCall(it) }?.symbol
     val owner = receiver?.run { type.expandedSymbol }
-    val isOverridable = owner?.classKind == KaClassKind.ENUM_CLASS && !isEntryWithoutBody(written)
-    val isFinalOwner = owner?.modality == KaSymbolModality.FINAL && !isOverridable
-    val isExactReceiver = isFinalOwner || written is KtSuperExpression || construction is KaConstructorSymbol
-    return (call.symbol.modality == KaSymbolModality.FINAL || isExactReceiver) && !runsInDelegate(call)
+    val isStaticallyBound = call.symbol.modality == KaSymbolModality.FINAL ||
+        written is KtSuperExpression || construction is KaConstructorSymbol
+    val hasKnownBody = isStaticallyBound || owner?.run {
+        modality == KaSymbolModality.FINAL &&
+            (classKind != KaClassKind.ENUM_CLASS || enumEntriesUseResolvedBody(this, written, call.symbol))
+    } == true
+    return hasKnownBody && !runsInDelegate(call)
 }
 
-// `Mode.LAZY` names its entry, and an entry without a body runs what the enum class declares.
-private fun KaSession.isEntryWithoutBody(receiver: KtExpression?): Boolean {
-    val written = receiver?.let { KtPsiUtil.safeDeparenthesize(it) }
-    val name = (written as? KtQualifiedExpression)?.selectorExpression ?: written
-    val entry = (name as? KtNameReferenceExpression)?.let { namedVariable(it) } as? KaEnumEntrySymbol
-    val declaration = entry?.psi as? KtEnumEntry
-    return declaration != null && declaration.body == null
+// A named entry determines dispatch on its own. For any other enum receiver, every entry must use the same body.
+private fun KaSession.enumEntriesUseResolvedBody(
+    owner: KaClassSymbol,
+    receiver: KtExpression?,
+    callee: KaFunctionSymbol,
+): Boolean {
+    val declared = callee.fakeOverrideOriginal as? KaNamedFunctionSymbol ?: return false
+    val selected = receiver?.let { (valueIdentity(it) as? ValueIdentity.Singleton)?.symbol as? KaEnumEntrySymbol }
+    val entries = if (selected != null && selected.containingDeclaration == owner) {
+        listOf(selected)
+    } else {
+        owner.staticDeclaredMemberScope.callables.filterIsInstance<KaEnumEntrySymbol>().toList()
+    }
+    return entries.isNotEmpty() && entries.all { enumEntryUsesResolvedBody(it, declared) }
+}
+
+// An entry with no source body inherits the enum's implementation. Otherwise look for the resolved declaration
+// in the entry's effective scope, where an override with the same signature replaces it.
+private fun KaSession.enumEntryUsesResolvedBody(entry: KaEnumEntrySymbol, declared: KaNamedFunctionSymbol): Boolean {
+    val source = (entry.psi as? KtEnumEntry)?.takeIf { entry.origin == KaSymbolOrigin.SOURCE } ?: return false
+    return source.body == null || entry.initializer?.run {
+        memberScope.callables(declared.name).any { it.fakeOverrideOriginal == declared }
+    } == true
 }
 
 // A member that a class delegates runs in the delegate, whatever the declaration it stands for does. A subclass

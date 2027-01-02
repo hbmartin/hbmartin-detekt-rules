@@ -660,6 +660,173 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
+    fun `allowPrivate checks context passed by a compound indexed setter`() {
+        val code = """
+            interface Holder { fun contents(): List<Int> }
+            var published: Holder? = null
+            class Box { operator fun get(index: Int): Int = index }
+
+            context(holder: Holder)
+            operator fun Box.set(index: Int, value: Int) { published = holder }
+
+            fun publish(box: Box) {
+                val add = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(1) // reported
+                    fun update() { box[0] += 1 }
+                }
+                val increment = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(2) // reported
+                    fun update() { box[0]++ }
+                }
+                val assign = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(3) // reported
+                    fun update() { box[0] = 1 }
+                }
+                add.update()
+                increment.update()
+                assign.update()
+            }
+
+            fun publishOther(box: Box, other: Holder) {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(4)
+                    fun update() = context(other) { box[0] += 1 }
+                }
+                acc.update()
+            }
+        """
+        shouldReportOverrides(code)
+    }
+
+    @Test
+    fun `allowPrivate checks context passed by a compound variable operation`() {
+        val code = """
+            interface Holder { fun contents(): List<Int> }
+            var published: Holder? = null
+            class Box
+
+            context(holder: Holder)
+            operator fun Box.plus(delta: Int): Box {
+                published = holder
+                return this
+            }
+
+            context(holder: Holder)
+            operator fun Box.inc(): Box {
+                published = holder
+                return this
+            }
+
+            fun publish(box: Box) {
+                val add = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(1) // reported
+                    fun update() {
+                        var local = box
+                        local += 1
+                    }
+                }
+                val increment = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(2) // reported
+                    fun update() {
+                        var local = box
+                        local++
+                    }
+                }
+                val explicit = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(3) // reported
+                    fun update() = box.inc()
+                }
+                add.update()
+                increment.update()
+                explicit.update()
+            }
+        """
+        shouldReportOverrides(code)
+    }
+
+    @Test
+    fun `allowPrivate checks context passed by destructuring loops and when membership`() {
+        val code = """
+            interface Holder { fun contents(): List<Int> }
+            var published: Holder? = null
+            class Box
+
+            context(holder: Holder)
+            operator fun Box.component1(): Int {
+                published = holder
+                return 1
+            }
+
+            context(holder: Holder)
+            operator fun Box.iterator(): Iterator<Int> {
+                published = holder
+                return listOf(1).iterator()
+            }
+
+            context(holder: Holder)
+            operator fun Box.contains(n: Int): Boolean {
+                published = holder
+                return n == 1
+            }
+
+            fun publish(box: Box, n: Int, other: Holder) {
+                val destructuring = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(1) // reported
+                    fun read(): Int {
+                        val (value) = box
+                        return value
+                    }
+                }
+                val loop = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(2) // reported
+                    fun read() { for (value in box) println(value) }
+                }
+                val membership = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(3) // reported
+                    fun read() = when (n) {
+                        in box -> 1
+                        else -> 2
+                    }
+                }
+                val alternate = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(4)
+                    fun read() = context(other) {
+                        val (value) = box
+                        for (item in box) println(item)
+                        when (value) {
+                            in box -> 1
+                            else -> 2
+                        }
+                    }
+                }
+                destructuring.read()
+                loop.read()
+                membership.read()
+                alternate.read()
+            }
+
+            fun publishExplicitly(box: Box, n: Int) {
+                val component = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(5) // reported
+                    fun read() = box.component1()
+                }
+                val iterator = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(6) // reported
+                    fun read() = box.iterator()
+                }
+                val contains = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(7) // reported
+                    fun read() = n in box
+                }
+                component.read()
+                iterator.read()
+                contains.read()
+            }
+        """
+        shouldReportOverrides(code)
+    }
+
+    @Test
     fun `allowPrivate does not take an unresolved override result for a new one`() {
         val code = """
             interface Screen {

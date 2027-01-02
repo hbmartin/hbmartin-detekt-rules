@@ -1544,6 +1544,32 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
     }
 
     @Test
+    fun `trusts a synchronous callback on a known enum entry for collection access`() {
+        val code = """
+            var reset: () -> Unit = {}
+            enum class Mode {
+                DIRECT,
+                DEFERRED {
+                    override fun process(callback: () -> Unit) { reset = callback }
+                };
+
+                open fun process(callback: () -> Unit) = callback()
+            }
+
+            fun fromKnownEntry() {
+                val stable: List<Int> = mutableListOf(1).apply { Mode.DIRECT.process { clear() } }
+                val safe = stable.ifEmpty { listOf(0) }
+                reset()
+                println(safe[0])
+                println(safe.first())
+            }
+        """.trimIndent()
+        val first = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        (reported(code) to first.map { it.entity.ktElement.parent.text }) shouldBe
+            (emptyList<String>() to emptyList<String>())
+    }
+
+    @Test
     fun `exempts regex groupValues destructuring and componentN when the constant pattern has that group`() {
         val code = """
         private val PAIR = Regex("(\\d+)-(\\d+)")
