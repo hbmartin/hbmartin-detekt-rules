@@ -1515,6 +1515,24 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
             fun callsInBody(action: Action) = action.run()
             fun suppliesBoth(action: Action, before: Unit = action.run(value = Unit)) = action.run(Unit)
 
+            interface Counted {
+                fun run(value: Int = 0)
+            }
+
+            fun interface Counter : Counted {
+                override fun run(value: Int)
+            }
+
+            interface Recounted : Counted {
+                override fun run(count: Int)
+            }
+
+            fun interface Recounter : Recounted
+
+            fun countsInDefault(counter: Counter, before: Unit = counter.run()) = counter.run(1)
+            fun countsInBody(counter: Counter) = counter.run()
+            fun recounts(counter: Recounter) = counter.run()
+
             fun fromDefault() {
                 val omitted: List<Int> = mutableListOf(1, 2, 3).apply {
                     callsInDefault(action = { removeAt(0) })
@@ -1540,10 +1558,98 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
                 println(supplied[0])
                 println(supplied.first())
             }
+
+            fun withConstantDefault() {
+                val constantInDefault: List<Int> = mutableListOf(1, 2, 3).apply {
+                    countsInDefault(counter = { removeAt(0) })
+                }.ifEmpty { listOf(0) }
+                val constantInBody: List<Int> = mutableListOf(1, 2).apply {
+                    countsInBody { removeAt(0) }
+                }.ifEmpty { listOf(0) }
+                val constantInBase: List<Int> = mutableListOf(1, 2).apply {
+                    recounts { removeAt(0) }
+                }.ifEmpty { listOf(0) }
+                println(constantInDefault[0] + constantInBody[0] + constantInBase[0])
+                println(constantInDefault.first() + constantInBody.first() + constantInBase.first())
+            }
         """.trimIndent()
         val first = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
         (reported(code) to first.map { it.entity.ktElement.parent.text }) shouldBe
             (listOf("omitted[0]", "inBody[0]") to listOf("omitted.first()", "inBody.first()"))
+    }
+
+    @Test
+    fun `reports unsafe reads only when an omitted SAM default can read its receiver`() {
+        val unread = mapOf(
+            "unit" to "Unit",
+            "topLevel" to "emptyList<Int>()",
+            "singleton" to "Defaults.limit",
+            "companion" to "LIMIT",
+            "ownReceiver" to "buildList { add(size) }",
+            "ownThis" to "buildList { this.add(1) }",
+            "anonymous" to "object { fun describe() = toString() }",
+        )
+        val read = mapOf(
+            "labelled" to "retain(this@LabelledOperation)",
+            "member" to "save()",
+            "property" to "saved",
+            "reference" to "::save",
+            "extension" to "saveLater()",
+            "memberExtension" to "1.saveWith()",
+            "operator" to "!1",
+            "receiverFunction" to "handOn()",
+            "contextArgument" to "saveInContext()",
+            "lambda" to "{ save() }",
+            "nested" to "buildList { add(save()) }",
+            "template" to "\"\$this\"",
+            "superCall" to "super.save()",
+        )
+        val shared = """
+            var kept: Any? = null
+            fun retain(value: Any?) { kept = value }
+            object Defaults { val limit = listOf(1) }
+
+            context(saving: Saving)
+            fun saveInContext() = retain(saving)
+            fun Saving.saveLater() = retain(this)
+            val handOn: Saving.() -> Unit = { retain(this) }
+
+            interface Saving {
+                val saved: Unit get() = retain(this)
+                fun save() = retain(this)
+                fun Int.saveWith() = retain(this@Saving)
+                operator fun Int.not() = retain(this@Saving)
+            }
+        """.trimIndent()
+        val code = (listOf(shared) + (unread + read).map { (name, default) -> samWithDefault(name, default) })
+            .joinToString(separator = "\n\n")
+        val first = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        (reported(code) to first.map { it.entity.ktElement.parent.text }) shouldBe
+            (read.keys.map { "$it[0]" } to read.keys.map { "$it.first()" })
+    }
+
+    // A SAM interface that inherits the default, a helper that leaves the argument out, and reads of a new list that
+    // the helper's callback changes.
+    private fun samWithDefault(name: String, default: String): String {
+        val type = name.replaceFirstChar(Char::uppercaseChar)
+        return """
+            interface ${type}Operation : Saving {
+                fun run(value: Any? = $default)
+                companion object { val LIMIT = listOf(1) }
+            }
+
+            fun interface ${type}Action : ${type}Operation {
+                override fun run(value: Any?)
+            }
+
+            fun run$type(action: ${type}Action) = action.run()
+
+            fun ${name}Reads() {
+                val $name: List<Int> = mutableListOf(1).apply { run$type { clear() } }.ifEmpty { listOf(0) }
+                println($name[0])
+                println($name.first())
+            }
+        """.trimIndent()
     }
 
     @Test

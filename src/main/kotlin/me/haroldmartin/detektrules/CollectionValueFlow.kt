@@ -754,11 +754,21 @@ internal fun KaSession.implicitReceiverOf(expression: KtExpression): KaSymbol? {
 
 // The declarations that own the implicit receivers an element passes for context parameters. A compound assignment,
 // a loop and a delegate each make several calls, and any of those can take one.
-internal fun KaSession.implicitContextOwnersOf(element: KtResolvableCall): List<KaSymbol> {
-    val arguments = element.resolveCall()?.calls.orEmpty().flatMap { it.contextArguments }
-    return arguments.mapNotNull { argument ->
-        (argument.unwrapSmartCast() as? KaImplicitReceiverValue)?.run { unwrapReceiverOwner(symbol) }
+internal fun KaSession.implicitContextOwnersOf(element: KtResolvableCall): List<KaSymbol> =
+    implicitOwners(element.resolveCall()?.calls.orEmpty().flatMap { it.contextArguments })
+
+// The declarations that own every implicit receiver an element uses, in each call it makes: the object that a member
+// is called on, the receiver of an extension, and the value for a context parameter. A member extension called on a
+// written value still takes the object that declares it.
+internal fun KaSession.implicitOwnersOf(element: KtResolvableCall): List<KaSymbol> {
+    val receivers = element.resolveCall()?.calls.orEmpty().flatMap {
+        listOfNotNull(it.dispatchReceiver, it.extensionReceiver) + it.contextArguments
     }
+    return implicitOwners(receivers)
+}
+
+private fun implicitOwners(receivers: List<KaReceiverValue>): List<KaSymbol> = receivers.mapNotNull { receiver ->
+    (receiver.unwrapSmartCast() as? KaImplicitReceiverValue)?.run { unwrapReceiverOwner(symbol) }
 }
 
 // The declaration that owns the receiver `this` refers to: an extension function, a lambda, or a class.

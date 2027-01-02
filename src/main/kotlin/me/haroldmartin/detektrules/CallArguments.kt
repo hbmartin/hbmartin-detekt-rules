@@ -28,11 +28,6 @@ internal fun KaFunctionCall<*>.argumentsByParameter(): List<Pair<String, KtExpre
 internal fun KaFunctionCall<*>.argumentFor(parameter: String): KtExpression? =
     valueArgumentMapping.entries.firstOrNull { (_, bound) -> bound.symbol.name.asString() == parameter }?.key
 
-// Effective defaults include those declared on overridden functions.
-internal fun KaFunctionCall<*>.omitsDefaultArgument(): Boolean = symbol.valueParameters.any { parameter ->
-    parameter.hasDefaultValue && valueArgumentMapping.values.none { it.symbol == parameter }
-}
-
 internal data class ScopeSubject(val expression: KtExpression? = null, val implicitOwner: PsiElement? = null)
 
 // Follow nested scope calls on an implicit receiver until there is a written value or an ordinary receiver owner.
