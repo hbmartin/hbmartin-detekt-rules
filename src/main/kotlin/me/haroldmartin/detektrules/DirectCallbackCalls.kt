@@ -7,16 +7,19 @@ import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaEnumEntrySymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.psi.KtBlockExpression
+import org.jetbrains.kotlin.psi.KtEnumEntry
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
+import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtSuperExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
@@ -44,9 +47,19 @@ internal fun KaSession.hasFixedDispatch(call: KaFunctionCall<*>): Boolean {
     val written = (receiver as? KaExplicitReceiverValue)?.expression
     val construction = written?.valueCall()?.let { resolvedFunctionCall(it) }?.symbol
     val owner = receiver?.run { type.expandedSymbol }
-    val isFinalOwner = owner?.modality == KaSymbolModality.FINAL && owner.classKind != KaClassKind.ENUM_CLASS
+    val isOverridable = owner?.classKind == KaClassKind.ENUM_CLASS && !isEntryWithoutBody(written)
+    val isFinalOwner = owner?.modality == KaSymbolModality.FINAL && !isOverridable
     val isExactReceiver = isFinalOwner || written is KtSuperExpression || construction is KaConstructorSymbol
     return (call.symbol.modality == KaSymbolModality.FINAL || isExactReceiver) && !runsInDelegate(call)
+}
+
+// `Mode.LAZY` names its entry, and an entry without a body runs what the enum class declares.
+private fun KaSession.isEntryWithoutBody(receiver: KtExpression?): Boolean {
+    val written = receiver?.let { KtPsiUtil.safeDeparenthesize(it) }
+    val name = (written as? KtQualifiedExpression)?.selectorExpression ?: written
+    val entry = (name as? KtNameReferenceExpression)?.let { namedVariable(it) } as? KaEnumEntrySymbol
+    val declaration = entry?.psi as? KtEnumEntry
+    return declaration != null && declaration.body == null
 }
 
 // A member that a class delegates runs in the delegate, whatever the declaration it stands for does. A subclass
