@@ -1497,6 +1497,56 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
     }
 
     @Test
+    fun `reports unsafe reads when an inherited SAM default can retain its receiver`() {
+        val code = """
+            var reset: () -> Unit = {}
+
+            interface Operation {
+                fun run(value: Unit = retain(this))
+            }
+
+            fun retain(operation: Operation) { reset = { operation.run(Unit) } }
+
+            fun interface Action : Operation {
+                override fun run(value: Unit)
+            }
+
+            fun callsInDefault(action: Action, before: Unit = action.run()) = action.run(Unit)
+            fun callsInBody(action: Action) = action.run()
+            fun suppliesBoth(action: Action, before: Unit = action.run(value = Unit)) = action.run(Unit)
+
+            fun fromDefault() {
+                val omitted: List<Int> = mutableListOf(1, 2, 3).apply {
+                    callsInDefault(action = { removeAt(0) })
+                }.ifEmpty { listOf(0) }
+                reset()
+                println(omitted[0])
+                println(omitted.first())
+            }
+
+            fun fromBody() {
+                val inBody: List<Int> = mutableListOf(1, 2).apply {
+                    callsInBody { removeAt(0) }
+                }.ifEmpty { listOf(0) }
+                reset()
+                println(inBody[0])
+                println(inBody.first())
+            }
+
+            fun withSuppliedArguments() {
+                val supplied: List<Int> = mutableListOf(1, 2, 3).apply {
+                    suppliesBoth(action = { removeAt(0) })
+                }.ifEmpty { listOf(0) }
+                println(supplied[0])
+                println(supplied.first())
+            }
+        """.trimIndent()
+        val first = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        (reported(code) to first.map { it.entity.ktElement.parent.text }) shouldBe
+            (listOf("omitted[0]", "inBody[0]") to listOf("omitted.first()", "inBody.first()"))
+    }
+
+    @Test
     fun `keeps collection warnings when a delegate or an enum entry can defer the operation`() {
         val code = """
             var reset: () -> Unit = {}
