@@ -66,10 +66,7 @@ internal class ExposedOverrideResults(private val types: CollectionTypes) {
         }
         val hasSuperclass = owner?.run { superTypeListEntries.any { it is KtSuperTypeCallEntry } } == true
         if (owner == null || variable == null || hasSuperclass) return false
-        val uses = variable.parent.collectDescendantsOfType<KtNameReferenceExpression> {
-            it.getReferencedName() == variable.name && namedVariable(it)?.psi == variable
-        }
-        return uses.all { readsOwnMember(it, owner) } && !handsItselfOn(owner)
+        return usesOf(variable).all { readsOwnMember(it, owner) } && !handsItselfOn(owner)
     }
 
     // Follow both calls and property reads on the implicit receiver. An inherited member or an extension getter
@@ -89,8 +86,13 @@ internal class ExposedOverrideResults(private val types: CollectionTypes) {
         return qualified?.selectorExpression?.let { isOwnMember(it, owner) } == true
     }
 
+    // `acc.size()` calls the function that the property `size` holds, so the property is the member that is read.
+    // A function with a receiver takes the object as a value, as `handOn()` does for `val handOn: Holder.() -> Unit`.
     private fun KaSession.isOwnMember(access: KtExpression, owner: KtObjectDeclaration): Boolean {
-        val member = resolvedCallableOf(access)?.fakeOverrideOriginal
-        return member != null && !member.isExtension && member.containingDeclaration?.psi == owner
+        val call = access as? KtCallExpression
+        val invoked = (call?.calleeExpression as? KtNameReferenceExpression)?.let { namedVariable(it) }
+        val hasReceiver = invoked != null && resolvedFunctionCall(call)?.extensionReceiver != null
+        val member = (invoked ?: resolvedCallableOf(access))?.fakeOverrideOriginal
+        return member != null && !member.isExtension && !hasReceiver && member.containingDeclaration?.psi == owner
     }
 }

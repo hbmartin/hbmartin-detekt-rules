@@ -25,8 +25,9 @@ import org.jetbrains.kotlin.psi.psiUtil.isPrivate
  * or Compose's `LocalContext.current` at a registration or a call to a private Context extension in
  * the same file. A registration is `Context.registerReceiver` or `ContextCompat.registerReceiver`,
  * directly in the flow or in code it runs, including object construction, scope functions such as
- * `run { }`, and callbacks executed by `collect { }`, `launch { }`, or known operators in a collected
- * Flow chain. Explicit and implicit scope receivers are traced to their context.
+ * `run { }`, and callbacks of suspend functions and coroutine builders, such as `collect { }` and
+ * `launch { }`. A callback of a Flow operator such as `onEach { }` counts unless its Flow is dropped
+ * without being collected. Explicit and implicit scope receivers are traced to their context.
  * Unknown contexts are left alone. Requires type resolution.
  *
  * <noncompliant>
