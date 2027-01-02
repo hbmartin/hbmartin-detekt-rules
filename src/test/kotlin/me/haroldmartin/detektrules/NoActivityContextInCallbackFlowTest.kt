@@ -327,6 +327,45 @@ internal class NoActivityContextInCallbackFlowTest(private val env: KotlinEnviro
     }
 
     @Test
+    fun `follows callbacks deferred into a cold flow returned by a suspend helper`() {
+        val code = """
+            import android.app.Activity
+            import kotlinx.coroutines.flow.Flow
+            import kotlinx.coroutines.flow.callbackFlow
+            import kotlinx.coroutines.flow.collect
+            import kotlinx.coroutines.flow.flow
+
+            suspend fun defer(action: () -> Unit): Flow<Unit> = flow { emit(action()) }
+            suspend fun deferWithBlock(action: () -> Unit): Flow<Unit> {
+                return flow { emit(action()) }
+            }
+            suspend fun eager(action: () -> Unit): Flow<Unit> {
+                action()
+                return flow { emit(action()) }
+            }
+            suspend fun eagerDefault(action: () -> Unit, before: Unit = action()): Flow<Unit> =
+                flow { emit(action()) }
+            interface Deferrer {
+                suspend fun defer(action: () -> Unit, before: Unit = action()): Flow<Unit>
+            }
+            class Implementation : Deferrer {
+                override suspend fun defer(action: () -> Unit, before: Unit): Flow<Unit> = flow { emit(action()) }
+            }
+
+            fun observe(activity: Activity) = callbackFlow<Unit> {
+                defer { activity.registerReceiver(1, 2) }
+                val unused = deferWithBlock { activity.registerReceiver(2, 3) }
+                val used = defer { activity.registerReceiver(3, 4) }
+                used.collect()
+                eager { activity.registerReceiver(4, 5) }
+                eagerDefault(action = { activity.registerReceiver(5, 6) })
+                Implementation().defer(action = { activity.registerReceiver(6, 7) })
+            }
+        """
+        sites(code) shouldBe (3..6).map { "activity.registerReceiver($it, ${it + 1})" }
+    }
+
+    @Test
     fun `checks the callbacks of every operator in a collected flow chain`() {
         val code = """
             import android.app.Activity
@@ -395,6 +434,37 @@ internal class NoActivityContextInCallbackFlowTest(private val env: KotlinEnviro
     }
 
     @Test
+    fun `follows a shared flow that waits for a subscriber`() {
+        val code = """
+            import android.app.Activity
+            import kotlinx.coroutines.flow.Flow
+            import kotlinx.coroutines.flow.SharingStarted
+            import kotlinx.coroutines.flow.WhileSubscribed as whileSubscribed
+            import kotlinx.coroutines.flow.callbackFlow
+            import kotlinx.coroutines.flow.collect
+            import kotlinx.coroutines.flow.onEach
+            import kotlinx.coroutines.flow.shareIn
+            import kotlinx.coroutines.flow.stateIn
+            import kotlin.time.Duration
+
+            fun observe(activity: Activity, ready: Flow<Int>, strategy: SharingStarted) = callbackFlow<Unit> {
+                ready.onEach { activity.registerReceiver(1, 2) }.shareIn(this, started = SharingStarted.Lazily)
+                val idle = ready.onEach { activity.registerReceiver(2, 3) }
+                    .stateIn(this, initialValue = 0, started = SharingStarted.WhileSubscribed())
+                val idleDuration = ready.onEach { activity.registerReceiver(6, 7) }
+                    .shareIn(this, started = SharingStarted.whileSubscribed(stopTimeout = Duration.ZERO))
+                val shared = ready.onEach { activity.registerReceiver(3, 4) }.shareIn(this, SharingStarted.Lazily)
+                val state = ready.onEach { activity.registerReceiver(4, 5) }
+                    .stateIn(this, SharingStarted.WhileSubscribed(), 0)
+                shared.collect()
+                state.collect()
+                ready.onEach { activity.registerReceiver(5, 6) }.shareIn(this, strategy)
+            }
+        """
+        sites(code) shouldBe (3..5).map { "activity.registerReceiver($it, ${it + 1})" }
+    }
+
+    @Test
     fun `follows a flow to where it is collected and leaves out one that is dropped`() {
         val code = """
             import android.app.Activity
@@ -449,6 +519,54 @@ internal class NoActivityContextInCallbackFlowTest(private val env: KotlinEnviro
             }
         """
         sites(code) shouldBe (1..4).map { "activity.registerReceiver($it, ${it + 1})" }
+    }
+
+    @Test
+    fun `distinguishes a flow emitted as a value from one that is collected`() {
+        val code = """
+            @file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+            import android.app.Activity
+            import kotlinx.coroutines.flow.Flow
+            import kotlinx.coroutines.flow.FlowCollector
+            import kotlinx.coroutines.flow.callbackFlow
+            import kotlinx.coroutines.flow.collect
+            import kotlinx.coroutines.flow.emitAll
+            import kotlinx.coroutines.flow.first
+            import kotlinx.coroutines.flow.flattenConcat
+            import kotlinx.coroutines.flow.flattenMerge
+            import kotlinx.coroutines.flow.flow
+            import kotlinx.coroutines.flow.flowOf
+            import kotlinx.coroutines.flow.onEach
+            import kotlinx.coroutines.flow.take
+
+            suspend fun drain(outer: Flow<Flow<Int>>) = outer.collect()
+
+            fun observe(
+                activity: Activity, ready: Flow<Int>, choose: Boolean, external: FlowCollector<Flow<Int>>
+            ) = callbackFlow<Unit> {
+                flowOf(ready.onEach { activity.registerReceiver(1, 2) }).collect()
+                flow { emit(ready.onEach { activity.registerReceiver(2, 3) }) }.collect()
+                val outer = flowOf(ready.onEach { activity.registerReceiver(3, 4) })
+                val alias = outer.take(1)
+                alias.collect()
+                flowOf(ready.onEach { activity.registerReceiver(4, 5) }).first()
+                flowOf(ready.onEach { activity.registerReceiver(5, 6) }).flattenConcat().collect()
+                flow { this.emit(ready.onEach { activity.registerReceiver(6, 7) }) }.flattenMerge().collect()
+                flowOf(ready.onEach { activity.registerReceiver(7, 8) }).first().collect()
+                flowOf(ready.onEach { activity.registerReceiver(8, 9) }).collect { it.collect() }
+                flow { emitAll(ready.onEach { activity.registerReceiver(9, 10) }) }.collect()
+                drain(flowOf(ready.onEach { activity.registerReceiver(10, 11) }))
+                val inner = ready.onEach { activity.registerReceiver(11, 12) }
+                val either: Flow<Any> = if (choose) flowOf(inner) else inner
+                either.collect()
+                flow {
+                    external.emit(ready.onEach { activity.registerReceiver(12, 13) })
+                    emit(0)
+                }.collect()
+                flow { emitAll(flowOf(ready.onEach { activity.registerReceiver(13, 14) })) }.collect()
+            }
+        """
+        sites(code) shouldBe (5..12).map { "activity.registerReceiver($it, ${it + 1})" }
     }
 
     @Test
