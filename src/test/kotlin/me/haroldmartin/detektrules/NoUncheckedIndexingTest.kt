@@ -1645,6 +1645,176 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
     }
 
     @Test
+    fun `trusts a new list when an omitted default only calls the callback`() {
+        val code = """
+            var reset: () -> Unit = {}
+            fun save(action: () -> Unit) { reset = action }
+
+            fun twice(callback: () -> Unit, before: Unit = callback()) = callback()
+            fun viaInvoke(callback: () -> Unit, before: Unit = (callback).invoke()) = callback()
+            fun described(callback: () -> Unit, label: String = callback().toString()) = callback()
+
+            fun use() {
+                val called: List<Int> = mutableListOf(1).apply {
+                    twice(callback = { add(2) })
+                }.ifEmpty { listOf(0) }
+                val invoked: List<Int> = mutableListOf(1).apply {
+                    viaInvoke(callback = { add(2) })
+                }.ifEmpty { listOf(0) }
+                val labelled: List<Int> = mutableListOf(1).apply {
+                    described(callback = { add(2) })
+                }.ifEmpty { listOf(0) }
+                val saved: List<Int> = mutableListOf(1, 2).apply {
+                    save { removeAt(0) }
+                }.ifEmpty { listOf(0) }
+                reset()
+                println(called[0] + invoked[0] + labelled[0] + saved[0])
+                println(called.first() + invoked.first() + labelled.first() + saved.first())
+            }
+        """.trimIndent()
+        reported(code) shouldBe listOf("saved[0]")
+        val first = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        first.map { it.entity.ktElement.parent.text } shouldBe listOf("saved.first()")
+    }
+
+    @Test
+    fun `reports both kinds of unsafe access when an omitted default can run the callback later`() {
+        val code = """
+            var reset: () -> Unit = {}
+            fun save(action: () -> Unit) { reset = action }
+
+            fun twice(callback: () -> Unit, before: Unit = callback()) = callback()
+            fun later(callback: () -> Unit, wrapped: () -> Unit = { callback() }) {
+                save(wrapped)
+                callback()
+            }
+            fun anonymous(callback: () -> Unit, wrapped: () -> Unit = fun() { callback() }) {
+                save(wrapped)
+                callback()
+            }
+            fun aliased(callback: () -> Unit, same: () -> Unit = callback) {
+                save(same)
+                callback()
+            }
+            fun forwarded(callback: () -> Unit, kept: Unit = callback.let(::save)) = callback()
+            fun both(callback: () -> Unit, kept: Unit = save(callback), before: Unit = callback()) = callback()
+
+            fun use() {
+                val called: List<Int> = mutableListOf(1).apply {
+                    twice(callback = { add(2) })
+                }.ifEmpty { listOf(0) }
+                val wrapped: List<Int> = mutableListOf(1, 2).apply {
+                    later(callback = { removeAt(0) })
+                }.ifEmpty { listOf(0) }
+                val unnamed: List<Int> = mutableListOf(1, 2).apply {
+                    anonymous(callback = { removeAt(0) })
+                }.ifEmpty { listOf(0) }
+                val same: List<Int> = mutableListOf(1, 2).apply {
+                    aliased(callback = { removeAt(0) })
+                }.ifEmpty { listOf(0) }
+                val passed: List<Int> = mutableListOf(1, 2).apply {
+                    forwarded(callback = { removeAt(0) })
+                }.ifEmpty { listOf(0) }
+                val mixed: List<Int> = mutableListOf(1, 2, 3).apply {
+                    both(callback = { removeAt(0) })
+                }.ifEmpty { listOf(0) }
+                reset()
+                println(called[0] + wrapped[0] + unnamed[0] + same[0] + passed[0] + mixed[0])
+                println(called.first() + wrapped.first() + unnamed.first())
+                println(same.first() + passed.first() + mixed.first())
+            }
+        """.trimIndent()
+        reported(code) shouldBe listOf("wrapped[0]", "unnamed[0]", "same[0]", "passed[0]", "mixed[0]")
+        val first = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        first.map { it.entity.ktElement.parent.text } shouldBe
+            listOf("wrapped.first()", "unnamed.first()", "same.first()", "passed.first()", "mixed.first()")
+    }
+
+    @Test
+    fun `trusts a new list when a compiled default comes before the callback`() {
+        val code = """
+            import kotlinx.coroutines.DisposableHandle
+            import kotlinx.coroutines.InternalCoroutinesApi
+            import kotlinx.coroutines.Job
+
+            var reset: () -> Unit = {}
+            fun save(action: () -> Unit) { reset = action }
+            fun saving(callback: () -> Unit, before: Unit = save(callback)) = callback()
+
+            @OptIn(InternalCoroutinesApi::class)
+            abstract class DirectJob : Job {
+                final override fun invokeOnCompletion(
+                    onCancelling: Boolean,
+                    invokeImmediately: Boolean,
+                    handler: (Throwable?) -> Unit,
+                ): DisposableHandle {
+                    handler(null)
+                    return DisposableHandle { }
+                }
+            }
+
+            @OptIn(InternalCoroutinesApi::class)
+            fun use(job: DirectJob) {
+                val earlier: List<Int> = mutableListOf(1).apply {
+                    job.invokeOnCompletion(onCancelling = true) { add(2) }
+                }.ifEmpty { listOf(0) }
+                val saved: List<Int> = mutableListOf(1, 2).apply {
+                    saving(callback = { removeAt(0) })
+                }.ifEmpty { listOf(0) }
+                reset()
+                println(earlier[0] + saved[0])
+                println(earlier.first() + saved.first())
+            }
+        """.trimIndent()
+        reported(code) shouldBe listOf("saved[0]")
+        val first = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        first.map { it.entity.ktElement.parent.text } shouldBe listOf("saved.first()")
+    }
+
+    @Test
+    fun `reads a default that a sibling supertype declares`() {
+        val code = """
+            var reset: () -> Unit = {}
+            fun save(action: () -> Unit) { reset = action }
+
+            interface Labelled {
+                fun process(callback: () -> Unit, label: String = "none")
+                fun saving(callback: () -> Unit, before: Unit = save(callback))
+                fun flagged(callback: () -> Unit, vararg flags: Int = run {
+                    save(callback)
+                    intArrayOf()
+                })
+            }
+
+            open class Direct {
+                fun process(callback: () -> Unit, label: String) = callback()
+                fun saving(callback: () -> Unit, before: Unit) = callback()
+                fun flagged(callback: () -> Unit, vararg flags: Int) = callback()
+            }
+
+            class Both : Direct(), Labelled
+
+            fun use(both: Both) {
+                val labelled: List<Int> = mutableListOf(1).apply {
+                    both.process(callback = { add(2) })
+                }.ifEmpty { listOf(0) }
+                val saved: List<Int> = mutableListOf(1, 2).apply {
+                    both.saving(callback = { removeAt(0) })
+                }.ifEmpty { listOf(0) }
+                val flagged: List<Int> = mutableListOf(1, 2).apply {
+                    both.flagged(callback = { removeAt(0) })
+                }.ifEmpty { listOf(0) }
+                reset()
+                println(labelled[0] + saved[0] + flagged[0])
+                println(labelled.first() + saved.first() + flagged.first())
+            }
+        """.trimIndent()
+        reported(code) shouldBe listOf("saved[0]", "flagged[0]")
+        val first = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        first.map { it.entity.ktElement.parent.text } shouldBe listOf("saved.first()", "flagged.first()")
+    }
+
+    @Test
     fun `exempts regex groupValues destructuring and componentN when the constant pattern has that group`() {
         val code = """
         private val PAIR = Regex("(\\d+)-(\\d+)")
