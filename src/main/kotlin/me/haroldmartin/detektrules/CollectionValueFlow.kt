@@ -10,6 +10,7 @@ import org.jetbrains.kotlin.analysis.api.resolution.KaFunctionCall
 import org.jetbrains.kotlin.analysis.api.resolution.KaImplicitReceiverValue
 import org.jetbrains.kotlin.analysis.api.resolution.KaReceiverValue
 import org.jetbrains.kotlin.analysis.api.resolution.KaSmartCastedReceiverValue
+import org.jetbrains.kotlin.analysis.api.resolution.calls
 import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
 import org.jetbrains.kotlin.analysis.api.resolution.successfulVariableAccessCall
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
@@ -66,6 +67,7 @@ import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
+import org.jetbrains.kotlin.resolution.KtResolvableCall
 import java.util.IdentityHashMap
 
 // One description per expression supplies both its result ownership and its possible value sources.
@@ -750,11 +752,11 @@ internal fun KaSession.implicitReceiverOf(expression: KtExpression): KaSymbol? {
     return receiver?.run { unwrapReceiverOwner(symbol) }
 }
 
-// The declarations that own the implicit receivers a call or a property access passes for context parameters.
-internal fun KaSession.implicitContextOwnersOf(expression: KtExpression): List<KaSymbol> {
-    val info = expression.resolveToCall()
-    val call = info?.successfulFunctionCallOrNull() ?: info?.successfulVariableAccessCall()
-    return call?.contextArguments.orEmpty().mapNotNull { argument ->
+// The declarations that own the implicit receivers an element passes for context parameters. A compound assignment,
+// a loop and a delegate each make several calls, and any of those can take one.
+internal fun KaSession.implicitContextOwnersOf(element: KtResolvableCall): List<KaSymbol> {
+    val arguments = element.resolveCall()?.calls.orEmpty().flatMap { it.contextArguments }
+    return arguments.mapNotNull { argument ->
         (argument.unwrapSmartCast() as? KaImplicitReceiverValue)?.run { unwrapReceiverOwner(symbol) }
     }
 }

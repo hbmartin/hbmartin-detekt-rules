@@ -540,6 +540,126 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
     }
 
     @Test
+    fun `allowPrivate checks an object that an operator called by convention receives as context`() {
+        val code = """
+            interface Holder { fun contents(): List<Int> }
+            var published: Holder? = null
+            class Box {
+                operator fun get(index: Int): Int = index
+            }
+            class Counter(var count: Int)
+            context(holder: Holder)
+            operator fun Box.set(index: Int, value: Int) {
+                published = holder
+            }
+            context(holder: Holder)
+            operator fun Box.component1(): Int {
+                published = holder
+                return 0
+            }
+            context(holder: Holder)
+            operator fun Box.iterator(): Iterator<Int> {
+                published = holder
+                return listOf(1).iterator()
+            }
+            context(holder: Holder)
+            operator fun Counter.plusAssign(step: Int) {
+                published = holder
+            }
+            context(holder: Holder)
+            operator fun Counter.inc(): Counter {
+                published = holder
+                return this
+            }
+            context(holder: Holder)
+            operator fun Counter.contains(value: Int): Boolean {
+                published = holder
+                return value == count
+            }
+
+            fun writesIndex(box: Box) {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(1) // reported
+                    fun publishContext() { box[0] = 1 }
+                }
+                acc.publishContext()
+            }
+
+            fun updatesIndex(box: Box) {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(2) // reported
+                    fun publishContext() { box[0] += 1 }
+                }
+                acc.publishContext()
+            }
+
+            fun destructures(box: Box) {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(3) // reported
+                    fun publishContext(): Int {
+                        val (size) = box
+                        return size
+                    }
+                }
+                acc.publishContext()
+            }
+
+            fun loops(box: Box) {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(4) // reported
+                    fun publishContext() { for (item in box) println(item) }
+                }
+                acc.publishContext()
+            }
+
+            fun addsInPlace(counter: Counter) {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(5) // reported
+                    fun publishContext() { counter += 1 }
+                }
+                acc.publishContext()
+            }
+
+            fun increments(counter: Counter) {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(6) // reported
+                    fun publishContext() {
+                        var next = counter
+                        next++
+                    }
+                }
+                acc.publishContext()
+            }
+
+            fun checksRange(counter: Counter) {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(7) // reported
+                    fun publishContext() = when (1) {
+                        in counter -> 1
+                        else -> 0
+                    }
+                }
+                acc.publishContext()
+            }
+
+            fun passesAnother(box: Box, counter: Counter, other: Holder) {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(8)
+                    fun publishContext(other: Holder) = context(other) {
+                        box[0] += 1
+                        counter += 1
+                        val (size) = box
+                        for (item in box) println(item + size)
+                        if (1 in counter) println(box[0])
+                    }
+                }
+                acc.publishContext(other)
+            }
+        """
+        shouldReportOverrides(code)
+    }
+
+    @Test
     fun `allowPrivate does not take an unresolved override result for a new one`() {
         val code = """
             interface Screen {
