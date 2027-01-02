@@ -9,7 +9,10 @@ import org.jetbrains.kotlin.psi.KtArrayAccessExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtClassBody
+import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
+import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtForExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtObjectLiteralExpression
@@ -18,6 +21,7 @@ import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtSuperTypeCallEntry
 import org.jetbrains.kotlin.psi.KtThisExpression
+import org.jetbrains.kotlin.psi.KtWhenConditionInRange
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import java.util.IdentityHashMap
 
@@ -87,9 +91,11 @@ internal class ExposedOverrideResults(private val types: CollectionTypes) {
     // declared function, property or operator, to a function that a variable holds, and to the object's own member.
     // The name of a held function is read before the function is invoked, and either step can take the context.
     private fun KaSession.passesItselfAsContext(owner: KtObjectDeclaration): Boolean =
-        owner.collectDescendantsOfType<KtExpression> { candidate ->
+        owner.collectDescendantsOfType<KtElement> { candidate ->
             candidate is KtCallExpression || candidate is KtNameReferenceExpression ||
-                candidate is KtOperationExpression || candidate is KtArrayAccessExpression
+                candidate is KtOperationExpression || candidate is KtArrayAccessExpression ||
+                candidate is KtDestructuringDeclarationEntry || candidate is KtForExpression ||
+                candidate is KtWhenConditionInRange
         }.any { access -> implicitContextOwnersOf(access).any { it.psi == owner } }
 
     private fun KaSession.readsOwnMember(value: KtExpression, owner: KtObjectDeclaration): Boolean {

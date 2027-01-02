@@ -8,7 +8,9 @@ import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.resolution.KaFunctionCall
 import org.jetbrains.kotlin.analysis.api.resolution.KaImplicitReceiverValue
+import org.jetbrains.kotlin.analysis.api.resolution.KaMultiCall
 import org.jetbrains.kotlin.analysis.api.resolution.KaReceiverValue
+import org.jetbrains.kotlin.analysis.api.resolution.KaSimpleCall
 import org.jetbrains.kotlin.analysis.api.resolution.KaSmartCastedReceiverValue
 import org.jetbrains.kotlin.analysis.api.resolution.successfulFunctionCallOrNull
 import org.jetbrains.kotlin.analysis.api.resolution.successfulVariableAccessCall
@@ -35,8 +37,10 @@ import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtContainerNode
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
+import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtEscapeStringTemplateEntry
 import org.jetbrains.kotlin.psi.KtExpression
+import org.jetbrains.kotlin.psi.KtForExpression
 import org.jetbrains.kotlin.psi.KtFunction
 import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtIfExpression
@@ -66,6 +70,7 @@ import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelector
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.psi.psiUtil.parentsWithSelf
+import org.jetbrains.kotlin.resolution.KtResolvableCall
 import java.util.IdentityHashMap
 
 // One description per expression supplies both its result ownership and its possible value sources.
@@ -750,11 +755,19 @@ internal fun KaSession.implicitReceiverOf(expression: KtExpression): KaSymbol? {
     return receiver?.run { unwrapReceiverOwner(symbol) }
 }
 
-// The declarations that own the implicit receivers a call or a property access passes for context parameters.
-internal fun KaSession.implicitContextOwnersOf(expression: KtExpression): List<KaSymbol> {
-    val info = expression.resolveToCall()
-    val call = info?.successfulFunctionCallOrNull() ?: info?.successfulVariableAccessCall()
-    return call?.contextArguments.orEmpty().mapNotNull { argument ->
+// Compound operations and for loops can pass context arguments to more than one call.
+internal fun KaSession.implicitContextOwnersOf(element: KtElement): List<KaSymbol> {
+    val call = when (element) {
+        is KtForExpression -> element.resolveCall()
+        is KtResolvableCall -> element.resolveCall()
+        else -> null
+    }
+    val calls = when (call) {
+        is KaSimpleCall<*, *> -> listOf(call)
+        is KaMultiCall -> call.calls
+        null -> emptyList()
+    }
+    return calls.flatMap { it.contextArguments }.mapNotNull { argument ->
         (argument.unwrapSmartCast() as? KaImplicitReceiverValue)?.run { unwrapReceiverOwner(symbol) }
     }
 }

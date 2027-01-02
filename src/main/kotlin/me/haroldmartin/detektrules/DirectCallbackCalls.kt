@@ -7,11 +7,14 @@ import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaConstructorSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaEnumEntrySymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.psi.KtBlockExpression
+import org.jetbrains.kotlin.psi.KtEnumEntry
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
@@ -44,9 +47,38 @@ internal fun KaSession.hasFixedDispatch(call: KaFunctionCall<*>): Boolean {
     val written = (receiver as? KaExplicitReceiverValue)?.expression
     val construction = written?.valueCall()?.let { resolvedFunctionCall(it) }?.symbol
     val owner = receiver?.run { type.expandedSymbol }
-    val isFinalOwner = owner?.modality == KaSymbolModality.FINAL && owner.classKind != KaClassKind.ENUM_CLASS
-    val isExactReceiver = isFinalOwner || written is KtSuperExpression || construction is KaConstructorSymbol
-    return (call.symbol.modality == KaSymbolModality.FINAL || isExactReceiver) && !runsInDelegate(call)
+    val isStaticallyBound = call.symbol.modality == KaSymbolModality.FINAL ||
+        written is KtSuperExpression || construction is KaConstructorSymbol
+    val hasKnownBody = isStaticallyBound || owner?.run {
+        modality == KaSymbolModality.FINAL &&
+            (classKind != KaClassKind.ENUM_CLASS || enumEntriesUseResolvedBody(this, written, call.symbol))
+    } == true
+    return hasKnownBody && !runsInDelegate(call)
+}
+
+// A named entry determines dispatch on its own. For any other enum receiver, every entry must use the same body.
+private fun KaSession.enumEntriesUseResolvedBody(
+    owner: KaClassSymbol,
+    receiver: KtExpression?,
+    callee: KaFunctionSymbol,
+): Boolean {
+    val declared = callee.fakeOverrideOriginal as? KaNamedFunctionSymbol ?: return false
+    val selected = receiver?.let { (valueIdentity(it) as? ValueIdentity.Singleton)?.symbol as? KaEnumEntrySymbol }
+    val entries = if (selected != null && selected.containingDeclaration == owner) {
+        listOf(selected)
+    } else {
+        owner.staticDeclaredMemberScope.callables.filterIsInstance<KaEnumEntrySymbol>().toList()
+    }
+    return entries.isNotEmpty() && entries.all { enumEntryUsesResolvedBody(it, declared) }
+}
+
+// An entry with no source body inherits the enum's implementation. Otherwise look for the resolved declaration
+// in the entry's effective scope, where an override with the same signature replaces it.
+private fun KaSession.enumEntryUsesResolvedBody(entry: KaEnumEntrySymbol, declared: KaNamedFunctionSymbol): Boolean {
+    val source = (entry.psi as? KtEnumEntry)?.takeIf { entry.origin == KaSymbolOrigin.SOURCE } ?: return false
+    return source.body == null || entry.initializer?.run {
+        memberScope.callables(declared.name).any { it.fakeOverrideOriginal == declared }
+    } == true
 }
 
 // A member that a class delegates runs in the delegate, whatever the declaration it stands for does. A subclass

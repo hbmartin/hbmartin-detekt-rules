@@ -417,6 +417,57 @@ internal class NoActivityContextInCallbackFlowTest(private val env: KotlinEnviro
     }
 
     @Test
+    fun `follows the implementation inherited by a known enum entry or by every entry`() {
+        val code = """
+            import android.app.Activity
+            import kotlinx.coroutines.flow.Flow
+            import kotlinx.coroutines.flow.callbackFlow
+            import kotlinx.coroutines.flow.emptyFlow
+            import kotlinx.coroutines.flow.flow
+
+            interface Helper {
+                fun run(action: () -> Unit) = action()
+                suspend fun defer(action: () -> Unit): Flow<Unit> = flow { emit(action()) }
+            }
+
+            enum class Mode : Helper {
+                DEFAULT,
+                DIFFERENT {
+                    override fun run(action: () -> Unit) {}
+                    override suspend fun defer(action: () -> Unit): Flow<Unit> {
+                        action()
+                        return emptyFlow()
+                    }
+                }
+            }
+
+            enum class Uniform : Helper {
+                DEFAULT,
+                CUSTOM {
+                    override fun run(value: Int) = value + 1
+                };
+
+                open fun run(value: Int) = value
+            }
+
+            enum class Bodyless : Helper { FIRST, SECOND }
+
+            fun observe(activity: Activity, mode: Mode, uniform: Uniform, bodyless: Bodyless) = callbackFlow<Unit> {
+                Mode.DEFAULT.run { activity.registerReceiver(1, 2) }
+                Mode.DEFAULT.defer { activity.registerReceiver(2, 3) }
+                Mode.DIFFERENT.run { activity.registerReceiver(3, 4) }
+                Mode.DIFFERENT.defer { activity.registerReceiver(4, 5) }
+                mode.run { activity.registerReceiver(5, 6) }
+                mode.defer { activity.registerReceiver(6, 7) }
+                uniform.run { activity.registerReceiver(7, 8) }
+                uniform.defer { activity.registerReceiver(8, 9) }
+                bodyless.defer { activity.registerReceiver(9, 10) }
+            }
+        """
+        sites(code) shouldBe listOf(1, 4, 6, 7).map { "activity.registerReceiver($it, ${it + 1})" }
+    }
+
+    @Test
     fun `checks the callbacks of every operator in a collected flow chain`() {
         val code = """
             import android.app.Activity
