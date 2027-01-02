@@ -280,6 +280,14 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
                 }
                 return acc.contents().size
             }
+            fun invoked(): Int {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(9)
+                    val size: () -> Int = { contents().size }
+                    fun twice() = size() + this.size()
+                }
+                return acc.size() + acc.size.invoke() + acc.twice()
+            }
         """
         shouldReportOverrides(code)
     }
@@ -290,6 +298,7 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
             interface Holder {
                 fun contents(): List<Int>
                 fun publish() { published = this }
+                val publisher: () -> Unit get() = { published = this }
             }
             var published: Holder? = null
             abstract class PublishingHolder : Holder {
@@ -315,6 +324,27 @@ internal class AvoidMutableCollectionsTest(private val env: KotlinEnvironmentCon
                     fun publishThroughGetter() = publishReceiver
                 }
                 acc.publishThroughGetter()
+            }
+            fun handedToItsOwnFunction() {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(4) // reported
+                    val handOn: Holder.() -> Unit = { published = this }
+                    fun publishThroughFunction() = handOn()
+                }
+                acc.publishThroughFunction()
+            }
+            fun calledThroughAnInheritedFunction() {
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(5) // reported
+                }
+                acc.publisher()
+            }
+            fun calledWithItselfAsReceiver() {
+                val handOn: Holder.() -> Unit = { published = this }
+                val acc = object : Holder {
+                    override fun contents(): MutableList<Int> = mutableListOf(6) // reported
+                }
+                acc.handOn()
             }
         """
         shouldReportOverrides(code)
