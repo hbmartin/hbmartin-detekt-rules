@@ -411,6 +411,8 @@ internal class NoActivityContextInCallbackFlowTest(private val env: KotlinEnviro
                 Mode.EAGER.defer { activity.registerReceiver(6, 7) }
                 mode.always { activity.registerReceiver(7, 8) }
                 Overriding(Eager()).defer { activity.registerReceiver(8, 9) }
+                Mode.LAZY.defer { activity.registerReceiver(9, 10) }
+                (Mode.LAZY).defer { activity.registerReceiver(10, 11) }
             }
         """
         sites(code) shouldBe (2..6).map { "activity.registerReceiver($it, ${it + 1})" }

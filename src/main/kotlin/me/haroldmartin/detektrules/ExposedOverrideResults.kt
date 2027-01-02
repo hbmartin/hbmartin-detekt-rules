@@ -5,24 +5,19 @@ import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaValueParameterSymbol
 import org.jetbrains.kotlin.analysis.api.types.KaType
-import org.jetbrains.kotlin.psi.KtArrayAccessExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtClassBody
-import org.jetbrains.kotlin.psi.KtDestructuringDeclarationEntry
-import org.jetbrains.kotlin.psi.KtElement
 import org.jetbrains.kotlin.psi.KtExpression
-import org.jetbrains.kotlin.psi.KtForExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtObjectLiteralExpression
-import org.jetbrains.kotlin.psi.KtOperationExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtSuperTypeCallEntry
 import org.jetbrains.kotlin.psi.KtThisExpression
-import org.jetbrains.kotlin.psi.KtWhenConditionInRange
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
+import org.jetbrains.kotlin.resolution.KtResolvableCall
 import java.util.IdentityHashMap
 
 // An override in a local class or an object literal can be reached through its supertype, although nothing can name
@@ -90,13 +85,11 @@ internal class ExposedOverrideResults(private val types: CollectionTypes) {
     // A context argument hands the object to the callee as a value, whatever the receiver of the call is: to a
     // declared function, property or operator, to a function that a variable holds, and to the object's own member.
     // The name of a held function is read before the function is invoked, and either step can take the context.
+    // An indexed or compound assignment, a destructuring, a loop and a delegate call operators without naming them.
     private fun KaSession.passesItselfAsContext(owner: KtObjectDeclaration): Boolean =
-        owner.collectDescendantsOfType<KtElement> { candidate ->
-            candidate is KtCallExpression || candidate is KtNameReferenceExpression ||
-                candidate is KtOperationExpression || candidate is KtArrayAccessExpression ||
-                candidate is KtDestructuringDeclarationEntry || candidate is KtForExpression ||
-                candidate is KtWhenConditionInRange
-        }.any { access -> implicitContextOwnersOf(access).any { it.psi == owner } }
+        owner.collectDescendantsOfType<KtResolvableCall>().any { access ->
+            implicitContextOwnersOf(access).any { it.psi == owner }
+        }
 
     private fun KaSession.readsOwnMember(value: KtExpression, owner: KtObjectDeclaration): Boolean {
         val qualified = (value.parent as? KtQualifiedExpression)?.takeIf { it.receiverExpression == value }
