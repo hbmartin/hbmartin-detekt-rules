@@ -1,5 +1,6 @@
 package me.haroldmartin.detektrules
 
+import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.resolution.KaExplicitReceiverValue
 import org.jetbrains.kotlin.analysis.api.resolution.KaFunctionCall
@@ -18,10 +19,12 @@ import org.jetbrains.kotlin.psi.KtEnumEntry
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtSuperExpression
+import org.jetbrains.kotlin.psi.psiUtil.anyDescendantOfType
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 
 // Check direct calls at the top level of the helper, including val result = block() followed by a return.
@@ -29,15 +32,52 @@ import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
 internal fun KaSession.directlyInvokesParameter(
     call: KaFunctionCall<*>,
     parameter: KaValueParameterSymbol,
-    allowOpenHelper: Boolean,
+    requirement: CallbackRequirement,
 ): Boolean {
     val callee = call.symbol
     val declared = callee.fakeOverrideOriginal as? KaNamedFunctionSymbol
     val source = declared?.psi as? KtNamedFunction
     val body = source?.bodyExpression ?: return false
-    val original = declared.valueParameters.getOrNull(callee.valueParameters.indexOf(parameter))
-    return original != null && (allowOpenHelper || hasFixedDispatch(call)) &&
-        invokesOnlyDirectly(body, original)
+    val callbackIndex = callee.valueParameters.indexOf(parameter)
+    val original = declared.valueParameters.getOrNull(callbackIndex)
+    return original != null && (requirement == CallbackRequirement.POSSIBLY_EAGER || hasFixedDispatch(call)) &&
+        invokesOnlyDirectly(body, original) &&
+        (requirement != CallbackRequirement.CONFINED || defaultsKeepCallbackConfined(call, declared, callbackIndex))
+}
+
+// Defaults run before the body. An override can rename the callback while inheriting a default from its base.
+@OptIn(KaExperimentalApi::class)
+private fun KaSession.defaultsKeepCallbackConfined(
+    call: KaFunctionCall<*>,
+    declared: KaNamedFunctionSymbol,
+    callbackIndex: Int,
+): Boolean {
+    val supplied = call.valueArgumentMapping.values.map { it.symbol }.toSet()
+    val omitted = call.symbol.valueParameters.withIndex().filter { (_, parameter) ->
+        parameter !in supplied && (!parameter.isVararg || parameter.hasDefaultValue)
+    }
+    if (omitted.isEmpty()) return true
+    val declarations = (sequenceOf(declared) + declared.allOverriddenSymbols.map { it.fakeOverrideOriginal })
+        .filterIsInstance<KaNamedFunctionSymbol>()
+        .distinct()
+        .toList()
+    return omitted.all { (index, _) ->
+        val owners = declarations.filter { it.valueParameters.getOrNull(index)?.hasDeclaredDefaultValue == true }
+        owners.isNotEmpty() && owners.all { defaultKeepsCallbackConfined(it, index, callbackIndex) }
+    }
+}
+
+private fun KaSession.defaultKeepsCallbackConfined(
+    owner: KaNamedFunctionSymbol,
+    defaultIndex: Int,
+    callbackIndex: Int,
+): Boolean {
+    if (owner.origin != KaSymbolOrigin.SOURCE) return false
+    val default = (owner.valueParameters[defaultIndex].psi as? KtParameter)?.defaultValue
+    val callback = owner.valueParameters.getOrNull(callbackIndex)
+    return callback != null && default?.anyDescendantOfType<KtNameReferenceExpression> {
+        it.getReferencedName() == callback.name.asString() && namedVariable(it) == callback
+    } == false
 }
 
 // A collection must stay unshared even if a virtual call could dispatch to another implementation. An enum class is

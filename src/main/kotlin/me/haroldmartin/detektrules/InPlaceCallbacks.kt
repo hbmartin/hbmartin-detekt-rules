@@ -23,32 +23,38 @@ import org.jetbrains.kotlin.psi.KtWhenExpression
 // A branch of an `if`, a `when`, or an elvis is judged as the whole. Ordinary inline function parameters cannot
 // escape, but a crossinline callback can be saved for later even by a function that returns a number.
 internal fun KaSession.isCalledInPlace(expression: KtExpression): Boolean =
-    runsCallback(expression, allowOpenHelper = false)
+    runsCallback(expression, CallbackRequirement.EAGER)
 
-// Compose warns about possible eager reads. Only collection analysis needs proof across virtual dispatch.
+// Compose warns about possible eager reads even when the helper can dispatch to another implementation.
 internal fun KaSession.mayCallInPlace(expression: KtExpression): Boolean =
-    runsCallback(expression, allowOpenHelper = true)
+    runsCallback(expression, CallbackRequirement.POSSIBLY_EAGER)
 
-private fun KaSession.runsCallback(expression: KtExpression, allowOpenHelper: Boolean): Boolean {
+// A callback can run eagerly and still be saved for later. Collection freshness requires that it cannot escape.
+internal fun KaSession.isConfinedCallback(expression: KtExpression): Boolean =
+    runsCallback(expression, CallbackRequirement.CONFINED)
+
+internal enum class CallbackRequirement { EAGER, POSSIBLY_EAGER, CONFINED }
+
+private fun KaSession.runsCallback(expression: KtExpression, requirement: CallbackRequirement): Boolean {
     val outer = expression.outermostResult
     val (call, argument) = outer.argumentCall() ?: return isCalledWhereWritten(outer)
     val resolved = resolvedFunctionCall(call)
     val parameter = resolved?.valueArgumentMapping?.get(argument.getArgumentExpression())?.symbol
     return resolved != null && parameter != null &&
-        runsInCall(call = call, resolved = resolved, parameter = parameter, allowOpenHelper = allowOpenHelper)
+        runsInCall(call = call, resolved = resolved, parameter = parameter, requirement = requirement)
 }
 
 private fun KaSession.runsInCall(
     call: KtCallExpression,
     resolved: KaFunctionCall<*>,
     parameter: KaValueParameterSymbol,
-    allowOpenHelper: Boolean,
+    requirement: CallbackRequirement,
 ): Boolean {
     val callee = resolved.symbol
     val isInline = (callee as? KaNamedFunctionSymbol)?.isInline == true && !parameter.isNoinline &&
         !parameter.isCrossinline && parameter.returnType.fullyExpandedType is KaFunctionType
     return isInline || callsInPlace(callee, parameter) || runsAtOnce(callee, parameter) ||
-        comparatorRunsInCall(call, parameter, callee) || directlyInvokesParameter(resolved, parameter, allowOpenHelper)
+        comparatorRunsInCall(call, parameter, callee) || directlyInvokesParameter(resolved, parameter, requirement)
 }
 
 // `contract { callsInPlace(block) }` promises that the function calls `block` before it returns and never after. A

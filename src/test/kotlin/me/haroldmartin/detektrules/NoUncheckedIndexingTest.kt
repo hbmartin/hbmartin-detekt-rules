@@ -1570,6 +1570,81 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
     }
 
     @Test
+    fun `reports both kinds of unsafe access when omitted defaults can save a callback`() {
+        val code = """
+            var reset: () -> Unit = {}
+            fun save(action: () -> Unit) { reset = action }
+
+            enum class Mode {
+                DIRECT,
+                DEFERRED {
+                    override fun process(callback: () -> Unit, before: Unit) = save(callback)
+                };
+
+                open fun process(callback: () -> Unit, before: Unit = save(callback)) = callback()
+                fun benign(callback: () -> Unit, before: Unit = Unit) = callback()
+                fun withFlags(callback: () -> Unit, vararg flags: Int = run {
+                    save(callback)
+                    intArrayOf()
+                }) = callback()
+            }
+
+            interface Runner {
+                fun process(original: () -> Unit, retained: () -> Unit = original)
+                fun benign(original: () -> Unit, before: Unit = Unit, vararg flags: Int)
+            }
+
+            @Suppress("PARAMETER_NAME_CHANGED_ON_OVERRIDE")
+            class DirectRunner : Runner {
+                override fun process(action: () -> Unit, retained: () -> Unit) {
+                    save(retained)
+                    action()
+                }
+                override fun benign(action: () -> Unit, before: Unit, vararg flags: Int) = action()
+            }
+
+            fun fromEnum() {
+                val checked: List<Int> = mutableListOf(1, 2).apply {
+                    Mode.DIRECT.process(callback = { removeAt(0) })
+                }.ifEmpty { listOf(0) }
+                val explicit: List<Int> = mutableListOf(1).apply {
+                    Mode.DIRECT.process(before = Unit, callback = { clear() })
+                }.ifEmpty { listOf(0) }
+                val benign: List<Int> = mutableListOf(1).apply {
+                    Mode.DIRECT.benign(callback = { clear() })
+                }.ifEmpty { listOf(0) }
+                reset()
+                println(checked[0] + explicit[0] + benign[0])
+                println(checked.first() + explicit.first() + benign.first())
+            }
+
+            fun fromInheritedDefault(runner: DirectRunner) {
+                val inherited: List<Int> = mutableListOf(1, 2).apply {
+                    runner.process(action = { removeAt(0) })
+                }.ifEmpty { listOf(0) }
+                val benign: List<Int> = mutableListOf(1).apply {
+                    runner.benign(action = { clear() })
+                }.ifEmpty { listOf(0) }
+                reset()
+                println(inherited[0] + benign[0])
+                println(inherited.first() + benign.first())
+            }
+
+            fun fromVarargDefault() {
+                val flagged: List<Int> = mutableListOf(1, 2).apply {
+                    Mode.DIRECT.withFlags(callback = { removeAt(0) })
+                }.ifEmpty { listOf(0) }
+                reset()
+                println(flagged[0] + flagged.first())
+            }
+        """.trimIndent()
+        reported(code) shouldBe listOf("checked[0]", "inherited[0]", "flagged[0]")
+        val first = AvoidFirstOrLastOnList(Config.empty).lintWithContext(env, code)
+        first.map { it.entity.ktElement.parent.text } shouldBe
+            listOf("checked.first()", "inherited.first()", "flagged.first()")
+    }
+
+    @Test
     fun `exempts regex groupValues destructuring and componentN when the constant pattern has that group`() {
         val code = """
         private val PAIR = Regex("(\\d+)-(\\d+)")
