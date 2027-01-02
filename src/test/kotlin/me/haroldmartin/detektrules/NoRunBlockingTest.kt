@@ -118,6 +118,35 @@ internal class NoRunBlockingTest {
     }
 
     @Test
+    fun `a project file in or below a directory shaped like a source root shows a checkout`(@TempDir directory: Path) {
+        fun findings(path: String) = directory.resolve(path).let { file ->
+            Files.createDirectories(file.parent)
+            Files.writeString(file, "package com.example\nimport kotlinx.coroutines.runBlocking\nfun work() = runBlocking {}")
+            NoRunBlocking(Config.empty).lint(compileForTest(file))
+        }
+        fun mark(path: String) = directory.resolve(path).let { marker ->
+            Files.createDirectories(marker.parent)
+            Files.createFile(marker)
+        }
+
+        // The checkout is itself the directory that looks like a language directory.
+        mark("home/u/src/work/kotlin/settings.gradle.kts")
+        findings("home/u/src/work/kotlin/src/test/kotlin/FooTest.kt") shouldHaveSize 0
+        findings("home/u/src/work/kotlin/lib/src/test/kotlin/FooTest.kt") shouldHaveSize 0
+        findings("home/u/src/work/kotlin/src/main/kotlin/Foo.kt") shouldHaveSize 1
+        // Other build systems mark a project as well.
+        listOf("BUILD.bazel", "BUILD", "MODULE.bazel", "WORKSPACE", "module.yaml").forEach { marker ->
+            val project = "ws/${marker.lowercase()}-project/src/tools/java/proj"
+            mark("$project/$marker")
+            findings("$project/src/test/kotlin/ZapTest.kt") shouldHaveSize 0
+            findings("$project/src/main/kotlin/Zap.kt") shouldHaveSize 1
+        }
+        // A directory is not a build file, and without one the earlier root keeps the rest as its packages.
+        Files.createDirectories(directory.resolve("ws/none/src/tools/java/proj/BUILD"))
+        findings("ws/none/src/tools/java/proj/src/test/kotlin/ZapTest.kt") shouldHaveSize 1
+    }
+
+    @Test
     fun `test shaped packages do not exempt calls in custom production roots`(@TempDir directory: Path) {
         fun findings(path: String, packageName: String) = directory.resolve(path).let { file ->
             Files.createDirectories(file.parent)

@@ -3,6 +3,7 @@ package me.haroldmartin.detektrules
 import org.jetbrains.kotlin.psi.KtFile
 import java.nio.file.Path
 import kotlin.io.path.exists
+import kotlin.io.path.isRegularFile
 
 // Match source sets, not a production package named test. Include Kotlin multiplatform and
 // Android variant tests (testDebug and androidTestDebug).
@@ -20,11 +21,13 @@ internal fun KtFile.isRunBlockingTestSource(): Boolean {
     val nearest = roots.lastOrNull { packageStart == null || it.index < packageStart }?.takeIf { it.isTest }
         ?: return false
     val isOutsidePackage = packageStart != null && nearest.index + 1 < packageStart
-    // An earlier language root could contain a package whose directories resemble a test root. A project marker
-    // between the two roots identifies a nested checkout, even for an earlier custom source set such as `staging`.
+    // An earlier language root could contain a package whose directories resemble a test root. A project file from
+    // its language directory down to the nearest root's module identifies a nested checkout, even for an earlier
+    // custom source set such as `staging`. A project file in the language directory itself shows that the directory
+    // is a checkout which is only named like one, as `~/src/work/kotlin` can be.
     val earlierProductionRoots = roots.filter { it.index < nearest.index && !it.isTest && it.hasLanguage }
     return isOutsidePackage || earlierProductionRoots.all { earlier ->
-        hasProjectBoundary(path = path, outerRootEnd = earlier.index + 3, moduleEnd = nearest.index)
+        hasProjectBoundary(path = path, languageDirectory = earlier.index + 2, moduleEnd = nearest.index)
     }
 }
 
@@ -40,16 +43,22 @@ private fun sourceRoots(directories: List<String>): List<SourceRoot> =
             .takeIf { directory == "src" && sourceSet != null && (isKnown || hasLanguage) }
     }
 
-private fun hasProjectBoundary(path: List<String>, outerRootEnd: Int, moduleEnd: Int): Boolean {
-    val count = moduleEnd - outerRootEnd
-    if (count <= 0) return false
+// Looks in every directory from the module of the nearest root up to the earlier root's language directory.
+private fun hasProjectBoundary(path: List<String>, languageDirectory: Int, moduleEnd: Int): Boolean {
     val module = Path.of(path.take(moduleEnd).joinToString("/"))
-    return module.isAbsolute && generateSequence(module) { it.parent }.take(count).any { directory ->
-        PROJECT_MARKERS.any { directory.resolve(it).exists() }
-    }
+    val count = (moduleEnd - languageDirectory).coerceAtLeast(0)
+    return module.isAbsolute && generateSequence(module) { it.parent }.take(count).any { it.isProject() }
 }
+
+// `.git` is a directory, or a file in a worktree or a submodule. A build file is a file, so that a package or an
+// output directory named `build` is not taken for Bazel's `BUILD` where file names ignore case.
+private fun Path.isProject(): Boolean = resolve(".git").exists() || PROJECT_FILES.any { resolve(it).isRegularFile() }
 
 private val PRODUCTION_SOURCE_SET = Regex("""main|\w+Main|debug|release""")
 private val LANGUAGE_DIRECTORIES = setOf("kotlin", "java")
-private val PROJECT_MARKERS =
-    setOf("build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings.gradle", "pom.xml", ".git")
+
+// Gradle, Maven, Bazel and Amper.
+private val PROJECT_FILES = setOf(
+    "build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings.gradle", "pom.xml",
+    "BUILD.bazel", "BUILD", "MODULE.bazel", "WORKSPACE.bazel", "WORKSPACE", "module.yaml",
+)
