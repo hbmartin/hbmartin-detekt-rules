@@ -293,6 +293,183 @@ internal class NoActivityContextInCallbackFlowTest(private val env: KotlinEnviro
         sites(code) shouldBe (5..7).map { "activity.registerReceiver($it, ${it + 1})" }
     }
 
+    @Test
+    fun `checks the callbacks of suspend functions but not a lambda passed as a value`() {
+        val code = """
+            import android.app.Activity
+            import kotlinx.coroutines.Dispatchers
+            import kotlinx.coroutines.channels.SendChannel
+            import kotlinx.coroutines.flow.callbackFlow
+            import kotlinx.coroutines.invoke
+            import kotlinx.coroutines.runInterruptible
+            import kotlinx.coroutines.withTimeoutOrNull
+
+            typealias Attempt = suspend () -> Unit
+            interface Events : SendChannel<() -> Unit>
+            interface Library {
+                suspend fun retrying(times: Int, attempt: Attempt)
+                suspend fun <T> offer(value: T): T
+                fun later(action: () -> Unit)
+            }
+
+            fun observe(activity: Activity, events: Events, library: Library) = callbackFlow<Unit> {
+                withTimeoutOrNull(1000) { activity.registerReceiver(1, 2) }
+                runInterruptible { activity.registerReceiver(2, 3) }
+                Dispatchers.Default { activity.registerReceiver(3, 4) }
+                library.retrying(2) { activity.registerReceiver(4, 5) }
+                events.send { activity.registerReceiver(5, 6) }
+                library.offer { activity.registerReceiver(6, 7) }
+                library.later { activity.registerReceiver(7, 8) }
+            }
+        """
+        sites(code) shouldBe (1..4).map { "activity.registerReceiver($it, ${it + 1})" }
+    }
+
+    @Test
+    fun `checks the callbacks of every operator in a collected flow chain`() {
+        val code = """
+            import android.app.Activity
+            import kotlinx.coroutines.flow.Flow
+            import kotlinx.coroutines.flow.callbackFlow
+            import kotlinx.coroutines.flow.collect
+            import kotlinx.coroutines.flow.combine
+            import kotlinx.coroutines.flow.debounce
+            import kotlinx.coroutines.flow.distinctUntilChangedBy
+            import kotlinx.coroutines.flow.flatMapLatest
+            import kotlinx.coroutines.flow.flowOf
+            import kotlinx.coroutines.flow.onEach
+            import kotlinx.coroutines.flow.sample
+            import kotlinx.coroutines.flow.scan
+            import kotlinx.coroutines.flow.zip
+
+            fun observe(activity: Activity, ready: Flow<Int>) = callbackFlow<Unit> {
+                ready.onEach { activity.registerReceiver(1, 2) }.debounce(10).collect()
+                ready.flatMapLatest {
+                    activity.registerReceiver(2, 3)
+                    flowOf(it)
+                }.collect()
+                ready.scan(0) { total, next ->
+                    activity.registerReceiver(3, 4)
+                    total + next
+                }.distinctUntilChangedBy { it / 2 }.collect()
+                combine(ready, ready) { first, second ->
+                    activity.registerReceiver(4, 5)
+                    first + second
+                }.sample(10).collect()
+                ready.zip(ready.onEach { activity.registerReceiver(5, 6) }) { first, second -> first + second }.collect()
+                ready.onEach { activity.registerReceiver(6, 7) }.debounce(10)
+                val unused = ready.flatMapLatest {
+                    activity.registerReceiver(7, 8)
+                    flowOf(it)
+                }.sample(10)
+                ready.scan(0) { total, next ->
+                    activity.registerReceiver(8, 9)
+                    total + next
+                }
+            }
+        """
+        sites(code) shouldBe (1..5).map { "activity.registerReceiver($it, ${it + 1})" }
+    }
+
+    @Test
+    fun `checks a flow that starts collecting in a scope`() {
+        val code = """
+            import android.app.Activity
+            import kotlinx.coroutines.flow.Flow
+            import kotlinx.coroutines.flow.SharingStarted
+            import kotlinx.coroutines.flow.callbackFlow
+            import kotlinx.coroutines.flow.onEach
+            import kotlinx.coroutines.flow.produceIn
+            import kotlinx.coroutines.flow.shareIn
+            import kotlinx.coroutines.flow.stateIn
+
+            fun observe(activity: Activity, ready: Flow<Int>) = callbackFlow<Unit> {
+                ready.onEach { activity.registerReceiver(1, 2) }.stateIn(this)
+                ready.onEach { activity.registerReceiver(2, 3) }.stateIn(this, SharingStarted.Eagerly, 0)
+                ready.onEach { activity.registerReceiver(3, 4) }.shareIn(this, SharingStarted.Eagerly)
+                ready.onEach { activity.registerReceiver(4, 5) }.produceIn(this)
+            }
+        """
+        sites(code) shouldBe (1..4).map { "activity.registerReceiver($it, ${it + 1})" }
+    }
+
+    @Test
+    fun `follows a flow to where it is collected and leaves out one that is dropped`() {
+        val code = """
+            import android.app.Activity
+            import kotlinx.coroutines.flow.Flow
+            import kotlinx.coroutines.flow.callbackFlow
+            import kotlinx.coroutines.flow.collect
+            import kotlinx.coroutines.flow.merge
+            import kotlinx.coroutines.flow.onEach
+            import kotlinx.coroutines.flow.take
+            import kotlinx.coroutines.launch
+
+            suspend fun drain(flow: Flow<Int>) = flow.collect()
+            fun observe(activity: Activity, ready: Flow<Int>, isFast: Boolean) = callbackFlow<Unit> {
+                val updates = ready.onEach { activity.registerReceiver(1, 2) }
+                updates.collect()
+                merge(ready.onEach { activity.registerReceiver(2, 3) }, ready).collect()
+                ready.onEach { activity.registerReceiver(3, 4) }.let { it.collect() }
+                val chosen = if (isFast) ready.onEach { activity.registerReceiver(4, 5) } else ready
+                launch { chosen.take(1).collect() }
+                drain(ready.onEach { activity.registerReceiver(5, 6) })
+                val first = ready.onEach { activity.registerReceiver(6, 7) }
+                val second = first.take(1)
+                merge(ready.onEach { activity.registerReceiver(7, 8) }, ready)
+                if (isFast) ready.onEach { activity.registerReceiver(8, 9) } else ready
+                ready.onEach { activity.registerReceiver(9, 10) }
+            }
+        """
+        sites(code) shouldBe (1..5).map { "activity.registerReceiver($it, ${it + 1})" }
+    }
+
+    @Test
+    fun `checks a flow that another flow collects when that one is collected`() {
+        val code = """
+            import android.app.Activity
+            import kotlinx.coroutines.flow.Flow
+            import kotlinx.coroutines.flow.callbackFlow
+            import kotlinx.coroutines.flow.collect
+            import kotlinx.coroutines.flow.emitAll
+            import kotlinx.coroutines.flow.flatMapLatest
+            import kotlinx.coroutines.flow.flow
+            import kotlinx.coroutines.flow.onEach
+
+            fun observe(activity: Activity, ready: Flow<Int>) = callbackFlow<Unit> {
+                val inner = ready.onEach { activity.registerReceiver(1, 2) }
+                ready.flatMapLatest { inner }.collect()
+                ready.flatMapLatest { ready.onEach { activity.registerReceiver(2, 3) } }.collect()
+                flow { emitAll(ready.onEach { activity.registerReceiver(3, 4) }) }.collect()
+                val ready = ready.onEach { activity.registerReceiver(4, 5) }
+                ready.collect()
+                flow { emitAll(ready.onEach { activity.registerReceiver(5, 6) }) }
+                ready.flatMapLatest { ready.onEach { activity.registerReceiver(6, 7) } }
+            }
+        """
+        sites(code) shouldBe (1..4).map { "activity.registerReceiver($it, ${it + 1})" }
+    }
+
+    @Test
+    fun `checks a collector written with the SAM constructor`() {
+        val code = """
+            import android.app.Activity
+            import kotlinx.coroutines.flow.Flow
+            import kotlinx.coroutines.flow.FlowCollector
+            import kotlinx.coroutines.flow.callbackFlow
+
+            fun keep(collector: FlowCollector<Int>) = collector
+            fun observe(activity: Activity, ready: Flow<Int>) = callbackFlow<Unit> {
+                ready.collect(FlowCollector { activity.registerReceiver(1, 2) })
+                ready.collect { activity.registerReceiver(2, 3) }
+                val stored = FlowCollector<Int> { activity.registerReceiver(3, 4) }
+                keep(FlowCollector { activity.registerReceiver(4, 5) })
+                keep { activity.registerReceiver(5, 6) }
+            }
+        """
+        sites(code) shouldBe (1..2).map { "activity.registerReceiver($it, ${it + 1})" }
+    }
+
     private fun sites(code: String) =
         NoActivityContextInCallbackFlow(Config.empty).lintWithContext(env, code, *ANDROID_STUBS)
             .map { it.entity.ktElement.text }
