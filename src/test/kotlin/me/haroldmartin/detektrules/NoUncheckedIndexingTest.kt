@@ -1588,6 +1588,7 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
             "ownReceiver" to "buildList { add(size) }",
             "ownThis" to "buildList { this.add(1) }",
             "anonymous" to "object { fun describe() = toString() }",
+            "ownSuper" to "object : Described() { override fun describe() = super.describe() }",
         )
         val read = mapOf(
             "labelled" to "retain(this@LabelledOperation)",
@@ -1603,11 +1604,13 @@ internal class NoUncheckedIndexingTest(private val env: KotlinEnvironmentContain
             "nested" to "buildList { add(save()) }",
             "template" to "\"\$this\"",
             "superCall" to "super.save()",
+            "outerSuper" to "object { val outer = super@OuterSuperOperation.save() }",
         )
         val shared = """
             var kept: Any? = null
             fun retain(value: Any?) { kept = value }
             object Defaults { val limit = listOf(1) }
+            open class Described { open fun describe() = "described" }
 
             context(saving: Saving)
             fun saveInContext() = retain(saving)

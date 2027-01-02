@@ -6,11 +6,14 @@ import org.jetbrains.kotlin.analysis.api.resolution.KaFunctionCall
 import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaClassSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedFunctionSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolOrigin
+import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtInstanceExpressionWithLabel
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtThisExpression
 import org.jetbrains.kotlin.psi.psiUtil.collectDescendantsOfType
+import org.jetbrains.kotlin.psi.psiUtil.getStrictParentOfType
 import org.jetbrains.kotlin.psi.psiUtil.isAncestor
 import org.jetbrains.kotlin.resolution.KtResolvableCall
 
@@ -43,17 +46,24 @@ internal fun KaSession.everyOmittedDefault(
 
 // A default that a SAM method inherits runs with the callback as `this`, before the callback itself. It can save the
 // callback as `this` or through `super`, and through a member, an extension or a context parameter that takes `this`
-// unnamed. The receiver of a lambda or an object that the default writes is another value, and so is a named object
-// such as a companion.
+// unnamed. The receiver of a lambda or an object that the default writes is another value, whether it is named,
+// implied or reached through `super`, and so is a named object such as a companion.
 internal fun KaSession.defaultIgnoresReceiver(owner: KaNamedFunctionSymbol, index: Int): Boolean {
     val written = (owner.valueParameters[index].psi as? KtParameter)?.defaultValue
     val default = written?.takeIf { owner.origin == KaSymbolOrigin.SOURCE } ?: return false
-    val named = default.collectDescendantsOfType<KtInstanceExpressionWithLabel>().map { instance ->
-        (instance as? KtThisExpression)?.let { thisReceiverOwner(it) }
-    }
+    val named = default.collectDescendantsOfType<KtInstanceExpressionWithLabel>().map { instanceOwner(it) }
     val implicit = default.collectDescendantsOfType<KtResolvableCall>().flatMap { implicitOwnersOf(it) }
     return (named + implicit).all { receiver ->
         (receiver as? KaClassSymbol)?.run { classKind.isObject } == true ||
             receiver?.psi?.let { default.isAncestor(it) } == true
     }
 }
+
+// The declaration whose receiver `this` or `super` stands for. A `super` with no label belongs to the class that it
+// is written in, and one with a label is left unknown.
+private fun KaSession.instanceOwner(instance: KtInstanceExpressionWithLabel): KaSymbol? =
+    if (instance is KtThisExpression) {
+        thisReceiverOwner(instance)
+    } else {
+        instance.takeIf { it.getTargetLabel() == null }?.getStrictParentOfType<KtClassOrObject>()?.classSymbol
+    }
